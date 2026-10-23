@@ -1069,26 +1069,61 @@ async fn exercise(f: Arc<Fixture>) -> Result<Value> {
     )
 }
 
-
-const FINAL_IMAGE_CONFIG: &str = "sha256:9e668908770c1f796ad5ab7dac532f2e0bdc01550d3b136248d72a8f0abc894a";
+const FINAL_IMAGE_CONFIG: &str =
+    "sha256:9e668908770c1f796ad5ab7dac532f2e0bdc01550d3b136248d72a8f0abc894a";
 const FINAL_FILES: [(&str, &str); 4] = [
-    ("cicd-server", "f5a83e8ca2bf22818823571868426cff0bb8e070784d3ceb3c36ef426551fea3"),
-    ("forge-runner", "6f94deae41e5eb9250421874ed8c5ff43fb306f611365f4b7a03d049c87a73f5"),
-    ("forge-quiesce", "9960972fdd0796488b28a5db74ab8c49cf04c33b3e27c29d7e30d5ef5adc1785"),
-    ("crane", "37bb5678107d75ef368793655ac8a6885d984733a1d5696150207ed3befd3ed3"),
+    (
+        "cicd-server",
+        "f5a83e8ca2bf22818823571868426cff0bb8e070784d3ceb3c36ef426551fea3",
+    ),
+    (
+        "forge-runner",
+        "6f94deae41e5eb9250421874ed8c5ff43fb306f611365f4b7a03d049c87a73f5",
+    ),
+    (
+        "forge-quiesce",
+        "9960972fdd0796488b28a5db74ab8c49cf04c33b3e27c29d7e30d5ef5adc1785",
+    ),
+    (
+        "crane",
+        "37bb5678107d75ef368793655ac8a6885d984733a1d5696150207ed3befd3ed3",
+    ),
 ];
 
-fn validate_runtime_image(value: &Value, main: &str, profile: RunnerProfile, runner: Option<&Reference>) -> Result<()> {
-    let manifest = value["manifestSha256"].as_str().context("installed manifest hash absent")?;
-    ensure!(manifest.len() == 64 && manifest.bytes().all(|b| b.is_ascii_hexdigit()), "manifest raw hash invalid");
-    let files: serde_json::Map<String, Value> = FINAL_FILES.iter().map(|(name, sha)| (
-        name.to_string(), json!({"path":format!("/usr/local/bin/{name}"),"sha256":sha,"mode":0o555})
-    )).collect();
-    ensure!(*value == json!({"configDigest":FINAL_IMAGE_CONFIG,"manifestSha256":manifest,"files":files}),
-        "unqualified runtime image catalog/path");
-    ensure!(profile == RunnerProfile::External && main == FINAL_FILES[0].1
-        && runner.is_some_and(|r| r.path == Path::new("/usr/local/bin/forge-runner") && r.sha256 == FINAL_FILES[1].1),
-        "installed candidate requires exact c0 main and external runner");
+fn validate_runtime_image(
+    value: &Value,
+    main: &str,
+    profile: RunnerProfile,
+    runner: Option<&Reference>,
+) -> Result<()> {
+    let manifest = value["manifestSha256"]
+        .as_str()
+        .context("installed manifest hash absent")?;
+    ensure!(
+        manifest.len() == 64 && manifest.bytes().all(|b| b.is_ascii_hexdigit()),
+        "manifest raw hash invalid"
+    );
+    let files: serde_json::Map<String, Value> = FINAL_FILES
+        .iter()
+        .map(|(name, sha)| {
+            (
+                name.to_string(),
+                json!({"path":format!("/usr/local/bin/{name}"),"sha256":sha,"mode":0o555}),
+            )
+        })
+        .collect();
+    ensure!(
+        *value
+            == json!({"configDigest":FINAL_IMAGE_CONFIG,"manifestSha256":manifest,"files":files}),
+        "unqualified runtime image catalog/path"
+    );
+    ensure!(
+        profile == RunnerProfile::External
+            && main == FINAL_FILES[0].1
+            && runner.is_some_and(|r| r.path == Path::new("/usr/local/bin/forge-runner")
+                && r.sha256 == FINAL_FILES[1].1),
+        "installed candidate requires exact c0 main and external runner"
+    );
     Ok(())
 }
 
@@ -1096,23 +1131,39 @@ fn verify_runtime_files(value: &Value) -> Result<()> {
     for (name, sha) in FINAL_FILES {
         let path = PathBuf::from(format!("/usr/local/bin/{name}"));
         let meta = fs::symlink_metadata(&path)?;
-        ensure!(path.canonicalize()? == path && meta.is_file() && meta.nlink() == 1
-            && meta.len() <= 256*1024*1024 && meta.mode() & 0o7777 == 0o555,
-            "installed executable identity/mode");
+        ensure!(
+            path.canonicalize()? == path
+                && meta.is_file()
+                && meta.nlink() == 1
+                && meta.len() <= 256 * 1024 * 1024
+                && meta.mode() & 0o7777 == 0o555,
+            "installed executable identity/mode"
+        );
         ensure!(hash(&fs::read(path)?) == sha, "installed executable bytes");
     }
     let path = Path::new("/usr/local/share/forge-candidate/candidate.json");
     let meta = fs::symlink_metadata(path)?;
-    ensure!(path.canonicalize()? == path && meta.is_file() && meta.nlink() == 1
-        && meta.len() <= 4*1024*1024 && meta.mode() & 0o7777 == 0o444,
-        "installed candidate manifest identity");
-    ensure!(value["manifestSha256"].as_str() == Some(hash(&fs::read(path)?).as_str()), "installed manifest bytes");
+    ensure!(
+        path.canonicalize()? == path
+            && meta.is_file()
+            && meta.nlink() == 1
+            && meta.len() <= 4 * 1024 * 1024
+            && meta.mode() & 0o7777 == 0o444,
+        "installed candidate manifest identity"
+    );
+    ensure!(
+        value["manifestSha256"].as_str() == Some(hash(&fs::read(path)?).as_str()),
+        "installed manifest bytes"
+    );
     Ok(())
 }
 
 fn selected_main_binary(i: &Input) -> &Path {
-    if i.runtime_image.is_some() { Path::new("/usr/local/bin/cicd-server") }
-    else { Path::new(env!("CARGO_BIN_EXE_cicd-server")) }
+    if i.runtime_image.is_some() {
+        Path::new("/usr/local/bin/cicd-server")
+    } else {
+        Path::new(env!("CARGO_BIN_EXE_cicd-server"))
+    }
 }
 
 fn validate_scope(i: &Input, built: Option<&str>) -> Result<()> {
@@ -1132,15 +1183,28 @@ fn validate_scope(i: &Input, built: Option<&str>) -> Result<()> {
         "compiled source differs from owner pin"
     );
     if let Some(runtime) = &i.runtime_image {
-        validate_runtime_image(runtime, &i.main_binary_sha256, i.runner_profile, i.external_runner.as_ref())?;
-        ensure!(i.migrations_directory == Path::new("/app/migrations"), "installed migrations path changed");
+        validate_runtime_image(
+            runtime,
+            &i.main_binary_sha256,
+            i.runner_profile,
+            i.external_runner.as_ref(),
+        )?;
+        ensure!(
+            i.migrations_directory == Path::new("/app/migrations"),
+            "installed migrations path changed"
+        );
     }
     ensure!(
         match (&i.runner_profile, &i.external_runner) {
             (RunnerProfile::Embedded, None) => true,
             (RunnerProfile::External, Some(r)) =>
                 r.path.is_absolute()
-                    && r.path.to_str() == Some(if i.runtime_image.is_some() { "/usr/local/bin/forge-runner" } else { env!("CARGO_BIN_EXE_forge-runner") })
+                    && r.path.to_str()
+                        == Some(if i.runtime_image.is_some() {
+                            "/usr/local/bin/forge-runner"
+                        } else {
+                            env!("CARGO_BIN_EXE_forge-runner")
+                        })
                     && r.sha256.len() == 64
                     && r.sha256.bytes().all(|b| b.is_ascii_hexdigit()),
             _ => false,
@@ -1604,27 +1668,60 @@ fn real_git_url_matching_never_sends_fixture_auth_to_unrelated_urls() {
 
 #[test]
 fn final_image_profile_requires_exact_installed_catalog_and_external_main() {
-    let files: serde_json::Map<String, Value> = FINAL_FILES.iter().map(|(name, sha)| (
-        name.to_string(), json!({"path":format!("/usr/local/bin/{name}"),"sha256":sha,"mode":0o555})
-    )).collect();
-    let v=json!({"configDigest":FINAL_IMAGE_CONFIG,"manifestSha256":"a".repeat(64),"files":files});
-    let r=Reference{path:PathBuf::from("/usr/local/bin/forge-runner"),sha256:FINAL_FILES[1].1.into()};
-    validate_runtime_image(&v,FINAL_FILES[0].1,RunnerProfile::External,Some(&r)).unwrap();
-    assert!(validate_runtime_image(&v,FINAL_FILES[0].1,RunnerProfile::Embedded,None).is_err());
-    assert!(validate_runtime_image(&v,&"b".repeat(64),RunnerProfile::External,Some(&r)).is_err());
+    let files: serde_json::Map<String, Value> = FINAL_FILES
+        .iter()
+        .map(|(name, sha)| {
+            (
+                name.to_string(),
+                json!({"path":format!("/usr/local/bin/{name}"),"sha256":sha,"mode":0o555}),
+            )
+        })
+        .collect();
+    let v =
+        json!({"configDigest":FINAL_IMAGE_CONFIG,"manifestSha256":"a".repeat(64),"files":files});
+    let r = Reference {
+        path: PathBuf::from("/usr/local/bin/forge-runner"),
+        sha256: FINAL_FILES[1].1.into(),
+    };
+    validate_runtime_image(&v, FINAL_FILES[0].1, RunnerProfile::External, Some(&r)).unwrap();
+    assert!(validate_runtime_image(&v, FINAL_FILES[0].1, RunnerProfile::Embedded, None).is_err());
+    assert!(
+        validate_runtime_image(&v, &"b".repeat(64), RunnerProfile::External, Some(&r)).is_err()
+    );
 }
 
 #[test]
 fn final_image_profile_rejects_arbitrary_runtime_path_hash_mode_or_config() {
-    let files: serde_json::Map<String, Value> = FINAL_FILES.iter().map(|(name, sha)| (
-        name.to_string(), json!({"path":format!("/usr/local/bin/{name}"),"sha256":sha,"mode":0o555})
-    )).collect();
-    let original=json!({"configDigest":FINAL_IMAGE_CONFIG,"manifestSha256":"a".repeat(64),"files":files});
-    let r=Reference{path:PathBuf::from("/usr/local/bin/forge-runner"),sha256:FINAL_FILES[1].1.into()};
-    for (field,value) in [("path",json!("/qualification/main")),("sha256",json!("0".repeat(64))),("mode",json!(0o755))] {
-        let mut v=original.clone();v["files"]["cicd-server"][field]=value;
-        assert!(validate_runtime_image(&v,FINAL_FILES[0].1,RunnerProfile::External,Some(&r)).is_err());
+    let files: serde_json::Map<String, Value> = FINAL_FILES
+        .iter()
+        .map(|(name, sha)| {
+            (
+                name.to_string(),
+                json!({"path":format!("/usr/local/bin/{name}"),"sha256":sha,"mode":0o555}),
+            )
+        })
+        .collect();
+    let original =
+        json!({"configDigest":FINAL_IMAGE_CONFIG,"manifestSha256":"a".repeat(64),"files":files});
+    let r = Reference {
+        path: PathBuf::from("/usr/local/bin/forge-runner"),
+        sha256: FINAL_FILES[1].1.into(),
+    };
+    for (field, value) in [
+        ("path", json!("/qualification/main")),
+        ("sha256", json!("0".repeat(64))),
+        ("mode", json!(0o755)),
+    ] {
+        let mut v = original.clone();
+        v["files"]["cicd-server"][field] = value;
+        assert!(
+            validate_runtime_image(&v, FINAL_FILES[0].1, RunnerProfile::External, Some(&r))
+                .is_err()
+        );
     }
-    let mut v=original;v["configDigest"]=json!(format!("sha256:{}","0".repeat(64)));
-    assert!(validate_runtime_image(&v,FINAL_FILES[0].1,RunnerProfile::External,Some(&r)).is_err());
+    let mut v = original;
+    v["configDigest"] = json!(format!("sha256:{}", "0".repeat(64)));
+    assert!(
+        validate_runtime_image(&v, FINAL_FILES[0].1, RunnerProfile::External, Some(&r)).is_err()
+    );
 }
