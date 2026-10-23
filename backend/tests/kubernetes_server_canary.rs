@@ -267,8 +267,15 @@ impl Fixture {
             "binary":reference.path,"binarySha256":reference.sha256,"spawnIssued":true,
             "participant":"canary-external","workspace":"/workspaces"}),
         )?;
+        // Git trace2 retains the suppressed clone diagnostic privately. The
+        // runner's Git child inherits it; jobs never mount this evidence root.
+        // It may contain authenticated URLs, so never serialize it to reports.
+        let trace = self.root.join("runner-git-trace.private.json");
+        OpenOptions::new().write(true).create_new(true).mode(0o600)
+            .open(&trace)?.sync_all()?;
         let child = Command::new(&reference.path)
             .env_clear()
+            .env("GIT_TRACE2_EVENT", &trace)
             .envs([
                 ("PATH", "/usr/local/bin:/usr/bin:/bin".to_owned()),
                 ("HOME", self.root.join("home").display().to_string()),
