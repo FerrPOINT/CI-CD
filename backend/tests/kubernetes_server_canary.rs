@@ -75,14 +75,22 @@ const PRIVATE_GIT_REFS: &str =
 fn checkout_git_environment(token: &str) -> Result<[(&'static str, String); 3]> {
     ensure!(
         !token.is_empty()
-            && token.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)),
+            && token
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)),
         "canary Git credential is not the existing local-auth JWT"
     );
     // Exact fixture repository only: no URL/argv credential or job Pod secret.
     Ok([
         ("GIT_CONFIG_COUNT", "1".into()),
-        ("GIT_CONFIG_KEY_0", format!("http.{CHECKOUT_URL}.extraHeader")),
-        ("GIT_CONFIG_VALUE_0", format!("Authorization: Bearer {token}")),
+        (
+            "GIT_CONFIG_KEY_0",
+            format!("http.{CHECKOUT_URL}.extraHeader"),
+        ),
+        (
+            "GIT_CONFIG_VALUE_0",
+            format!("Authorization: Bearer {token}"),
+        ),
     ])
 }
 
@@ -289,8 +297,12 @@ impl Fixture {
         // runner's Git child inherits it; jobs never mount this evidence root.
         // It may contain authenticated URLs, so never serialize it to reports.
         let trace = self.root.join("runner-git-trace.private.json");
-        OpenOptions::new().write(true).create_new(true).mode(0o600)
-            .open(&trace)?.sync_all()?;
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&trace)?
+            .sync_all()?;
         let child = Command::new(&reference.path)
             .env_clear()
             .env("GIT_TRACE2_EVENT", &trace)
@@ -641,7 +653,9 @@ fn safe_canary_context(value: &str) -> &'static str {
         "normal cleanup deadline" => "normal-cleanup-deadline",
         "normal main exit unknown" => "normal-main-exit-unknown",
         "normal runner exit unknown" => "normal-runner-exit-unknown",
-        "external runner participant differs from exact retained process" => "runner-participant-mismatch",
+        "external runner participant differs from exact retained process" => {
+            "runner-participant-mismatch"
+        }
         "actual main participant does not bind retained child" => "main-participant-mismatch",
         _ => "unclassified-error-details-withheld",
     }
@@ -655,10 +669,17 @@ fn private_failure_context_never_serializes_transport_or_panic_payload() {
     let report = caught_outcome("success-pipeline", &error);
     assert_eq!(report["context"], "unclassified-error-details-withheld");
     assert!(!report.to_string().contains("fixture-secret"));
-    let known = Ok(Err::<(),_>(anyhow::anyhow!("unexpected terminal pipeline")));
-    assert_eq!(caught_outcome("success-pipeline", &known)["context"],
-        "unexpected-terminal-pipeline");
-    assert_eq!(caught_outcome("completed", &Ok(Ok::<(),anyhow::Error>(())))["outcome"], "success");
+    let known = Ok(Err::<(), _>(anyhow::anyhow!(
+        "unexpected terminal pipeline"
+    )));
+    assert_eq!(
+        caught_outcome("success-pipeline", &known)["context"],
+        "unexpected-terminal-pipeline"
+    );
+    assert_eq!(
+        caught_outcome("completed", &Ok(Ok::<(), anyhow::Error>(())))["outcome"],
+        "success"
+    );
 }
 
 fn unknown_workspace_bytes(root: &Path) -> Result<Vec<(PathBuf, u64, u32, String)>> {
@@ -838,7 +859,9 @@ async fn exercise(f: Arc<Fixture>) -> Result<Value> {
     sqlx::query("INSERT INTO projects(id,name,repository_url,repository_id) VALUES($1,'native-canary',$2,$3)")
         .bind(project).bind(CHECKOUT_URL).bind(repo).execute(&f.pool).await?;
     ensure!(
-        f.request(Method::GET, "/api/v1/projects", Some(token), Value::Null).await?.status()
+        f.request(Method::GET, "/api/v1/projects", Some(token), Value::Null)
+            .await?
+            .status()
             == StatusCode::OK,
         "authenticated private REST API rejected"
     );
@@ -848,14 +871,26 @@ async fn exercise(f: Arc<Fixture>) -> Result<Value> {
         "private Git source admitted an unauthenticated clone"
     );
     ensure!(
-        f.http.get(PRIVATE_GIT_REFS).bearer_auth("invalid-fixture").send().await?.status()
+        f.http
+            .get(PRIVATE_GIT_REFS)
+            .bearer_auth("invalid-fixture")
+            .send()
+            .await?
+            .status()
             == StatusCode::UNAUTHORIZED,
         "private Git source accepted an invalid credential"
     );
-    let refs = f.http.get(PRIVATE_GIT_REFS).bearer_auth(token).send().await?;
+    let refs = f
+        .http
+        .get(PRIVATE_GIT_REFS)
+        .bearer_auth(token)
+        .send()
+        .await?;
     ensure!(
         refs.status() == StatusCode::OK
-            && refs.headers().get(reqwest::header::CONTENT_TYPE)
+            && refs
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
                 .is_some_and(|value| value == "application/x-git-upload-pack-advertisement"),
         "authenticated private Git advertisement rejected"
     );
@@ -863,23 +898,36 @@ async fn exercise(f: Arc<Fixture>) -> Result<Value> {
     ensure!(
         advertisement.len() <= 65536
             && advertisement.starts_with(b"001e# service=git-upload-pack\n0000")
-            && advertisement.windows(f.success.len()).any(|bytes| bytes == f.success.as_bytes()),
+            && advertisement
+                .windows(f.success.len())
+                .any(|bytes| bytes == f.success.as_bytes()),
         "authenticated private Git response is not this fixture source"
     );
     let visibility: String = sqlx::query_scalar("SELECT visibility FROM repositories WHERE id=$1")
-        .bind(repo).fetch_one(&f.pool).await?;
+        .bind(repo)
+        .fetch_one(&f.pool)
+        .await?;
     ensure!(visibility == "private", "Git fixture visibility changed");
-    evidence(&f.root, "private-git-authentication.json", &json!({
-        "repositoryId":repo, "visibility":"private", "checkoutUrl":CHECKOUT_URL,
-        "unauthenticatedStatus":401, "invalidCredentialStatus":401,
-        "authenticatedStatus":200, "advertisementSourceCommit":f.success,
-        "credential":"existing-local-auth-jwt", "credentialValueDisclosed":false
-    }))?;
+    evidence(
+        &f.root,
+        "private-git-authentication.json",
+        &json!({
+            "repositoryId":repo, "visibility":"private", "checkoutUrl":CHECKOUT_URL,
+            "unauthenticatedStatus":401, "invalidCredentialStatus":401,
+            "authenticatedStatus":200, "advertisementSourceCommit":f.success,
+            "credential":"existing-local-auth-jwt", "credentialValueDisclosed":false
+        }),
+    )?;
     f.stage("external-registration").await;
     f.start_external(token).await?;
     let mut receipts = Vec::new();
     for (branch, pin) in [("success", &f.success), ("cancel", &f.cancel)] {
-        f.stage(if branch == "success" { "success-submit" } else { "cancel-submit" }).await;
+        f.stage(if branch == "success" {
+            "success-submit"
+        } else {
+            "cancel-submit"
+        })
+        .await;
         let created = f
             .json(
                 Method::POST,
@@ -931,7 +979,12 @@ async fn exercise(f: Arc<Fixture>) -> Result<Value> {
             )
             .await?;
         }
-        f.stage(if branch == "success" { "success-pipeline" } else { "cancel-pipeline" }).await;
+        f.stage(if branch == "success" {
+            "success-pipeline"
+        } else {
+            "cancel-pipeline"
+        })
+        .await;
         let done = f
             .pipeline(
                 pipeline,
@@ -986,7 +1039,12 @@ async fn exercise(f: Arc<Fixture>) -> Result<Value> {
                 "actual artifact/source bytes mismatch"
             );
         }
-        f.stage(if branch == "success" { "success-terminal-custody" } else { "cancel-terminal-custody" }).await;
+        f.stage(if branch == "success" {
+            "success-terminal-custody"
+        } else {
+            "cancel-terminal-custody"
+        })
+        .await;
         let custody = f
             .completed(
                 job,
@@ -1292,8 +1350,11 @@ async fn actual_main_http_current_ci_canary() -> Result<()> {
         .await
     };
     // Preserve the first failure before cleanup can close polls/heartbeats.
-    let _ = evidence(&f.root, "case-outcome.private.json",
-        &caught_outcome(*f.stage.lock().await, &case));
+    let _ = evidence(
+        &f.root,
+        "case-outcome.private.json",
+        &caught_outcome(*f.stage.lock().await, &case),
+    );
     f.stage("normal-quiescence-cleanup").await;
     let stopped = {
         let f = f.clone();
@@ -1304,8 +1365,11 @@ async fn actual_main_http_current_ci_canary() -> Result<()> {
         })
         .await
     };
-    let _ = evidence(&f.root, "cleanup-outcome.private.json",
-        &caught_outcome(*f.stage.lock().await, &stopped));
+    let _ = evidence(
+        &f.root,
+        "cleanup-outcome.private.json",
+        &caught_outcome(*f.stage.lock().await, &stopped),
+    );
     if !matches!(&stopped, Ok(Ok(()))) {
         let _ = evidence(
             &f.root,
@@ -1395,26 +1459,50 @@ fn external_profile_requires_exact_cli_binary_and_explicit_selection() {
     );
 }
 
-
 #[test]
 fn private_checkout_credential_is_exact_repository_scoped_and_not_part_of_url() {
     let credential = "fixture-owned.local-auth.jwt";
     let values = checkout_git_environment(credential).unwrap();
     assert_eq!(values[0], ("GIT_CONFIG_COUNT", "1".into()));
-    assert_eq!(values[1], ("GIT_CONFIG_KEY_0", format!("http.{CHECKOUT_URL}.extraHeader")));
-    assert_eq!(values[2], ("GIT_CONFIG_VALUE_0", format!("Authorization: Bearer {credential}")));
+    assert_eq!(
+        values[1],
+        (
+            "GIT_CONFIG_KEY_0",
+            format!("http.{CHECKOUT_URL}.extraHeader")
+        )
+    );
+    assert_eq!(
+        values[2],
+        (
+            "GIT_CONFIG_VALUE_0",
+            format!("Authorization: Bearer {credential}")
+        )
+    );
     let url = reqwest::Url::parse(CHECKOUT_URL).unwrap();
     assert_eq!(url.host_str(), Some("127.0.0.1"));
     assert_eq!(url.port(), Some(22801));
     assert_eq!(url.path(), "/git/canary.git");
     assert!(url.username().is_empty() && url.password().is_none());
-    assert!(!values.iter().any(|(key, _)| *key == "CICD_RUNNER_CREDENTIAL"));
-    assert_eq!(PRIVATE_GIT_REFS, format!("{CHECKOUT_URL}/info/refs?service=git-upload-pack"));
+    assert!(
+        !values
+            .iter()
+            .any(|(key, _)| *key == "CICD_RUNNER_CREDENTIAL")
+    );
+    assert_eq!(
+        PRIVATE_GIT_REFS,
+        format!("{CHECKOUT_URL}/info/refs?service=git-upload-pack")
+    );
 }
 
 #[test]
 fn private_checkout_rejects_empty_or_header_injection_credential() {
-    for credential in ["", "value\r\nX-Other: injected", "value token", "value\n", "value\0"] {
+    for credential in [
+        "",
+        "value\r\nX-Other: injected",
+        "value token",
+        "value\n",
+        "value\0",
+    ] {
         assert!(checkout_git_environment(credential).is_err());
     }
 }
@@ -1424,11 +1512,17 @@ fn real_git_url_matching_never_sends_fixture_auth_to_unrelated_urls() {
     let credential = "fixture-owned.local-auth.jwt";
     for (url, matches) in [
         (PRIVATE_GIT_REFS, true),
-        ("http://127.0.0.1:22801/git/canary.git/git-upload-pack", true),
+        (
+            "http://127.0.0.1:22801/git/canary.git/git-upload-pack",
+            true,
+        ),
         ("http://127.0.0.1:22801/git/other.git/info/refs", false),
         ("http://127.0.0.1:22801/api/v1/projects", false),
         ("http://127.0.0.1:22802/git/canary.git/info/refs", false),
-        ("http://example.invalid:22801/git/canary.git/info/refs", false),
+        (
+            "http://example.invalid:22801/git/canary.git/info/refs",
+            false,
+        ),
     ] {
         let output = std::process::Command::new("git")
             .env_clear()
@@ -1437,11 +1531,14 @@ fn real_git_url_matching_never_sends_fixture_auth_to_unrelated_urls() {
             .envs(checkout_git_environment(credential).unwrap())
             .current_dir(std::env::temp_dir())
             .args(["config", "--get-urlmatch", "http.extraHeader", url])
-            .output().expect("read-only Git URL matching");
+            .output()
+            .expect("read-only Git URL matching");
         if matches {
             assert!(output.status.success());
-            assert_eq!(String::from_utf8(output.stdout).unwrap().trim(),
-                       format!("Authorization: Bearer {credential}"));
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap().trim(),
+                format!("Authorization: Bearer {credential}")
+            );
         } else {
             assert_eq!(output.status.code(), Some(1));
             assert!(output.stdout.is_empty());
