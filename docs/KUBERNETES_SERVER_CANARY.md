@@ -94,3 +94,55 @@ failed test is not permission to delete Pod/PVC or kill main.
 Evidence includes planned.json, child.json, private main logs, cancel-marker.json,
 http-cases.json, held.json, exited.json, result.json. PASS requires both HTTP cases
 and actual normal exit. No datasets/control/evidence are automatically deleted/resumed.
+
+## Final installed image: embedded и external
+
+Новый test-only cohort поддерживает оба режима с одним и тем же exact final image
+config, manifest, четырьмя executable SHA/mode/path и raw migration catalog.
+Application source остаётся c0dab5e25cd221e8519ab2cd7b914a5e38ebd4fe, SDK2ad;
+backend/src, Cargo manifests/locks и pins не меняются. Product image не пересобирается.
+
+При runtimeImage driver исполняет только /usr/local/bin/cicd-server и проверяет
+ВСЕ четыре installed binaries, в том числе неисполняемый в embedded режиме
+forge-runner, а также /usr/local/share/forge-candidate/candidate.json.
+migrationsDirectory остаётся /app/migrations. Нет fallback на compiled-path overlay.
+
+- runnerProfile отсутствует либо равен embedded: externalRunner отсутствует/null,
+  embedded enabled=true, один participant canary/server, runner_id=NULL и
+  runner_name=embedded в actual lease proof. External CLI не запускается.
+- runnerProfile=external: обязателен exact installed forge-runner path/SHA,
+  embedded enabled=false, два actual participants и полный existing CLI protocol.
+- Embedded с externalRunner reference, external без binary, чужие config/hash/path/
+  mode или неordinary feature остаются ошибкой до child spawn.
+
+Когорта57c явно отвергала installed embedded в своём pure test. Нельзя переименовать
+её ELF/receipt или убрать runtimeImage для получения final-image PASS. Нужен новый
+test-only ELF на frozen head. В исходнике теперь 9 pure tests; это инвентарь,
+а не заявление, что Rust gate уже выполнен. Owner должен реально собрать и выполнить
+все9 и записать фактический count/raw ELF SHA в новый typed compile receipt.
+
+Только owner, в прежнем pinned Rust1.88/offline SDK2ad recipe/common heavy slot:
+
+~~~sh
+FORGE_MAIN_CANARY_BUILD_HEAD=<NEW_TEST_HEAD> cargo test --locked --offline \
+  -p cicd-server --features integration --test kubernetes_server_canary \
+  --no-run --message-format=json
+
+FORGE_MAIN_CANARY_BUILD_HEAD=<NEW_TEST_HEAD> cargo test --locked --offline \
+  -p cicd-server --features integration --test kubernetes_server_canary \
+  -- --skip actual_main_http_current_ci_canary
+~~~
+
+Команды не запускают ignored native canary. Existing final c0 image/default main/
+runner artifacts остаются inputs; source/test-only change не разрешает image rebuild.
+Для обоих runtime profiles source_head означает NEW_TEST_HEAD, product identity
+подтверждается неизменённым exact candidate manifest/executable catalog.
+Base helper использует MAIN_KIND для embedded или EXTERNAL_MAIN_KIND для external,
+pure_tests_passed=9 только после actual owner gate, native_test_run=false.
+Historical1/2/8-test receipts относятся к своим retained helpers/cohorts; их не переписывают.
+
+Native current-CI остаётся UNRUN до actual нового isolated fixture. Он по-прежнему
+требует authenticated HTTP success/cancel после actual marker, source/log/artifact
+readback, terminal DB/lease/executor/workspace cleanup и normal held+exit chain.
+Central SSO и image builder этим изменением не квалифицируются. Resource HOLD
+и существующие caps не меняются.

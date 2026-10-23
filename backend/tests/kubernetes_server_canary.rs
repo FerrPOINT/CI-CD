@@ -1118,11 +1118,16 @@ fn validate_runtime_image(
         "unqualified runtime image catalog/path"
     );
     ensure!(
-        profile == RunnerProfile::External
-            && main == FINAL_FILES[0].1
-            && runner.is_some_and(|r| r.path == Path::new("/usr/local/bin/forge-runner")
-                && r.sha256 == FINAL_FILES[1].1),
-        "installed candidate requires exact c0 main and external runner"
+        main == FINAL_FILES[0].1
+            && match (profile, runner) {
+                (RunnerProfile::Embedded, None) => true,
+                (RunnerProfile::External, Some(r)) => {
+                    r.path == Path::new("/usr/local/bin/forge-runner")
+                        && r.sha256 == FINAL_FILES[1].1
+                }
+                _ => false,
+            },
+        "installed candidate requires exact c0 main and the selected runner scope"
     );
     Ok(())
 }
@@ -1667,7 +1672,7 @@ fn real_git_url_matching_never_sends_fixture_auth_to_unrelated_urls() {
 }
 
 #[test]
-fn final_image_profile_requires_exact_installed_catalog_and_external_main() {
+fn final_image_profile_requires_exact_installed_catalog_and_selected_runner() {
     let files: serde_json::Map<String, Value> = FINAL_FILES
         .iter()
         .map(|(name, sha)| {
@@ -1684,7 +1689,9 @@ fn final_image_profile_requires_exact_installed_catalog_and_external_main() {
         sha256: FINAL_FILES[1].1.into(),
     };
     validate_runtime_image(&v, FINAL_FILES[0].1, RunnerProfile::External, Some(&r)).unwrap();
-    assert!(validate_runtime_image(&v, FINAL_FILES[0].1, RunnerProfile::Embedded, None).is_err());
+    validate_runtime_image(&v, FINAL_FILES[0].1, RunnerProfile::Embedded, None).unwrap();
+    assert!(validate_runtime_image(&v, FINAL_FILES[0].1, RunnerProfile::Embedded, Some(&r)).is_err());
+    assert!(validate_runtime_image(&v, FINAL_FILES[0].1, RunnerProfile::External, None).is_err());
     assert!(
         validate_runtime_image(&v, &"b".repeat(64), RunnerProfile::External, Some(&r)).is_err()
     );
@@ -1724,4 +1731,48 @@ fn final_image_profile_rejects_arbitrary_runtime_path_hash_mode_or_config() {
     assert!(
         validate_runtime_image(&v, FINAL_FILES[0].1, RunnerProfile::External, Some(&r)).is_err()
     );
+}
+
+#[test]
+fn final_embedded_scope_accepts_explicit_or_default_profile_without_external_runner() {
+    let head = "a".repeat(40);
+    let files: serde_json::Map<String, Value> = FINAL_FILES
+        .iter()
+        .map(|(name, sha)| {
+            (
+                name.to_string(),
+                json!({"path":format!("/usr/local/bin/{name}"),"sha256":sha,"mode":0o555}),
+            )
+        })
+        .collect();
+    let original = json!({"schemaVersion":1,"kind":"forge/native-main-canary/v1","operationId":Uuid::new_v4(),
+        "runtimeImage":{"configDigest":FINAL_IMAGE_CONFIG,"manifestSha256":"a".repeat(64),"files":files},
+        "expectedSourceHead":head,"expectedExecutorSha256":hash(include_bytes!("../src/execution/kubernetes.rs")),
+        "mainBinarySha256":FINAL_FILES[0].1,"image":format!("docker.io/library/postgres@sha256:{}","c".repeat(64)),
+        "apiHost":"10.0.0.1","apiPort":6443,"admissionFile":"/qualification/admission.json",
+        "migrationsDirectory":"/app/migrations","migrationsSha256":"d".repeat(64),
+        "database":{"path":"/qualification/db.private","sha256":"e".repeat(64)},
+        "runnerConfig":{"path":"/qualification/runner.json","sha256":"f".repeat(64)},
+        "expectedConfig":{"schemaVersion":1,"installationSha256":"1".repeat(64),"installation":"qa",
+            "clusterCaSha256":"2".repeat(64),"namespace":"forge-native-qa","namespaceUid":Uuid::new_v4(),
+            "workspaceClaim":"workspace","workspaceClaimUid":Uuid::new_v4(),"jobServiceAccount":"job",
+            "builderEnabled":false,"resources":{"cpuMillis":100,"memoryBytes":134217728,"ephemeralStorageBytes":134217728},
+            "security":{"runAsUser":10001,"runAsGroup":10001,"fsGroup":10001}}});
+    for explicit in [false, true] {
+        let mut value = original.clone();
+        if explicit {
+            value["runnerProfile"] = json!("embedded");
+        }
+        let input: Input = serde_json::from_value(value.clone()).unwrap();
+        validate_scope(&input, Some(&head)).unwrap();
+        assert!(selected_main_binary(&input) == Path::new("/usr/local/bin/cicd-server"));
+        value["externalRunner"] = json!({"path":"/usr/local/bin/forge-runner","sha256":FINAL_FILES[1].1});
+        assert!(validate_scope(&serde_json::from_value(value).unwrap(), Some(&head)).is_err());
+    }
+    let mut wrong = original.clone();
+    wrong["runnerProfile"] = json!("external");
+    assert!(validate_scope(&serde_json::from_value(wrong).unwrap(), Some(&head)).is_err());
+    let mut wrong = original;
+    wrong["runtimeImage"]["configDigest"] = json!(format!("sha256:{}", "0".repeat(64)));
+    assert!(validate_scope(&serde_json::from_value(wrong).unwrap(), Some(&head)).is_err());
 }
