@@ -154,12 +154,16 @@ struct Fixture {
     unknown_probe: Mutex<Option<Child>>,
     runner_id: Mutex<Option<Uuid>>,
     registration_token: String,
+    stage: Mutex<&'static str>,
     pid: u32,
     start: Option<String>,
     success: String,
     cancel: String,
 }
 impl Fixture {
+    async fn stage(&self, value: &'static str) {
+        *self.stage.lock().await = value;
+    }
     async fn request(
         &self,
         method: Method,
@@ -460,6 +464,7 @@ impl Fixture {
     }
 
     async fn shutdown(&self) -> Result<()> {
+        self.stage("cleanup-participants").await;
         let gate = Gate::open(&self.root.join("control"))?;
         let identity: Identity = serde_json::from_slice(&private(
             &self.root.join("control/participants/canary.json"),
@@ -509,6 +514,7 @@ impl Fixture {
             }
             expected.push(participant);
         }
+        self.stage("cleanup-idle-fence").await;
         let owner = Coordinator::request(gate, self.input.operation_id)?;
         let fence = timeout(Duration::from_secs(180), async {
             loop {
@@ -534,6 +540,7 @@ impl Fixture {
         })
         .await
         .context("normal-stop idle remains unknown")??;
+        self.stage("cleanup-held-ack").await;
         self.pool.close().await;
         owner.publish_held(&fence, &expected)?;
         evidence(
@@ -541,6 +548,7 @@ impl Fixture {
             "held.json",
             &json!({"operationId":self.input.operation_id,"participants":expected,"recoverableIdle":true}),
         )?;
+        self.stage("cleanup-normal-exit").await;
         owner.request_exit(&fence, &expected)?;
         let mut child = self.child.lock().await;
         let status = timeout(Duration::from_secs(15), child.wait())
@@ -576,6 +584,57 @@ impl Fixture {
         Ok(())
     }
 }
+// Error strings can contain credentials/URLs/database bodies. Persist only
+// static owner stages and an exact allowlist of canary-authored top contexts.
+fn caught_outcome<T>(
+    stage: &str,
+    value: &std::result::Result<Result<T>, tokio::task::JoinError>,
+) -> Value {
+    match value {
+        Ok(Ok(_)) => json!({"stage":stage,"outcome":"success"}),
+        Err(error) => json!({"stage":stage,"outcome":if error.is_panic() {
+            "task-panicked"
+        } else { "task-cancelled" }}),
+        Ok(Err(error)) => {
+            let top = error.to_string();
+            let safe = safe_canary_context(&top);
+            json!({"stage":stage,"outcome":"error","context":safe,
+                "causeCount":error.chain().count().min(64)})
+        }
+    }
+}
+fn safe_canary_context(value: &str) -> &'static str {
+    match value {
+        "unexpected terminal pipeline" => "unexpected-terminal-pipeline",
+        "pipeline observation deadline" => "pipeline-observation-deadline",
+        "bound lease ACK/workspace cleanup deadline" => "terminal-custody-deadline",
+        "actual cancel start marker deadline" => "cancel-marker-deadline",
+        "actual runner registration/heartbeat unknown; no repeat" => "runner-registration-unknown",
+        "HTTP case deadline" => "http-case-deadline",
+        "normal-stop idle remains unknown" => "recoverable-idle-unknown",
+        "normal cleanup deadline" => "normal-cleanup-deadline",
+        "normal main exit unknown" => "normal-main-exit-unknown",
+        "normal runner exit unknown" => "normal-runner-exit-unknown",
+        "external runner participant differs from exact retained process" => "runner-participant-mismatch",
+        "actual main participant does not bind retained child" => "main-participant-mismatch",
+        _ => "unclassified-error-details-withheld",
+    }
+}
+
+#[test]
+fn private_failure_context_never_serializes_transport_or_panic_payload() {
+    let secret = "postgres://user:fixture-secret@private/db";
+    let error: std::result::Result<Result<()>, tokio::task::JoinError> =
+        Ok(Err(anyhow::anyhow!(secret.to_owned())));
+    let report = caught_outcome("success-pipeline", &error);
+    assert_eq!(report["context"], "unclassified-error-details-withheld");
+    assert!(!report.to_string().contains("fixture-secret"));
+    let known = Ok(Err::<(),_>(anyhow::anyhow!("unexpected terminal pipeline")));
+    assert_eq!(caught_outcome("success-pipeline", &known)["context"],
+        "unexpected-terminal-pipeline");
+    assert_eq!(caught_outcome("completed", &Ok(Ok::<(),anyhow::Error>(())))["outcome"], "success");
+}
+
 fn unknown_workspace_bytes(root: &Path) -> Result<Vec<(PathBuf, u64, u32, String)>> {
     let mut pending = vec![root.to_path_buf()];
     let mut result = Vec::new();
@@ -697,7 +756,9 @@ async fn exercise(f: Arc<Fixture>) -> Result<Value> {
     })
     .await
     .context("main readiness deadline")??;
+    f.stage("external-registration").await;
     f.start_external().await?;
+    f.stage("local-authentication").await;
     let user = Uuid::new_v4();
     let password = Uuid::new_v4().to_string();
     let username = format!("canary-{user}");
@@ -754,6 +815,7 @@ async fn exercise(f: Arc<Fixture>) -> Result<Value> {
         .bind(project).bind(repo).execute(&f.pool).await?;
     let mut receipts = Vec::new();
     for (branch, pin) in [("success", &f.success), ("cancel", &f.cancel)] {
+        f.stage(if branch == "success" { "success-submit" } else { "cancel-submit" }).await;
         let created = f
             .json(
                 Method::POST,
@@ -770,6 +832,7 @@ async fn exercise(f: Arc<Fixture>) -> Result<Value> {
         );
         let job: Uuid = serde_json::from_value(created["stages"][0]["jobs"][0]["id"].clone())?;
         if branch == "cancel" {
+            f.stage("cancel-start-marker").await;
             timeout(Duration::from_secs(90),async {
                 loop {
                     let lease: Option<(Uuid,Uuid,i64)>=sqlx::query_as("SELECT attempt_id,id,generation FROM job_leases WHERE job_id=$1 ORDER BY generation DESC LIMIT 1").bind(job).fetch_optional(&f.pool).await?;
@@ -804,6 +867,7 @@ async fn exercise(f: Arc<Fixture>) -> Result<Value> {
             )
             .await?;
         }
+        f.stage(if branch == "success" { "success-pipeline" } else { "cancel-pipeline" }).await;
         let done = f
             .pipeline(
                 pipeline,
@@ -816,6 +880,7 @@ async fn exercise(f: Arc<Fixture>) -> Result<Value> {
             )
             .await?;
         if branch == "success" {
+            f.stage("success-logs-artifacts").await;
             let logs = f
                 .json(
                     Method::GET,
@@ -857,6 +922,7 @@ async fn exercise(f: Arc<Fixture>) -> Result<Value> {
                 "actual artifact/source bytes mismatch"
             );
         }
+        f.stage(if branch == "success" { "success-terminal-custody" } else { "cancel-terminal-custody" }).await;
         let custody = f
             .completed(
                 job,
@@ -871,6 +937,7 @@ async fn exercise(f: Arc<Fixture>) -> Result<Value> {
             .push(json!({"branch":branch,"pipeline":done,"sourceCommit":pin,"custody":custody}));
     }
     evidence(&f.root, "http-cases.json", &json!(receipts))?;
+    f.stage("startup-unknown-custody-neighbor").await;
     f.unknown_workspace_neighbor().await?;
     Ok(
         json!({"status":"PASS","localAuthenticationQualified":true,"centralSsoQualified":false,
@@ -1145,6 +1212,7 @@ async fn actual_main_http_current_ci_canary() -> Result<()> {
         unknown_probe: Mutex::new(None),
         runner_id: Mutex::new(None),
         registration_token,
+        stage: Mutex::new("main-readiness"),
         pid,
         start,
         success,
@@ -1159,6 +1227,10 @@ async fn actual_main_http_current_ci_canary() -> Result<()> {
         })
         .await
     };
+    // Preserve the first failure before cleanup can close polls/heartbeats.
+    let _ = evidence(&f.root, "case-outcome.private.json",
+        &caught_outcome(*f.stage.lock().await, &case));
+    f.stage("normal-quiescence-cleanup").await;
     let stopped = {
         let f = f.clone();
         tokio::spawn(async move {
@@ -1168,6 +1240,8 @@ async fn actual_main_http_current_ci_canary() -> Result<()> {
         })
         .await
     };
+    let _ = evidence(&f.root, "cleanup-outcome.private.json",
+        &caught_outcome(*f.stage.lock().await, &stopped));
     if !matches!(&stopped, Ok(Ok(()))) {
         let _ = evidence(
             &f.root,
