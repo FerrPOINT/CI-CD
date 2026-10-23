@@ -237,42 +237,93 @@ impl Fixture {
         if self.input.runner_profile != RunnerProfile::External {
             return Ok(());
         }
-        let reference = self.input.external_runner.as_ref().context("external binary absent")?;
-        ensure!(self.external.lock().await.is_none(), "runner spawn already issued; no repeat");
-        let stdout = OpenOptions::new().write(true).create_new(true).mode(0o600)
+        let reference = self
+            .input
+            .external_runner
+            .as_ref()
+            .context("external binary absent")?;
+        ensure!(
+            self.external.lock().await.is_none(),
+            "runner spawn already issued; no repeat"
+        );
+        let stdout = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
             .open(self.root.join("runner.stdout.private.log"))?;
-        let stderr = OpenOptions::new().write(true).create_new(true).mode(0o600)
+        let stderr = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
             .open(self.root.join("runner.stderr.private.log"))?;
-        evidence(&self.root,"runner-planned.json",&json!({"operationId":self.input.operation_id,
+        evidence(
+            &self.root,
+            "runner-planned.json",
+            &json!({"operationId":self.input.operation_id,
             "binary":reference.path,"binarySha256":reference.sha256,"spawnIssued":true,
-            "participant":"canary-external","workspace":"/workspaces"}))?;
-        let child = Command::new(&reference.path).env_clear().envs([
-            ("PATH","/usr/local/bin:/usr/bin:/bin".to_owned()),
-            ("HOME",self.root.join("home").display().to_string()),
-            ("TMPDIR",self.root.join("tmp").display().to_string()),
-            ("CICD_API_URL","http://127.0.0.1:22801".into()),
-            ("CICD_RUNNER_NAME",format!("external-canary-{}",self.input.operation_id)),
-            ("CICD_RUNNER_REGISTRATION_TOKEN",self.registration_token.clone()),
-            ("CICD_RUNNER_TAGS","linux,kubernetes".into()),
-            ("CICD_RUNNER_TOTAL_SLOTS","1".into()),
-            ("CICD_RUNNER_POLL_INTERVAL_SECONDS","1".into()),
-            ("CICD_RUNNER_WORK_DIR","/workspaces".into()),
-            ("CICD_RUNNER_MODE","kubernetes".into()),
-            ("CICD_KUBERNETES_RUNNER_CONFIG",self.input.runner_config.path.display().to_string()),
-            ("CICD_KUBERNETES_ADMISSION_FILE",self.input.admission_file.display().to_string()),
-            ("KUBERNETES_SERVICE_HOST",self.input.api_host.clone()),
-            ("KUBERNETES_SERVICE_PORT_HTTPS",self.input.api_port.to_string()),
-            ("CICD_QUIESCENCE_DIR",self.root.join("control").display().to_string()),
-            ("CICD_QUIESCENCE_PARTICIPANT","canary-external".into()),
-        ]).stdin(Stdio::null()).stdout(stdout).stderr(stderr).kill_on_drop(false).spawn()?;
+            "participant":"canary-external","workspace":"/workspaces"}),
+        )?;
+        let child = Command::new(&reference.path)
+            .env_clear()
+            .envs([
+                ("PATH", "/usr/local/bin:/usr/bin:/bin".to_owned()),
+                ("HOME", self.root.join("home").display().to_string()),
+                ("TMPDIR", self.root.join("tmp").display().to_string()),
+                ("CICD_API_URL", "http://127.0.0.1:22801".into()),
+                (
+                    "CICD_RUNNER_NAME",
+                    format!("external-canary-{}", self.input.operation_id),
+                ),
+                (
+                    "CICD_RUNNER_REGISTRATION_TOKEN",
+                    self.registration_token.clone(),
+                ),
+                ("CICD_RUNNER_TAGS", "linux,kubernetes".into()),
+                ("CICD_RUNNER_TOTAL_SLOTS", "1".into()),
+                ("CICD_RUNNER_POLL_INTERVAL_SECONDS", "1".into()),
+                ("CICD_RUNNER_WORK_DIR", "/workspaces".into()),
+                ("CICD_RUNNER_MODE", "kubernetes".into()),
+                (
+                    "CICD_KUBERNETES_RUNNER_CONFIG",
+                    self.input.runner_config.path.display().to_string(),
+                ),
+                (
+                    "CICD_KUBERNETES_ADMISSION_FILE",
+                    self.input.admission_file.display().to_string(),
+                ),
+                ("KUBERNETES_SERVICE_HOST", self.input.api_host.clone()),
+                (
+                    "KUBERNETES_SERVICE_PORT_HTTPS",
+                    self.input.api_port.to_string(),
+                ),
+                (
+                    "CICD_QUIESCENCE_DIR",
+                    self.root.join("control").display().to_string(),
+                ),
+                ("CICD_QUIESCENCE_PARTICIPANT", "canary-external".into()),
+            ])
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(stderr)
+            .kill_on_drop(false)
+            .spawn()?;
         // No fallible operation may lose this child after spawn.
-        let pid=child.id().unwrap_or(0);
-        let start=process_start(pid).ok();
-        *self.external.lock().await=Some(RunnerProcess{child,pid,start});
-        let start=self.external.lock().await.as_ref().and_then(|p|p.start.clone())
+        let pid = child.id().unwrap_or(0);
+        let start = process_start(pid).ok();
+        *self.external.lock().await = Some(RunnerProcess { child, pid, start });
+        let start = self
+            .external
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|p| p.start.clone())
             .context("runner process identity unavailable")?;
-        evidence(&self.root,"runner-child.json",&json!({"operationId":self.input.operation_id,
-            "pid":pid,"processStart":start,"binarySha256":reference.sha256}))?;
+        evidence(
+            &self.root,
+            "runner-child.json",
+            &json!({"operationId":self.input.operation_id,
+            "pid":pid,"processStart":start,"binarySha256":reference.sha256}),
+        )?;
         timeout(Duration::from_secs(60),async {
             loop {
                 ensure!(self.external.lock().await.as_mut().context("runner holder absent")?
@@ -306,43 +357,105 @@ impl Fixture {
     }
 
     async fn unknown_workspace_neighbor(&self) -> Result<()> {
-        if self.input.runner_profile != RunnerProfile::External { return Ok(()); }
-        let path=self.root.join("unknown-workspace");
+        if self.input.runner_profile != RunnerProfile::External {
+            return Ok(());
+        }
+        let path = self.root.join("unknown-workspace");
         fs::create_dir(&path)?;
-        fs::set_permissions(&path,fs::Permissions::from_mode(0o700))?;
-        let local=OwnedWorkspace::create(&path,Uuid::new_v4(),Uuid::new_v4(),1)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        let local = OwnedWorkspace::create(&path, Uuid::new_v4(), Uuid::new_v4(), 1)?;
         local.record_completion("success")?;
-        let before=serde_json::to_value(OwnedWorkspace::inventory(&path)?)?;
-        let before_bytes=unknown_workspace_bytes(&path)?;
-        let leases:i64=sqlx::query_scalar("SELECT count(*) FROM job_leases").fetch_one(&self.pool).await?;
-        let runners:i64=sqlx::query_scalar("SELECT count(*) FROM runners").fetch_one(&self.pool).await?;
-        ensure!(kubernetes::inventory(Path::new("/workspaces"))?.is_empty(),"job custody remains before negative");
-        let log=OpenOptions::new().write(true).create_new(true).mode(0o600)
+        let before = serde_json::to_value(OwnedWorkspace::inventory(&path)?)?;
+        let before_bytes = unknown_workspace_bytes(&path)?;
+        let leases: i64 = sqlx::query_scalar("SELECT count(*) FROM job_leases")
+            .fetch_one(&self.pool)
+            .await?;
+        let runners: i64 = sqlx::query_scalar("SELECT count(*) FROM runners")
+            .fetch_one(&self.pool)
+            .await?;
+        ensure!(
+            kubernetes::inventory(Path::new("/workspaces"))?.is_empty(),
+            "job custody remains before negative"
+        );
+        let log = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
             .open(self.root.join("unknown-runner.stderr.private.log"))?;
-        let child=Command::new(&self.input.external_runner.as_ref().context("binary absent")?.path)
-            .env_clear().env("PATH","/usr/local/bin:/usr/bin:/bin").env("CICD_RUNNER_MODE","kubernetes")
-            .args(["--api-url","http://127.0.0.1:22801","--credential","fixture-not-used",
-                "--once","--work-dir"]).arg(&path)
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(log).kill_on_drop(false).spawn()?;
-        let pid=child.id().unwrap_or(0); let start=process_start(pid).ok();
-        *self.unknown_probe.lock().await=Some(child);
-        let status=timeout(Duration::from_secs(15),async {
-            self.unknown_probe.lock().await.as_mut().context("negative child custody absent")?.wait().await
+        let child = Command::new(
+            &self
+                .input
+                .external_runner
+                .as_ref()
+                .context("binary absent")?
+                .path,
+        )
+        .env_clear()
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .env("CICD_RUNNER_MODE", "kubernetes")
+        .args([
+            "--api-url",
+            "http://127.0.0.1:22801",
+            "--credential",
+            "fixture-not-used",
+            "--once",
+            "--work-dir",
+        ])
+        .arg(&path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log)
+        .kill_on_drop(false)
+        .spawn()?;
+        let pid = child.id().unwrap_or(0);
+        let start = process_start(pid).ok();
+        *self.unknown_probe.lock().await = Some(child);
+        let status = timeout(Duration::from_secs(15), async {
+            self.unknown_probe
+                .lock()
+                .await
+                .as_mut()
+                .context("negative child custody absent")?
+                .wait()
+                .await
                 .context("negative runner wait")
-        }).await.context("negative runner outcome unknown; child retained")??;
-        ensure!(status.code().is_some_and(|code|code!=0),"unknown local completion did not reject by normal startup exit");
-        ensure!(before==serde_json::to_value(OwnedWorkspace::inventory(&path)?)?
-            && before_bytes==unknown_workspace_bytes(&path)?,
-            "unresolved workspace changed; no synthetic cleanup permitted");
-        ensure!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM job_leases").fetch_one(&self.pool).await?==leases
-            && sqlx::query_scalar::<_,i64>("SELECT count(*) FROM runners").fetch_one(&self.pool).await?==runners
-            && kubernetes::inventory(Path::new("/workspaces"))?.is_empty(),"unknown neighbor issued new work");
-        let message=fs::read_to_string(self.root.join("unknown-runner.stderr.private.log"))?;
-        ensure!(message.contains("unresolved workspaces require owner readback"),"negative failed outside owning startup boundary");
-        evidence(&self.root,"unknown-workspace.json",&json!({"operationId":self.input.operation_id,
+        })
+        .await
+        .context("negative runner outcome unknown; child retained")??;
+        ensure!(
+            status.code().is_some_and(|code| code != 0),
+            "unknown local completion did not reject by normal startup exit"
+        );
+        ensure!(
+            before == serde_json::to_value(OwnedWorkspace::inventory(&path)?)?
+                && before_bytes == unknown_workspace_bytes(&path)?,
+            "unresolved workspace changed; no synthetic cleanup permitted"
+        );
+        ensure!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM job_leases")
+                .fetch_one(&self.pool)
+                .await?
+                == leases
+                && sqlx::query_scalar::<_, i64>("SELECT count(*) FROM runners")
+                    .fetch_one(&self.pool)
+                    .await?
+                    == runners
+                && kubernetes::inventory(Path::new("/workspaces"))?.is_empty(),
+            "unknown neighbor issued new work"
+        );
+        let message = fs::read_to_string(self.root.join("unknown-runner.stderr.private.log"))?;
+        ensure!(
+            message.contains("unresolved workspaces require owner readback"),
+            "negative failed outside owning startup boundary"
+        );
+        evidence(
+            &self.root,
+            "unknown-workspace.json",
+            &json!({"operationId":self.input.operation_id,
             "case":"startup-unknown-custody-no-repeat","pid":pid,"processStart":start,
             "exitCode":status.code(),"workspaceRetained":true,"noNewLease":true,"noNewRegistration":true,
-            "noExecutorCustody":true,"networkReplyLossQualified":false}))?;
+            "noExecutorCustody":true,"networkReplyLossQualified":false}),
+        )?;
         Ok(())
     }
 
@@ -370,17 +483,29 @@ impl Fixture {
         );
         let mut expected = vec![identity];
         if self.input.runner_profile == RunnerProfile::External {
-            let participant:Identity=serde_json::from_slice(&private(&self.root.join("control/participants/canary-external.json"))?)?;
-            let mut holder=self.external.lock().await;
-            let native=holder.as_mut().context("actual runner spawn/identity unknown")?;
-            ensure!(native.child.try_wait()?.is_none() && participant.process_id==native.pid
-                && Some(&participant.process_start)==native.start.as_ref()
-                && participant.process_start==process_start(native.pid)?
-                && participant.participant=="canary-external" && participant.kind=="external-runner"
-                && participant.custody_roots==vec![CustodyRoot::workspace(PathBuf::from("/workspaces"))],
-                "external runner participant differs from exact retained process");
-            if let Some(probe)=self.unknown_probe.lock().await.as_mut() {
-                ensure!(probe.try_wait()?.is_some(),"negative runner child still unresolved");
+            let participant: Identity = serde_json::from_slice(&private(
+                &self.root.join("control/participants/canary-external.json"),
+            )?)?;
+            let mut holder = self.external.lock().await;
+            let native = holder
+                .as_mut()
+                .context("actual runner spawn/identity unknown")?;
+            ensure!(
+                native.child.try_wait()?.is_none()
+                    && participant.process_id == native.pid
+                    && Some(&participant.process_start) == native.start.as_ref()
+                    && participant.process_start == process_start(native.pid)?
+                    && participant.participant == "canary-external"
+                    && participant.kind == "external-runner"
+                    && participant.custody_roots
+                        == vec![CustodyRoot::workspace(PathBuf::from("/workspaces"))],
+                "external runner participant differs from exact retained process"
+            );
+            if let Some(probe) = self.unknown_probe.lock().await.as_mut() {
+                ensure!(
+                    probe.try_wait()?.is_some(),
+                    "negative runner child still unresolved"
+                );
             }
             expected.push(participant);
         }
@@ -423,12 +548,21 @@ impl Fixture {
             .context("normal main exit unknown")??;
         drop(child);
         if self.input.runner_profile == RunnerProfile::External {
-            let mut holder=self.external.lock().await;
-            let native=holder.as_mut().context("runner holder missing")?;
-            let status=timeout(Duration::from_secs(15),native.child.wait()).await.context("normal runner exit unknown")??;
-            ensure!(status.success(),"actual external runner did not exit normally");
-            evidence(&self.root,"runner-exited.json",&json!({"operationId":self.input.operation_id,
-                "pid":native.pid,"processStart":native.start,"normalExit":true}))?;
+            let mut holder = self.external.lock().await;
+            let native = holder.as_mut().context("runner holder missing")?;
+            let status = timeout(Duration::from_secs(15), native.child.wait())
+                .await
+                .context("normal runner exit unknown")??;
+            ensure!(
+                status.success(),
+                "actual external runner did not exit normally"
+            );
+            evidence(
+                &self.root,
+                "runner-exited.json",
+                &json!({"operationId":self.input.operation_id,
+                "pid":native.pid,"processStart":native.start,"normalExit":true}),
+            )?;
         }
         ensure!(
             status.success() && owner.gate().all_exited(&expected)?,
@@ -442,21 +576,36 @@ impl Fixture {
         Ok(())
     }
 }
-fn unknown_workspace_bytes(root:&Path)->Result<Vec<(PathBuf,u64,u32,String)>> {
-    let mut pending=vec![root.to_path_buf()]; let mut result=Vec::new();
-    while let Some(path)=pending.pop() {
-        let meta=fs::symlink_metadata(&path)?;
-        ensure!(path.canonicalize()?==path && result.len()<4096,"unknown fixture tree redirected/unbounded");
-        let digest=if meta.is_dir() {
-            for entry in fs::read_dir(&path)? { pending.push(entry?.path()); }
+fn unknown_workspace_bytes(root: &Path) -> Result<Vec<(PathBuf, u64, u32, String)>> {
+    let mut pending = vec![root.to_path_buf()];
+    let mut result = Vec::new();
+    while let Some(path) = pending.pop() {
+        let meta = fs::symlink_metadata(&path)?;
+        ensure!(
+            path.canonicalize()? == path && result.len() < 4096,
+            "unknown fixture tree redirected/unbounded"
+        );
+        let digest = if meta.is_dir() {
+            for entry in fs::read_dir(&path)? {
+                pending.push(entry?.path());
+            }
             String::new()
         } else {
-            ensure!(meta.is_file() && meta.nlink()==1 && meta.len()<=65536,"unknown fixture leaf redirected/unbounded");
+            ensure!(
+                meta.is_file() && meta.nlink() == 1 && meta.len() <= 65536,
+                "unknown fixture leaf redirected/unbounded"
+            );
             hash(&fs::read(&path)?)
         };
-        result.push((path.strip_prefix(root)?.to_path_buf(),meta.ino(),meta.mode(),digest));
+        result.push((
+            path.strip_prefix(root)?.to_path_buf(),
+            meta.ino(),
+            meta.mode(),
+            digest,
+        ));
     }
-    result.sort(); Ok(result)
+    result.sort();
+    Ok(result)
 }
 fn git(root: &Path, args: &[&str]) -> Result<String> {
     let out = std::process::Command::new("git")
@@ -745,13 +894,18 @@ fn validate_scope(i: &Input, built: Option<&str>) -> Result<()> {
             && i.expected_executor_sha256 == hash(include_bytes!("../src/execution/kubernetes.rs")),
         "compiled source differs from owner pin"
     );
-    ensure!(match (&i.runner_profile,&i.external_runner) {
-        (RunnerProfile::Embedded,None)=>true,
-        (RunnerProfile::External,Some(r))=>r.path.is_absolute()
-            && r.path.to_str()==Some(env!("CARGO_BIN_EXE_forge-runner"))
-            && r.sha256.len()==64 && r.sha256.bytes().all(|b|b.is_ascii_hexdigit()),
-        _=>false,
-    },"explicit runner profile/binary scope differs");
+    ensure!(
+        match (&i.runner_profile, &i.external_runner) {
+            (RunnerProfile::Embedded, None) => true,
+            (RunnerProfile::External, Some(r)) =>
+                r.path.is_absolute()
+                    && r.path.to_str() == Some(env!("CARGO_BIN_EXE_forge-runner"))
+                    && r.sha256.len() == 64
+                    && r.sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+            _ => false,
+        },
+        "explicit runner profile/binary scope differs"
+    );
     i.expected_config.validate()?;
     ensure!(
         !i.expected_config.builder_enabled && i.expected_config.deployment_recipes.is_empty(),
@@ -815,13 +969,29 @@ async fn actual_main_http_current_ci_canary() -> Result<()> {
         format!("{:x}", h.finalize()) == input.main_binary_sha256,
         "actual compiled main binary changed"
     );
-    if let Some(reference)=&input.external_runner {
-        let meta=fs::symlink_metadata(&reference.path)?;
-        ensure!(reference.path.canonicalize()?==reference.path && meta.is_file() && meta.nlink()==1
-            && meta.len()<=256*1024*1024,"external binary alias/bound");
-        let mut h=Sha256::new(); let mut file=fs::File::open(&reference.path)?; let mut chunk=[0u8;65536];
-        loop { let n=std::io::Read::read(&mut file,&mut chunk)?; if n==0 { break; } h.update(&chunk[..n]); }
-        ensure!(format!("{:x}",h.finalize())==reference.sha256,"actual external runner binary changed");
+    if let Some(reference) = &input.external_runner {
+        let meta = fs::symlink_metadata(&reference.path)?;
+        ensure!(
+            reference.path.canonicalize()? == reference.path
+                && meta.is_file()
+                && meta.nlink() == 1
+                && meta.len() <= 256 * 1024 * 1024,
+            "external binary alias/bound"
+        );
+        let mut h = Sha256::new();
+        let mut file = fs::File::open(&reference.path)?;
+        let mut chunk = [0u8; 65536];
+        loop {
+            let n = std::io::Read::read(&mut file, &mut chunk)?;
+            if n == 0 {
+                break;
+            }
+            h.update(&chunk[..n]);
+        }
+        ensure!(
+            format!("{:x}", h.finalize()) == reference.sha256,
+            "actual external runner binary changed"
+        );
     }
     let dsn = String::from_utf8(pinned(&input.database)?)?;
     let url = reqwest::Url::parse(dsn.trim())?;
@@ -879,7 +1049,7 @@ async fn actual_main_http_current_ci_canary() -> Result<()> {
     let reserve = std::net::TcpListener::bind("127.0.0.1:22801")?;
     drop(reserve);
     let secret = Uuid::new_v4().to_string();
-    let registration_token=Uuid::new_v4().to_string();
+    let registration_token = Uuid::new_v4().to_string();
     let stdout = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -923,8 +1093,22 @@ async fn actual_main_http_current_ci_canary() -> Result<()> {
                 root.join("artifacts").display().to_string(),
             ),
             ("CICD_RUNNER_MODE", "kubernetes".into()),
-            ("CICD_EMBEDDED_RUNNER_ENABLED", if input.runner_profile==RunnerProfile::External {"false".into()} else {"true".into()}),
-            ("CICD_RUNNER_REGISTRATION_TOKEN",if input.runner_profile==RunnerProfile::External {registration_token.clone()} else {String::new()}),
+            (
+                "CICD_EMBEDDED_RUNNER_ENABLED",
+                if input.runner_profile == RunnerProfile::External {
+                    "false".into()
+                } else {
+                    "true".into()
+                },
+            ),
+            (
+                "CICD_RUNNER_REGISTRATION_TOKEN",
+                if input.runner_profile == RunnerProfile::External {
+                    registration_token.clone()
+                } else {
+                    String::new()
+                },
+            ),
             ("CICD_RUNNER_KEEP_WORKSPACE", "false".into()),
             ("CICD_RUNNER_QUEUE_TIMEOUT_SECONDS", "120".into()),
             (
@@ -1031,10 +1215,9 @@ fn canary_scope_requires_ordinary_feature_and_exact_build() {
     assert!(validate_scope(&serde_json::from_value(v).unwrap(), Some(&head)).is_err());
 }
 
-
 #[test]
 fn external_profile_requires_exact_cli_binary_and_explicit_selection() {
-    let v=json!({"schemaVersion":1,"kind":"forge/native-main-canary/v1","operationId":Uuid::new_v4(),
+    let v = json!({"schemaVersion":1,"kind":"forge/native-main-canary/v1","operationId":Uuid::new_v4(),
         "runnerProfile":"external","externalRunner":{"path":env!("CARGO_BIN_EXE_forge-runner"),"sha256":"b".repeat(64)},
         "expectedSourceHead":"a".repeat(40),"expectedExecutorSha256":hash(include_bytes!("../src/execution/kubernetes.rs")),
         "mainBinarySha256":"b".repeat(64),"image":format!("docker.io/library/postgres@sha256:{}","c".repeat(64)),
@@ -1047,11 +1230,29 @@ fn external_profile_requires_exact_cli_binary_and_explicit_selection() {
             "workspaceClaim":"workspace","workspaceClaimUid":Uuid::new_v4(),"jobServiceAccount":"job",
             "builderEnabled":false,"resources":{"cpuMillis":100,"memoryBytes":134217728,"ephemeralStorageBytes":134217728},
             "security":{"runAsUser":10001,"runAsGroup":10001,"fsGroup":10001}}});
-    validate_scope(&serde_json::from_value(v.clone()).unwrap(),Some(&"a".repeat(40))).unwrap();
-    for field in ["runnerProfile","externalRunner"] {
-        let mut changed=v.clone(); changed.as_object_mut().unwrap().remove(field);
-        assert!(validate_scope(&serde_json::from_value(changed).unwrap(),Some(&"a".repeat(40))).is_err());
+    validate_scope(
+        &serde_json::from_value(v.clone()).unwrap(),
+        Some(&"a".repeat(40)),
+    )
+    .unwrap();
+    for field in ["runnerProfile", "externalRunner"] {
+        let mut changed = v.clone();
+        changed.as_object_mut().unwrap().remove(field);
+        assert!(
+            validate_scope(
+                &serde_json::from_value(changed).unwrap(),
+                Some(&"a".repeat(40))
+            )
+            .is_err()
+        );
     }
-    let mut wrong=v; wrong["externalRunner"]["path"]=json!("/usr/local/bin/forge-runner");
-    assert!(validate_scope(&serde_json::from_value(wrong).unwrap(),Some(&"a".repeat(40))).is_err());
+    let mut wrong = v;
+    wrong["externalRunner"]["path"] = json!("/usr/local/bin/forge-runner");
+    assert!(
+        validate_scope(
+            &serde_json::from_value(wrong).unwrap(),
+            Some(&"a".repeat(40))
+        )
+        .is_err()
+    );
 }
