@@ -1,0 +1,14 @@
+# Build context is only candidate.py prepare output; no compiler or downloads.
+ARG FORGE_RUNTIME_IMAGE
+FROM $FORGE_RUNTIME_IMAGE
+ARG FORGE_RUNTIME_IMAGE
+USER root
+COPY --chmod=0555 bin/cicd-server /usr/local/bin/cicd-server
+COPY --chmod=0555 bin/forge-runner /usr/local/bin/forge-runner
+COPY --chmod=0555 bin/forge-quiesce /usr/local/bin/forge-quiesce
+COPY --chmod=0555 bin/crane /usr/local/bin/crane
+COPY --chmod=0444 candidate.py candidate.json /usr/local/share/forge-candidate/
+RUN python3 /usr/local/share/forge-candidate/candidate.py verify \
+    --manifest /usr/local/share/forge-candidate/candidate.json --base-image "$FORGE_RUNTIME_IMAGE"
+USER cicd
+# Entrypoint, Cmd, libraries, original tools and migrations are inherited.
