@@ -200,6 +200,7 @@ pub async fn create(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
     Extension(claims): Extension<crate::auth::AccessClaims>,
+    identity: Option<Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
     Json(input): Json<CreateConfig>,
 ) -> Result<Json<DeliveryConfig>, ApiError> {
     if input.operation_id.is_nil()
@@ -213,18 +214,16 @@ pub async fn create(
     let payload = serde_json::to_value(&input)
         .map_err(|_| ApiError::bad_request("invalid_delivery_configuration"))?;
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    if let Some(row)=sqlx::query("SELECT repository_id,actor_id,payload,readback FROM delivery_configuration_operations WHERE operation_id=$1").bind(input.operation_id).fetch_optional(pool).await.map_err(ApiError::internal)? {
-  if row.get::<Uuid,_>("repository_id")!=id || row.get::<Uuid,_>("actor_id")!=claims.sub || row.get::<serde_json::Value,_>("payload")!=payload{return Err(ApiError::conflict("delivery_operation_payload_conflict"));}
-  return Ok(Json(serde_json::from_value(row.get("readback")).map_err(|_|ApiError::service_unavailable("invalid_delivery_readback"))?));
- }
     let mut tx = crate::repository_catalog::catalog_write_lease(&state, id).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,5))")
         .bind(input.operation_id.to_string())
         .execute(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
-    if let Some(row)=sqlx::query("SELECT repository_id,actor_id,payload,readback FROM delivery_configuration_operations WHERE operation_id=$1").bind(input.operation_id).fetch_optional(&mut *tx).await.map_err(ApiError::internal)?{
+    if let Some(row)=sqlx::query("SELECT repository_id,actor_id,payload,configuration_id,readback FROM delivery_configuration_operations WHERE operation_id=$1").bind(input.operation_id).fetch_optional(&mut *tx).await.map_err(ApiError::internal)?{
   if row.get::<Uuid,_>("repository_id")!=id || row.get::<Uuid,_>("actor_id")!=claims.sub || row.get::<serde_json::Value,_>("payload")!=payload{return Err(ApiError::conflict("delivery_operation_payload_conflict"));}
+  crate::api::projects_routes::enroll_default_agents(&state,&mut tx,row.get("configuration_id"),id,identity.as_ref().map(|value|&value.0)).await?;
+  tx.commit().await.map_err(ApiError::internal)?;
   return Ok(Json(serde_json::from_value(row.get("readback")).map_err(|_|ApiError::service_unavailable("invalid_delivery_readback"))?));
  }
     let row=sqlx::query("SELECT r.kind,r.external_url,r.slug,g.slug AS group_slug FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id WHERE r.id=$1 AND r.ready").bind(id).fetch_optional(&mut *tx).await.map_err(ApiError::internal)?.ok_or_else(||ApiError::conflict("repository_not_ready_or_attached"))?;
@@ -239,6 +238,7 @@ pub async fn create(
     let configuration = Uuid::new_v4();
     let result:DeliveryConfig=sqlx::query_as("INSERT INTO projects(id,name,repository_id,repository_url,default_branch) VALUES($1,$2,$3,$4,$5) RETURNING id,name,repository_id,repository_url,default_branch,max_running_jobs,created_at").bind(configuration).bind(input.name.trim()).bind(id).bind(url).bind(input.default_branch.trim()).fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
     sqlx::query("INSERT INTO project_memberships(project_id,user_id,role) VALUES($1,$2,'maintainer') ON CONFLICT DO NOTHING").bind(configuration).bind(claims.sub).execute(&mut *tx).await.map_err(ApiError::internal)?;
+    crate::api::projects_routes::enroll_default_agents(&state,&mut tx,configuration,id,identity.as_ref().map(|value|&value.0)).await?;
     sqlx::query("INSERT INTO delivery_configuration_operations(operation_id,repository_id,actor_id,payload,configuration_id,readback) VALUES($1,$2,$3,$4,$5,$6)").bind(input.operation_id).bind(id).bind(claims.sub).bind(payload).bind(configuration).bind(serde_json::to_value(&result).map_err(|_|ApiError::bad_request("invalid_delivery_configuration"))?).execute(&mut *tx).await.map_err(ApiError::internal)?;
     tx.commit().await.map_err(ApiError::internal)?;
     Ok(Json(result))

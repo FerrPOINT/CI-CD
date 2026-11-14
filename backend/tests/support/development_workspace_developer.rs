@@ -10,6 +10,7 @@ use std::sync::{Arc, RwLock};
 
 const TOKEN: &str = "sdlc_pat_workspace_developer_fixture";
 const DEVOPS_TOKEN: &str = "sdlc_pat_workspace_devops_fixture";
+const REVIEWER_TOKEN: &str = "sdlc_pat_workspace_reviewer_fixture";
 const SOURCE_READER: &str = "sdlc_pat_workspace_source_reader_fixture";
 const PROJECT_OWNER: &str = "sdlc_pat_workspace_project_owner_fixture";
 const OWNER_READER: &str = "workspace-current-owner-reader-fixture";
@@ -26,6 +27,7 @@ struct Owner {
     context: serde_json::Value,
     subject: Uuid,
     devops_subject: Uuid,
+    reviewer_subject: Uuid,
     source_reader: Uuid,
     repository: Uuid,
     project_owner: Uuid,
@@ -130,6 +132,7 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
     let owner = Arc::new(RwLock::new(Owner {
         subject,
         devops_subject:Uuid::new_v4(),
+        reviewer_subject:Uuid::new_v4(),
         source_reader,
         repository: workspace.repository_id,
         project_owner: Uuid::new_v4(),
@@ -152,6 +155,7 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
                 value if value==format!("Bearer {SOURCE_READER}")=>(owner.source_reader,"service_account","reader@fixture.invalid",true),
                 value if value==format!("Bearer {TOKEN}")=>(owner.subject,"service_account","developer@fixture.invalid",false),
                 value if value==format!("Bearer {DEVOPS_TOKEN}")=>(owner.devops_subject,"service_account","devops@fixture.invalid",false),
+                value if value==format!("Bearer {REVIEWER_TOKEN}")=>(owner.reviewer_subject,"service_account","reviewer@fixture.invalid",false),
                 value if value==format!("Bearer {PROJECT_OWNER}")=>(owner.project_owner,"admin","owner@fixture.invalid",false),
                 value if value==format!("Bearer {OTHER_HUMAN}")=>(owner.other_human,"user","human@fixture.invalid",false),
                 _=>panic!("unexpected fixture bearer"),
@@ -222,14 +226,14 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
                 _=>panic!("unknown fixture mode"),
             }
             StatusCode::NO_CONTENT
-        })).with_state(owner);
+        })).with_state(owner.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let mut reader = tempfile::NamedTempFile::new().unwrap();
     use std::io::Write;
     reader.write_all(b"workspace-reader-fixture").unwrap();
-    let data = json!({"database":f.database,"workspace":f.workspace,"other_workspace":f.other_workspace,"project":f.project,"subject":subject,"task":task,"origin":origin,
+    let data = json!({"database":f.database,"workspace":f.workspace,"other_workspace":f.other_workspace,"project":f.project,"subject":subject,"reviewer_subject":owner.read().unwrap().reviewer_subject,"devops_subject":owner.read().unwrap().devops_subject,"task":task,"origin":origin,
         "git_root":git_root,"checkout":checkout,"repository":public_name,
         "registry":registry,"namespace":namespace["namespace_id"],"repository_id":workspace.repository_id,
         "tracker_instance_id":workspace.tracker_instance_id,"base_commit":base});
@@ -240,6 +244,7 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
             .env(CHILD, data.to_string())
             .env("CICD_AUTH__CENTRAL_JWKS_URI", format!("{origin}/oidc/jwks"))
             .env("CICD_AUTH__CENTRAL_ISSUER", &origin)
+            .env_remove("CICD_DEFAULT_AGENT_SUBJECTS_JSON")
             .env("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_REQUIRED", "true")
             .env("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_READER_TOKEN", OWNER_READER)
             .env("CICD_NAMESPACE__TRACKER_URL", &origin)
@@ -289,6 +294,9 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
     eprintln!("{marker}");
     eprintln!("{base_marker}");
     eprintln!("{adoption_marker}");
+    let enrollment_marker = "FORGE_DEFAULT_AGENT_ENROLLMENT=verified";
+    assert!(String::from_utf8_lossy(&output.stderr).lines().any(|line| line == enrollment_marker));
+    eprintln!("{enrollment_marker}");
 }
 
 async fn child(data: serde_json::Value) {
@@ -802,6 +810,7 @@ async fn child(data: serde_json::Value) {
     );
     checks::exercise_profile_adoption(&app,&pool,workspace,&data,catalog.path(),begin).await;
     checks::exercise_devops(&app,&pool,workspace,&data,catalog.path(),artifacts.path(),begin).await;
+    exercise_automatic_memberships(&app, &pool, &data, &pull).await;
     assert_eq!(http(&app,"DELETE",&format!("{memberships}/{actor}"),Some(TOKEN),json!(null)).await.0,StatusCode::FORBIDDEN);
     let (status, removed) = http(&app,"DELETE",&format!("{memberships}/{actor}"),Some(PROJECT_OWNER),json!(null)).await;
     assert_eq!(status,StatusCode::OK,"{removed}");
@@ -841,6 +850,94 @@ async fn child(data: serde_json::Value) {
     server.abort();
     let _ = server.await;
     pool.close().await;
+}
+
+async fn exercise_automatic_memberships(app: &Router, pool: &PgPool, data: &Value, pull: &Value) {
+    let id = |key: &str| data[key].as_str().unwrap().parse::<Uuid>().unwrap();
+    let project = id("project");
+    let repository = id("repository_id");
+    let mut actors = Vec::new();
+    for (token, subject, role) in [(TOKEN, id("subject"), "developer"),
+        (DEVOPS_TOKEN, id("devops_subject"), "devops"),
+        (REVIEWER_TOKEN, id("reviewer_subject"), "reviewer")] {
+        let (status, principal) = http(app, "GET", "/api/v1/auth/principal", Some(token), json!(null)).await;
+        assert_eq!(status, StatusCode::OK, "{principal}");
+        assert_eq!(principal["service_account"]["name"], format!("central:{subject}"));
+        actors.push((principal["sub"].as_str().unwrap().parse::<Uuid>().unwrap(), subject, role));
+    }
+    let projection: std::collections::BTreeMap<_, _> = actors.iter()
+        .map(|(_, subject, role)| (subject.to_string(), *role)).collect();
+    let raw = serde_json::to_string(&projection).unwrap();
+    unsafe { std::env::set_var("CICD_DEFAULT_AGENT_SUBJECTS_JSON", &raw); }
+    let connect = format!("/api/v1/catalog/repositories/{repository}/delivery-configs/{project}");
+    let (status, reply) = http(app, "PUT", &connect, Some(PROJECT_OWNER), json!(null)).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let snapshot = || sqlx::query_as::<_, (Uuid, String, chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>(
+        "SELECT user_id,role,created_at,updated_at FROM project_memberships WHERE project_id=$1 ORDER BY user_id").bind(project);
+    let before = snapshot().fetch_all(pool).await.unwrap();
+    for (actor, _, role) in &actors {
+        let expected = if *role == "reviewer" { "viewer" } else { "developer" };
+        assert!(before.iter().any(|row| row.0 == *actor && row.1 == expected));
+    }
+    assert_eq!(http(app, "PUT", &connect, Some(PROJECT_OWNER), json!(null)).await.0, StatusCode::OK);
+    assert_eq!(snapshot().fetch_all(pool).await.unwrap(), before, "same binding must not rewrite memberships");
+    assert_eq!(http(app, "PUT", &connect, Some(OTHER_HUMAN), json!(null)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(http(app, "PUT", &connect, Some(TOKEN), json!(null)).await.0, StatusCode::FORBIDDEN);
+    sqlx::query("UPDATE users SET enabled=false WHERE id=$1").bind(actors[2].0).execute(pool).await.unwrap();
+    assert_eq!(http(app, "PUT", &connect, Some(PROJECT_OWNER), json!(null)).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    sqlx::query("UPDATE users SET enabled=true WHERE id=$1").bind(actors[2].0).execute(pool).await.unwrap();
+    assert_eq!(snapshot().fetch_all(pool).await.unwrap(), before);
+
+    // A projected subject must already exist through its own current Central PAT.
+    let unknown = std::collections::BTreeMap::from([(Uuid::new_v4().to_string(), "reviewer")]);
+    unsafe { std::env::set_var("CICD_DEFAULT_AGENT_SUBJECTS_JSON", serde_json::to_string(&unknown).unwrap()); }
+    let operation = Uuid::new_v4();
+    let create = format!("/api/v1/catalog/repositories/{repository}/delivery-configs");
+    let input = json!({"operation_id":operation,"name":"Automatic current professions","default_branch":"main"});
+    assert_eq!(http(app, "POST", &create, Some(PROJECT_OWNER), input.clone()).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM delivery_configuration_operations WHERE operation_id=$1")
+        .bind(operation).fetch_one(pool).await.unwrap(), 0, "unconfirmed principal must roll back creation");
+    unsafe { std::env::set_var("CICD_DEFAULT_AGENT_SUBJECTS_JSON", &raw); }
+    let (group, command): (Uuid, Value) = sqlx::query_as("SELECT b.resource_id,b.command FROM forge_namespace_bindings b JOIN repository_catalog r ON r.group_id=b.resource_id WHERE r.id=$1")
+        .bind(repository).fetch_one(pool).await.unwrap();
+    let mut foreign = command.clone();
+    foreign["namespace"]["namespace_id"] = json!(Uuid::new_v4());
+    sqlx::query("UPDATE forge_namespace_bindings SET command=$2 WHERE resource_id=$1")
+        .bind(group).bind(foreign).execute(pool).await.unwrap();
+    assert_eq!(http(app, "PUT", &connect, Some(PROJECT_OWNER), json!(null)).await.0, StatusCode::CONFLICT);
+    sqlx::query("UPDATE forge_namespace_bindings SET command=$2 WHERE resource_id=$1")
+        .bind(group).bind(command).execute(pool).await.unwrap();
+    assert_eq!(snapshot().fetch_all(pool).await.unwrap(), before);
+    assert_eq!(http(app, "PUT", &format!("/api/v1/catalog/repositories/{repository}/delivery-configs/{}", Uuid::new_v4()), Some(PROJECT_OWNER), json!(null)).await.0, StatusCode::NOT_FOUND);
+
+    let pulls = format!("/api/v1/catalog/repositories/{repository}/pulls");
+    let review = format!("{pulls}/{}/review-context", pull["number"]);
+    let (status, context) = http(app, "GET", &review, Some(REVIEWER_TOKEN), json!(null)).await;
+    assert_eq!(status, StatusCode::OK, "{context}");
+    let comment = json!({"operation_id":Uuid::new_v4(),"base_sha":context["base_sha"],
+        "head_sha":context["head_sha"],"body":"Current reviewer metadata","severity":"note","anchor":null});
+    let comments = format!("{pulls}/{}/comments", pull["number"]);
+    let (status, saved) = http(app, "POST", &comments, Some(REVIEWER_TOKEN), comment.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(http(app, "POST", &comments, Some(REVIEWER_TOKEN), comment).await.1, saved);
+    assert_eq!(http(app, "POST", &comments, Some(SOURCE_READER), json!({})).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(http(app, "POST", &pulls, Some(REVIEWER_TOKEN), json!({})).await.0, StatusCode::FORBIDDEN);
+
+    // Existing stronger owner grants are preserved, never replaced by catalog minima.
+    let reviewer = actors[2].0;
+    let memberships = format!("/api/v1/projects/{project}/memberships");
+    assert_eq!(http(app, "POST", &memberships, Some(PROJECT_OWNER), json!({"user_id":reviewer,"role":"maintainer"})).await.0, StatusCode::OK);
+    assert_eq!(http(app, "PUT", &connect, Some(PROJECT_OWNER), json!(null)).await.0, StatusCode::OK);
+    assert_eq!(sqlx::query_scalar::<_, String>("SELECT role FROM project_memberships WHERE project_id=$1 AND user_id=$2")
+        .bind(project).bind(reviewer).fetch_one(pool).await.unwrap(), "maintainer");
+    let (status, created) = http(app, "POST", &create, Some(PROJECT_OWNER), input.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(http(app, "POST", &create, Some(PROJECT_OWNER), input).await.1, created);
+    let configuration: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM project_memberships WHERE project_id=$1 AND user_id=ANY($2)")
+        .bind(configuration).bind(actors.iter().map(|row|row.0).collect::<Vec<_>>()).fetch_one(pool).await.unwrap(), 3);
+    unsafe { std::env::remove_var("CICD_DEFAULT_AGENT_SUBJECTS_JSON"); }
+    eprintln!("FORGE_DEFAULT_AGENT_ENROLLMENT=verified");
 }
 
 async fn git_output(

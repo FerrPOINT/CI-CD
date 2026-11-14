@@ -80,6 +80,7 @@ enum Target {
     Identity,
     TaskPulls,
     Repository(Uuid),
+    RepositoryComment(Uuid),
     Storage,
     Project(Uuid),
     Workspace(Uuid),
@@ -120,7 +121,9 @@ fn target(method: &str, path: &str) -> Option<Target> {
                 ))
                 || (method == "POST" && *operation == "comments")) =>
         {
-            Some(Target::Repository(canonical(repository)?))
+            let repository = canonical(repository)?;
+            Some(if method == "POST" { Target::RepositoryComment(repository) }
+                else { Target::Repository(repository) })
         }
         ["repos", _storage, operation]
             if (method == "GET"
@@ -255,6 +258,10 @@ pub(crate) async fn authenticate(
             repository_access(pool, actor, repository, method != "GET").await?;
             None
         },
+        Target::RepositoryComment(repository) => {
+            repository_access(pool, actor, repository, false).await?;
+            None
+        },
         Target::Storage => {
             let storage = decoded_repository.ok_or_else(ApiError::forbidden)?;
             let storage = crate::repository_catalog::resolve_storage(pool, storage).await?;
@@ -343,11 +350,12 @@ pub(crate) async fn lock_repository(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     storage: &str,
     identity: &VerifiedRequestIdentity,
+    code_write: bool,
 ) -> Result<GitDeadline, ApiError> {
     let verified = identity.central.as_ref().ok_or_else(ApiError::forbidden)?;
     let subject = require_token(verified, true)?;
-    let projects: Vec<Uuid> = sqlx::query_scalar("SELECT p.id FROM projects p JOIN repository_catalog r ON r.id=p.repository_id JOIN project_memberships m ON m.project_id=p.id JOIN users u ON u.id=m.user_id WHERE r.storage_name=$1 AND m.user_id=$2 AND m.role IN ('developer','maintainer') AND u.role='service_account' AND u.enabled AND u.central_sub=$3 FOR SHARE OF p,m,u")
-        .bind(storage).bind(identity.claims.sub).bind(subject.to_string()).fetch_all(&mut **tx).await.map_err(ApiError::internal)?;
+    let projects: Vec<Uuid> = sqlx::query_scalar("SELECT p.id FROM projects p JOIN repository_catalog r ON r.id=p.repository_id JOIN project_memberships m ON m.project_id=p.id JOIN users u ON u.id=m.user_id WHERE r.storage_name=$1 AND m.user_id=$2 AND (NOT $4 OR m.role IN ('developer','maintainer')) AND u.role='service_account' AND u.enabled AND u.central_sub=$3 FOR SHARE OF p,m,u")
+        .bind(storage).bind(identity.claims.sub).bind(subject.to_string()).bind(code_write).fetch_all(&mut **tx).await.map_err(ApiError::internal)?;
     if projects.is_empty() {
         return Err(ApiError::forbidden());
     }
@@ -640,6 +648,8 @@ mod tests {
         }
         assert!(handles("GET", "/api/v1/task-pulls"));
         assert!(handles("POST", &format!("{root}/1/comments")));
+        assert!(matches!(target("POST", &format!("{root}/1/comments")), Some(Target::RepositoryComment(_))));
+        assert!(matches!(target("POST", &root), Some(Target::Repository(_))));
         for suffix in ["action", "merge", "tasks"] {
             assert!(!handles("POST", &format!("{root}/1/{suffix}")));
         }

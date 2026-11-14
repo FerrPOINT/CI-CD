@@ -66,17 +66,30 @@ Fleet сохраняет исходный ID, payload и ожидаемую ве
 Forge source reader проверяет реальный instance/repository/namespace перед
 подтверждением. Старые source receipts без поля сохраняют прежние hashes и
 человеческий сценарий, но не открывают Developer-доступ догадкой по проекту.
-Перед выдачей членства owner проверяет identity через существующий
-`GET /auth/principal`: ответ содержит только собственные local subject/scopes,
-не проектный доступ. Этот local subject передаётся существующему
-`cicd-cli member upsert --project ... --user ... --role developer` под owner
-credential. Сам вход с машинным PAT не выдаёт членства или иных прав.
+Base подтверждает каждого установленного Forge-агента его собственным PAT через
+`GET /api/v1/auth/principal` и автоматически проецирует текущий каталог как
+`CICD_DEFAULT_AGENT_SUBJECTS_JSON={centralSubject:role_key}`. Local `sub` ответа
+отличается от central subject; `service_account.name` имеет вид `central:<subject>`.
+Вход с PAT регистрирует identity, но сам по себе не выдаёт членства.
+
+Штатные создание repository-bound delivery configuration, подключение repository
+к configuration и регистрация development workspace в той же транзакции добавляют
+членство установленным агентам. Проверяются human owner, текущая credential,
+точные project/repository и активная namespace binding. Developer и DevOps получают
+минимум `developer`, остальные профессии каталога — `viewer`; более высокие
+существующие права сохраняются. Повтор подключения с тем же binding идемпотентен.
+При установленном SDLC (`CICD_TASK_TRACKER_URL` или `CICD_SDLC_WORKSPACE_SUBJECT`)
+отсутствие проекции либо неподтверждённый/отключённый machine principal явно
+отклоняет подключение. Standalone без установленного каталога не выполняет
+автоматическое enrollment. Создание URL-only project ждёт его обычного repository
+connect: из URL не выводятся namespace или дополнительные права.
 
 В central mode этот membership API принимает только уже проверенную машинную
 identity: её локальная строка создаётся по действующему central PAT через
 `GET /auth/principal`, имеет `role=service_account` и неизменный `central_sub`.
-Human owner с текущими правами сопровождающего проекта выдаёт или отзывает
-доступ прежними `member upsert` / `member remove`; машина не выдаёт доступ себе.
+Human owner при необходимости сопровождает отдельные явные grants прежними
+`member upsert` / `member remove`; нормальное подключение проекта не требует этих
+ручных команд. Машина не выдаёт доступ себе.
 Новый grant отключённой машине запрещён, отзыв её прежнего членства разрешён.
 Запись membership и audit коммитятся вместе и ограничены исходной authority
 запроса. API по-прежнему не меняет central human grants: ими владеет Auth.
@@ -87,6 +100,9 @@ Auth directory содержит только людей и не служит р�
 Тот же PAT используется для `cicd-cli pr create` и `cicd-cli pr for-task`.
 Forge проверяет членство Developer и привязку PR к задаче. Отдельный
 `CICD_PR_API_TOKEN` в конфигурации этой роли переопределил бы identity.
+Reviewer с `viewer` может оставить PR-комментарий с `ci-cd:write`; это точное
+metadata-действие, проверяемое при входе и COMMIT. Создание PR, запись кода и
+workspace execution по-прежнему требуют соответствующих более высоких прав.
 После дополнительного push Developer продолжает работу с тем же PR.
 Текущий SHA его ветки показывает `cicd-cli pr review-context`; ссылка
 на задачу сохраняет SHA на момент привязки.
