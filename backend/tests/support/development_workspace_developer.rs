@@ -917,8 +917,11 @@ async fn exercise_automatic_memberships(app: &Router, pool: &PgPool, data: &Valu
         .bind(&foreign).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO repositories(id,name,visibility) VALUES($1,$2,'private')")
         .bind(foreign_repository).bind(format!("foreign-{}",foreign_repository.simple())).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO repository_catalog(id,group_id,slug,kind,external_url,ready) VALUES($1,$2,'foreign','external','https://example.invalid/foreign.git',true)")
+    // repositories already projects an unbound hosted catalog row and alias.
+    // Bind that exact new projection, as the normal catalog owner does.
+    let bound = sqlx::query("UPDATE repository_catalog SET group_id=$2,slug='foreign',kind='external',storage_name=NULL,external_url='https://example.invalid/foreign.git',ready=true WHERE id=$1 AND group_id IS NULL AND kind='hosted' AND storage_name=(SELECT name FROM repositories WHERE id=$1)")
         .bind(foreign_repository).bind(foreign_group).execute(pool).await.unwrap();
+    assert_eq!(bound.rows_affected(), 1, "only the fresh unbound repository projection may be bound");
     let foreign_operation = Uuid::new_v4();
     let mut foreign_input = input.clone();
     foreign_input["operation_id"] = json!(foreign_operation);
