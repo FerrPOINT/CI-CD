@@ -8,6 +8,7 @@
     "dev": "vite --host 0.0.0.0",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
+    "test:openapi-generator": "node --test scripts/test-generate-openapi.mjs",
     "lint": "eslint src && pnpm lint:semantic && pnpm shell:check",
     "lint:semantic": "node scripts/pdlc-semantic-classes-check.mjs --css src/index.css --src src",
     "e2e": "playwright test --config playwright.config.ts",
