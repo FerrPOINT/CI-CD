@@ -9,7 +9,12 @@ use axum::{
 use std::sync::{Arc, RwLock};
 
 const TOKEN: &str = "sdlc_pat_workspace_developer_fixture";
+const DEVOPS_TOKEN: &str = "sdlc_pat_workspace_devops_fixture";
+const REVIEWER_TOKEN: &str = "sdlc_pat_workspace_reviewer_fixture";
 const SOURCE_READER: &str = "sdlc_pat_workspace_source_reader_fixture";
+const PROJECT_OWNER: &str = "sdlc_pat_workspace_project_owner_fixture";
+const OWNER_READER: &str = "workspace-current-owner-reader-fixture";
+const OTHER_HUMAN: &str = "sdlc_pat_workspace_other_human_fixture";
 const CHILD: &str = "FORGE_WORKSPACE_DEVELOPER_TEST";
 const SELECTOR: &str =
     "developer::configured_developer_is_fenced_by_assignment_and_keeps_humans_separate";
@@ -21,9 +26,21 @@ mod checks;
 struct Owner {
     context: serde_json::Value,
     subject: Uuid,
+    devops_subject: Uuid,
+    reviewer_subject: Uuid,
     source_reader: Uuid,
+    repository: Uuid,
+    project_owner: Uuid,
+    other_human: Uuid,
     revoked: bool,
     persistent: bool,
+}
+
+fn current_application_access(subject: Uuid, role: &str, headers: &HeaderMap) -> Value {
+    let now=chrono::Utc::now();
+    json!({"schema_version":1,"issuer":format!("http://{}",headers["host"].to_str().unwrap()),
+        "subject":subject,"role":role,"applications":["ci-cd"],"revision":1,"enforced":true,
+        "observed_at":now,"expires_at":now+chrono::Duration::seconds(30)})
 }
 
 #[tokio::test]
@@ -114,7 +131,12 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
         "owner_subject":Uuid::new_v4(),"created_at":chrono::Utc::now()});
     let owner = Arc::new(RwLock::new(Owner {
         subject,
+        devops_subject:Uuid::new_v4(),
+        reviewer_subject:Uuid::new_v4(),
         source_reader,
+        repository: workspace.repository_id,
+        project_owner: Uuid::new_v4(),
+        other_human: Uuid::new_v4(),
         revoked: false,
         persistent: true,
         context: json!({
@@ -129,14 +151,47 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
         .route("/oidc/jwks",get(||async{Json(json!({"keys":[]}))}))
         .route("/auth/tokens/introspect",get(|State(owner):State<Arc<RwLock<Owner>>>, headers:HeaderMap|async move {
             let owner=owner.read().unwrap().clone();
-            let reader=headers["authorization"]==format!("Bearer {SOURCE_READER}");
-            if !reader {assert_eq!(headers["authorization"],format!("Bearer {TOKEN}"));}
+            let (subject,role,email,reader)=match headers["authorization"].to_str().unwrap() {
+                value if value==format!("Bearer {SOURCE_READER}")=>(owner.source_reader,"service_account","reader@fixture.invalid",true),
+                value if value==format!("Bearer {TOKEN}")=>(owner.subject,"service_account","developer@fixture.invalid",false),
+                value if value==format!("Bearer {DEVOPS_TOKEN}")=>(owner.devops_subject,"service_account","devops@fixture.invalid",false),
+                value if value==format!("Bearer {REVIEWER_TOKEN}")=>(owner.reviewer_subject,"service_account","reviewer@fixture.invalid",false),
+                value if value==format!("Bearer {PROJECT_OWNER}")=>(owner.project_owner,"admin","owner@fixture.invalid",false),
+                value if value==format!("Bearer {OTHER_HUMAN}")=>(owner.other_human,"user","human@fixture.invalid",false),
+                _=>panic!("unexpected fixture bearer"),
+            };
             if owner.revoked {return (StatusCode::UNAUTHORIZED,Json(json!({})));}
-            (StatusCode::OK,Json(json!({"sub":if reader{owner.source_reader}else{owner.subject},"email":"developer@fixture.invalid",
-                "subject_role":"service_account","scopes":if reader{vec!["ci-cd:read"]}else{vec!["ci-cd:read","ci-cd:write"]},
-                "observed_at":chrono::Utc::now(),"expires_at":if reader || !owner.persistent {
+            let mut profile=json!({"sub":subject,"email":email,
+                "role":role,"subject_role":role,"scopes":if reader{vec!["ci-cd:read"]}else{vec!["ci-cd:read","ci-cd:write"]},
+                "observed_at":chrono::Utc::now(),"expires_at":if role != "service_account" || reader || !owner.persistent {
                     json!(chrono::Utc::now()+chrono::Duration::seconds(300))
-                } else {Value::Null}})))
+                } else {Value::Null}});
+            if role!="service_account" {
+                profile["application_access"]=current_application_access(subject,role,&headers);
+            }
+            (StatusCode::OK,Json(profile))
+        }))
+        // The asynchronous human reconcile reads current Auth authority, never
+        // the deliberately unprivileged JIT users.role projection.
+        .route("/auth/access/decisions",post(|State(owner):State<Arc<RwLock<Owner>>>,headers:HeaderMap,Json(request):Json<Value>|async move {
+            assert_eq!(headers["authorization"],format!("Bearer {OWNER_READER}"));
+            assert_eq!(request["schema_version"],1);
+            let owner=owner.read().unwrap();
+            let decisions=request["subjects"].as_array().unwrap().iter().map(|subject| {
+                let role=if *subject==json!(owner.project_owner) {"admin"}
+                    else {assert_eq!(*subject,json!(owner.other_human));"user"};
+                current_application_access(subject.as_str().unwrap().parse().unwrap(),role,&headers)
+            }).collect::<Vec<_>>();
+            Json(json!({"schema_version":1,"decisions":decisions}))
+        }))
+        .route("/auth/directory",get(|State(owner):State<Arc<RwLock<Owner>>>,headers:HeaderMap|async move {
+            assert_eq!(headers["authorization"],format!("Bearer {PROJECT_OWNER}"));
+            let owner=owner.read().unwrap();
+            // Auth's real directory contract contains humans only, with no role field.
+            Json(json!([
+                {"status":"active","id":owner.project_owner,"email":"owner@fixture.invalid","username":"owner","display_name":"Owner"},
+                {"status":"active","id":owner.other_human,"email":"human@fixture.invalid","username":"human","display_name":"Human"}
+            ]))
         }))
         .route("/api/v1/namespace-tasks/{id}",get(|State(owner):State<Arc<RwLock<Owner>>>, headers:HeaderMap, axum::extract::Path(id):axum::extract::Path<Uuid>, uri:axum::http::Uri|async move {
             assert_eq!(headers["authorization"],"Bearer workspace-reader-fixture");
@@ -152,22 +207,33 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
         .route("/fixture",post(|State(owner):State<Arc<RwLock<Owner>>>,Json(mode):Json<String>|async move {
             let mut owner=owner.write().unwrap();
             match mode.as_str() {
+                "foreign_repository"=>owner.context["execution"]["source_binding"]["repository_id"]=json!(Uuid::new_v4()),
+                "restore_repository"=>{ let repository=owner.repository; owner.context["execution"]["source_binding"]["repository_id"]=json!(repository); },
                 "stale"=>owner.context["execution"]["assignment"]["version"]=json!(2),
                 "restore"=>owner.context["execution"]["assignment"]["version"]=json!(1),
+                "deployment_ready"=>{
+                    owner.context["execution"]["stage"]=json!("Deployment");
+                    owner.context["execution"]["status"]=json!("Ready");
+                    let subject=owner.devops_subject;
+                    owner.context["execution"]["assignment"]["machine_subject"]=json!(subject);
+                    owner.context["execution"]["assignment"]["assignment_id"]=json!(Uuid::new_v4());
+                    owner.context["execution"]["assignment"]["execution_id"]=json!(Uuid::new_v4());
+                },
+                "deployment_running"=>owner.context["execution"]["status"]=json!("InProgress"),
                 "revoked"=>owner.revoked=true,
                 "dated"=>owner.persistent=false,
                 "persistent"=>owner.persistent=true,
                 _=>panic!("unknown fixture mode"),
             }
             StatusCode::NO_CONTENT
-        })).with_state(owner);
+        })).with_state(owner.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let mut reader = tempfile::NamedTempFile::new().unwrap();
     use std::io::Write;
     reader.write_all(b"workspace-reader-fixture").unwrap();
-    let data = json!({"database":f.database,"workspace":f.workspace,"other_workspace":f.other_workspace,"project":f.project,"subject":subject,"task":task,"origin":origin,
+    let data = json!({"database":f.database,"workspace":f.workspace,"other_workspace":f.other_workspace,"project":f.project,"subject":subject,"reviewer_subject":owner.read().unwrap().reviewer_subject,"devops_subject":owner.read().unwrap().devops_subject,"task":task,"origin":origin,
         "git_root":git_root,"checkout":checkout,"repository":public_name,
         "registry":registry,"namespace":namespace["namespace_id"],"repository_id":workspace.repository_id,
         "tracker_instance_id":workspace.tracker_instance_id,"base_commit":base});
@@ -178,6 +244,9 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
             .env(CHILD, data.to_string())
             .env("CICD_AUTH__CENTRAL_JWKS_URI", format!("{origin}/oidc/jwks"))
             .env("CICD_AUTH__CENTRAL_ISSUER", &origin)
+            .env_remove("CICD_DEFAULT_AGENT_SUBJECTS_JSON")
+            .env("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_REQUIRED", "true")
+            .env("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_READER_TOKEN", OWNER_READER)
             .env("CICD_NAMESPACE__TRACKER_URL", &origin)
             .env(
                 "CICD_NAMESPACE__TRACKER_INSTANCE_ID",
@@ -209,6 +278,25 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    let marker = "FORGE_DEVELOPER_PUBLICATION_CHECK=verified";
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .any(|line| line == marker),
+        "isolated Developer case did not confirm publication coverage"
+    );
+    let base_marker = "FORGE_BASE_NATIVE_DELIVERY=verified";
+    assert!(String::from_utf8_lossy(&output.stderr).lines().any(|line| line == base_marker),
+        "isolated DevOps case did not confirm Base-native delivery coverage");
+    let adoption_marker="FORGE_PROFILE_ADOPTION=verified";
+    assert!(String::from_utf8_lossy(&output.stderr).lines().any(|line|line==adoption_marker),
+        "isolated case did not confirm profile adoption coverage");
+    eprintln!("{marker}");
+    eprintln!("{base_marker}");
+    eprintln!("{adoption_marker}");
+    let enrollment_marker = "FORGE_DEFAULT_AGENT_ENROLLMENT=verified";
+    assert!(String::from_utf8_lossy(&output.stderr).lines().any(|line| line == enrollment_marker));
+    eprintln!("{enrollment_marker}");
 }
 
 async fn child(data: serde_json::Value) {
@@ -230,6 +318,8 @@ async fn child(data: serde_json::Value) {
     let mut config = cicd::config::RuntimeConfig::from_env_source(|_| None, false)
         .unwrap()
         .with_auth_secret(Some("workspace-developer-fixture-only".into()));
+    let artifacts = tempfile::tempdir().unwrap();
+    config.artifacts.root = artifacts.path().into();
     config.secrets.key = Some([7; 32]);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     config.http.bind = listener.local_addr().unwrap().to_string();
@@ -282,14 +372,47 @@ async fn child(data: serde_json::Value) {
             .await
             .unwrap();
     assert_eq!(principal["sub"], actor.to_string());
-    sqlx::query(
-        "INSERT INTO project_memberships(project_id,user_id,role) VALUES($1,$2,'developer')",
-    )
-    .bind(project)
-    .bind(actor)
-    .execute(&pool)
-    .await
-    .unwrap();
+    let memberships = format!("/api/v1/projects/{project}/memberships");
+    let grant = json!({"user_id":actor,"role":"developer"});
+    assert_eq!(http(&app,"POST",&memberships,Some(TOKEN),grant.clone()).await.0,StatusCode::FORBIDDEN);
+    let (status, users) = http(&app,"GET","/api/v1/users",Some(PROJECT_OWNER),json!(null)).await;
+    assert_eq!(status,StatusCode::OK,"{users}");
+    assert!(users.as_array().unwrap().iter().all(|user|user["id"]!=actor.to_string()));
+    let (status, human) = http(&app,"GET","/api/v1/auth/principal",Some(OTHER_HUMAN),json!(null)).await;
+    assert_eq!(status,StatusCode::OK,"{human}");
+    assert_eq!(http(&app,"POST",&memberships,Some(PROJECT_OWNER),json!({"user_id":human["sub"],"role":"developer"})).await.0,StatusCode::FORBIDDEN);
+    assert_eq!(http(&app,"DELETE",&format!("{memberships}/{}",human["sub"].as_str().unwrap()),Some(PROJECT_OWNER),json!(null)).await.0,StatusCode::FORBIDDEN);
+    sqlx::query("UPDATE users SET enabled=false WHERE id=$1")
+        .bind(actor).execute(&pool).await.unwrap();
+    assert_eq!(http(&app,"POST",&memberships,Some(PROJECT_OWNER),grant.clone()).await.0,StatusCode::FORBIDDEN);
+    sqlx::query("UPDATE users SET enabled=true WHERE id=$1")
+        .bind(actor).execute(&pool).await.unwrap();
+    // Membership and its audit must either both commit or both roll back.
+    sqlx::raw_sql("CREATE FUNCTION reject_membership_fixture_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='project_membership.upserted' THEN RAISE EXCEPTION 'fixture audit failure'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_membership_fixture_audit BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION reject_membership_fixture_audit();")
+        .execute(&pool).await.unwrap();
+    assert_eq!(http(&app,"POST",&memberships,Some(PROJECT_OWNER),grant.clone()).await.0,StatusCode::INTERNAL_SERVER_ERROR);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM project_memberships WHERE project_id=$1 AND user_id=$2")
+        .bind(project).bind(actor).fetch_one(&pool).await.unwrap();
+    assert_eq!(count,0);
+    sqlx::raw_sql("DROP TRIGGER reject_membership_fixture_audit ON audit_log; DROP FUNCTION reject_membership_fixture_audit();")
+        .execute(&pool).await.unwrap();
+    let (status, membership) = http(&app,"POST",&memberships,Some(PROJECT_OWNER),grant).await;
+    assert_eq!(status,StatusCode::OK,"{membership}");
+    assert_eq!(membership["user_id"],actor.to_string());
+    let (status, members) = http(&app,"GET",&memberships,Some(PROJECT_OWNER),json!(null)).await;
+    assert_eq!(status,StatusCode::OK,"{members}");
+    assert!(members.as_array().unwrap().iter().any(|member| member["user_id"]==actor.to_string() && member["role"]=="developer"));
+    let (status, owner) = http(&app,"GET","/api/v1/auth/principal",Some(PROJECT_OWNER),json!(null)).await;
+    assert_eq!(status,StatusCode::OK,"{owner}");
+    assert_eq!(sqlx::query_scalar::<_,String>("SELECT role FROM users WHERE id=$1")
+        .bind(owner["sub"].as_str().unwrap().parse::<Uuid>().unwrap()).fetch_one(&pool).await.unwrap(),
+        "developer", "current Auth admin must not promote the local profile");
+    let audit_actor: String = sqlx::query_scalar("SELECT actor FROM audit_log WHERE resource_id=$1 AND action='project_membership.upserted'")
+        .bind(project).fetch_one(&pool).await.unwrap();
+    assert_eq!(audit_actor,format!("{}:{actor}:developer",owner["sub"].as_str().unwrap()));
+    let machine_role: String = sqlx::query_scalar("SELECT role FROM users WHERE id=$1")
+        .bind(actor).fetch_one(&pool).await.unwrap();
+    assert_eq!(machine_role,"service_account");
     let (status, card) = http(&app, "GET", &path, Some(TOKEN), json!(null)).await;
     assert_eq!(status, StatusCode::OK, "persistent root ingress: {card}");
     let client = reqwest::Client::new();
@@ -573,7 +696,8 @@ async fn child(data: serde_json::Value) {
         pipelines, 0,
         "Developer Git must not invoke ordinary delivery"
     );
-    checks::exercise(&app, &pool, workspace, &data).await;
+    checks::exercise(&app, &pool, workspace, &data,"unit").await;
+    checks::exercise_publication(&app, &pool, workspace, &data, catalog.path()).await;
     let version: i64 = sqlx::query_scalar("SELECT version FROM development_workspaces WHERE id=$1")
         .bind(workspace)
         .fetch_one(&pool)
@@ -684,12 +808,12 @@ async fn child(data: serde_json::Value) {
         .unwrap(),
         1
     );
-    sqlx::query("DELETE FROM project_memberships WHERE project_id=$1 AND user_id=$2")
-        .bind(project)
-        .bind(actor)
-        .execute(&pool)
-        .await
-        .unwrap();
+    checks::exercise_profile_adoption(&app,&pool,workspace,&data,catalog.path(),begin).await;
+    checks::exercise_devops(&app,&pool,workspace,&data,catalog.path(),artifacts.path(),begin).await;
+    exercise_automatic_memberships(&app, &pool, &data, &pull).await;
+    assert_eq!(http(&app,"DELETE",&format!("{memberships}/{actor}"),Some(TOKEN),json!(null)).await.0,StatusCode::FORBIDDEN);
+    let (status, removed) = http(&app,"DELETE",&format!("{memberships}/{actor}"),Some(PROJECT_OWNER),json!(null)).await;
+    assert_eq!(status,StatusCode::OK,"{removed}");
     assert_eq!(
         http(&app, "GET", &path, Some(TOKEN), json!(null)).await.0,
         StatusCode::FORBIDDEN
@@ -726,6 +850,124 @@ async fn child(data: serde_json::Value) {
     server.abort();
     let _ = server.await;
     pool.close().await;
+}
+
+async fn exercise_automatic_memberships(app: &Router, pool: &PgPool, data: &Value, pull: &Value) {
+    let id = |key: &str| data[key].as_str().unwrap().parse::<Uuid>().unwrap();
+    let project = id("project");
+    let repository = id("repository_id");
+    let mut actors = Vec::new();
+    for (token, subject, role) in [(TOKEN, id("subject"), "developer"),
+        (DEVOPS_TOKEN, id("devops_subject"), "devops"),
+        (REVIEWER_TOKEN, id("reviewer_subject"), "reviewer")] {
+        let (status, principal) = http(app, "GET", "/api/v1/auth/principal", Some(token), json!(null)).await;
+        assert_eq!(status, StatusCode::OK, "{principal}");
+        assert_eq!(principal["service_account"]["name"], format!("central:{subject}"));
+        actors.push((principal["sub"].as_str().unwrap().parse::<Uuid>().unwrap(), subject, role));
+    }
+    let projection: std::collections::BTreeMap<_, _> = actors.iter()
+        .map(|(_, subject, role)| (subject.to_string(), *role)).collect();
+    let raw = serde_json::to_string(&projection).unwrap();
+    unsafe { std::env::set_var("CICD_DEFAULT_AGENT_SUBJECTS_JSON", &raw); }
+    let connect = format!("/api/v1/catalog/repositories/{repository}/delivery-configs/{project}");
+    let (status, reply) = http(app, "PUT", &connect, Some(PROJECT_OWNER), json!(null)).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let snapshot = || sqlx::query_as::<_, (Uuid, String, chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>(
+        "SELECT user_id,role,created_at,updated_at FROM project_memberships WHERE project_id=$1 ORDER BY user_id").bind(project);
+    let before = snapshot().fetch_all(pool).await.unwrap();
+    for (actor, _, role) in &actors {
+        let expected = if *role == "reviewer" { "viewer" } else { "developer" };
+        assert!(before.iter().any(|row| row.0 == *actor && row.1 == expected));
+    }
+    assert_eq!(http(app, "PUT", &connect, Some(PROJECT_OWNER), json!(null)).await.0, StatusCode::OK);
+    assert_eq!(snapshot().fetch_all(pool).await.unwrap(), before, "same binding must not rewrite memberships");
+    assert_eq!(http(app, "PUT", &connect, Some(OTHER_HUMAN), json!(null)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(http(app, "PUT", &connect, Some(TOKEN), json!(null)).await.0, StatusCode::FORBIDDEN);
+    sqlx::query("UPDATE users SET enabled=false WHERE id=$1").bind(actors[2].0).execute(pool).await.unwrap();
+    assert_eq!(http(app, "PUT", &connect, Some(PROJECT_OWNER), json!(null)).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    sqlx::query("UPDATE users SET enabled=true WHERE id=$1").bind(actors[2].0).execute(pool).await.unwrap();
+    assert_eq!(snapshot().fetch_all(pool).await.unwrap(), before);
+
+    // A projected subject must already exist through its own current Central PAT.
+    let unknown = std::collections::BTreeMap::from([(Uuid::new_v4().to_string(), "reviewer")]);
+    unsafe { std::env::set_var("CICD_DEFAULT_AGENT_SUBJECTS_JSON", serde_json::to_string(&unknown).unwrap()); }
+    let operation = Uuid::new_v4();
+    let create = format!("/api/v1/catalog/repositories/{repository}/delivery-configs");
+    let input = json!({"operation_id":operation,"name":"Automatic current professions","default_branch":"main"});
+    assert_eq!(http(app, "POST", &create, Some(PROJECT_OWNER), input.clone()).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM delivery_configuration_operations WHERE operation_id=$1")
+        .bind(operation).fetch_one(pool).await.unwrap(), 0, "unconfirmed principal must roll back creation");
+    unsafe { std::env::set_var("CICD_DEFAULT_AGENT_SUBJECTS_JSON", &raw); }
+    let (group, command): (Uuid, Value) = sqlx::query_as("SELECT b.resource_id,b.command FROM forge_namespace_bindings b JOIN repository_catalog r ON r.group_id=b.resource_id WHERE r.id=$1")
+        .bind(repository).fetch_one(pool).await.unwrap();
+    // Foreign custody must be internally consistent too; never corrupt the
+    // original namespace projection to arrange an HTTP authorization negative.
+    let foreign_group = Uuid::new_v4();
+    let foreign_namespace = Uuid::new_v4();
+    let foreign_repository = Uuid::new_v4();
+    let mut foreign = command.clone();
+    foreign["namespace"]["namespace_id"] = json!(foreign_namespace);
+    foreign["resource"]["resource_id"] = json!(foreign_group);
+    foreign["operation_id"] = json!(Uuid::new_v4());
+    sqlx::query("INSERT INTO git_groups(id,slug,name,namespace_managed) VALUES($1,$2,'Foreign enrollment fixture',true)")
+        .bind(foreign_group).bind(format!("foreign-{}",foreign_group.simple())).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,$4,$5,$6)")
+        .bind(foreign_group).bind(id("registry")).bind(foreign_namespace)
+        .bind(foreign["generation"].as_i64().unwrap()).bind(foreign["state"].as_str().unwrap())
+        .bind(&foreign).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO repositories(id,name,visibility) VALUES($1,$2,'private')")
+        .bind(foreign_repository).bind(format!("foreign-{}",foreign_repository.simple())).execute(pool).await.unwrap();
+    // repositories already projects an unbound hosted catalog row and alias.
+    // Bind that exact new projection, as the normal catalog owner does.
+    let bound = sqlx::query("UPDATE repository_catalog SET group_id=$2,slug='foreign',kind='external',storage_name=NULL,external_url='https://example.invalid/foreign.git',ready=true WHERE id=$1 AND group_id IS NULL AND kind='hosted' AND storage_name=(SELECT name FROM repositories WHERE id=$1)")
+        .bind(foreign_repository).bind(foreign_group).execute(pool).await.unwrap();
+    assert_eq!(bound.rows_affected(), 1, "only the fresh unbound repository projection may be bound");
+    let foreign_operation = Uuid::new_v4();
+    let mut foreign_input = input.clone();
+    foreign_input["operation_id"] = json!(foreign_operation);
+    let (status, denied) = http(app, "POST", &format!("/api/v1/catalog/repositories/{foreign_repository}/delivery-configs"),
+        Some(PROJECT_OWNER), foreign_input).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{denied}");
+    assert!(denied.to_string().contains("default_agent_project_binding_required"), "{denied}");
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM delivery_configuration_operations WHERE operation_id=$1")
+        .bind(foreign_operation).fetch_one(pool).await.unwrap(), 0);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM projects WHERE repository_id=$1")
+        .bind(foreign_repository).fetch_one(pool).await.unwrap(), 0);
+    assert_eq!(sqlx::query_scalar::<_,Value>("SELECT command FROM forge_namespace_bindings WHERE resource_id=$1")
+        .bind(group).fetch_one(pool).await.unwrap(), command);
+    assert_eq!(sqlx::query_scalar::<_,Uuid>("SELECT repository_id FROM projects WHERE id=$1")
+        .bind(project).fetch_one(pool).await.unwrap(), repository);
+    assert_eq!(snapshot().fetch_all(pool).await.unwrap(), before);
+    assert_eq!(http(app, "PUT", &format!("/api/v1/catalog/repositories/{repository}/delivery-configs/{}", Uuid::new_v4()), Some(PROJECT_OWNER), json!(null)).await.0, StatusCode::NOT_FOUND);
+
+    let pulls = format!("/api/v1/catalog/repositories/{repository}/pulls");
+    let review = format!("{pulls}/{}/review-context", pull["number"]);
+    let (status, context) = http(app, "GET", &review, Some(REVIEWER_TOKEN), json!(null)).await;
+    assert_eq!(status, StatusCode::OK, "{context}");
+    let comment = json!({"operation_id":Uuid::new_v4(),"base_sha":context["base_sha"],
+        "head_sha":context["head_sha"],"body":"Current reviewer metadata","severity":"note","anchor":null});
+    let comments = format!("{pulls}/{}/comments", pull["number"]);
+    let (status, saved) = http(app, "POST", &comments, Some(REVIEWER_TOKEN), comment.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(http(app, "POST", &comments, Some(REVIEWER_TOKEN), comment).await.1, saved);
+    assert_eq!(http(app, "POST", &comments, Some(SOURCE_READER), json!({})).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(http(app, "POST", &pulls, Some(REVIEWER_TOKEN), json!({})).await.0, StatusCode::FORBIDDEN);
+
+    // Existing stronger owner grants are preserved, never replaced by catalog minima.
+    let reviewer = actors[2].0;
+    let memberships = format!("/api/v1/projects/{project}/memberships");
+    assert_eq!(http(app, "POST", &memberships, Some(PROJECT_OWNER), json!({"user_id":reviewer,"role":"maintainer"})).await.0, StatusCode::OK);
+    assert_eq!(http(app, "PUT", &connect, Some(PROJECT_OWNER), json!(null)).await.0, StatusCode::OK);
+    assert_eq!(sqlx::query_scalar::<_, String>("SELECT role FROM project_memberships WHERE project_id=$1 AND user_id=$2")
+        .bind(project).bind(reviewer).fetch_one(pool).await.unwrap(), "maintainer");
+    let (status, created) = http(app, "POST", &create, Some(PROJECT_OWNER), input.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(http(app, "POST", &create, Some(PROJECT_OWNER), input).await.1, created);
+    let configuration: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM project_memberships WHERE project_id=$1 AND user_id=ANY($2)")
+        .bind(configuration).bind(actors.iter().map(|row|row.0).collect::<Vec<_>>()).fetch_one(pool).await.unwrap(), 3);
+    unsafe { std::env::remove_var("CICD_DEFAULT_AGENT_SUBJECTS_JSON"); }
+    eprintln!("FORGE_DEFAULT_AGENT_ENROLLMENT=verified");
 }
 
 async fn git_output(

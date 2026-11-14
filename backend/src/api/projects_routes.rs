@@ -4,7 +4,7 @@ use super::dto::{CreateProject, Project, ProjectMembership, ProjectMembershipInp
 use super::pipelines_routes::valid_project_role;
 use super::{ApiError, ApiResult, AppState, PageParams, list_projects_for_claims, pool};
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Extension, Path, State};
 use cicd_domain::repository_url::validate_repository_url;
 use serde::{Deserialize, Deserializer};
 use sqlx::PgPool;
@@ -96,11 +96,9 @@ pub(crate) async fn list_project_memberships(
 pub(crate) async fn upsert_project_membership(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
+    identity: Option<Extension<super::authz_mw::VerifiedRequestIdentity>>,
     Json(input): Json<ProjectMembershipInput>,
 ) -> ApiResult<ProjectMembership> {
-    if std::env::var_os("CICD_AUTH__CENTRAL_JWKS_URI").is_some() {
-        return Err(ApiError::forbidden());
-    }
     let role = input.role.trim();
     if !valid_project_role(role) {
         return Err(ApiError::bad_request(
@@ -110,16 +108,39 @@ pub(crate) async fn upsert_project_membership(
     let db = pool(&state)?;
     ensure_project_exists(db, project_id).await?;
     ensure_user_exists(db, input.user_id).await?;
-    let membership = upsert_project_membership_record(db, project_id, input.user_id, role).await?;
-    crate::platform::audit_user(
-        db,
+    let mut tx = db.begin().await.map_err(ApiError::internal)?;
+    let owner = central_machine_membership_owner(
+        &mut tx,
+        identity.as_ref().map(|v| &v.0),
+        input.user_id,
+        true,
+    )
+    .await?;
+    let membership =
+        upsert_project_membership_record(&mut *tx, project_id, input.user_id, role).await?;
+    let audit_actor = match owner {
+        Some((actor, _)) => format!("{actor}:{}:{}", membership.user_id, membership.role),
+        None => format!("{}:{}", membership.user_id, membership.role),
+    };
+    let identity_refs: Vec<_> = owner
+        .map(|v| v.0)
+        .into_iter()
+        .chain([membership.user_id])
+        .map(|id| serde_json::json!({"kind":"local_user_id","alias":id}))
+        .collect();
+    crate::platform::audit_with_refs(
+        &mut *tx,
         "project_membership.upserted",
         "project",
         project_id,
-        Some(&format!("{}:{}", membership.user_id, membership.role)),
-        membership.user_id,
+        Some(&audit_actor),
+        Some(serde_json::json!(identity_refs)),
     )
     .await?;
+    if let Some((_, clock)) = owner {
+        clock.bind_commit_clock(&mut tx).await?;
+    }
+    tx.commit().await.map_err(ApiError::internal)?;
     Ok(Json(membership))
 }
 
@@ -127,18 +148,24 @@ pub(crate) async fn upsert_project_membership(
 pub(crate) async fn delete_project_membership(
     State(state): State<Arc<AppState>>,
     Path((project_id, user_id)): Path<(Uuid, Uuid)>,
+    identity: Option<Extension<super::authz_mw::VerifiedRequestIdentity>>,
 ) -> ApiResult<serde_json::Value> {
-    if std::env::var_os("CICD_AUTH__CENTRAL_JWKS_URI").is_some() {
-        return Err(ApiError::forbidden());
-    }
     let db = pool(&state)?;
     ensure_project_exists(db, project_id).await?;
+    let mut tx = db.begin().await.map_err(ApiError::internal)?;
+    let owner = central_machine_membership_owner(
+        &mut tx,
+        identity.as_ref().map(|v| &v.0),
+        user_id,
+        false,
+    )
+    .await?;
     let Some(role) = sqlx::query_scalar::<_, String>(
         "SELECT role FROM project_memberships WHERE project_id = $1 AND user_id = $2",
     )
     .bind(project_id)
     .bind(user_id)
-    .fetch_optional(db)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(ApiError::internal)?
     else {
@@ -149,7 +176,7 @@ pub(crate) async fn delete_project_membership(
             "SELECT count(*) FROM project_memberships WHERE project_id = $1 AND role = 'maintainer'",
         )
         .bind(project_id)
-        .fetch_one(db)
+        .fetch_one(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
         if maintainer_count <= 1 {
@@ -161,21 +188,82 @@ pub(crate) async fn delete_project_membership(
     sqlx::query("DELETE FROM project_memberships WHERE project_id = $1 AND user_id = $2")
         .bind(project_id)
         .bind(user_id)
-        .execute(db)
+        .execute(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
-    crate::platform::audit_user(
-        db,
+    let audit_actor = match owner {
+        Some((actor, _)) => format!("{actor}:{user_id}"),
+        None => user_id.to_string(),
+    };
+    let identity_refs: Vec<_> = owner
+        .map(|v| v.0)
+        .into_iter()
+        .chain([user_id])
+        .map(|id| serde_json::json!({"kind":"local_user_id","alias":id}))
+        .collect();
+    crate::platform::audit_with_refs(
+        &mut *tx,
         "project_membership.deleted",
         "project",
         project_id,
-        Some(&user_id.to_string()),
-        user_id,
+        Some(&audit_actor),
+        Some(serde_json::json!(identity_refs)),
     )
     .await?;
+    if let Some((_, clock)) = owner {
+        clock.bind_commit_clock(&mut tx).await?;
+    }
+    tx.commit().await.map_err(ApiError::internal)?;
     Ok(Json(
         serde_json::json!({"deleted": user_id, "project_id": project_id}),
     ))
+}
+
+/// Human project authority may enroll an already authenticated central machine.
+/// Central human grants remain owned by Auth, not this local membership API.
+async fn central_machine_membership_owner(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    identity: Option<&super::authz_mw::VerifiedRequestIdentity>,
+    target: Uuid,
+    grant: bool,
+) -> Result<Option<(Uuid, crate::git_host::GitDeadline)>, ApiError> {
+    if std::env::var_os("CICD_AUTH__CENTRAL_JWKS_URI").is_none() {
+        return Ok(None);
+    }
+    let identity = identity.ok_or_else(ApiError::forbidden)?;
+    let central = identity.central.as_ref().ok_or_else(ApiError::forbidden)?;
+    if identity.product_personal.is_some()
+        || identity.claims.service_account_name.is_some()
+        || identity.claims.role == "service_account"
+        || central.subject_role.as_deref() == Some("service_account")
+        || identity.claims.sub == target
+    {
+        return Err(ApiError::forbidden());
+    }
+    identity.require_scope("ci-cd:write")?;
+    let (kind, enabled, subject): (String, bool, Option<String>) =
+        sqlx::query_as("SELECT role,enabled,central_sub FROM users WHERE id=$1 FOR SHARE")
+            .bind(target)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(ApiError::internal)?
+            .ok_or_else(|| ApiError::not_found_named("user"))?;
+    let subject = subject.as_deref().and_then(|value| {
+        Uuid::parse_str(value)
+            .ok()
+            .filter(|id| !id.is_nil() && id.to_string() == value)
+    });
+    if kind != "service_account"
+        || (grant && !enabled)
+        || subject.is_none()
+        || subject.is_some_and(|id| id.to_string() == central.context.user_id)
+    {
+        return Err(ApiError::forbidden());
+    }
+    let clock = crate::git_host::GitDeadline::native(
+        identity.original_deadline()?.ok_or_else(ApiError::forbidden)?,
+    )?;
+    Ok(Some((identity.claims.sub, clock)))
 }
 
 async fn ensure_project_exists(db: &PgPool, project_id: Uuid) -> Result<(), ApiError> {
@@ -204,12 +292,15 @@ async fn ensure_user_exists(db: &PgPool, user_id: Uuid) -> Result<(), ApiError> 
     }
 }
 
-async fn upsert_project_membership_record(
-    db: &PgPool,
+async fn upsert_project_membership_record<'e, E>(
+    db: E,
     project_id: Uuid,
     user_id: Uuid,
     role: &str,
-) -> Result<ProjectMembership, ApiError> {
+) -> Result<ProjectMembership, ApiError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
     sqlx::query_as::<_, ProjectMembership>(
         "WITH upsert AS ( \
              INSERT INTO project_memberships (project_id, user_id, role) \
@@ -228,6 +319,114 @@ async fn upsert_project_membership_record(
     .fetch_one(db)
     .await
     .map_err(ApiError::internal)
+}
+
+fn default_agent_subjects(
+    raw: Option<&str>,
+    required: bool,
+) -> Result<std::collections::BTreeMap<Uuid, String>, ApiError> {
+    use serde::de::{MapAccess, Visitor};
+    struct Subjects;
+    impl<'de> Visitor<'de> for Subjects {
+        type Value = std::collections::BTreeMap<Uuid, String>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("unique canonical subjects mapped to catalog professions")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut input: A) -> Result<Self::Value, A::Error> {
+            let mut result = Self::Value::new();
+            while let Some((subject, role)) = input.next_entry::<String, String>()? {
+                let id = subject.parse::<Uuid>().ok().filter(|id| !id.is_nil() && id.to_string() == subject);
+                let valid_role = role.len() >= 2 && role.len() <= 32
+                    && role.as_bytes()[0].is_ascii_lowercase()
+                    && role.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+                let id = id.filter(|_| valid_role)
+                    .ok_or_else(|| <A::Error as serde::de::Error>::custom("invalid catalog subject or profession"))?;
+                if result.insert(id, role).is_some() {
+                    return Err(<A::Error as serde::de::Error>::custom("duplicate catalog subject"));
+                }
+            }
+            Ok(result)
+        }
+    }
+    let Some(raw) = raw else {
+        return if required { Err(ApiError::service_unavailable("default_agent_projection_required")) }
+            else { Ok(std::collections::BTreeMap::new()) };
+    };
+    let mut input = serde_json::Deserializer::from_str(raw);
+    let result = serde::Deserializer::deserialize_map(&mut input, Subjects)
+        .map_err(|_| ApiError::service_unavailable("invalid_default_agent_projection"))?;
+    input.end().map_err(|_| ApiError::service_unavailable("invalid_default_agent_projection"))?;
+    if result.is_empty() {
+        return Err(ApiError::service_unavailable("default_agent_projection_required"));
+    }
+    Ok(result)
+}
+
+fn default_agent_project_role(profession: &str) -> &'static str {
+    match profession {
+        "developer" | "devops" => "developer",
+        _ => "viewer",
+    }
+}
+
+/// Base publishes installed catalog identities; this project owner grants only
+/// the existing project membership, atomically with its real repository binding.
+pub(crate) async fn enroll_default_agents(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project: Uuid,
+    repository: Uuid,
+    identity: Option<&super::authz_mw::VerifiedRequestIdentity>,
+) -> Result<(), ApiError> {
+    let raw = std::env::var("CICD_DEFAULT_AGENT_SUBJECTS_JSON")
+        .map(Some).or_else(|error| match error {
+            std::env::VarError::NotPresent => Ok(None),
+            _ => Err(ApiError::service_unavailable("invalid_default_agent_projection")),
+        })?;
+    let subjects = default_agent_subjects(raw.as_deref(),
+        state.config.sdlc_workspace.tracker_read_url.is_some()
+            || state.config.sdlc_workspace.operation_subject.is_some())?;
+    if subjects.is_empty() { return Ok(()); }
+    let identity = identity.ok_or_else(ApiError::forbidden)?;
+    if identity.claims.role == "service_account" || identity.claims.service_account_name.is_some() {
+        return Err(ApiError::forbidden());
+    }
+    identity.require_scope("ci-cd:write")?;
+    let human: Option<(bool, String, String)> = sqlx::query_as("SELECT u.enabled,u.role,coalesce((SELECT m.role FROM project_memberships m WHERE m.project_id=$2 AND m.user_id=u.id FOR SHARE),'') FROM users u WHERE u.id=$1 FOR SHARE OF u")
+        .bind(identity.claims.sub).bind(project)
+        .fetch_optional(&mut **tx).await.map_err(ApiError::internal)?;
+    if !human.is_some_and(|(enabled, kind, role)| enabled && kind != "service_account"
+        && (role == "maintainer" || matches!(identity.claims.role.as_str(), "admin" | "maintainer"))) {
+        return Err(ApiError::forbidden());
+    }
+    let binding: Option<(Uuid, Uuid, Uuid)> = sqlx::query_as("SELECT r.group_id,b.registry_instance_id,b.namespace_id FROM projects p JOIN repository_catalog r ON r.id=p.repository_id JOIN forge_namespace_bindings b ON b.resource_id=r.group_id JOIN forge_workspace_projects w ON w.registry_instance_id=b.registry_instance_id AND w.namespace_id=b.namespace_id WHERE p.id=$1 AND r.id=$2 AND r.ready AND b.state='active' AND w.state='active' FOR UPDATE OF p FOR SHARE OF r,b,w")
+        .bind(project).bind(repository).fetch_optional(&mut **tx).await.map_err(ApiError::internal)?;
+    let (group, registry, namespace) = binding
+        .ok_or_else(|| ApiError::conflict("default_agent_project_binding_required"))?;
+    let command = crate::namespace::binding_on(&mut **tx, group).await?
+        .ok_or_else(|| ApiError::conflict("default_agent_project_binding_required"))?;
+    if command.state != "active" || command.resource.resource_id != group
+        || command.namespace.registry_instance_id != registry || command.namespace.namespace_id != namespace {
+        return Err(ApiError::conflict("default_agent_project_binding_changed"));
+    }
+    for (subject, profession) in subjects {
+        let user: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE central_sub=$1 AND role='service_account' AND enabled FOR SHARE")
+            .bind(subject.to_string()).fetch_optional(&mut **tx).await.map_err(ApiError::internal)?;
+        let user = user.ok_or_else(|| ApiError::service_unavailable("default_agent_principal_unconfirmed"))?;
+        let role = default_agent_project_role(&profession);
+        let changed = sqlx::query("INSERT INTO project_memberships(project_id,user_id,role) VALUES($1,$2,$3) ON CONFLICT(project_id,user_id) DO UPDATE SET role=EXCLUDED.role,updated_at=now() WHERE project_memberships.role='viewer' AND EXCLUDED.role='developer'")
+            .bind(project).bind(user).bind(role).execute(&mut **tx).await.map_err(ApiError::internal)?;
+        if changed.rows_affected() != 0 {
+            crate::platform::audit_with_refs(&mut **tx, "project_membership.upserted", "project", project,
+                Some(&format!("{}:{user}:{role}", identity.claims.sub)),
+                Some(serde_json::json!([{"kind":"local_user_id","alias":user}]))) .await?;
+        }
+    }
+    let clock = match identity.central.as_ref() {
+        Some(central) => crate::git_host::GitDeadline::identity(central),
+        None => crate::git_host::GitDeadline::native(identity.original_deadline()?.ok_or_else(ApiError::forbidden)?)?,
+    };
+    clock.bind_commit_clock(tx).await
 }
 
 pub(crate) fn default_project_role(global_role: &str) -> Option<&'static str> {
@@ -348,6 +547,31 @@ mod tests {
         routing::{patch, post},
     };
     use tower::ServiceExt;
+
+    #[test]
+    fn default_agent_projection_requires_installed_subjects_and_rejects_invalid_map() {
+        assert!(default_agent_subjects(None, false).unwrap().is_empty());
+        assert!(default_agent_subjects(None, true).is_err());
+        let subject = Uuid::new_v4();
+        for raw in ["{}".to_owned(), "[]".to_owned(),
+            format!(r#"{{"{subject}":"reviewer","{subject}":"developer"}}"#),
+            format!(r#"{{"{}":"reviewer"}}"#, Uuid::nil()),
+            format!(r#"{{"{}":"reviewer"}}"#, subject.simple()),
+            format!(r#"{{"{subject}":"Reviewer"}}"#),
+            format!(r#"{{"{subject}":""}}"#),
+        ] { assert!(default_agent_subjects(Some(&raw), true).is_err(), "{raw}"); }
+    }
+
+    #[test]
+    fn default_agent_projection_uses_stage_write_policy_without_fixed_catalog_size() {
+        let subject = Uuid::new_v4();
+        let map = default_agent_subjects(Some(&format!(r#"{{"{subject}":"release_auditor"}}"#)), true).unwrap();
+        assert_eq!(map.get(&subject).unwrap(), "release_auditor");
+        for role in ["project_manager", "analyst", "architect", "reviewer", "tester", "release_auditor"] {
+            assert_eq!(default_agent_project_role(role), "viewer");
+        }
+        for role in ["developer", "devops"] { assert_eq!(default_agent_project_role(role), "developer"); }
+    }
 
     fn project_router() -> Router {
         let config = crate::config::RuntimeConfig::from_env_source(|_| None, false).unwrap();

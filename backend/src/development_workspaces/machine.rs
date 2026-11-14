@@ -1,6 +1,6 @@
 //! Native agent access through project membership and assignment-scoped workspace operations.
 use super::{
-    assignment::{AssignmentAccess, DeveloperAssignment, developer_action},
+    assignment::{AssignmentAccess, WorkspaceAssignment, machine_action},
     tracker,
 };
 use crate::{
@@ -80,6 +80,7 @@ enum Target {
     Identity,
     TaskPulls,
     Repository(Uuid),
+    RepositoryComment(Uuid),
     Storage,
     Project(Uuid),
     Workspace(Uuid),
@@ -120,7 +121,9 @@ fn target(method: &str, path: &str) -> Option<Target> {
                 ))
                 || (method == "POST" && *operation == "comments")) =>
         {
-            Some(Target::Repository(canonical(repository)?))
+            let repository = canonical(repository)?;
+            Some(if method == "POST" { Target::RepositoryComment(repository) }
+                else { Target::Repository(repository) })
         }
         ["repos", _storage, operation]
             if (method == "GET"
@@ -255,6 +258,10 @@ pub(crate) async fn authenticate(
             repository_access(pool, actor, repository, method != "GET").await?;
             None
         },
+        Target::RepositoryComment(repository) => {
+            repository_access(pool, actor, repository, false).await?;
+            None
+        },
         Target::Storage => {
             let storage = decoded_repository.ok_or_else(ApiError::forbidden)?;
             let storage = crate::repository_catalog::resolve_storage(pool, storage).await?;
@@ -343,11 +350,12 @@ pub(crate) async fn lock_repository(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     storage: &str,
     identity: &VerifiedRequestIdentity,
+    code_write: bool,
 ) -> Result<GitDeadline, ApiError> {
     let verified = identity.central.as_ref().ok_or_else(ApiError::forbidden)?;
     let subject = require_token(verified, true)?;
-    let projects: Vec<Uuid> = sqlx::query_scalar("SELECT p.id FROM projects p JOIN repository_catalog r ON r.id=p.repository_id JOIN project_memberships m ON m.project_id=p.id JOIN users u ON u.id=m.user_id WHERE r.storage_name=$1 AND m.user_id=$2 AND m.role IN ('developer','maintainer') AND u.role='service_account' AND u.enabled AND u.central_sub=$3 FOR SHARE OF p,m,u")
-        .bind(storage).bind(identity.claims.sub).bind(subject.to_string()).fetch_all(&mut **tx).await.map_err(ApiError::internal)?;
+    let projects: Vec<Uuid> = sqlx::query_scalar("SELECT p.id FROM projects p JOIN repository_catalog r ON r.id=p.repository_id JOIN project_memberships m ON m.project_id=p.id JOIN users u ON u.id=m.user_id WHERE r.storage_name=$1 AND m.user_id=$2 AND (NOT $4 OR m.role IN ('developer','maintainer')) AND u.role='service_account' AND u.enabled AND u.central_sub=$3 FOR SHARE OF p,m,u")
+        .bind(storage).bind(identity.claims.sub).bind(subject.to_string()).bind(code_write).fetch_all(&mut **tx).await.map_err(ApiError::internal)?;
     if projects.is_empty() {
         return Err(ApiError::forbidden());
     }
@@ -356,25 +364,26 @@ pub(crate) async fn lock_repository(
     Ok(clock)
 }
 
-fn allowed_check(workspace: &Workspace, action: &WorkspaceAction) -> bool {
-    if let WorkspaceAction::Check {
-        recipe,
-        source_pipeline_id,
-        ..
-    } = action
-    {
-        return source_pipeline_id.is_none()
-            && workspace.profile["checks"]
-                .as_array()
-                .is_some_and(|checks| {
-                    checks.iter().any(|c| {
-                        c["key"] == *recipe
-                            && c["executor"] == "forge"
-                            && c["requiresRuntime"] == false
-                    })
-                });
+/// Current machines use only their explicitly published Check executor.
+pub(super) fn require_pipeline(action: &WorkspaceAction, plan: &Value, profile: &Value) -> Result<(), ApiError> {
+    if plan.get("baseResourceTarget").is_some() {
+        return super::base_delivery::require_action(action, plan, profile);
     }
-    true
+    if let WorkspaceAction::Check { recipe, source_pipeline_id: None, .. } = action
+        && let Some(check) = profile["checks"].as_array().and_then(|checks|
+            checks.iter().find(|check| check["key"] == *recipe && check["executor"] == "forge-build"))
+    {
+        return super::catalog::validate_publication_recipe(check, &plan["pipeline"]);
+    }
+    let Some(jobs) = plan["pipeline"]["jobs"].as_object() else { return Ok(()); };
+    let typed = jobs.values().any(|job| job.get("image_publish").is_some() || job.get("helm_deploy").is_some());
+    if !typed { return Ok(()); }
+    if let WorkspaceAction::Check { source_pipeline_id: Some(source), .. } = action
+        && !source.is_nil() && jobs.len() == 1
+        && jobs.values().all(|job| job.get("image_publish").is_none()
+            && job["helm_deploy"]["source_pipeline_id"] == source.to_string())
+    { return Ok(()); }
+    Err(ApiError::forbidden())
 }
 
 // No Debug: the ciphertext and decrypted bearer must never enter API DTOs/logs.
@@ -386,7 +395,7 @@ struct Credential {
     actor: Uuid,
     subject: Uuid,
     issuer: String,
-    assignment: DeveloperAssignment,
+    assignment: WorkspaceAssignment,
     token: String,
 }
 
@@ -397,7 +406,7 @@ pub(super) async fn seal(
     identity: &VerifiedRequestIdentity,
     action: &WorkspaceAction,
 ) -> Result<Value, ApiError> {
-    if !principal(identity) || !developer_action(action) || !allowed_check(workspace, action) {
+    if !principal(identity) || !machine_action(action) {
         return Err(ApiError::forbidden());
     }
     let verified = identity.central.as_ref().ok_or_else(ApiError::forbidden)?;
@@ -434,13 +443,14 @@ pub(super) async fn seal(
         AssignmentAccess::for_action(action),
     )
     .await?;
+    assignment.require_action(action, &workspace.profile)?;
     if let Some(preparation) = preparation {
         preparation.require_source(action)?;
     }
     if !matches!(action, WorkspaceAction::BeginSession { .. }) {
         let saved:Option<Value>=sqlx::query_scalar("SELECT machine_assignment FROM development_workspace_sessions WHERE workspace_id=$1 AND ended_at IS NULL AND actor_id=$2 AND owner_subject=$3")
             .bind(workspace.id).bind(identity.claims.sub).bind(subject).fetch_optional(pool).await.map_err(ApiError::internal)?.flatten();
-        let saved: DeveloperAssignment =
+        let saved: WorkspaceAssignment =
             serde_json::from_value(saved.ok_or_else(ApiError::forbidden)?)
                 .map_err(|_| ApiError::forbidden())?;
         assignment.require_same(&saved)?;
@@ -464,7 +474,7 @@ pub(super) async fn seal(
 }
 
 pub(super) struct Confirmed {
-    pub assignment: DeveloperAssignment,
+    pub assignment: WorkspaceAssignment,
     pub clock: GitDeadline,
     preparation: Option<super::assignment::WorkspacePreparation>,
 }
@@ -477,13 +487,14 @@ pub(super) async fn verify(
     actor: Uuid,
     subject: Uuid,
     action: &WorkspaceAction,
-    saved: &Value,
+    plan: &Value,
     secrets: &crate::config::SecretsConfig,
 ) -> Result<Confirmed, ApiError> {
-    if !developer_action(action) || !allowed_check(workspace, action) {
+    if !machine_action(action) {
         return Err(ApiError::forbidden());
     }
-    let encrypted = saved["sealed"]
+    require_pipeline(action, plan, &workspace.profile)?;
+    let encrypted = plan["developerAuthority"]["sealed"]
         .as_str()
         .filter(|s| s.len() < 65536)
         .ok_or_else(ApiError::forbidden)?;
@@ -497,6 +508,7 @@ pub(super) async fn verify(
     {
         return Err(ApiError::forbidden());
     }
+    credential.assignment.require_action(action, &workspace.profile)?;
     let verified = crate::central_auth::try_verified_central(&credential.token)
         .await?
         .ok_or_else(ApiError::forbidden)?;
@@ -524,7 +536,7 @@ pub(super) async fn confirm_identity(
     workspace: &Workspace,
     actor: Uuid,
     verified: VerifiedCentralToken,
-    saved: &DeveloperAssignment,
+    saved: &WorkspaceAssignment,
     write: bool,
     access: AssignmentAccess,
 ) -> Result<Confirmed, ApiError> {
@@ -544,10 +556,6 @@ pub(super) async fn confirm_identity(
         tracker::read_assignment(&namespace, workspace, saved.task_id, subject, access).await?;
     assignment.require_same(saved)?;
     let clock = GitDeadline::identity(&verified);
-    let clock = match &preparation {
-        Some(preparation) => clock.cap_until(preparation.expires_at),
-        None => clock,
-    };
     clock.require()?;
     Ok(Confirmed {
         assignment,
@@ -581,7 +589,7 @@ pub(crate) async fn pipeline_clock(
         actor,
         subject,
         &action,
-        &plan["developerAuthority"],
+        &plan,
         &secrets,
     )
     .await?;
@@ -591,6 +599,39 @@ pub(crate) async fn pipeline_clock(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn machine_pipeline_rejects_publication_and_only_admits_frozen_deploy_only_check() {
+        let source=Uuid::new_v4();
+        let check=WorkspaceAction::Check{recipe:"release".into(),source_commit:"a".repeat(40),source_pipeline_id:Some(source)};
+        let plan=json!({"pipeline":{"jobs":{"release":{"helm_deploy":{"source_pipeline_id":source}}}}});
+        assert!(require_pipeline(&check,&plan,&json!({})).is_ok());
+        let developer=WorkspaceAction::Check{recipe:"release".into(),source_commit:"a".repeat(40),source_pipeline_id:None};
+        assert!(require_pipeline(&developer,&plan,&json!({})).is_err());
+        for jobs in [json!({"publish":{"image_publish":{}}}),
+            json!({"release":{"helm_deploy":{"source_pipeline_id":Uuid::new_v4()}}}),
+            json!({"release":{"helm_deploy":{"source_pipeline_id":source}},"commands":{"commands":["false"]}})] {
+            assert!(require_pipeline(&check,&json!({"pipeline":{"jobs":jobs}}),&json!({})).is_err());
+        }
+        assert!(require_pipeline(&developer,&json!({"pipeline":{"jobs":{"unit":{"commands":["test"]}}}}),&json!({})).is_ok());
+    }
+
+    #[test]
+    fn developer_publication_requires_the_selected_explicit_profile_and_frozen_shape() {
+        let action = WorkspaceAction::Check {recipe:"publish".into(),source_commit:"a".repeat(40),source_pipeline_id:None};
+        let profile = json!({"checks":[{"key":"publish","kind":"build","executor":"forge-build","requiresRuntime":false}]});
+        let plan = json!({"pipeline":{"version":1,"jobs":{"publish":{"image_publish":{
+            "context":".","dockerfile":"Dockerfile","repository":"registry.example.test/team/application",
+            "descriptor_artifact":"out/build.json","published_artifact":"out/image.json"}}}}});
+        assert!(require_pipeline(&action,&plan,&profile).is_ok());
+        assert!(require_pipeline(&action,&plan,&json!({})).is_err());
+        let mut ordinary = profile.clone(); ordinary["checks"][0]["executor"] = json!("forge");
+        assert!(require_pipeline(&action,&plan,&ordinary).is_err());
+        let mut shell = plan.clone(); shell["pipeline"]["jobs"]["publish"] = json!({"commands":["false"]});
+        assert!(require_pipeline(&action,&shell,&profile).is_err());
+        let mut mixed = plan.clone(); mixed["pipeline"]["jobs"]["deploy"] = json!({"helm_deploy":{}});
+        assert!(require_pipeline(&action,&mixed,&profile).is_err());
+    }
+
     #[test]
     fn pr_routes_allow_review_reads_and_metadata_writes_without_execution_actions() {
         let repository = Uuid::new_v4();
@@ -607,6 +648,8 @@ mod tests {
         }
         assert!(handles("GET", "/api/v1/task-pulls"));
         assert!(handles("POST", &format!("{root}/1/comments")));
+        assert!(matches!(target("POST", &format!("{root}/1/comments")), Some(Target::RepositoryComment(_))));
+        assert!(matches!(target("POST", &root), Some(Target::Repository(_))));
         for suffix in ["action", "merge", "tasks"] {
             assert!(!handles("POST", &format!("{root}/1/{suffix}")));
         }
