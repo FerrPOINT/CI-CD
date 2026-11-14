@@ -900,13 +900,40 @@ async fn exercise_automatic_memberships(app: &Router, pool: &PgPool, data: &Valu
     unsafe { std::env::set_var("CICD_DEFAULT_AGENT_SUBJECTS_JSON", &raw); }
     let (group, command): (Uuid, Value) = sqlx::query_as("SELECT b.resource_id,b.command FROM forge_namespace_bindings b JOIN repository_catalog r ON r.group_id=b.resource_id WHERE r.id=$1")
         .bind(repository).fetch_one(pool).await.unwrap();
+    // Foreign custody must be internally consistent too; never corrupt the
+    // original namespace projection to arrange an HTTP authorization negative.
+    let foreign_group = Uuid::new_v4();
+    let foreign_namespace = Uuid::new_v4();
+    let foreign_repository = Uuid::new_v4();
     let mut foreign = command.clone();
-    foreign["namespace"]["namespace_id"] = json!(Uuid::new_v4());
-    sqlx::query("UPDATE forge_namespace_bindings SET command=$2 WHERE resource_id=$1")
-        .bind(group).bind(foreign).execute(pool).await.unwrap();
-    assert_eq!(http(app, "PUT", &connect, Some(PROJECT_OWNER), json!(null)).await.0, StatusCode::CONFLICT);
-    sqlx::query("UPDATE forge_namespace_bindings SET command=$2 WHERE resource_id=$1")
-        .bind(group).bind(command).execute(pool).await.unwrap();
+    foreign["namespace"]["namespace_id"] = json!(foreign_namespace);
+    foreign["resource"]["resource_id"] = json!(foreign_group);
+    foreign["operation_id"] = json!(Uuid::new_v4());
+    sqlx::query("INSERT INTO git_groups(id,slug,name,namespace_managed) VALUES($1,$2,'Foreign enrollment fixture',true)")
+        .bind(foreign_group).bind(format!("foreign-{}",foreign_group.simple())).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,$4,$5,$6)")
+        .bind(foreign_group).bind(id("registry")).bind(foreign_namespace)
+        .bind(foreign["generation"].as_i64().unwrap()).bind(foreign["state"].as_str().unwrap())
+        .bind(&foreign).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO repositories(id,name,visibility) VALUES($1,$2,'private')")
+        .bind(foreign_repository).bind(format!("foreign-{}",foreign_repository.simple())).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO repository_catalog(id,group_id,slug,kind,external_url,ready) VALUES($1,$2,'foreign','external','https://example.invalid/foreign.git',true)")
+        .bind(foreign_repository).bind(foreign_group).execute(pool).await.unwrap();
+    let foreign_operation = Uuid::new_v4();
+    let mut foreign_input = input.clone();
+    foreign_input["operation_id"] = json!(foreign_operation);
+    let (status, denied) = http(app, "POST", &format!("/api/v1/catalog/repositories/{foreign_repository}/delivery-configs"),
+        Some(PROJECT_OWNER), foreign_input).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{denied}");
+    assert!(denied.to_string().contains("default_agent_project_binding_required"), "{denied}");
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM delivery_configuration_operations WHERE operation_id=$1")
+        .bind(foreign_operation).fetch_one(pool).await.unwrap(), 0);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM projects WHERE repository_id=$1")
+        .bind(foreign_repository).fetch_one(pool).await.unwrap(), 0);
+    assert_eq!(sqlx::query_scalar::<_,Value>("SELECT command FROM forge_namespace_bindings WHERE resource_id=$1")
+        .bind(group).fetch_one(pool).await.unwrap(), command);
+    assert_eq!(sqlx::query_scalar::<_,Uuid>("SELECT repository_id FROM projects WHERE id=$1")
+        .bind(project).fetch_one(pool).await.unwrap(), repository);
     assert_eq!(snapshot().fetch_all(pool).await.unwrap(), before);
     assert_eq!(http(app, "PUT", &format!("/api/v1/catalog/repositories/{repository}/delivery-configs/{}", Uuid::new_v4()), Some(PROJECT_OWNER), json!(null)).await.0, StatusCode::NOT_FOUND);
 
