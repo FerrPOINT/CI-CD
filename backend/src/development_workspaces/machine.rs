@@ -658,6 +658,119 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    #[ignore = "requires owned CICD_TEST_DATABASE_URL PostgreSQL 17 fixture"]
+    async fn long_credential_database_clock_preserves_original_authority_and_pool_defaults() {
+        use sqlx::postgres::PgConnectOptions;
+        use std::{str::FromStr, time::Duration};
+
+        async fn settings(connection: &mut PgConnection) -> (String, i64, i64, i32) {
+            sqlx::query_as(
+                "SELECT COALESCE(current_setting('forge.request_valid_until',true),''),
+                 s.setting::bigint,t.setting::bigint,pg_backend_pid()
+                 FROM pg_settings s CROSS JOIN pg_settings t
+                 WHERE s.name='statement_timeout' AND t.name='transaction_timeout'",
+            )
+            .fetch_one(connection)
+            .await
+            .unwrap()
+        }
+
+        let url = std::env::var("CICD_TEST_DATABASE_URL")
+            .expect("explicit owned PostgreSQL fixture required");
+        let options = PgConnectOptions::from_str(&url).unwrap();
+        assert!(
+            options
+                .get_database()
+                .is_some_and(|name| name.starts_with("forge_test_")),
+            "refuse a working database"
+        );
+        let operation = Uuid::new_v4();
+        let long = GitDeadline::native(
+            std::time::Instant::now() + Duration::from_secs(365 * 24 * 60 * 60),
+        )
+        .unwrap();
+        let original_until = long.valid_until().unwrap().unwrap().to_rfc3339();
+        let pool = crate::request_database::pool_options()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(3))
+            .connect_lazy_with(
+                options
+                    .clone()
+                    .options([("statement_timeout", "0"), ("transaction_timeout", "0")]),
+            );
+        // The lazy pool opens its first connection inside the real creation clock:
+        // after_connect must accept a valid credential longer than the GUC range.
+        let first = with_creation(operation, long, async {
+            let mut connection = pool.acquire().await.unwrap();
+            settings(&mut connection).await
+        })
+        .await;
+        assert_eq!(first.0, original_until);
+        assert_eq!((first.1, first.2), (i64::from(i32::MAX), i64::from(i32::MAX)));
+        // A second original clock is stamped by before_acquire on the same socket.
+        let later = long.cap_until(chrono::Utc::now().timestamp() + 40 * 24 * 60 * 60);
+        let reused = with_creation(operation, later, async {
+            let mut connection = pool.acquire().await.unwrap();
+            settings(&mut connection).await
+        })
+        .await;
+        assert_eq!(reused.3, first.3);
+        assert_eq!(reused.0, later.valid_until().unwrap().unwrap().to_rfc3339());
+        assert_ne!(reused.0, original_until, "reused connection must be restamped");
+        assert_eq!((reused.1, reused.2), (first.1, first.2));
+        let reset = {
+            let mut connection = pool.acquire().await.unwrap();
+            settings(&mut connection).await
+        };
+        assert_eq!(reset, (String::new(), 0, 0, first.3));
+        pool.close().await;
+
+        let pool = crate::request_database::pool_options()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(3))
+            .connect_lazy_with(options.options([
+                ("statement_timeout", "7000"),
+                ("transaction_timeout", "9000"),
+            ]));
+        let stricter = with_creation(operation, long, async {
+            let mut connection = pool.acquire().await.unwrap();
+            settings(&mut connection).await
+        })
+        .await;
+        assert_eq!(stricter.0, original_until);
+        assert_eq!((stricter.1, stricter.2), (7000, 9000));
+        let short = GitDeadline::native(std::time::Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        let short_settings = with_creation(operation, short, async {
+            let mut connection = pool.acquire().await.unwrap();
+            settings(&mut connection).await
+        })
+        .await;
+        assert_eq!(short_settings.3, stricter.3);
+        assert_eq!(short_settings.0, short.valid_until().unwrap().unwrap().to_rfc3339());
+        assert!(short_settings.1 > 0 && short_settings.1 <= 5000);
+        assert_eq!(short_settings.1, short_settings.2);
+        let reset = {
+            let mut connection = pool.acquire().await.unwrap();
+            settings(&mut connection).await
+        };
+        assert_eq!(reset, (String::new(), 7000, 9000, stricter.3));
+
+        let expired = long.cap_until(chrono::Utc::now().timestamp() - 1);
+        assert!(expired.require().is_err());
+        let refused = with_creation(operation, expired, pool.acquire()).await;
+        assert!(refused.is_err(), "expired original proof must not acquire a connection");
+        // Failed finite checkout cannot poison a subsequent technical checkout.
+        let reset = {
+            let mut connection = pool.acquire().await.unwrap();
+            settings(&mut connection).await
+        };
+        assert_eq!((reset.0, reset.1, reset.2), (String::new(), 7000, 9000));
+        assert_eq!(long.valid_until().unwrap().unwrap().to_rfc3339(), original_until);
+        pool.close().await;
+    }
+
     #[test]
     fn workspace_routes_do_not_open_registration_recovery_git_or_deployment() {
         let id = Uuid::new_v4();
