@@ -49,8 +49,7 @@ RUN find src domain app infra api cli migration -name '*.rs' -exec touch {} + \
  && /usr/local/cargo/bin/cargo build --locked --release -p cicd-server -p cicd-cli
 
 # Keep migration packaging independent from the already cached server build.
-RUN --mount=type=cache,id=forge-cargo-registry-rust188,target=/usr/local/cargo/registry,sharing=shared \
-    /usr/local/cargo/bin/cargo build --locked --release -p cicd-migrate --bin cicd-migrate \
+RUN /usr/local/cargo/bin/cargo build --locked --release -p cicd-migrate --bin cicd-migrate \
  && install -m 0755 /app/target/release/cicd-migrate /cicd-migrate
 
 FROM debian:bookworm-slim
