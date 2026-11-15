@@ -808,6 +808,7 @@ pub(crate) async fn create_pull_request(
                 &mut transaction,
                 &input.repository_name,
                 &identity.0,
+                true,
             )
             .await?,
         )

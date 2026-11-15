@@ -53,10 +53,11 @@ Developer получает Central PAT со scopes `ci-cd:read` / `ci-cd:write` 
 project/task, agent, machine subject, assignment/execution UUID,
 версия назначения и подтверждённые исходники. Tracker также перепроверяет
 актуальный доступ назначенного исполнителя к проекту.
-Резервация в `Ready` разрешает открыть сессию, читать Git и подтвердить
-подготовку точного SHA. Закрытие собственной сессии доступно для того же
-назначения, пока оно видимо в Tracker, включая завершение подготовки после
-истечения резервации. Проверки и push требуют `InProgress`.
+Текущее назначение в `Ready` разрешает открыть сессию, читать Git и подтвердить
+подготовку точного SHA только при `execution.workspace_preparation_authorized=true`.
+Отсутствующее или false поле закрывает подготовку; прежний timestamp не заменяет
+этот допуск. Закрытие собственной сессии доступно для того же назначения,
+пока оно видимо в Tracker. Проверки и push требуют `InProgress`.
 Fleet сохраняет исходный ID, payload и ожидаемую версию до отправки команды.
 После потери ответа оператор сверяет исходную операцию Forge. Неизвестный
 результат удерживает сессию до сверки.
@@ -65,23 +66,57 @@ Fleet сохраняет исходный ID, payload и ожидаемую ве
 Forge source reader проверяет реальный instance/repository/namespace перед
 подтверждением. Старые source receipts без поля сохраняют прежние hashes и
 человеческий сценарий, но не открывают Developer-доступ догадкой по проекту.
-Перед выдачей членства owner проверяет identity через существующий
-`GET /auth/principal`: ответ содержит только собственные local subject/scopes,
-не проектный доступ. Этот local subject передаётся существующему
-`cicd-cli member upsert --project ... --user ... --role developer` под owner
-credential. Сам вход с машинным PAT не выдаёт членства или иных прав.
+Base подтверждает каждого установленного Forge-агента его собственным PAT через
+`GET /api/v1/auth/principal` и автоматически проецирует текущий каталог как
+`CICD_DEFAULT_AGENT_SUBJECTS_JSON={centralSubject:role_key}`. Local `sub` ответа
+отличается от central subject; `service_account.name` имеет вид `central:<subject>`.
+Вход с PAT регистрирует identity, но сам по себе не выдаёт членства.
+
+Штатные создание repository-bound delivery configuration, подключение repository
+к configuration и регистрация development workspace в той же транзакции добавляют
+членство установленным агентам. Проверяются human owner, текущая credential,
+точные project/repository и активная namespace binding. Developer и DevOps получают
+минимум `developer`, остальные профессии каталога — `viewer`; более высокие
+существующие права сохраняются. Повтор подключения с тем же binding идемпотентен.
+При установленном SDLC (`CICD_TASK_TRACKER_URL` или `CICD_SDLC_WORKSPACE_SUBJECT`)
+отсутствие проекции либо неподтверждённый/отключённый machine principal явно
+отклоняет подключение. Standalone без установленного каталога не выполняет
+автоматическое enrollment. Создание URL-only project ждёт его обычного repository
+connect: из URL не выводятся namespace или дополнительные права.
+
+В central mode этот membership API принимает только уже проверенную машинную
+identity: её локальная строка создаётся по действующему central PAT через
+`GET /auth/principal`, имеет `role=service_account` и неизменный `central_sub`.
+Human owner при необходимости сопровождает отдельные явные grants прежними
+`member upsert` / `member remove`; нормальное подключение проекта не требует этих
+ручных команд. Машина не выдаёт доступ себе.
+Новый grant отключённой машине запрещён, отзыв её прежнего членства разрешён.
+Запись membership и audit коммитятся вместе и ограничены исходной authority
+запроса. API по-прежнему не меняет central human grants: ими владеет Auth.
+Auth directory содержит только людей и не служит регистрацией machine principal;
+её ответ не содержит поля роли. Значения токенов owner и агента не передаются
+друг другу и не входят в payload membership.
 
 Тот же PAT используется для `cicd-cli pr create` и `cicd-cli pr for-task`.
 Forge проверяет членство Developer и привязку PR к задаче. Отдельный
 `CICD_PR_API_TOKEN` в конфигурации этой роли переопределил бы identity.
+Reviewer с `viewer` может оставить PR-комментарий с `ci-cd:write`; это точное
+metadata-действие, проверяемое при входе и COMMIT. Создание PR, запись кода и
+workspace execution по-прежнему требуют соответствующих более высоких прав.
 После дополнительного push Developer продолжает работу с тем же PR.
 Текущий SHA его ветки показывает `cicd-cli pr review-context`; ссылка
 на задачу сохраняет SHA на момент привязки.
 
 Доступны чтение проекта, своя сессия, prepare и опубликованные Forge-проверки
 без runtime-доставки. Create/register, Start/Stop, Build, recovery, reconcile,
-произвольные pipelines и выпуск этим доступом не разрешаются. Опубликованные
-рецепты агента не содержат `image_publish` / `helm_deploy`. Результаты jobs,
+произвольные pipelines и runtime deployment этим доступом не разрешаются.
+Для публикации образа владелец может явно объявить Check с `kind: build`,
+`executor: forge-build`, `requiresRuntime: false`, без `commands`. Его опубликованный
+рецепт содержит ровно одну job только с `image_publish`; существующий typed spec
+проверяет context, Dockerfile, registry repository и distinct artifact paths.
+Произвольные shell jobs, зависимости, mixed recipes и `helm_deploy` запрещены.
+Обычные `requiredDeveloperChecks` остаются проверками `forge`; publication Check
+может дополнять их. Результаты jobs,
 логи и artifacts читаются только от его собственных workspace-операций.
 
 Новое начало сессии Developer требует `requiredDeveloperChecks` в закреплённом
@@ -191,8 +226,47 @@ Typed jobs `image_publish` и `helm_deploy` исполняют закреплё�
 завершённой сборки через `dev-workspace check --source-pipeline UUID` (поле
 `source_pipeline_id` команды `check`). Forge использует опубликованный рецепт
 `forge-delivery` с одной Helm job и оставляет в плане только доставку.
-Другие рецепты и машинные сессии этот параметр не принимают. Квитанция содержит
-`sourcePipelineId`.
+Другие рецепты этот параметр не принимают. Настоящий publication pipeline
+должен успешно завершиться для того же проекта и commit; Forge проверяет его
+immutable plan/config hashes, typed publication job и исходный image descriptor.
+Квитанция содержит `sourcePipelineId`.
+
+Configured DevOps использует собственный Central PAT и собственную writer session
+того же зарегистрированного workspace из sealed Tracker source binding. Штатный
+`begin-session` разрешён для текущего Deployment assignment в Ready до dispatch,
+без Developer preparation commit. Сам delivery Check требует InProgress,
+опубликованный executor `forge-delivery`, явный `--source-pipeline` и точный HEAD
+назначенного candidate ref. Prepare, Build, Git transport и lifecycle-команды
+DevOps не выдаются. Developer сохраняет только `forge`, non-runtime checks без
+source pipeline. Его дополнительный publication Check использует только явно
+опубликованный `forge-build` и не получает Helm target rights. Перед созданием
+pipeline Forge сверяет SHA с текущим candidate HEAD; последующие claim/effects
+сохраняют этот immutable SHA и повторно проверяют тот же PAT, assignment и
+publication-only shape сохранённого execution plan. Текущий machine subject, assignment/execution/version, source,
+namespace, repository и project сверяются при записи authority и перед каждым
+новым runner effect. Существующие human pipeline/session правила сохраняются.
+
+Exact-key `dev-workspace operation --workspace UUID --operation-id UUID` сохраняет
+оригинальные request, pipeline ID и результат. Для machine-authority delivery Check результат
+добавляет `deploymentObservation` формата
+`forge/kubernetes-deployment-observation/v1`: phase, deploymentId, pipelineId,
+attemptId, leaseId, generation, sourceCommit, namespaceUid, releaseRevision и
+вложенную receipt `forge/kubernetes-deployment/v1`. Receipt дополнительно связывает
+sourcePipelineId, cluster/namespace/release, immutable images и health readback.
+Forge читает только deployment исходной operation/pipeline и проверяет observation
+тем же typed validator относительно сохранённого execution offer. Списки
+последних deployments и агентский отчёт не выбирают квитанцию. Успех требует
+успешного pipeline и phase `deployed`; отсутствующая или несовместимая observation
+даёт `unknown`, `workspace_deployment_receipt_unconfirmed` и
+`requiresReconciliation:true`, без пустого успеха. Human операции сохраняют прежние
+result/state semantics; новое обязательное readback условие к ним не применяется.
+
+GET оригинальных operations/pipelines остаётся read-only по project membership
+и собственному PAT читателя: старое назначение и session не присваиваются DevOps.
+Связь accepted Tester → Developer result/artifacts проверяет Fleet. Сам Forge
+подтверждает publication/deployment execution, а не смысловое принятие отчётов.
+Нужен настоящий опубликованный application target и delivery recipe; source-only
+workspace не является доставленным приложением.
 
 Временное окружение связывается с целью `workspace_target`. Start и Stop
 управляют процессами, сохраняя checkout и данные. Сопровождающий может закрыть
@@ -214,7 +288,8 @@ deployment offer. Машинная сессия Developer не разрешае�
 занятость и environment binding проверяются отдельно.
 
 Для автоматического Developer Fleet открывает сессию и готовит checkout до
-запуска агента. Forge проверяет текущую резервацию Tracker и её срок действия.
+запуска агента. Forge проверяет текущее назначение Tracker и явный допуск
+`workspace_preparation_authorized`, не срок исторической резервации.
 В этот период доступны открытие и закрытие собственной сессии, чтение
 назначенного Git-репозитория и подготовка точного SHA из Tracker. Проверки
 кандидата и push требуют `InProgress`. Операции подготовки проверяют резервацию
@@ -259,6 +334,14 @@ Opt-in settings: `CICD_DEVELOPMENT_WORKSPACE_CATALOG_ROOT`,
 и приложение проекта не могут менять каталог. Creator имеет отдельные права;
 обычный lifecycle использует namespace-scoped RBAC без create/cluster-admin.
 
+Явный профиль `services: []` не объявляет приложение или Helm release. При
+регистрации такого source-only workspace Forge сохраняет проверки target UUID
+и замороженного runtime hash; Base сверяет реальный namespace UID и пустой
+inventory. Application environment namespace/release в этом случае не нужны.
+Для профиля с app services прежние environment fences сохраняются. Пустой
+runtime остаётся stopped; session/prepare и runtime-independent checks не
+запускают приложение.
+
 Register наблюдает существующие ресурсы, не переустанавливает их. Перед первым
 изменением существующих данных нужны свежий backup и проверенный restore.
 Create использует независимые namespace/address/storage/credentials и пустые
@@ -295,3 +378,119 @@ writer, busy Stop, Stop/Start и сохранность данных/container i
 Используются готовые образы, синтетические Auth/Tracker и свои volumes;
 production credentials и данные не нужны. Проверка Kubernetes/R1 и IAB остаётся
 отдельной обязательной приёмкой.
+
+
+## Check для приложения под управлением Base
+
+`forge-delivery` может проверять отдельно объявленный Base-native target.
+Source workspace остаётся `services: []`: приложение, namespace, Deployment и
+данные принадлежат существующей установке Base. Check профиля имеет
+`kind: delivery`, `executor: forge-delivery`, `requiresRuntime: false` и не
+содержит commands. Опубликованный recipe содержит только `version: 1` и
+`base_resource_rollout`:
+
+```json
+{
+  "version": 1,
+  "base_resource_rollout": {
+    "schema": "pdlc/base-resource-target/v1",
+    "installationId": "<existing-installation>",
+    "slot": "pdlc",
+    "component": "task-backend",
+    "namespace": "<existing-namespace>",
+    "namespaceUid": "<existing-namespace-uuid>",
+    "deployment": "<existing-deployment>",
+    "deploymentUid": "<existing-deployment-uuid>",
+    "container": "<existing-container>",
+    "publicationJob": "publish",
+    "publicationArtifact": "out/image.json"
+  }
+}
+```
+
+В том же recipe запрещены jobs, Helm и команды. Target фиксируется в исходном
+execution plan; его identity не выводится из агентского отчёта. Собственная
+Central PAT, текущая Deployment assignment, session, candidate HEAD, проект,
+репозиторий и namespace проверяются перед результатом, в том числе при reconcile.
+Изменённый профиль публикуется новым immutable catalog target. Для того же
+environment он принимается существующей workspace через `adopt_profile`,
+а не второй регистрацией; повторный Register не обновляет выбранные hashes.
+
+После настоящего Base `ResourceRollout` с COMPLETE и нормальным readback оператор
+экспортирует `delivery_receipt(component)` и публикует исходный envelope
+`{receipt, sha256}` в `targets/<target>/deliveries/<source_pipeline_id>.json`.
+Формат receipt — `pdlc/resource-rollout-delivery/v1`: hashes operation plan,
+исходной/выбранной конфигураций, source catalog и normal receipt; installation,
+slot, namespace/Deployment UID, container, точные immutable images и observed
+readiness. Это доверенная публикация владельца каталога, не загрузка агента.
+
+Forge проверяет точный успешный `source_pipeline_id` в том же проекте и SHA,
+immutable pipeline/config hashes, typed publication job, исходные artifact bytes
+и descriptor hash. Base image обязан совпасть с этим publication artifact.
+Check не создаёт pipeline/job/deployment: его `pipeline_id` остаётся null.
+Исходный operation result хранит `baseOperationObservation` с форматом
+`forge/base-operation-observation/v1`, `workspaceOperationId`, `workspaceId`,
+`sourcePipelineId`, `sourceCommit`, bounded `target` и исходным `deliveryReceipt`.
+GET/replay возвращает именно сохранённый результат. Нет подмены Helm receipt,
+сведений latest deployment, agent-held Base credential или пустого успеха.
+
+При отсутствии owner receipt операция получает `unknown`,
+`workspace_base_delivery_receipt_missing`, `requiresReconciliation: true`.
+После настоящего owner apply/publish оператор вызывает существующий reconcile
+той же операции; исходная machine authority проверяется повторно. Новую
+модельную/CI-команду для снятия этой блокировки не отправляют.
+
+Publication Check по-прежнему использует ровно один typed `image_publish` job:
+
+```json
+{"version":1,"jobs":{"publish":{"image_publish":{
+  "context":".","dockerfile":"Dockerfile.forge",
+  "repository":"<owner-approved-registry>/<project>/<application>",
+  "descriptor_artifact":"out/build.json","published_artifact":"out/image.json"
+}}}}
+```
+
+Forge экспортирует точное Git tree основного репозитория. Umbrella Dockerfile,
+ожидающий соседний services-base, без self-contained locked-SDK context непригоден.
+Для документального изменения допустим настоящий build от точного уже
+квалифицированного runtime digest с COPY изменяемого payload; это явно reuse
+бинарника, не утверждение о новой компиляции Rust. При изменении runtime source
+или зависимостей требуется настоящий соответствующий build и квалификация.
+Host/builder/registry grants и обычные проверки provenance сохраняются.
+
+
+## Принятие новой редакции профиля
+
+Один environment принадлежит одной workspace. Его действующий human Maintainer
+принимает owner-published catalog target через существующий operations API:
+
+```json
+{
+  "operation_id": "<original-operation-uuid>",
+  "expected_version": 12,
+  "command": {"action":"adopt_profile","catalog_target_id":"<published-target-uuid>"}
+}
+```
+
+`POST /api/v1/development-workspaces/{workspace_id}/operations` проверяет права
+и текущую version. Агентам действие запрещено. Активная сессия, queued/running/
+unknown операция или незакрытая pipeline custody блокируют принятие. Новый
+профиль обязан сохранить project/repository/environment/Tracker и физические
+sections repositories/services/storage/secrets. Старый и новый native runtime
+descriptor должны совпадать с точным runtimeHash исходной подтверждённой native
+операции из текущей observation; порядок дат и latest-поиск не используются.
+
+Workspace UUID, environment, physical target ID, данные, Stop intent, источники
+и наблюдения сохраняются. В одной транзакции меняются текущие profile/catalog
+hashes и создаётся terminal operation; local preparation сбрасывается, поэтому
+новая работа требует обычного Prepare. Исторические request/execution_plan/result
+не переписываются. GET и повтор исходного ключа возвращают прежний результат.
+В новой операции сохраняются обе owner-published редакции профиля.
+
+При новом catalog target для прежнего physical target оператор публикует тот же
+проверенный descriptor в `instances/<stable-target-id>/runtime.json`, с прежними
+`id`, adapter, namespace/namespaceUid либо Compose identity, services/storage/
+secrets/inventory. Новое приложение, environment, namespace или PVC не создаются.
+Вторая регистрация на занятый environment возвращает
+`409 workspace_environment_already_owned`. Отдельная CLI-команда и новая route
+для adoption не нужны; действие доступно оператору через существующий JSON API.

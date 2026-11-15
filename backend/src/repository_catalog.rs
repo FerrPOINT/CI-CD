@@ -744,6 +744,7 @@ pub async fn connect_delivery(
     State(state): State<Arc<AppState>>,
     Path((id, project)): Path<(Uuid, Uuid)>,
     axum::Extension(claims): axum::Extension<crate::auth::AccessClaims>,
+    identity: Option<axum::Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     if !crate::delivery_configs::configuration_visible(pool, project, &claims).await? {
@@ -760,6 +761,7 @@ pub async fn connect_delivery(
     if affected != 1 {
         return Err(ApiError::conflict("delivery_repository_already_bound"));
     }
+    crate::api::projects_routes::enroll_default_agents(&state,&mut tx,project,id,identity.as_ref().map(|value|&value.0)).await?;
     tx.commit().await.map_err(catalog_database_error)?;
     Ok(Json(
         serde_json::json!({"repository_id":id,"project_id":project}),

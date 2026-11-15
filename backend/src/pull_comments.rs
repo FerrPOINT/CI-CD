@@ -289,7 +289,7 @@ pub(crate) async fn create(
     let mut tx = pool.begin().await.map_err(ApiError::internal)?;
     let native_clock = if let Some(identity) = native {
         Some(
-            crate::development_workspaces::machine::lock_repository(&mut tx, &storage, &identity.0)
+            crate::development_workspaces::machine::lock_repository(&mut tx, &storage, &identity.0, false)
                 .await?,
         )
     } else {

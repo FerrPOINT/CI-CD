@@ -10,7 +10,12 @@ async fn stamp(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
         .map_err(|_| sqlx::Error::Protocol("Original human authority expired".into()))?
         .flatten();
     if let Some(until) = until {
-        let remaining = (until - chrono::Utc::now()).num_milliseconds().max(1);
+        // PostgreSQL represents both timeout GUCs as signed i32 milliseconds.
+        // Bound only that representation; the original authority timestamp and
+        // deferred COMMIT fence retain the complete credential lifetime.
+        let remaining = (until - chrono::Utc::now())
+            .num_milliseconds()
+            .clamp(1, i64::from(i32::MAX));
         // PostgreSQL 17 bounds the whole explicit/implicit transaction as well as
         // each statement. This includes deferred work ordered after the clock
         // trigger; HTTP future cancellation alone cannot cancel a server COMMIT.

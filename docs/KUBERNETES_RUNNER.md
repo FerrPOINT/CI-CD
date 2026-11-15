@@ -114,6 +114,11 @@ Finalizer `forge.pdlc.acm-ai.ru/execution-custody` удерживает API obje
 embedded recovery; external startup/`--reconcile-workspaces` восстанавливает
 исходную lease, читает/cancel-ит существующий Pod и завершает исходную попытку.
 
+Закрытый до native intent workspace читается по исходному sealed
+`forge/kubernetes-unprepared/v1` proof и свежему точному terminal owner ACK.
+Startup повторяет только owner readback и локальную очистку; native execution,
+Pod ACK и START не создаются. Issued/unknown custody остаётся неразрешённой.
+
 Original external lease token хранится отдельным private raw file mode0600
 под controller-only parent0700 вне mounts/artifact roots; no-follow open, без
 JSON/log publication. Original secret masks при recovery читаются только из
