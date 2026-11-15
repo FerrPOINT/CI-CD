@@ -2506,5 +2506,6 @@ Tree/blob readers используют реальные объекты закр�
 
 Сервер использует `CICD_BACKGROUND__FLEET_URL` и отдельный
 `CICD_BACKGROUND__FLEET_READER_TOKEN`; токен не передаётся агенту.
-Контракты Fleet и Workflow описаны в Base `docs/platform/BACKGROUND_TASKS.md`.
+Контракты Fleet и Workflow описаны в
+[модели фоновых профессий Base](https://github.com/FerrPOINT/services-base/blob/64ec66dc840b473273929fdbb90de4bb473fc20b/docs/platform/BACKGROUND_TASKS.md).
 Исходники подготовлены; установка и сквозная приёмка отмечаются отдельно.
