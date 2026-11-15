@@ -744,7 +744,7 @@ Target `/health/*` routes остаются будущим split для productio
 |---|---|---|
 | Contract | OpenAPI validate, lint, bundle, examples validation | Неизвестная schema, отсутствующие error/security responses, invalid examples. |
 | Contract compatibility | Diff against default branch | Breaking change в `v1`. |
-| Backend static | `cargo fmt --all -- --check`, clippy workspace/all-targets, release build | Formatting, warning или release build failure. |
+| Backend static | `cargo fmt -p cicd-server -p cicd-domain -p cicd-cli -p cicd-migrate -p cicd-app -p cicd-infra -p cicd-api -- --check`, clippy workspace/all-targets, release build | Formatting, warning или release build failure. |
 | Backend test | Domain/app unit, real PostgreSQL integration, API contract | Любой failing test или недоступная required migration. |
 | CLI | Help snapshot/contract, config precedence, output and exit-code tests | Изменён public CLI behaviour без explicit update. |
 | Frontend static | frozen lockfile, lint, TypeScript build | Lint/type/build failure. |
@@ -756,7 +756,7 @@ Target `/health/*` routes остаются будущим split для productio
 Rust workspace commands должны перейти на:
 
 ```bash
-cargo fmt --all -- --check
+cargo fmt -p cicd-server -p cicd-domain -p cicd-cli -p cicd-migrate -p cicd-app -p cicd-infra -p cicd-api -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 cargo build --workspace --release

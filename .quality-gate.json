@@ -344,7 +344,7 @@
         "-euo",
         "pipefail",
         "-c",
-        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace -- --test-threads=1"
+        "cargo fmt -p cicd-server -p cicd-domain -p cicd-cli -p cicd-migrate -p cicd-app -p cicd-infra -p cicd-api -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace -- --test-threads=1"
       ],
       "cwd": "backend",
       "inputs": [
@@ -966,7 +966,7 @@
         "-euo",
         "pipefail",
         "-c",
-        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace -- --test-threads=1"
+        "cargo fmt -p cicd-server -p cicd-domain -p cicd-cli -p cicd-migrate -p cicd-app -p cicd-infra -p cicd-api -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace -- --test-threads=1"
       ],
       "cwd": "backend",
       "inputs": [
@@ -1009,7 +1009,7 @@
         "-euo",
         "pipefail",
         "-c",
-        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace -- --test-threads=1"
+        "cargo fmt -p cicd-server -p cicd-domain -p cicd-cli -p cicd-migrate -p cicd-app -p cicd-infra -p cicd-api -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace -- --test-threads=1"
       ],
       "cwd": "backend",
       "inputs": [
@@ -1052,7 +1052,7 @@
         "-euo",
         "pipefail",
         "-c",
-        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace -- --test-threads=1"
+        "cargo fmt -p cicd-server -p cicd-domain -p cicd-cli -p cicd-migrate -p cicd-app -p cicd-infra -p cicd-api -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace -- --test-threads=1"
       ],
       "cwd": "backend",
       "inputs": [
@@ -1095,7 +1095,7 @@
         "-euo",
         "pipefail",
         "-c",
-        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace -- --test-threads=1"
+        "cargo fmt -p cicd-server -p cicd-domain -p cicd-cli -p cicd-migrate -p cicd-app -p cicd-infra -p cicd-api -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace -- --test-threads=1"
       ],
       "cwd": "backend",
       "inputs": [

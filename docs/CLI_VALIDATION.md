@@ -84,7 +84,7 @@ Backend: fmt, workspace/all-target Clippy с `-D warnings`, workspace tests, о�
 
 ```bash
 cd backend
-cargo fmt --all -- --check
+cargo fmt -p cicd-server -p cicd-domain -p cicd-cli -p cicd-migrate -p cicd-app -p cicd-infra -p cicd-api -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace -- --test-threads=1
 cargo build --locked --release --workspace

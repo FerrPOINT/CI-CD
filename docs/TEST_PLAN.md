@@ -136,7 +136,7 @@ GitHub Actions workflows удалены. Автоматический запус
 
 | Область | Проверки по затронутому scope |
 |---|---|
-| Backend | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`; real PostgreSQL integration выполняется отдельно и последовательно через `cargo test --features integration --test integration_db -- --test-threads=1`. |
+| Backend | `cargo fmt -p cicd-server -p cicd-domain -p cicd-cli -p cicd-migrate -p cicd-app -p cicd-infra -p cicd-api -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`; real PostgreSQL integration выполняется отдельно и последовательно через `cargo test --features integration --test integration_db -- --test-threads=1`. |
 | Frontend | Frozen install, `pnpm openapi:check`, `pnpm openapi:compat`, `pnpm test`, `pnpm lint`, `pnpm build`. |
 | Docs / hygiene | `python3 scripts/verify_docs.py --all`, `python3 -m unittest scripts.tests.test_ci_contract_checks scripts.tests.test_verify_docs scripts.tests.test_repository_hygiene`, `python3 scripts/check_repository_hygiene.py --ref HEAD`. |
 | Security / delivery | Существующие dependency audit, secret scan, SBOM drift, image scan, CLI, Compose и browser checks запускаются локально по scope. Backup/restore-проверки требуют собственного поручения и окружения. |

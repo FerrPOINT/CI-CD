@@ -238,7 +238,14 @@ pub async fn create(
     let configuration = Uuid::new_v4();
     let result:DeliveryConfig=sqlx::query_as("INSERT INTO projects(id,name,repository_id,repository_url,default_branch) VALUES($1,$2,$3,$4,$5) RETURNING id,name,repository_id,repository_url,default_branch,max_running_jobs,created_at").bind(configuration).bind(input.name.trim()).bind(id).bind(url).bind(input.default_branch.trim()).fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
     sqlx::query("INSERT INTO project_memberships(project_id,user_id,role) VALUES($1,$2,'maintainer') ON CONFLICT DO NOTHING").bind(configuration).bind(claims.sub).execute(&mut *tx).await.map_err(ApiError::internal)?;
-    crate::api::projects_routes::enroll_default_agents(&state,&mut tx,configuration,id,identity.as_ref().map(|value|&value.0)).await?;
+    crate::api::projects_routes::enroll_default_agents(
+        &state,
+        &mut tx,
+        configuration,
+        id,
+        identity.as_ref().map(|value| &value.0),
+    )
+    .await?;
     sqlx::query("INSERT INTO delivery_configuration_operations(operation_id,repository_id,actor_id,payload,configuration_id,readback) VALUES($1,$2,$3,$4,$5,$6)").bind(input.operation_id).bind(id).bind(claims.sub).bind(payload).bind(configuration).bind(serde_json::to_value(&result).map_err(|_|ApiError::bad_request("invalid_delivery_configuration"))?).execute(&mut *tx).await.map_err(ApiError::internal)?;
     tx.commit().await.map_err(ApiError::internal)?;
     Ok(Json(result))

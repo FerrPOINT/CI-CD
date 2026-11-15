@@ -308,7 +308,10 @@ pub async fn link_central_user(
         ver: 0,
         iat: now.timestamp(),
         exp: Some(
-            verified.lifetime.local_valid_until().ok_or_else(crate::api::ApiError::unauthorized)?,
+            verified
+                .lifetime
+                .local_valid_until()
+                .ok_or_else(crate::api::ApiError::unauthorized)?,
         ),
     })
 }
@@ -384,7 +387,9 @@ mod child_expiry_tests {
 
     #[tokio::test]
     async fn child_introspection_http_requires_authoritative_expiry_on_same_identity_response() {
-        use axum::{Json, Router, http::HeaderMap, http::Uri, routing::get, response::IntoResponse};
+        use axum::{
+            Json, Router, http::HeaderMap, http::Uri, response::IntoResponse, routing::get,
+        };
         use std::sync::{Arc, atomic::AtomicUsize, atomic::Ordering};
 
         const CHILD_PROCESS: &str = "FORGE_CHILD_INTROSPECTION_TEST_PROCESS";
@@ -417,7 +422,10 @@ mod child_expiry_tests {
                     "{case}"
                 );
             }
-            let root = try_verified_central("sdlc_pat_fixture_persistent").await.unwrap().unwrap();
+            let root = try_verified_central("sdlc_pat_fixture_persistent")
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(root.subject_role.as_deref(), Some("service_account"));
             assert_eq!(root.lifetime.source_expires_at, None);
             assert_eq!(root.lifetime.local_valid_until(), None);
@@ -429,19 +437,39 @@ mod child_expiry_tests {
             // cannot mutate the underlying root credential into an expiring one.
             let proof = root.confirmation_validity().unwrap();
             assert_eq!(
-                clock.cap_until(proof.valid_until).valid_until().unwrap().unwrap().timestamp(),
+                clock
+                    .cap_until(proof.valid_until)
+                    .valid_until()
+                    .unwrap()
+                    .unwrap()
+                    .timestamp(),
                 proof.valid_until,
             );
             assert_eq!(root.lifetime.local_valid_until(), None);
             assert!(
-                try_central_child("sdlc_pat_fixture_persistent").await.is_err(),
+                try_central_child("sdlc_pat_fixture_persistent")
+                    .await
+                    .is_err(),
                 "Auth delegated child remains finite",
             );
-            let dated = try_verified_central("sdlc_pat_fixture_dated_root").await.unwrap().unwrap();
+            let dated = try_verified_central("sdlc_pat_fixture_dated_root")
+                .await
+                .unwrap()
+                .unwrap();
             assert!(dated.lifetime.local_valid_until().is_some());
-            assert!(crate::git_host::GitDeadline::identity(&dated).valid_until().unwrap().is_some());
+            assert!(
+                crate::git_host::GitDeadline::identity(&dated)
+                    .valid_until()
+                    .unwrap()
+                    .is_some()
+            );
             for case in ["human_no_bound", "root_missing_bound", "revoked_root"] {
-                assert!(try_verified_central(&format!("sdlc_pat_fixture_{case}")).await.is_err(), "{case}");
+                assert!(
+                    try_verified_central(&format!("sdlc_pat_fixture_{case}"))
+                        .await
+                        .is_err(),
+                    "{case}"
+                );
             }
             return;
         }

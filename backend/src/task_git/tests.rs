@@ -202,8 +202,14 @@ fn absent_held_stale_foreign_or_uncertain_tracker_readback_denies() {
             json!("awaiting_owner"),
         ),
         ("/current/receipt/task/stage", json!("Draft")),
-        ("/current/receipt/task/owner_subject", json!("foreign-owner")),
-        ("/current/receipt/assignment/agent_id", json!(Uuid::new_v4())),
+        (
+            "/current/receipt/task/owner_subject",
+            json!("foreign-owner"),
+        ),
+        (
+            "/current/receipt/assignment/agent_id",
+            json!(Uuid::new_v4()),
+        ),
         ("/current/receipt/assignment/fencing_token", json!(4)),
         ("/current/receipt/lease/version", json!(1)),
         (

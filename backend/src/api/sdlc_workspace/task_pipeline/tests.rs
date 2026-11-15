@@ -36,7 +36,12 @@ async fn delegated_authority_deadline_is_minimum_of_child_and_owner() {
             .unwrap(),
         soon
     );
-    assert_eq!(bound_child_authority(soon, async { Ok(None) }).await.unwrap(), soon);
+    assert_eq!(
+        bound_child_authority(soon, async { Ok(None) })
+            .await
+            .unwrap(),
+        soon
+    );
 }
 
 #[tokio::test]

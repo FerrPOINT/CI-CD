@@ -16,9 +16,7 @@ pub(super) struct Permit {
 impl Permit {
     #[cfg(test)]
     pub(super) fn test_until(until: Instant) -> Self {
-        Self {
-            until: Some(until),
-        }
+        Self { until: Some(until) }
     }
 
     pub(super) fn bounded(self, until: Instant) -> Self {
@@ -332,9 +330,8 @@ pub(super) async fn read_bound(
         return Err(ApiError::conflict("Accepted Developer result changed"));
     }
     let value = get(&client, url, token).await?;
-    validate(&value, policy, original, fence, reconciliation).map_err(|_| {
-        ApiError::conflict("Текущее назначение DevOps Tracker не совпадает")
-    })?;
+    validate(&value, policy, original, fence, reconciliation)
+        .map_err(|_| ApiError::conflict("Текущее назначение DevOps Tracker не совпадает"))?;
     validate_source(
         &accepted,
         original,

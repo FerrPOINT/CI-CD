@@ -122,8 +122,11 @@ fn target(method: &str, path: &str) -> Option<Target> {
                 || (method == "POST" && *operation == "comments")) =>
         {
             let repository = canonical(repository)?;
-            Some(if method == "POST" { Target::RepositoryComment(repository) }
-                else { Target::Repository(repository) })
+            Some(if method == "POST" {
+                Target::RepositoryComment(repository)
+            } else {
+                Target::Repository(repository)
+            })
         }
         ["repos", _storage, operation]
             if (method == "GET"
@@ -365,24 +368,49 @@ pub(crate) async fn lock_repository(
 }
 
 /// Current machines use only their explicitly published Check executor.
-pub(super) fn require_pipeline(action: &WorkspaceAction, plan: &Value, profile: &Value) -> Result<(), ApiError> {
+pub(super) fn require_pipeline(
+    action: &WorkspaceAction,
+    plan: &Value,
+    profile: &Value,
+) -> Result<(), ApiError> {
     if plan.get("baseResourceTarget").is_some() {
         return super::base_delivery::require_action(action, plan, profile);
     }
-    if let WorkspaceAction::Check { recipe, source_pipeline_id: None, .. } = action
-        && let Some(check) = profile["checks"].as_array().and_then(|checks|
-            checks.iter().find(|check| check["key"] == *recipe && check["executor"] == "forge-build"))
+    if let WorkspaceAction::Check {
+        recipe,
+        source_pipeline_id: None,
+        ..
+    } = action
+        && let Some(check) = profile["checks"].as_array().and_then(|checks| {
+            checks
+                .iter()
+                .find(|check| check["key"] == *recipe && check["executor"] == "forge-build")
+        })
     {
         return super::catalog::validate_publication_recipe(check, &plan["pipeline"]);
     }
-    let Some(jobs) = plan["pipeline"]["jobs"].as_object() else { return Ok(()); };
-    let typed = jobs.values().any(|job| job.get("image_publish").is_some() || job.get("helm_deploy").is_some());
-    if !typed { return Ok(()); }
-    if let WorkspaceAction::Check { source_pipeline_id: Some(source), .. } = action
-        && !source.is_nil() && jobs.len() == 1
-        && jobs.values().all(|job| job.get("image_publish").is_none()
-            && job["helm_deploy"]["source_pipeline_id"] == source.to_string())
-    { return Ok(()); }
+    let Some(jobs) = plan["pipeline"]["jobs"].as_object() else {
+        return Ok(());
+    };
+    let typed = jobs
+        .values()
+        .any(|job| job.get("image_publish").is_some() || job.get("helm_deploy").is_some());
+    if !typed {
+        return Ok(());
+    }
+    if let WorkspaceAction::Check {
+        source_pipeline_id: Some(source),
+        ..
+    } = action
+        && !source.is_nil()
+        && jobs.len() == 1
+        && jobs.values().all(|job| {
+            job.get("image_publish").is_none()
+                && job["helm_deploy"]["source_pipeline_id"] == source.to_string()
+        })
+    {
+        return Ok(());
+    }
     Err(ApiError::forbidden())
 }
 
@@ -508,7 +536,9 @@ pub(super) async fn verify(
     {
         return Err(ApiError::forbidden());
     }
-    credential.assignment.require_action(action, &workspace.profile)?;
+    credential
+        .assignment
+        .require_action(action, &workspace.profile)?;
     let verified = crate::central_auth::try_verified_central(&credential.token)
         .await?
         .ok_or_else(ApiError::forbidden)?;
@@ -601,35 +631,62 @@ mod tests {
     use super::*;
     #[test]
     fn machine_pipeline_rejects_publication_and_only_admits_frozen_deploy_only_check() {
-        let source=Uuid::new_v4();
-        let check=WorkspaceAction::Check{recipe:"release".into(),source_commit:"a".repeat(40),source_pipeline_id:Some(source)};
-        let plan=json!({"pipeline":{"jobs":{"release":{"helm_deploy":{"source_pipeline_id":source}}}}});
-        assert!(require_pipeline(&check,&plan,&json!({})).is_ok());
-        let developer=WorkspaceAction::Check{recipe:"release".into(),source_commit:"a".repeat(40),source_pipeline_id:None};
-        assert!(require_pipeline(&developer,&plan,&json!({})).is_err());
-        for jobs in [json!({"publish":{"image_publish":{}}}),
+        let source = Uuid::new_v4();
+        let check = WorkspaceAction::Check {
+            recipe: "release".into(),
+            source_commit: "a".repeat(40),
+            source_pipeline_id: Some(source),
+        };
+        let plan =
+            json!({"pipeline":{"jobs":{"release":{"helm_deploy":{"source_pipeline_id":source}}}}});
+        assert!(require_pipeline(&check, &plan, &json!({})).is_ok());
+        let developer = WorkspaceAction::Check {
+            recipe: "release".into(),
+            source_commit: "a".repeat(40),
+            source_pipeline_id: None,
+        };
+        assert!(require_pipeline(&developer, &plan, &json!({})).is_err());
+        for jobs in [
+            json!({"publish":{"image_publish":{}}}),
             json!({"release":{"helm_deploy":{"source_pipeline_id":Uuid::new_v4()}}}),
-            json!({"release":{"helm_deploy":{"source_pipeline_id":source}},"commands":{"commands":["false"]}})] {
-            assert!(require_pipeline(&check,&json!({"pipeline":{"jobs":jobs}}),&json!({})).is_err());
+            json!({"release":{"helm_deploy":{"source_pipeline_id":source}},"commands":{"commands":["false"]}}),
+        ] {
+            assert!(
+                require_pipeline(&check, &json!({"pipeline":{"jobs":jobs}}), &json!({})).is_err()
+            );
         }
-        assert!(require_pipeline(&developer,&json!({"pipeline":{"jobs":{"unit":{"commands":["test"]}}}}),&json!({})).is_ok());
+        assert!(
+            require_pipeline(
+                &developer,
+                &json!({"pipeline":{"jobs":{"unit":{"commands":["test"]}}}}),
+                &json!({})
+            )
+            .is_ok()
+        );
     }
 
     #[test]
     fn developer_publication_requires_the_selected_explicit_profile_and_frozen_shape() {
-        let action = WorkspaceAction::Check {recipe:"publish".into(),source_commit:"a".repeat(40),source_pipeline_id:None};
+        let action = WorkspaceAction::Check {
+            recipe: "publish".into(),
+            source_commit: "a".repeat(40),
+            source_pipeline_id: None,
+        };
         let profile = json!({"checks":[{"key":"publish","kind":"build","executor":"forge-build","requiresRuntime":false}]});
         let plan = json!({"pipeline":{"version":1,"jobs":{"publish":{"image_publish":{
             "context":".","dockerfile":"Dockerfile","repository":"registry.example.test/team/application",
             "descriptor_artifact":"out/build.json","published_artifact":"out/image.json"}}}}});
-        assert!(require_pipeline(&action,&plan,&profile).is_ok());
-        assert!(require_pipeline(&action,&plan,&json!({})).is_err());
-        let mut ordinary = profile.clone(); ordinary["checks"][0]["executor"] = json!("forge");
-        assert!(require_pipeline(&action,&plan,&ordinary).is_err());
-        let mut shell = plan.clone(); shell["pipeline"]["jobs"]["publish"] = json!({"commands":["false"]});
-        assert!(require_pipeline(&action,&shell,&profile).is_err());
-        let mut mixed = plan.clone(); mixed["pipeline"]["jobs"]["deploy"] = json!({"helm_deploy":{}});
-        assert!(require_pipeline(&action,&mixed,&profile).is_err());
+        assert!(require_pipeline(&action, &plan, &profile).is_ok());
+        assert!(require_pipeline(&action, &plan, &json!({})).is_err());
+        let mut ordinary = profile.clone();
+        ordinary["checks"][0]["executor"] = json!("forge");
+        assert!(require_pipeline(&action, &plan, &ordinary).is_err());
+        let mut shell = plan.clone();
+        shell["pipeline"]["jobs"]["publish"] = json!({"commands":["false"]});
+        assert!(require_pipeline(&action, &shell, &profile).is_err());
+        let mut mixed = plan.clone();
+        mixed["pipeline"]["jobs"]["deploy"] = json!({"helm_deploy":{}});
+        assert!(require_pipeline(&action, &mixed, &profile).is_err());
     }
 
     #[test]
@@ -648,7 +705,10 @@ mod tests {
         }
         assert!(handles("GET", "/api/v1/task-pulls"));
         assert!(handles("POST", &format!("{root}/1/comments")));
-        assert!(matches!(target("POST", &format!("{root}/1/comments")), Some(Target::RepositoryComment(_))));
+        assert!(matches!(
+            target("POST", &format!("{root}/1/comments")),
+            Some(Target::RepositoryComment(_))
+        ));
         assert!(matches!(target("POST", &root), Some(Target::Repository(_))));
         for suffix in ["action", "merge", "tasks"] {
             assert!(!handles("POST", &format!("{root}/1/{suffix}")));

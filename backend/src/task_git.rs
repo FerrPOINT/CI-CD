@@ -398,7 +398,8 @@ async fn verify_context(
             {
                 return Err(ApiError::forbidden());
             }
-            clock = clock.map(|clock| clock.intersect(crate::git_host::GitDeadline::admission(&proof)));
+            clock =
+                clock.map(|clock| clock.intersect(crate::git_host::GitDeadline::admission(&proof)));
         }
     }
     if let Some(clock) = clock {
