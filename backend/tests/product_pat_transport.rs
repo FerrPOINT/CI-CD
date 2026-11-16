@@ -1272,15 +1272,6 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     // Compose independent owner-app and space policies using the same stored PAT.
     // These are owned fixture projections, never writes to an installed catalog.
     use pdlc_shared::space_access::SpaceRef;
-    let visible = SpaceRef {
-        registry_instance_id: registry,
-        space_id: Uuid::new_v4(),
-    };
-    let hidden = SpaceRef {
-        registry_instance_id: registry,
-        space_id: Uuid::new_v4(),
-    };
-    owner.write().unwrap().spaces = vec![visible.clone()];
     let hidden_repo = cicd::git_host::create_repository_core(
         &pool,
         &cicd::git_host::GitConfig {
@@ -1293,26 +1284,22 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     )
     .await
     .unwrap();
-    for (repository, space) in [(repo.id, visible), (hidden_repo.id, hidden)] {
-        let group = Uuid::new_v4();
-        sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Owned fixture space')")
-            .bind(group)
-            .bind(format!("fixture-{}", group.simple()))
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE repository_catalog SET group_id=$1 WHERE id=$2")
-            .bind(group)
+    for (storage, repository) in [("fixture", repo.id), ("hidden", hidden_repo.id)] {
+        let (bound_repository, bound_registry, namespace) = pull_fixture::scope(&pool, storage).await;
+        assert_eq!(bound_repository, repository);
+        assert_eq!(bound_registry, registry);
+        let group: Uuid = sqlx::query_scalar("SELECT group_id FROM repository_catalog WHERE id=$1")
             .bind(repository)
-            .execute(&pool)
+            .fetch_one(&pool)
             .await
             .unwrap();
-        let binding = json!({"schema_version":1,"operation_id":Uuid::new_v4(),
-            "generation":1,"state":"active",
-            "namespace":{"registry_instance_id":registry,"namespace_id":space.space_id},
-            "resource":{"resource_id":group,"instance_id":instance,"kind":"git_group"}});
-        sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'active',$4)")
-            .bind(group).bind(registry).bind(space.space_id).bind(binding).execute(&pool).await.unwrap();
+        let space = SpaceRef {
+            registry_instance_id: registry,
+            space_id: namespace,
+        };
+        if repository == repo.id {
+            owner.write().unwrap().spaces = vec![space.clone()];
+        }
         let operation = Uuid::new_v4();
         let command =
             json!({"schema_version":2,"space":space,"operation_id":operation,"revision":1});

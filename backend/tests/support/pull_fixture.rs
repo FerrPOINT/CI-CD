@@ -35,7 +35,7 @@ pub async fn insert(
     pull
 }
 
-async fn scope(pool: &PgPool, storage: &str) -> (Uuid, Uuid, Uuid) {
+pub async fn scope(pool: &PgPool, storage: &str) -> (Uuid, Uuid, Uuid) {
     let (repository, group): (Uuid, Option<Uuid>) =
         sqlx::query_as("SELECT id,group_id FROM repository_catalog WHERE storage_name=$1")
             .bind(storage)
