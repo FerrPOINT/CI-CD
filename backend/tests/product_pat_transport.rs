@@ -1049,7 +1049,6 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     assert_eq!(response.status(), StatusCode::OK);
     let review: serde_json::Value = response.json().await.unwrap();
     let action = format!("{collection}/{}/action", review["number"].as_i64().unwrap());
-    task_reader.abort();
     let hook = bare.join("hooks/reference-transaction");
     let original_hook = tokio::fs::read(&hook).await.ok();
     let hook_script = format!(
@@ -1450,6 +1449,7 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
             .status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
+    task_reader.abort();
     app_task.abort();
     reader_task.abort();
     pool.close().await;
