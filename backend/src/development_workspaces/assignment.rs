@@ -175,8 +175,13 @@ impl WorkspaceAssignment {
                             && (check["executor"] == "forge" || (check["executor"] == "forge-build"
                                 && check["kind"] == "build" && check.get("commands").is_none()))
                     } else {
-                        self.stage == "Deployment" && source_pipeline_id.is_some_and(|id| !id.is_nil())
-                            && check["executor"] == "forge-delivery"
+                        self.stage == "Deployment"
+                            && ((source_pipeline_id.is_some_and(|id| !id.is_nil())
+                                && check["executor"] == "forge-delivery")
+                                || (source_pipeline_id.is_none()
+                                    && check["executor"] == "forge"
+                                    && check["kind"] == "delivery"
+                                    && check["requiresRuntime"] == false))
                     }
                 })),
             WorkspaceAction::BeginSession { .. } | WorkspaceAction::EndSession { .. } => self.is_developer() || self.stage == "Deployment",
@@ -469,6 +474,68 @@ mod tests {
         let prepare=WorkspaceAction::Prepare { sources:vec![], local:cicd_domain::development_workspace::LocalPreparation {
             machine_id:Uuid::new_v4(),profile_hash:"a".repeat(64),repositories:vec![],tools:vec![] } };
         assert!(deployment.require_action(&prepare,&profile).is_err());
+    }
+
+    #[test]
+    fn deployment_assignment_accepts_only_declared_workspace_application_checks() {
+        let namespace = NamespaceRef {
+            registry_instance_id: Uuid::new_v4(),
+            namespace_id: Uuid::new_v4(),
+        };
+        let (tracker, project, task, actor, repository, workspace) = (
+            Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(),
+            Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(),
+        );
+        let mut value = context(&namespace, tracker, project, task, actor, repository, workspace);
+        value["execution"]["stage"] = json!("Deployment");
+        let deployment = WorkspaceAssignment::read(
+            &value, &namespace, tracker, project, task, actor, repository, workspace,
+            AssignmentAccess::Active,
+        ).unwrap().0;
+        for recipe in ["application-acceptance", "checkout-verification"] {
+            let check = WorkspaceAction::Check {
+                recipe: recipe.into(),
+                source_commit: "a".repeat(40),
+                source_pipeline_id: None,
+            };
+            let profile = json!({"checks":[{
+                "key":recipe, "executor":"forge", "kind":"delivery",
+                "requiresRuntime":false, "commands":["./verify-application.sh"]
+            }]});
+            assert!(deployment.require_action(&check, &profile).is_ok());
+            for (field, replacement) in [
+                ("key", json!("another-recipe")),
+                ("executor", json!("forge-build")),
+                ("executor", json!("forge-delivery")),
+                ("kind", json!("integration")),
+                ("kind", json!("static")),
+                ("requiresRuntime", json!(true)),
+                ("requiresRuntime", Value::Null),
+            ] {
+                let mut changed = profile.clone();
+                changed["checks"][0][field] = replacement;
+                assert!(deployment.require_action(&check, &changed).is_err(), "{field}");
+            }
+            let with_publication = WorkspaceAction::Check {
+                recipe: recipe.into(),
+                source_commit: "a".repeat(40),
+                source_pipeline_id: Some(Uuid::new_v4()),
+            };
+            assert!(deployment.require_action(&with_publication, &profile).is_err());
+            let mut another_stage = deployment.clone();
+            another_stage.stage = "Testing".into();
+            assert!(another_stage.require_action(&check, &profile).is_err());
+            for action in [
+                WorkspaceAction::Start {},
+                WorkspaceAction::Stop {},
+                WorkspaceAction::Observe {},
+                WorkspaceAction::Build { source_commit: "a".repeat(40) },
+                WorkspaceAction::Close {},
+                WorkspaceAction::ConvertToStand {},
+            ] {
+                assert!(deployment.require_action(&action, &profile).is_err());
+            }
+        }
     }
 
     #[test]

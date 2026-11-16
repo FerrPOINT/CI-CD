@@ -23,9 +23,15 @@ configured Developer в Ready требует `execution.workspace_preparation_au
 expiry и собственные runner leases сохраняют прежние проверки.
 
 Configured DevOps использует существующий registered-workspace Check:
-`command:{action:"check",recipe,source_commit,source_pipeline_id}`. Своя machine
+`command:{action:"check",recipe,source_commit,source_pipeline_id}`. Поле
+`source_pipeline_id` обязательно для опубликованного `forge-delivery`; для явно
+опубликованной проверки приложения `executor: forge`, `kind: delivery`,
+`requiresRuntime: false` оно отсутствует. Такая проверка возвращает обычный
+результат operation/pipeline без deployment receipt и не даёт прав на Prepare,
+Build, Git или lifecycle. Она запускается в CI job checkout указанного commit.
+Своя machine
 session допускается в Ready/Deployment; delivery effect — только InProgress с
-текущей immutable assignment authority. GET точной machine delivery operation добавляет в
+текущей immutable assignment authority. GET точной machine Helm delivery operation добавляет в
 `result` typed `deploymentObservation` с вложенной `receipt`; envelope request,
 workspace/pipeline IDs и исторические GET сохраняются. Неизвестная deployment
 receipt возвращается как `result.state:"unknown"` с
