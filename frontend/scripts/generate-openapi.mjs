@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, readSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import openapiTS, { astToString } from 'openapi-typescript'
@@ -13,5 +13,23 @@ const banner = `/**
 `
 const output = resolve('src/api/schema.d.ts')
 mkdirSync(dirname(output), { recursive: true })
-writeFileSync(output, banner + astToString(schema))
+const expected = Buffer.from(banner + astToString(schema), 'utf8')
+let unchanged = false
+let fd
+try {
+  fd = openSync(output, 'r')
+  const current = Buffer.allocUnsafe(expected.length + 1)
+  let length = 0
+  while (length < current.length) {
+    const count = readSync(fd, current, length, current.length - length, null)
+    if (count === 0) break
+    length += count
+  }
+  unchanged = length === expected.length && current.subarray(0, length).equals(expected)
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error
+} finally {
+  if (fd !== undefined) closeSync(fd)
+}
+if (!unchanged) writeFileSync(output, expected)
 console.log(`${specification} -> src/api/schema.d.ts`)

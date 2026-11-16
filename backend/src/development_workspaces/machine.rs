@@ -707,7 +707,10 @@ mod tests {
         })
         .await;
         assert_eq!(first.0, original_until);
-        assert_eq!((first.1, first.2), (i64::from(i32::MAX), i64::from(i32::MAX)));
+        assert_eq!(
+            (first.1, first.2),
+            (i64::from(i32::MAX), i64::from(i32::MAX))
+        );
         // A second original clock is stamped by before_acquire on the same socket.
         let later = long.cap_until(chrono::Utc::now().timestamp() + 40 * 24 * 60 * 60);
         let reused = with_creation(operation, later, async {
@@ -717,7 +720,10 @@ mod tests {
         .await;
         assert_eq!(reused.3, first.3);
         assert_eq!(reused.0, later.valid_until().unwrap().unwrap().to_rfc3339());
-        assert_ne!(reused.0, original_until, "reused connection must be restamped");
+        assert_ne!(
+            reused.0, original_until,
+            "reused connection must be restamped"
+        );
         assert_eq!((reused.1, reused.2), (first.1, first.2));
         let reset = {
             let mut connection = pool.acquire().await.unwrap();
@@ -740,15 +746,18 @@ mod tests {
         .await;
         assert_eq!(stricter.0, original_until);
         assert_eq!((stricter.1, stricter.2), (7000, 9000));
-        let short = GitDeadline::native(std::time::Instant::now() + Duration::from_secs(5))
-            .unwrap();
+        let short =
+            GitDeadline::native(std::time::Instant::now() + Duration::from_secs(5)).unwrap();
         let short_settings = with_creation(operation, short, async {
             let mut connection = pool.acquire().await.unwrap();
             settings(&mut connection).await
         })
         .await;
         assert_eq!(short_settings.3, stricter.3);
-        assert_eq!(short_settings.0, short.valid_until().unwrap().unwrap().to_rfc3339());
+        assert_eq!(
+            short_settings.0,
+            short.valid_until().unwrap().unwrap().to_rfc3339()
+        );
         assert!(short_settings.1 > 0 && short_settings.1 <= 5000);
         assert_eq!(short_settings.1, short_settings.2);
         let reset = {
@@ -760,14 +769,20 @@ mod tests {
         let expired = long.cap_until(chrono::Utc::now().timestamp() - 1);
         assert!(expired.require().is_err());
         let refused = with_creation(operation, expired, pool.acquire()).await;
-        assert!(refused.is_err(), "expired original proof must not acquire a connection");
+        assert!(
+            refused.is_err(),
+            "expired original proof must not acquire a connection"
+        );
         // Failed finite checkout cannot poison a subsequent technical checkout.
         let reset = {
             let mut connection = pool.acquire().await.unwrap();
             settings(&mut connection).await
         };
         assert_eq!((reset.0, reset.1, reset.2), (String::new(), 7000, 9000));
-        assert_eq!(long.valid_until().unwrap().unwrap().to_rfc3339(), original_until);
+        assert_eq!(
+            long.valid_until().unwrap().unwrap().to_rfc3339(),
+            original_until
+        );
         pool.close().await;
     }
 
