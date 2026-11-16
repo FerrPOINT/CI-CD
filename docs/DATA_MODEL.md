@@ -1353,6 +1353,11 @@ checksums нет. Значение `forge.request_valid_until` задаётся 
 Новые таблицы также должны получить этот guard. Полный контракт:
 [HUMAN_APPLICATION_ACCESS](HUMAN_APPLICATION_ACCESS.md#обычные-sql-записи-и-исходный-срок-подтверждения).
 
+Аддитивная `0119_pull_comment_request_clock.sql` вызывает тот же idempotent
+installer для `pull_comments`, добавленной опубликованной 0117. Guard проверяет
+исходный срок человеческого запроса при commit; комментарии, IDs и checksums
+прежних миграций сохраняются. Повтор installer не создаёт второй trigger.
+
 ## Deployment cancellation и request replay
 
 Аддитивная `0118_deployment_cancel_intent.sql` добавляет к существующим
