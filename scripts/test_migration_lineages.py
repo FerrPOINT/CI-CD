@@ -25,8 +25,10 @@ class MigrationLineagesTest(unittest.TestCase):
             root = Path(temporary)
             shutil.copytree(self.backend / "migrations", root / "migrations")
             shutil.copytree(self.backend / "migration-lineages", root / "migration-lineages")
-            (root / "migrations/0119_future.sql").write_bytes(b"SELECT 1;\n")
-            self.assertEqual(reviewer_v1(root)["0119_future.sql"], b"SELECT 1;\n")
+            version = max(int(name.split("_", 1)[0]) for name in files) + 1
+            future = f"{version:04d}_future.sql"
+            (root / "migrations" / future).write_bytes(b"SELECT 1;\n")
+            self.assertEqual(reviewer_v1(root)[future], b"SELECT 1;\n")
             (root / "migrations/0117_pull_task_and_comments.sql").write_bytes(b"SELECT 2;\n")
             with self.assertRaisesRegex(ValueError, "Reviewer migration checksum changed"):
                 reviewer_v1(root)
