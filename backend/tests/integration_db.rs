@@ -10611,9 +10611,22 @@ async fn delivery_configurations_replay_and_archive_preserve_identity_and_histor
     command.state = "archived".into();
     sqlx::query("UPDATE forge_namespace_bindings SET state='archived',generation=2,command=$2 WHERE resource_id=$1").bind(group).bind(serde_json::to_value(&command).unwrap()).execute(&pool).await.unwrap();
     assert_eq!(
-        response_json(app.clone().oneshot(create()).await.unwrap()).await,
+        app.clone().oneshot(create()).await.unwrap().status(),
+        StatusCode::CONFLICT,
+        "the creating POST retains the archive write guard, including original-key retries"
+    );
+    let readback = app
+        .clone()
+        .oneshot(get(format!(
+            "/api/v1/catalog/repositories/{repository}/delivery-config-operations/{operation}"
+        )))
+        .await
+        .unwrap();
+    assert_eq!(readback.status(), StatusCode::OK);
+    assert_eq!(
+        response_json(readback).await,
         a,
-        "original replay remains readable after archive"
+        "the original actor reads the immutable operation through its readback endpoint after archive"
     );
     let fresh =
         serde_json::json!({"operation_id":Uuid::new_v4(),"name":"Second","default_branch":"main"});
