@@ -32,6 +32,12 @@ receipt возвращается как `result.state:"unknown"` с
 `reason:"workspace_deployment_receipt_unconfirmed"` и
 `requiresReconciliation:true`. [Поля и границы](DEVELOPMENT_WORKSPACES.md).
 
+Опубликованный Helm delivery Check с `requiresRuntime:false` может выбирать
+другое существующее окружение того же Forge-проекта через имеющееся
+`helm_deploy.environment_id`. Source workspace и её environment/hash сохраняются;
+выбранная цель и hash фиксируются в исходном плане, сверяются перед Helm и
+используются при чтении точной квитанции. Новых полей запроса нет.
+
 Отдельное семейство `/development-workspaces`: реестр, сессии, именованные
 проверки и original-key async lifecycle. [Контракт и recovery](DEVELOPMENT_WORKSPACES.md).
 Существующие project/task workspace routes и identifiers сохраняются.

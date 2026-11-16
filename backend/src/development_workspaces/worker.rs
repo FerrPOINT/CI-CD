@@ -148,6 +148,16 @@ async fn execute(
         if store::request_hash(&environment).map_err(super::error)? != workspace.environment_hash {
             return Err(ApiError::conflict("workspace_environment_target_drift"));
         }
+        let selected = super::catalog::delivery_environment(&work.execution_plan)?
+            .unwrap_or(workspace.environment_id);
+        let environment = if selected == workspace.environment_id { environment } else {
+            super::catalog::execution_target(pool, selected, workspace.project_id).await?
+        };
+        if work.execution_plan["environment"] != environment
+            || work.execution_plan["environmentHash"] != store::request_hash(&environment).map_err(super::error)?
+        {
+            return Err(ApiError::conflict("workspace_environment_target_drift"));
+        }
     }
     let action: WorkspaceAction = serde_json::from_value(work.request.clone())
         .map_err(|_| ApiError::conflict("workspace_saved_command_invalid"))?;

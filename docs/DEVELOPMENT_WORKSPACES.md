@@ -231,6 +231,20 @@ Typed jobs `image_publish` и `helm_deploy` исполняют закреплё�
 immutable plan/config hashes, typed publication job и исходный image descriptor.
 Квитанция содержит `sourcePipelineId`.
 
+Владелец каталога может объявить delivery Check с `requiresRuntime: false` и
+`helm_deploy.environment_id` другого окружения того же Forge-проекта. Source-only
+workspace сохраняет `services: []`, свой environment/hash и выключенный runtime;
+отдельная workspace не нужна. Forge проверяет исходную привязку, затем сохраняет
+точную выбранную цель и её hash в плане операции. Перед исполнением и выдачей
+Helm проверяется эта сохранённая цель. Повтор исходного ключа и чтение квитанции
+используют исходный план, а не текущий recipe. Чужой проект, несколько Helm-целей
+и изменение исходного или выбранного окружения отклоняются. Если Check требует
+runtime самой workspace, его прежняя проверка running сохраняется.
+Перед выдачей Helm проверяются сессия, владелец и подготовленный SHA исходной
+workspace. Требование running относится только к workspace, владеющей runtime
+цели. Созданный pipeline связан с исходной операцией атомарной записью trigger;
+задержка проекции `operation.pipeline_id` не разрешает другую операцию или pipeline.
+
 Configured DevOps использует собственный Central PAT и собственную writer session
 того же зарегистрированного workspace из sealed Tracker source binding. Штатный
 `begin-session` разрешён для текущего Deployment assignment в Ready до dispatch,
