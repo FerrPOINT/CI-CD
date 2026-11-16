@@ -119,6 +119,7 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let client = pdlc_auth_core::application_access_client::ApplicationAccessClient::new(
             &issuer,
+            &format!("{issuer}/oidc/jwks"),
             "fixture-restricted-forge-owner".into(),
             Duration::from_secs(2),
         )

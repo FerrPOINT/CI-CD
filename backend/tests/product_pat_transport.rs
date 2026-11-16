@@ -169,7 +169,8 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     .await
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let issuer = format!("http://{}", listener.local_addr().unwrap());
+    let transport = format!("http://{}", listener.local_addr().unwrap());
+    let issuer = "https://central.example.test".to_string();
     let owner = Arc::new(RwLock::new(Owner {
         subject,
         issuer: issuer.clone(),
@@ -196,8 +197,14 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
         std::env::set_var("CICD_NAMESPACE__REGISTRY_INSTANCE_ID", registry.to_string());
         std::env::set_var("CICD_NAMESPACE__INSTANCE_ID", instance.to_string());
         std::env::set_var("CICD_AUTH__CENTRAL_ISSUER", &issuer);
-        std::env::set_var("CICD_AUTH__CENTRAL_JWKS_URI", format!("{issuer}/oidc/jwks"));
-        std::env::set_var("CICD_SPACES__ADMISSION_URL", format!("{issuer}/admission"));
+        std::env::set_var(
+            "CICD_AUTH__CENTRAL_JWKS_URI",
+            format!("{transport}/oidc/jwks"),
+        );
+        std::env::set_var(
+            "CICD_SPACES__ADMISSION_URL",
+            format!("{transport}/admission"),
+        );
         std::env::set_var("CICD_SPACES__ADMISSION_TOKEN", "fixture-space-reader");
         std::env::set_var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_REQUIRED", "true");
         std::env::set_var(
