@@ -196,7 +196,7 @@ pub async fn list(
         .map(Json)
 }
 #[utoipa::path(post,operation_id="forge_delivery_create",path="/api/v1/catalog/repositories/{id}/delivery-configs",tag="delivery-configurations",params(("id"=Uuid,Path)),request_body=CreateConfig,responses((status=200,body=DeliveryConfig),(status=409,description="Original operation conflict")))]
-pub async fn create(
+pub(crate) async fn create(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
     Extension(claims): Extension<crate::auth::AccessClaims>,
@@ -213,7 +213,7 @@ pub async fn create(
     }
     let payload = serde_json::to_value(&input)
         .map_err(|_| ApiError::bad_request("invalid_delivery_configuration"))?;
-    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
+    state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let mut tx = crate::repository_catalog::catalog_write_lease(&state, id).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,5))")
         .bind(input.operation_id.to_string())

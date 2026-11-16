@@ -631,6 +631,18 @@ pub(crate) async fn workspace_observation(
     source_pipeline: Uuid,
     recipe: &Value,
 ) -> Result<Value, ApiError> {
+    #[derive(sqlx::FromRow)]
+    struct WorkspaceDeploymentRow {
+        id: Uuid,
+        environment_id: Uuid,
+        attempt_id: Uuid,
+        job_id: Uuid,
+        runtime_input: Value,
+        runtime_receipt: Value,
+        plan: Value,
+        plan_sha256: String,
+    }
+
     let unavailable = || ApiError::conflict("workspace_deployment_receipt_unconfirmed");
     let jobs = recipe["jobs"]
         .as_object()
@@ -645,8 +657,8 @@ pub(crate) async fn workspace_observation(
     }
     let raw = serde_json::to_string(recipe).map_err(|_| unavailable())?;
     let hash = format!("{:x}", Sha256::digest(raw.as_bytes()));
-    let rows: Vec<(Uuid, Uuid, Uuid, Uuid, Value, Value, Value, String)> = sqlx::query_as(
-        "SELECT d.id,d.environment_id,a.id,j.id,d.runtime_input,d.runtime_receipt,pp.plan,pp.plan_sha256
+    let rows: Vec<WorkspaceDeploymentRow> = sqlx::query_as(
+        "SELECT d.id,d.environment_id,a.id AS attempt_id,j.id AS job_id,d.runtime_input,d.runtime_receipt,pp.plan,pp.plan_sha256
          FROM development_workspace_operations o
          JOIN development_workspaces w ON w.id=o.workspace_id
          JOIN pipelines p ON p.id=o.pipeline_id AND p.project_id=w.project_id
@@ -667,17 +679,17 @@ pub(crate) async fn workspace_observation(
     if rows.len() != 1 {
         return Err(unavailable());
     }
-    let (id, environment, attempt, job_id, input, observed, plan, plan_hash) = &rows[0];
+    let row = &rows[0];
     require_immutable_plan(
-        plan,
-        plan_hash,
+        &row.plan,
+        &row.plan_sha256,
         &hash,
         &raw,
         "development_workspace",
         commit,
     )
     .map_err(|_| unavailable())?;
-    let selected = plan["jobs"]
+    let selected = row.plan["jobs"]
         .as_array()
         .and_then(|jobs| {
             let mut matches = jobs.iter().filter(|entry| entry["key"] == *key);
@@ -693,18 +705,18 @@ pub(crate) async fn workspace_observation(
         return Err(unavailable());
     }
     let offer: DeploymentOffer =
-        serde_json::from_value(input.clone()).map_err(|_| unavailable())?;
+        serde_json::from_value(row.runtime_input.clone()).map_err(|_| unavailable())?;
     let observation: crate::domain::helm_deploy::DeploymentObservation =
-        serde_json::from_value(observed.clone()).map_err(|_| unavailable())?;
+        serde_json::from_value(row.runtime_receipt.clone()).map_err(|_| unavailable())?;
     offer.validate().map_err(|_| unavailable())?;
-    if offer.deployment_id != *id
-        || offer.environment_id != *environment
+    if offer.deployment_id != row.id
+        || offer.environment_id != row.environment_id
         || offer.environment_id != spec.environment_id
         || offer.pipeline_id != pipeline
         || offer.source_pipeline_id != Some(source_pipeline)
         || offer.source_commit != commit
-        || offer.attempt_id != *attempt
-        || offer.job_id != *job_id
+        || offer.attempt_id != row.attempt_id
+        || offer.job_id != row.job_id
         || offer.receipt_artifact != spec.receipt_artifact
         || !observation.validates(&offer)
     {
