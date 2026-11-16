@@ -485,7 +485,7 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
                 .bind(id).bind(f.project).bind(id.to_string()).execute(&f.pool).await.unwrap();
             id
         } else { f.environment };
-        let capabilities = json!({"executorKinds":["kubernetes"],"jobKinds":["helm-deploy-v1"],"helmTargets":[environment]});
+        let capabilities = json!({"executorKinds":["kubernetes"],"jobKinds":["helm-deploy-v1"],"helmTargets":[environment],"pipelineVariables":true});
         let (status, registered) = http(&app,"POST","/api/v1/runner/register",None,
             json!({"protocolVersion":1,"registrationToken":registration,"name":"delivery-owner-fixture","tags":["linux"],"capabilities":capabilities})).await;
         assert_eq!(status, StatusCode::CREATED, "{registered}");
