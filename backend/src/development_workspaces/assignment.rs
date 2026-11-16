@@ -21,7 +21,7 @@ pub(super) struct WorkspaceAssignment {
 }
 
 pub(super) struct WorkspacePreparation {
-    commit: String,
+    pub(super) commit: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,17 +41,6 @@ impl AssignmentAccess {
             WorkspaceAction::EndSession { .. } => Self::Closing,
             _ => Self::Active,
         }
-    }
-}
-
-impl WorkspacePreparation {
-    pub fn require_source(&self, action: &WorkspaceAction) -> Result<(), ApiError> {
-        if let WorkspaceAction::Prepare { sources, .. } = action
-            && (sources.len() != 1 || sources[0].commit != self.commit)
-        {
-            return Err(ApiError::forbidden());
-        }
-        Ok(())
     }
 }
 

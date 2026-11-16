@@ -7,6 +7,12 @@ workspace через `command:{action:"adopt_profile",catalog_target_id}` в о�
 identity; новые агенты/окружения не создаются, старые операции не переписываются.
 Подробности и отказы описаны в [контракте workspace](DEVELOPMENT_WORKSPACES.md#принятие-новой-редакции-профиля).
 
+После принятия профиля configured Developer повторно использует существующий
+`Prepare { sources, local }`. Для checkpoint sources и локальный отчёт содержат
+его реальный SHA. Forge сверяет закрытую сессию этой же задачи, текущее назначение,
+точный опубликованный candidate HEAD и Git ancestry от неизменяемого начального
+commit Tracker. Нового действия или альтернативного протокола подготовки нет.
+
 Для явно опубликованного Base-native delivery recipe исходный workspace Check
 возвращает `result.baseOperationObservation` (`forge/base-operation-observation/v1`):
 workspace operation/workspace IDs, `sourcePipelineId`, `sourceCommit`, bounded
