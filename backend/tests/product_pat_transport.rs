@@ -1285,7 +1285,8 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     .await
     .unwrap();
     for (storage, repository) in [("fixture", repo.id), ("hidden", hidden_repo.id)] {
-        let (bound_repository, bound_registry, namespace) = pull_fixture::scope(&pool, storage).await;
+        let (bound_repository, bound_registry, namespace) =
+            pull_fixture::scope(&pool, storage).await;
         assert_eq!(bound_repository, repository);
         assert_eq!(bound_registry, registry);
         let group: Uuid = sqlx::query_scalar("SELECT group_id FROM repository_catalog WHERE id=$1")
