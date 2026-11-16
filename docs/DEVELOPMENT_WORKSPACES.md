@@ -234,15 +234,9 @@ immutable plan/config hashes, typed publication job и исходный image de
 Configured DevOps использует собственный Central PAT и собственную writer session
 того же зарегистрированного workspace из sealed Tracker source binding. Штатный
 `begin-session` разрешён для текущего Deployment assignment в Ready до dispatch,
-без Developer preparation commit. Сам Check требует InProgress и точный HEAD
-назначенного candidate ref. Для выкладки используется опубликованный executor
-`forge-delivery` и явный `--source-pipeline`. Для проверки приложения без отдельного
-стенда используется явно опубликованный `executor: forge`, `kind: delivery`,
-`requiresRuntime: false` без `--source-pipeline`. Такой recipe запускает приложение
-и его приёмочные проверки в CI job checkout точного commit; он не проверяет
-dirty-каталог агента и не объявляет приложение установленным. Команды профиля
-сверяются с immutable pipeline тем же валидатором, что у остальных Forge checks.
-Prepare, Build, Git transport и lifecycle-команды
+без Developer preparation commit. Сам delivery Check требует InProgress,
+опубликованный executor `forge-delivery`, явный `--source-pipeline` и точный HEAD
+назначенного candidate ref. Prepare, Build, Git transport и lifecycle-команды
 DevOps не выдаются. Developer сохраняет только `forge`, non-runtime checks без
 source pipeline. Его дополнительный publication Check использует только явно
 опубликованный `forge-build` и не получает Helm target rights. Перед созданием
@@ -253,12 +247,7 @@ namespace, repository и project сверяются при записи authorit
 новым runner effect. Существующие human pipeline/session правила сохраняются.
 
 Exact-key `dev-workspace operation --workspace UUID --operation-id UUID` сохраняет
-оригинальные request, pipeline ID и результат. Проверка приложения через `forge`
-сохраняет обычные `state`, `pipelineId` и `pipelineStatus`, логи и артефакты pipeline.
-Она не создаёт `deploymentObservation` или Base receipt. Успешный процесс сам по себе
-не подтверждает критерии задачи: recipe должен действительно запускать приложение
-и проверять применимые критерии; непроверенные UI-критерии остаются непроверенными.
-Для machine-authority Helm delivery Check результат
+оригинальные request, pipeline ID и результат. Для machine-authority delivery Check результат
 добавляет `deploymentObservation` формата
 `forge/kubernetes-deployment-observation/v1`: phase, deploymentId, pipelineId,
 attemptId, leaseId, generation, sourceCommit, namespaceUid, releaseRevision и
@@ -276,13 +265,8 @@ GET оригинальных operations/pipelines остаётся read-only п�
 и собственному PAT читателя: старое назначение и session не присваиваются DevOps.
 Связь accepted Tester → Developer result/artifacts проверяет Fleet. Сам Forge
 подтверждает publication/deployment execution, а не смысловое принятие отчётов.
-Для выкладки нужен настоящий опубликованный application target и delivery recipe;
-source-only workspace не является доставленным приложением. Проверка приложения
-без отдельного стенда выбирается явным recipe до исполнения, а не отсутствием
-сервисов или переключением после ошибки выкладки. Обычные unit/static checks не
-дают DevOps дополнительного допуска. Оба пути сохраняют собственную assignment,
-session, source и original-key authority; приёмкой результата владеют Fleet,
-Workflow и Tracker.
+Нужен настоящий опубликованный application target и delivery recipe; source-only
+workspace не является доставленным приложением.
 
 Временное окружение связывается с целью `workspace_target`. Start и Stop
 управляют процессами, сохраняя checkout и данные. Сопровождающий может закрыть
