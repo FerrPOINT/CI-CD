@@ -33,6 +33,23 @@ def staged_paths(
 
 
 class BackendDockerfileTests(unittest.TestCase):
+    def test_release_packages_share_one_compile_and_package_the_migrator(self) -> None:
+        for name in ("Dockerfile", "Dockerfile.umbrella"):
+            dockerfile = (DOCKERFILE.parent / name).read_text(encoding="utf-8")
+            build, runtime = dockerfile.split("FROM debian:bookworm-slim", 1)
+            with self.subTest(dockerfile=name):
+                release_builds = [
+                    line for line in build.splitlines()
+                    if "cargo build --locked --release -p " in line
+                ]
+                self.assertEqual(len(release_builds), 1)
+                for package in ("cicd-server", "cicd-cli", "cicd-migrate"):
+                    self.assertIn("-p " + package, release_builds[0])
+                self.assertIn(
+                    "COPY --from=build --chmod=0755 /app/target/release/cicd-migrate /usr/local/bin/cicd-migrate",
+                    runtime,
+                )
+
     def test_shared_migration_catalog_is_staged_in_both_build_recipes(self) -> None:
         root = DOCKERFILE.parents[1]
         source = (root / "backend/src/lib.rs").read_text(encoding="utf-8")
