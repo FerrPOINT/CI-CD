@@ -64,6 +64,119 @@ async fn http(
 }
 
 #[tokio::test]
+async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_neighbor_pipeline() {
+    use sha2::{Digest, Sha256};
+    const CHILD: &str = "FORGE_WORKSPACE_OBSERVATION_READER_TEST";
+    const READER: &str = "sdlc_pat_workspace_observation_reader_fixture";
+    // Like the configured Developer fixture, isolate the process-global Central
+    // bridge and authenticate the real HTTP GET; no anonymous/local-auth bypass.
+    let subject = if let Ok(subject) = std::env::var(CHILD) {
+        subject.parse::<Uuid>().unwrap()
+    } else {
+        let subject=Uuid::new_v4();
+        let auth=axum::Router::new()
+            .route("/oidc/jwks",axum::routing::get(||async {axum::Json(json!({"keys":[]}))}))
+            .route("/auth/tokens/introspect",axum::routing::get(move |headers:axum::http::HeaderMap|async move {
+                assert_eq!(headers["authorization"],format!("Bearer {READER}"));
+                axum::Json(json!({"sub":subject,"email":"observation-reader@fixture.invalid",
+                    "subject_role":"user","scopes":["ci-cd:read"],
+                    "observed_at":chrono::Utc::now(),"expires_at":chrono::Utc::now()+chrono::Duration::seconds(300)}))
+            }));
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri=format!("http://{}/oidc/jwks",listener.local_addr().unwrap());
+        let server=tokio::spawn(async move {axum::serve(listener,auth).await.unwrap()});
+        let output=tokio::time::timeout(std::time::Duration::from_secs(60),
+            tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact","delivery_operation_retains_exact_typed_observation_and_never_borrows_neighbor_pipeline","--nocapture"])
+                .env(CHILD,subject.to_string()).env("CICD_AUTH__CENTRAL_JWKS_URI",uri)
+                .env("CICD_AUTH__CENTRAL_ISSUER","http://observation-reader.example.invalid")
+                .env("NO_PROXY","127.0.0.1,localhost").env("no_proxy","127.0.0.1,localhost")
+                .kill_on_drop(true).output()).await;
+        server.abort();let _=server.await;
+        let output=output.expect("isolated observation HTTP reader timed out").unwrap();
+        assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+        return;
+    };
+    let f = Fixture::new().await;
+    sqlx::query("UPDATE users SET central_sub=$2 WHERE id=$1").bind(f.actor).bind(subject.to_string()).execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO project_memberships(project_id,user_id,role) VALUES($1,$2,'viewer')")
+        .bind(f.project).bind(f.actor).execute(&f.pool).await.unwrap();
+    let catalog=tempfile::tempdir().unwrap();
+    let mut config=cicd::config::RuntimeConfig::from_env_source(|_|None,false).unwrap()
+        .with_auth_secret(Some("workspace-observation-fixture-only".into()));
+    config.development_workspaces.catalog_root=Some(catalog.path().into());
+    let app=cicd::api::app_with_git_and_config(Some(f.pool.clone()),config.git.to_git_config(),None,config.clone()).unwrap();
+    let worker=tokio::spawn(cicd::development_workspaces::worker::supervisor(f.pool.clone(),config));
+    let commit="a".repeat(40);
+    let publication=Uuid::new_v4();
+    for (machine,neighbor) in [(false,true),(true,false),(true,true)] {
+        let (operation,pipeline,stage,job,attempt,deployment,lease,namespace)=
+            (Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4());
+        let recipe=json!({"version":1,"jobs":{"deploy":{"helm_deploy":{"environment_id":f.environment,
+            "source_pipeline_id":publication,"images":{"image":{"job":"publish","artifact":"out/image.json"}},"receipt_artifact":"out/release.json"}}}});
+        let raw=serde_json::to_string(&recipe).unwrap();
+        let hash=|bytes:&[u8]|format!("{:x}",Sha256::digest(bytes));
+        let plan=json!({"format":"v1-dag","version":1,"config_source":"development_workspace","resolved_commit_sha":commit,"jobs":[{"key":"deploy","command":"forge:helm-deploy","image":"forge:runner-helm-deploy","commands":[],"required_secrets":[],"allow_failure":false,"artifact_paths":["out/release.json"],"needs":[],"helm_deploy":recipe["jobs"]["deploy"]["helm_deploy"]}]});
+        sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,commit_sha,status,variables) VALUES($1,$2,$3,$3,'success',$4)")
+            .bind(pipeline).bind(f.project).bind(&commit).bind(json!({"development_workspace_id":f.workspace,"development_workspace_operation_id":operation})).execute(&f.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,'development_workspace','v1',$2,$2,$3,$4,$5,$6)")
+            .bind(pipeline).bind(&commit).bind(hash(raw.as_bytes())).bind(hash(&serde_json::to_vec(&plan).unwrap())).bind(raw).bind(plan).execute(&f.pool).await.unwrap();
+        sqlx::query("INSERT INTO stages(id,pipeline_id,name,position,status) VALUES($1,$2,'deploy',0,'success')").bind(stage).bind(pipeline).execute(&f.pool).await.unwrap();
+        sqlx::query("INSERT INTO jobs(id,stage_id,name,image,command,position,status) VALUES($1,$2,'deploy','forge:runner-helm-deploy','forge:helm-deploy',0,'success')").bind(job).bind(stage).execute(&f.pool).await.unwrap();
+        sqlx::query("INSERT INTO execution_attempts(id,job_id,attempt_no,status,trigger) VALUES($1,$2,1,'success','initial')").bind(attempt).bind(job).execute(&f.pool).await.unwrap();
+        let image=format!("registry.example.test/product@sha256:{}","b".repeat(64));
+        let receipt=json!({"schema":"forge/kubernetes-deployment/v1","deploymentId":deployment,"pipelineId":pipeline,
+            "sourcePipelineId":publication,"attemptId":attempt,"leaseId":lease,"generation":1,"sourceCommit":commit,
+            "cluster":"fixture","namespace":"product","namespaceUid":namespace,"release":"product","releaseRevision":2,
+            "images":{"image":image},"healthStatus":200,"healthTransport":"public-https"});
+        let observed=json!({"schema":"forge/kubernetes-deployment-observation/v1","phase":"deployed","deploymentId":deployment,
+            "pipelineId":pipeline,"attemptId":attempt,"leaseId":lease,"generation":1,"sourceCommit":commit,
+            "namespaceUid":namespace,"releaseRevision":2,"receipt":receipt});
+        let offer=json!({"environmentId":f.environment,"deploymentId":deployment,"pipelineId":pipeline,"sourcePipelineId":publication,
+            "jobId":job,"attemptId":attempt,"leaseId":lease,"generation":1,"sourceCommit":commit,"pipelineOrder":1,
+            "target":{"schema":"forge/kubernetes-environment/v1","cluster":"fixture","namespace":"product","release":"product","chart":"chart","health_url":"https://product.example.test/health"},
+            "images":{"image":{"schema":"forge/published-image/v1","sourceCommit":commit,"imageRef":image,"descriptorSha256":"c".repeat(64)}},"receiptArtifact":"out/release.json"});
+        if !neighbor {
+            sqlx::query("INSERT INTO deployments(id,environment_id,pipeline_id,git_ref,status,execution_attempt_id,runtime_phase,runtime_input,runtime_receipt) VALUES($1,$2,$3,$4,'success',$5,'finished',$6,$7)")
+                .bind(deployment).bind(f.environment).bind(pipeline).bind(&commit).bind(attempt).bind(offer).bind(&observed).execute(&f.pool).await.unwrap();
+        }
+        let version=store::workspace(&f.pool,f.workspace).await.unwrap().version;
+        let request=json!({"action":"check","recipe":"release","source_commit":commit,"source_pipeline_id":publication});
+        // Projection reads retained execution evidence, never decrypts a historical
+        // bearer or authorizes an effect. Real machine admission is exercised by
+        // the separate Central PAT fixture below.
+        let mut execution_plan=json!({"pipeline":recipe});
+        if machine { execution_plan["developerAuthority"]=json!({"sealed":"fixture-readback-only"}); }
+        sqlx::query("INSERT INTO development_workspace_operations(id,workspace_id,actor_id,owner_subject,request_hash,request,expected_version,state,execution_plan,pipeline_id,started_at) VALUES($1,$2,$3,$3,$4,$5,$6,'running',$7,$8,now())")
+            .bind(operation).bind(f.workspace).bind(f.actor).bind(hash(operation.as_bytes())).bind(&request).bind(version).bind(execution_plan).bind(pipeline).execute(&f.pool).await.unwrap();
+        let result=tokio::time::timeout(std::time::Duration::from_secs(10),async {
+            loop { let result=store::operation(&f.pool,f.workspace,operation).await.unwrap();
+                if result.state!="running" {break result;}
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            }
+        }).await.unwrap();
+        let path=format!("/api/v1/development-workspaces/{}/operations/{operation}",f.workspace);
+        assert_eq!(http(&app,"GET",&path,None,json!(null)).await.0,StatusCode::UNAUTHORIZED);
+        let (status,public)=http(&app,"GET",&path,Some(READER),json!(null)).await;
+        assert_eq!(status,StatusCode::OK,"{public}");
+        assert_eq!(public["request"],request);
+        if machine && neighbor {
+            assert_eq!(result.state,"unknown");
+            assert_eq!(public["result"]["requiresReconciliation"],true);
+            assert!(public["result"]["deploymentObservation"].is_null());
+        } else {
+            assert_eq!(result.state,"succeeded","{:?}",result.result);
+            if machine { assert_eq!(public["result"]["deploymentObservation"],observed); }
+            else { assert!(public["result"]["deploymentObservation"].is_null()); }
+            assert_eq!(http(&app,"GET",&path,Some(READER),json!(null)).await.1,public);
+        }
+    }
+    worker.abort(); let _=worker.await;
+    drop(app);
+    f.close().await;
+}
+
+#[tokio::test]
 async fn typed_publication_claims_frozen_workspace_and_repository_plans_only() {
     use sha2::{Digest, Sha256};
     let f = Fixture::new().await;
@@ -957,7 +1070,15 @@ impl Fixture {
     }
     async fn close(self) {
         self.pool.close().await;
-        sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.database))
+        // SQLx 0.8.6 can return its final idle connection after close's last drain.
+        // Finish draining the closed pool, which cannot admit new acquisitions.
+        while self.pool.size() != 0 {
+            self.pool.close().await;
+        }
+        assert!(self.pool.is_closed());
+        assert_eq!(self.pool.size(), 0);
+        // Ordinary DROP handles autovacuum; foreign client sessions still block it.
+        sqlx::query(&format!("DROP DATABASE {}", self.database))
             .execute(&self.admin)
             .await
             .unwrap();
@@ -1191,5 +1312,33 @@ async fn native_delivery_hold_blocks_only_its_instance_until_confirmed() {
             .await
             .is_ok()
     );
+    f.close().await;
+}
+
+
+#[tokio::test]
+async fn profile_adoption_waits_for_original_operations_sessions_and_pipeline_custody() {
+    let f=Fixture::new().await;
+    let action=WorkspaceAction::AdoptProfile {catalog_target_id:Uuid::new_v4()};
+    let queued=f.enqueue(Uuid::new_v4(),f.actor,1,WorkspaceAction::BeginSession{task:"DEV-1".into()}).await.unwrap();
+    assert!(matches!(f.enqueue(Uuid::new_v4(),f.actor,f.version().await,action.clone()).await,
+        Err(store::Error::Conflict("workspace_operation_in_progress"))));
+    sqlx::query("UPDATE development_workspace_operations SET state='failed',finished_at=clock_timestamp(),result=$2 WHERE id=$1")
+        .bind(queued.id).bind(json!({"state":"failed"})).execute(&f.pool).await.unwrap();
+    let session=Uuid::new_v4();
+    sqlx::query("INSERT INTO development_workspace_sessions(id,workspace_id,actor_id,owner_subject,task_id,task_ref) VALUES($1,$2,$3,$3,$4,'DEV-1')")
+        .bind(session).bind(f.workspace).bind(f.actor).bind(Uuid::new_v4()).execute(&f.pool).await.unwrap();
+    assert!(matches!(f.enqueue(Uuid::new_v4(),f.actor,f.version().await,action.clone()).await,
+        Err(store::Error::Conflict("workspace_has_active_session"))));
+    sqlx::query("UPDATE development_workspace_sessions SET ended_at=clock_timestamp() WHERE id=$1")
+        .bind(session).execute(&f.pool).await.unwrap();
+    let pipeline=Uuid::new_v4();
+    sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,status) VALUES($1,$2,'main','queued')")
+        .bind(pipeline).bind(f.project).execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO deployments(id,environment_id,pipeline_id,git_ref,status) VALUES($1,$2,$3,'main','pending')")
+        .bind(Uuid::new_v4()).bind(f.environment).bind(pipeline).execute(&f.pool).await.unwrap();
+    assert!(matches!(f.enqueue(Uuid::new_v4(),f.actor,f.version().await,action).await,
+        Err(store::Error::Conflict("workspace_has_active_pipeline"))));
+    eprintln!("FORGE_PROFILE_ADOPTION_BUSY=verified");
     f.close().await;
 }

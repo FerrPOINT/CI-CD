@@ -2758,7 +2758,7 @@ async fn replace_notifications(
                     "notification channel and target are required",
                 ));
             }
-            // Fail closed on unknown channels (docs/AUTOMATION_ARCHITECTURE.md §9):
+            // Fail closed on unknown channels (docs/AUTOMATION_ARCHITECTURE.md В§9):
             // in_app/sse are local, slack_webhook/generic_webhook use the shared
             // HTTP delivery subsystem.
             if !matches!(
@@ -3208,24 +3208,29 @@ pub(crate) async fn audit_principal(
     .await
 }
 
-async fn audit_with_refs(
-    db: &PgPool,
+pub(crate) async fn audit_with_refs<'e, E>(
+    db: E,
     action: &str,
     resource_type: &str,
     resource_id: Uuid,
     actor: Option<&str>,
     refs: Option<serde_json::Value>,
-) -> Result<(), ApiError> {
-    let mut connection = db.acquire().await.map_err(ApiError::internal)?;
-    audit_with_refs_tx(
-        &mut connection,
-        action,
-        resource_type,
-        resource_id,
-        actor,
-        refs,
+) -> Result<(), ApiError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    sqlx::query(
+        "INSERT INTO audit_log (action, resource_type, resource_id, actor,identity_refs) VALUES ($1, $2, $3, $4,$5)",
     )
+    .bind(action)
+    .bind(resource_type)
+    .bind(resource_id)
+    .bind(actor)
+    .bind(refs)
+    .execute(db)
     .await
+    .map_err(ApiError::internal)?;
+    Ok(())
 }
 
 async fn audit_with_refs_tx(
@@ -3236,18 +3241,7 @@ async fn audit_with_refs_tx(
     actor: Option<&str>,
     refs: Option<serde_json::Value>,
 ) -> Result<(), ApiError> {
-    sqlx::query(
-        "INSERT INTO audit_log (action, resource_type, resource_id, actor,identity_refs) VALUES ($1, $2, $3, $4,$5)",
-    )
-    .bind(action)
-    .bind(resource_type)
-    .bind(resource_id)
-    .bind(actor)
-    .bind(refs)
-    .execute(connection)
-    .await
-    .map_err(ApiError::internal)?;
-    Ok(())
+    audit_with_refs(connection, action, resource_type, resource_id, actor, refs).await
 }
 
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
@@ -3818,14 +3812,14 @@ mod tests {
     #[test]
     fn artifact_names_reject_path_and_header_breakers() {
         assert!(valid_artifact_name("report.txt"));
-        assert!(valid_artifact_name("отчёт.txt"));
+        assert!(valid_artifact_name("РѕС‚С‡С‘С‚.txt"));
         assert!(!valid_artifact_name("../report.txt"));
         assert!(!valid_artifact_name("bad\"name.txt"));
         assert!(!valid_artifact_name("bad\nname.txt"));
     }
     #[test]
     fn artifact_content_disposition_is_header_safe() {
-        let header = artifact_content_disposition("отчёт final.txt");
+        let header = artifact_content_disposition("РѕС‚С‡С‘С‚ final.txt");
         assert!(header.is_ascii());
         assert!(header.contains("filename=\""));
         assert!(header.contains("filename*=UTF-8''"));
@@ -3894,7 +3888,7 @@ mod tests {
         );
         assert!(
             AuditLogParams {
-                q: Some("я".repeat(129)),
+                q: Some("СЏ".repeat(129)),
                 ..Default::default()
             }
             .normalize()

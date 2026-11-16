@@ -1,12 +1,51 @@
 # API v1 Specification — Forge CI/CD
 
+Human Maintainer может принять опубликованную редакцию профиля существующей
+workspace через `command:{action:"adopt_profile",catalog_target_id}` в обычном
+`POST /api/v1/development-workspaces/{id}/operations`, с исходным operation UUID
+и `expected_version`. Это атомарное metadata-действие при неизменной физической
+identity; новые агенты/окружения не создаются, старые операции не переписываются.
+Подробности и отказы описаны в [контракте workspace](DEVELOPMENT_WORKSPACES.md#принятие-новой-редакции-профиля).
+
+Для явно опубликованного Base-native delivery recipe исходный workspace Check
+возвращает `result.baseOperationObservation` (`forge/base-operation-observation/v1`):
+workspace operation/workspace IDs, `sourcePipelineId`, `sourceCommit`, bounded
+`target` и `{receipt,sha256}` в `deliveryReceipt`. Check не создаёт pipeline:
+`pipeline_id` остаётся null; source pipeline — настоящая успешная публикация.
+Trust и точная identity проверяются владельцем Forge по замороженному recipe и
+оригинальным Base/artifact bytes. Формат и owner publication описаны в
+[рабочих окружениях](DEVELOPMENT_WORKSPACES.md#check-для-приложения-под-управлением-base).
+
+Tracker consumer использует текущее техническое владение независимо от
+исторического `lease.expires_at`; current wire возвращает null. Подготовка
+configured Developer в Ready требует `execution.workspace_preparation_authorized=true`
+и точного commit из registered source. Forge URL/DTO не меняются; Auth/child
+expiry и собственные runner leases сохраняют прежние проверки.
+
+Configured DevOps использует существующий registered-workspace Check:
+`command:{action:"check",recipe,source_commit,source_pipeline_id}`. Своя machine
+session допускается в Ready/Deployment; delivery effect — только InProgress с
+текущей immutable assignment authority. GET точной machine delivery operation добавляет в
+`result` typed `deploymentObservation` с вложенной `receipt`; envelope request,
+workspace/pipeline IDs и исторические GET сохраняются. Неизвестная deployment
+receipt возвращается как `result.state:"unknown"` с
+`reason:"workspace_deployment_receipt_unconfirmed"` и
+`requiresReconciliation:true`. [Поля и границы](DEVELOPMENT_WORKSPACES.md).
+
 Отдельное семейство `/development-workspaces`: реестр, сессии, именованные
 проверки и original-key async lifecycle. [Контракт и recovery](DEVELOPMENT_WORKSPACES.md).
 Существующие project/task workspace routes и identifiers сохраняются.
 Постоянная configured-cli-v1 machine identity Developer получает только scoped
-read/session/prepare/check adapter; регистрация, recovery, lifecycle и выпуск
-им не разрешаются. Карточка сессии аддитивно возвращает optional
+read/session/prepare/check adapter; регистрация, recovery, lifecycle и runtime
+deployment им не разрешаются. Явный owner-published Check `forge-build`
+(`kind: build`, non-runtime, без commands) допускает ровно одну typed
+`image_publish` job через собственный Central PAT и текущее назначение Developer.
+Новые actions/поля API и native SAT fallback не добавляются. Карточка сессии аддитивно возвращает optional
 `machine_assignment` без credentials. [Назначение, Git и границы роли](DEVELOPMENT_WORKSPACES.md#developer-configured-cli-v1).
+Существующие POST/DELETE `/projects/{project_id}/memberships` в central mode
+разрешают human owner с текущими правами проекта выдавать и отзывать членство
+ранее проверенной central machine identity. Human grants остаются в Auth;
+self-enrollment машиной запрещён. Membership и audit коммитятся атомарно.
 Ответ карточки содержит вычисляемый `busy: boolean`: сессия, операция либо
 незавершённая проверка/сборка/delivery удерживают окружение. Новое поле не
 добавляет сохранённого состояния; разрешения действий возвращаются отдельно.
