@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
+    i18n: { language: 'en' },
     t: (key: string, options?: { name?: string; count?: number; total?: number }) =>
       options?.name ? key + ' ' + options.name :
         options?.count !== undefined ? key + ' ' + options.count + '/' + options.total : key,

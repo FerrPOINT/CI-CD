@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { acceptSso, clearSession } from '@/api/auth'
@@ -126,7 +126,7 @@ describe('configuration-owned page state', () => {
     expect(writes).toEqual([])
   })
 
-  it('clears an unsaved secret on a cached configuration change and saves only new input to the new scope', async () => {
+  it('protects an unsaved secret until confirmed navigation and saves only new input to the new scope', async () => {
     const { router, writes } = mount('secrets')
     await screen.findByText('SECRET_A')
     fireEvent.click(screen.getByRole('button', { name: 'secrets.add' }))
@@ -139,6 +139,22 @@ describe('configuration-owned page state', () => {
     fireEvent.click(screen.getByRole('button', { name: 'secrets.showValue' }))
     await act(async () =>
       router.navigate(`/delivery-configs/${second}/secrets`),
+    )
+    fireEvent.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', {
+        name: 'baseUi.leaveStay',
+      }),
+    )
+    expect(screen.getByText('SECRET_A')).toBeInTheDocument()
+    expect(screen.getByLabelText('secrets.value')).toHaveValue('synthetic-a-value')
+    expect(writes).toEqual([])
+    await act(async () =>
+      router.navigate(`/delivery-configs/${second}/secrets`),
+    )
+    fireEvent.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', {
+        name: 'baseUi.leaveConfirm',
+      }),
     )
     await screen.findByText('SECRET_B')
     expect(

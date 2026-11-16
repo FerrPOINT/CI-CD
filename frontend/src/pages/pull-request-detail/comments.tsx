@@ -6,10 +6,11 @@ import {
   ResourceList, ResourceListDescription, ResourceListRow, SectionHeader,
   Select, Textarea, TextLink,
 } from "@pdlc/ui/ui";
-import { withNamespaceLocation } from "@pdlc/ui/lib";
+import { isUnknownWriteOutcome, useSessionCommand, withNamespaceLocation } from "@pdlc/ui/lib";
 import { usePullReviewContext } from "@/api/hooks";
 import { api, ApiError, downloadPullPatch, saveDownloadedArtifact } from "@/api/client";
 import type { Status } from "@/api/types";
+import { useAuth } from "@/shared/auth/auth-provider";
 
 type Anchor = { path: string; side: "old" | "new"; line: number };
 type CommentInput = {
@@ -18,10 +19,27 @@ type CommentInput = {
 };
 type Comment = CommentInput & { id: string; author: string | null; created_at: string };
 
-export function PullComments({ repositoryId, number, repo, namespace }: {
+type PullCommentsProps = {
   repositoryId: string; number: number; repo: string;
   namespace?: { registry_instance_id: string; namespace_id: string } | null;
-}) {
+};
+
+export function PullComments(props: PullCommentsProps) {
+  const { session } = useAuth();
+  if (!session?.subject) return <Notice tone="danger">Требуется действующая SSO-сессия.</Notice>;
+  return <ActorPullComments key={`${session.subject}:${props.repositoryId}:${props.number}`} actor={session.subject} {...props} />;
+}
+
+function matchesCommand(comment: Comment, input: CommentInput): boolean {
+  return comment.operation_id === input.operation_id &&
+    comment.base_sha === input.base_sha && comment.head_sha === input.head_sha &&
+    comment.body === input.body && comment.severity === input.severity &&
+    (input.anchor === null ? comment.anchor === null :
+      comment.anchor?.path === input.anchor.path && comment.anchor.side === input.anchor.side &&
+      comment.anchor.line === input.anchor.line);
+}
+
+function ActorPullComments({ repositoryId, number, repo, namespace, actor }: PullCommentsProps & { actor: string }) {
   const { t } = useTranslation();
   const root = `/catalog/repositories/${repositoryId}/pulls/${number}`;
   const cache = useQueryClient();
@@ -59,35 +77,41 @@ export function PullComments({ repositoryId, number, repo, namespace }: {
       setDownloadError(failure instanceof Error ? failure.message : "Не удалось скачать diff");
     } finally { setDownloading(false); }
   }
-  const [body, setBody] = useState("");
-  const [severity, setSeverity] = useState("note");
-  const [path, setPath] = useState("");
-  const [side, setSide] = useState("new");
-  const [line, setLine] = useState("");
-  const [pending, setPending] = useState<CommentInput | null>(null);
+  const journal = useSessionCommand<CommentInput>(`forge:pull-comment:${actor}:${repositoryId}:${number}`);
+  const pending = journal.command;
+  const [body, setBody] = useState(() => pending?.body ?? "");
+  const [severity, setSeverity] = useState(() => pending?.severity ?? "note");
+  const [path, setPath] = useState(() => pending?.anchor?.path ?? "");
+  const [side, setSide] = useState<string>(() => pending?.anchor?.side ?? "new");
+  const [line, setLine] = useState(() => pending?.anchor ? String(pending.anchor.line) : "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (!context.data || saving) return;
-    const input = pending ?? {
-      operation_id: crypto.randomUUID(), base_sha: context.data.base_sha,
-      head_sha: context.data.head_sha, body, severity,
-      anchor: path ? { path, side: side as Anchor["side"], line: Number(line) } : null,
-    };
-    setPending(input); setSaving(true); setError(undefined);
+    if ((!context.data && !pending) || saving) return;
+    setSaving(true); setError(undefined);
+    let posting = false;
     try {
-      const observed = pending ? await api<Comment[]>(`${root}/comments?operation_id=${pending.operation_id}`) : [];
+      const input = pending ?? journal.capture({
+        operation_id: crypto.randomUUID(), base_sha: context.data!.base_sha,
+        head_sha: context.data!.head_sha, body, severity,
+        anchor: path ? { path, side: side as Anchor["side"], line: Number(line) } : null,
+      });
+      const observed = pending ? await api<Comment[]>(`${root}/comments?operation_id=${input.operation_id}`) : [];
       if (observed.length === 0) {
-        await api<Comment>(`${root}/comments`, { method: "POST", body: JSON.stringify(input) });
+        posting = true;
+        const saved = await api<Comment>(`${root}/comments`, { method: "POST", body: JSON.stringify(input) });
+        if (!matchesCommand(saved, input)) throw new Error("Не удалось подтвердить сохранённое замечание. Проверьте исходную операцию.");
+      } else if (observed.length !== 1 || !matchesCommand(observed[0], input)) {
+        throw new Error("Ответ сверки не соответствует исходному замечанию. Исходная операция сохранена.");
       }
-      setPending(null); setBody(""); setPath(""); setLine("");
+      journal.clear(); setBody(""); setPath(""); setLine("");
       await cache.invalidateQueries({ queryKey });
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Не удалось сохранить замечание");
-      if (failure instanceof ApiError && failure.kind === "api" && failure.status >= 400 && failure.status < 500) {
-        setPending(null);
+      if (posting && failure instanceof ApiError && failure.kind === "api" && !isUnknownWriteOutcome(failure)) {
+        journal.clear();
         await context.refetch();
       }
     } finally { setSaving(false); }
@@ -154,7 +178,7 @@ export function PullComments({ repositoryId, number, repo, namespace }: {
       </div>
       {error && <Notice role="alert" tone="danger" appearance="inline">{error}</Notice>}
       {pending && !saving && <Notice appearance="inline">Результат записи пока неизвестен. Повтор сохранит тот же ключ и текст.</Notice>}
-      <ActionGroup align="start"><Button type="submit" disabled={saving || !context.data || !body.trim()}>
+      <ActionGroup align="start"><Button type="submit" disabled={saving || (!pending && (!context.data || !body.trim()))}>
         {saving ? "Сохраняем…" : pending ? "Повторить сохранение" : "Добавить замечание"}
       </Button></ActionGroup>
     </form>

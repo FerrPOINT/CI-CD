@@ -423,3 +423,32 @@ script witnesses также копируются из того же закреп
 postgres-delivery.py и три Base helper, сравниваемые через `include_bytes!`.
 Текущая корректировка:
 [план проверки](../plans/2026-10-10-production-backend-build.md).
+
+## Защита ввода секретов
+
+`frontend/src/pages/secrets/secrets.test.tsx` проверяет leave/reload guard,
+отмену перехода с сохранением введённого значения, отсутствие значения в browser
+storage, pristine replacement и снятие guard после подтверждённого сохранения
+или явной отмены формы. Для route guard используется настоящий Data Router.
+Component IAB на375/1920/2560 проверил настоящую SecretsPage и query hooks:
+leave/cancel сохраняет ввод и возвращает фокус, synthetic save error сохраняет
+форму, успешный retry очищает её и снимает guard. API/auth ports синтетические;
+реальные credentials, HTTP/backend и installed runtime не проверялись.
+
+## Восстановление замечаний PR
+
+Компонентные регрессии `frontend/src/pages/pull-request-detail/comments.test.tsx`
+проверяют HTTP 408/5xx/network, remount с исходными текстом/anchor/operation ID,
+readback принятого результата без второго POST, отказ чтения при неизвестной
+записи и определённый отказ POST. Журналы разделены по actor/repository/PR;
+соседний контекст не подхватывает незавершённую команду. Эти Vitest cases не
+являются приёмкой установленного API или UI.
+
+На UI7794 / Node22.22.2 прошли TypeScript и43 scoped tests в comments, API client,
+secrets и repository-sync leave. Проверен справочник UI. Подготовленный frontend
+совпадает с130 source inputs; у generated schema отличается только CRLF/LF.
+Component IAB на375/1920/2560 проверил настоящий PullComments с реальным
+usePullReviewContext и общим журналом Base: 408, remount, отказ GET403 и
+успешный readback исходного ключа; текст/anchor сохранены, запись одна.
+API/auth ports синтетические. Full PR page, backend permissions и installed
+acceptance остаются отдельными gates.
