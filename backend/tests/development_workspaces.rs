@@ -109,7 +109,12 @@ async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_ne
     let worker=tokio::spawn(cicd::development_workspaces::worker::supervisor(f.pool.clone(),config));
     let commit="a".repeat(40);
     let publication=Uuid::new_v4();
+    let mut unresolved = Vec::new();
     for (machine,neighbor,separate_target) in [(false,true,false),(true,false,false),(true,false,true),(true,true,false),(true,true,true)] {
+        // Both missing-receipt cases must retain unknown custody. Give the
+        // independent case its existing fixture workspace instead of trying to
+        // start a second unresolved operation in the first workspace.
+        let workspace = if machine && neighbor && separate_target { f.other_workspace } else { f.workspace };
         let environment = if separate_target {
             let id = Uuid::new_v4();
             sqlx::query("INSERT INTO environments(id,project_id,name) VALUES($1,$2,$3)")
@@ -124,7 +129,7 @@ async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_ne
         let hash=|bytes:&[u8]|format!("{:x}",Sha256::digest(bytes));
         let plan=json!({"format":"v1-dag","version":1,"config_source":"development_workspace","resolved_commit_sha":commit,"jobs":[{"key":"deploy","command":"forge:helm-deploy","image":"forge:runner-helm-deploy","commands":[],"required_secrets":[],"allow_failure":false,"artifact_paths":["out/release.json"],"needs":[],"helm_deploy":recipe["jobs"]["deploy"]["helm_deploy"]}]});
         sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,commit_sha,status,variables) VALUES($1,$2,$3,$3,'success',$4)")
-            .bind(pipeline).bind(f.project).bind(&commit).bind(json!({"development_workspace_id":f.workspace,"development_workspace_operation_id":operation})).execute(&f.pool).await.unwrap();
+            .bind(pipeline).bind(f.project).bind(&commit).bind(json!({"development_workspace_id":workspace,"development_workspace_operation_id":operation})).execute(&f.pool).await.unwrap();
         sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,'development_workspace','v1',$2,$2,$3,$4,$5,$6)")
             .bind(pipeline).bind(&commit).bind(hash(raw.as_bytes())).bind(hash(&serde_json::to_vec(&plan).unwrap())).bind(raw).bind(plan).execute(&f.pool).await.unwrap();
         sqlx::query("INSERT INTO stages(id,pipeline_id,name,position,status) VALUES($1,$2,'deploy',0,'success')").bind(stage).bind(pipeline).execute(&f.pool).await.unwrap();
@@ -146,7 +151,7 @@ async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_ne
             sqlx::query("INSERT INTO deployments(id,environment_id,pipeline_id,git_ref,status,execution_attempt_id,runtime_phase,runtime_input,runtime_receipt) VALUES($1,$2,$3,$4,'success',$5,'finished',$6,$7)")
                 .bind(deployment).bind(environment).bind(pipeline).bind(&commit).bind(attempt).bind(offer).bind(&observed).execute(&f.pool).await.unwrap();
         }
-        let version=store::workspace(&f.pool,f.workspace).await.unwrap().version;
+        let version=store::workspace(&f.pool,workspace).await.unwrap().version;
         let request=json!({"action":"check","recipe":"release","source_commit":commit,"source_pipeline_id":publication});
         // Projection reads retained execution evidence, never decrypts a historical
         // bearer or authorizes an effect. Real machine admission is exercised by
@@ -154,14 +159,14 @@ async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_ne
         let mut execution_plan=json!({"pipeline":recipe});
         if machine { execution_plan["developerAuthority"]=json!({"sealed":"fixture-readback-only"}); }
         sqlx::query("INSERT INTO development_workspace_operations(id,workspace_id,actor_id,owner_subject,request_hash,request,expected_version,state,execution_plan,pipeline_id,started_at) VALUES($1,$2,$3,$3,$4,$5,$6,'running',$7,$8,now())")
-            .bind(operation).bind(f.workspace).bind(f.actor).bind(hash(operation.as_bytes())).bind(&request).bind(version).bind(execution_plan).bind(pipeline).execute(&f.pool).await.unwrap();
+            .bind(operation).bind(workspace).bind(f.actor).bind(hash(operation.as_bytes())).bind(&request).bind(version).bind(execution_plan).bind(pipeline).execute(&f.pool).await.unwrap();
         let result=tokio::time::timeout(std::time::Duration::from_secs(10),async {
-            loop { let result=store::operation(&f.pool,f.workspace,operation).await.unwrap();
+            loop { let result=store::operation(&f.pool,workspace,operation).await.unwrap();
                 if result.state!="running" {break result;}
                 tokio::time::sleep(std::time::Duration::from_millis(30)).await;
             }
         }).await.unwrap();
-        let path=format!("/api/v1/development-workspaces/{}/operations/{operation}",f.workspace);
+        let path=format!("/api/v1/development-workspaces/{workspace}/operations/{operation}");
         assert_eq!(http(&app,"GET",&path,None,json!(null)).await.0,StatusCode::UNAUTHORIZED);
         let (status,public)=http(&app,"GET",&path,Some(READER),json!(null)).await;
         assert_eq!(status,StatusCode::OK,"{public}");
@@ -170,12 +175,20 @@ async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_ne
             assert_eq!(result.state,"unknown");
             assert_eq!(public["result"]["requiresReconciliation"],true);
             assert!(public["result"]["deploymentObservation"].is_null());
+            unresolved.push((workspace,operation,public));
         } else {
             assert_eq!(result.state,"succeeded","{:?}",result.result);
             if machine { assert_eq!(public["result"]["deploymentObservation"],observed); }
             else { assert!(public["result"]["deploymentObservation"].is_null()); }
             assert_eq!(http(&app,"GET",&path,Some(READER),json!(null)).await.1,public);
         }
+    }
+    assert_eq!(unresolved.len(),2);
+    assert_ne!(unresolved[0].0,unresolved[1].0);
+    for (workspace,operation,original) in unresolved {
+        assert_eq!(store::operation(&f.pool,workspace,operation).await.unwrap().state,"unknown");
+        let path=format!("/api/v1/development-workspaces/{workspace}/operations/{operation}");
+        assert_eq!(http(&app,"GET",&path,Some(READER),json!(null)).await.1,original);
     }
     worker.abort(); let _=worker.await;
     drop(app);
