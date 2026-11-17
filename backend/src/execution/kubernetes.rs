@@ -1183,6 +1183,7 @@ impl Execution {
         // Typed clients never execute repository commands with their operator credentials.
         self.manifest["spec"]["containers"][0]["env"] = json!([
             {"name":"HOME","value":"/tmp"},{"name":"TMPDIR","value":"/tmp"}]);
+        operator_client_tmp(&mut self.manifest)?;
 
         self.manifest["spec"]["volumes"].as_array_mut().context("volumes missing")?.push(
             json!({"name":"helm-target","secret":{"secretName":grant.target_secret,"defaultMode":288}}));
@@ -1269,6 +1270,7 @@ impl Execution {
         // Typed clients never execute repository commands with their operator credentials.
         self.manifest["spec"]["containers"][0]["env"] = json!([
             {"name":"HOME","value":"/tmp"},{"name":"TMPDIR","value":"/tmp"}]);
+        operator_client_tmp(&mut self.manifest)?;
 
         self.manifest["spec"]["volumes"]
             .as_array_mut()
@@ -1523,6 +1525,22 @@ fn transport(config: &Config) -> anyhow::Result<(Client, String, Option<PathBuf>
         .build()?;
     Ok((client, server, Some(service.join("token"))))
 }
+// Typed operator clients retain their separately qualified admission envelope;
+// repository commands use the ordinary job's existing ephemeral-storage budget.
+fn operator_client_tmp(manifest: &mut Value) -> anyhow::Result<()> {
+    let volumes = manifest["spec"]["volumes"]
+        .as_array_mut()
+        .context("volumes missing")?;
+    let mut selected = volumes.iter_mut().filter(|volume| volume["name"] == "tmp");
+    let tmp = selected.next().context("operator client tmp missing")?;
+    ensure!(
+        selected.next().is_none(),
+        "operator client tmp is ambiguous"
+    );
+    tmp["emptyDir"] = json!({"medium":"Memory","sizeLimit":"64Mi"});
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn pod(
     config: &Config,
@@ -1535,7 +1553,7 @@ fn pod(
     timeout: u64,
 ) -> Value {
     let resources = json!({"cpu":format!("{}m",config.resources.cpu_millis),"memory":config.resources.memory_bytes.to_string(),"ephemeral-storage":config.resources.ephemeral_storage_bytes.to_string()});
-    json!({"apiVersion":"v1","kind":"Pod","metadata":{"name":name,"namespace":config.namespace,"finalizers":[FINALIZER],"labels":{"app.kubernetes.io/managed-by":"forge-runner","pdlc.installation":config.installation,"pdlc.forge-executor":"job","forge.pdlc.acm-ai.ru/attempt":scope.attempt_id.to_string(),"pdlc.forge-job":scope.job_id.to_string(),"pdlc.forge-attempt":scope.attempt_id.to_string()},"annotations":{"forge.pdlc.acm-ai.ru/intent":"pending","pdlc.workspace-subpath":workspace,"pdlc.workspace-claim-uid":config.workspace_claim_uid}},"spec":{"restartPolicy":"Never","automountServiceAccountToken":false,"serviceAccountName":config.job_service_account,"enableServiceLinks":false,"activeDeadlineSeconds":timeout,"terminationGracePeriodSeconds":20,"securityContext":{"runAsNonRoot":true,"runAsUser":config.security.run_as_user,"runAsGroup":config.security.run_as_group,"fsGroup":config.security.fs_group,"fsGroupChangePolicy":"OnRootMismatch","seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"execution","image":image,"imagePullPolicy":"IfNotPresent","command":command,"workingDir":"/workspace","env":env.iter().map(|(name,value)|json!({"name":name,"value":value})).collect::<Vec<_>>(),"resources":{"requests":resources,"limits":resources},"securityContext":{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}},"volumeMounts":[{"name":"workspace","mountPath":"/workspace","subPath":workspace},{"name":"tmp","mountPath":"/tmp"}]}],"volumes":[{"name":"workspace","persistentVolumeClaim":{"claimName":config.workspace_claim}},{"name":"tmp","emptyDir":{"medium":"Memory","sizeLimit":"64Mi"}}]}})
+    json!({"apiVersion":"v1","kind":"Pod","metadata":{"name":name,"namespace":config.namespace,"finalizers":[FINALIZER],"labels":{"app.kubernetes.io/managed-by":"forge-runner","pdlc.installation":config.installation,"pdlc.forge-executor":"job","forge.pdlc.acm-ai.ru/attempt":scope.attempt_id.to_string(),"pdlc.forge-job":scope.job_id.to_string(),"pdlc.forge-attempt":scope.attempt_id.to_string()},"annotations":{"forge.pdlc.acm-ai.ru/intent":"pending","pdlc.workspace-subpath":workspace,"pdlc.workspace-claim-uid":config.workspace_claim_uid}},"spec":{"restartPolicy":"Never","automountServiceAccountToken":false,"serviceAccountName":config.job_service_account,"enableServiceLinks":false,"activeDeadlineSeconds":timeout,"terminationGracePeriodSeconds":20,"securityContext":{"runAsNonRoot":true,"runAsUser":config.security.run_as_user,"runAsGroup":config.security.run_as_group,"fsGroup":config.security.fs_group,"fsGroupChangePolicy":"OnRootMismatch","seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"execution","image":image,"imagePullPolicy":"IfNotPresent","command":command,"workingDir":"/workspace","env":env.iter().map(|(name,value)|json!({"name":name,"value":value})).collect::<Vec<_>>(),"resources":{"requests":resources,"limits":resources},"securityContext":{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}},"volumeMounts":[{"name":"workspace","mountPath":"/workspace","subPath":workspace},{"name":"tmp","mountPath":"/tmp"}]}],"volumes":[{"name":"workspace","persistentVolumeClaim":{"claimName":config.workspace_claim}},{"name":"tmp","emptyDir":{"sizeLimit":config.resources.ephemeral_storage_bytes.to_string()}}]}})
 }
 fn terminal(pod: &Value, uid: &str) -> anyhow::Result<Option<Terminal>> {
     if !matches!(
@@ -2078,6 +2096,105 @@ mod tests {
         );
         assert!(!p.to_string().contains("hostPath"));
         assert_eq!(p["metadata"]["finalizers"][0], FINALIZER);
+    }
+
+    #[test]
+    fn application_venv_tmp_uses_disk_budget_and_keeps_attempts_isolated() {
+        let c = config();
+        let scope = |generation| Scope {
+            job_id: Uuid::new_v4(),
+            attempt_id: Uuid::new_v4(),
+            lease_id: Uuid::new_v4(),
+            generation,
+            source_commit: "a".repeat(40),
+        };
+        let first = scope(1);
+        let second = scope(2);
+        let command = vec!["sh".into(),"-ec".into(),
+            "python -m venv /tmp/marketplace-venv; /tmp/marketplace-venv/bin/python -m pip install '.[dev]'".into()];
+        let make = |s: &Scope, path: &str| {
+            pod(
+                &c,
+                s,
+                &s.name(),
+                path,
+                &c.allowed_images[0],
+                &command,
+                &[],
+                60,
+            )
+        };
+        let one = make(&first, "attempt-first/workspace");
+        let two = make(&second, "attempt-second/workspace");
+        for p in [&one, &two] {
+            let tmp = p["spec"]["volumes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["name"] == "tmp")
+                .unwrap();
+            assert_eq!(
+                tmp["emptyDir"],
+                json!({"sizeLimit":c.resources.ephemeral_storage_bytes.to_string()})
+            );
+            assert!(c.resources.ephemeral_storage_bytes > 64 * 1024 * 1024);
+            for kind in ["requests", "limits"] {
+                assert_eq!(
+                    p["spec"]["containers"][0]["resources"][kind]["ephemeral-storage"],
+                    c.resources.ephemeral_storage_bytes.to_string()
+                );
+            }
+            assert_eq!(p["spec"]["containers"][0]["command"], json!(command));
+            assert_eq!(
+                p["spec"]["containers"][0]["volumeMounts"][1],
+                json!({"name":"tmp","mountPath":"/tmp"})
+            );
+            assert_eq!(
+                p["spec"]["containers"][0]["securityContext"]["readOnlyRootFilesystem"],
+                true
+            );
+            assert!(!p.to_string().contains("hostPath"));
+        }
+        assert_ne!(one["metadata"]["name"], two["metadata"]["name"]);
+        assert_ne!(
+            one["spec"]["containers"][0]["volumeMounts"][0]["subPath"],
+            two["spec"]["containers"][0]["volumeMounts"][0]["subPath"]
+        );
+    }
+
+    #[test]
+    fn typed_operator_clients_keep_the_accepted_tmp_contract_without_changing_workspace() {
+        let c = config();
+        let s = Scope {
+            job_id: Uuid::new_v4(),
+            attempt_id: Uuid::new_v4(),
+            lease_id: Uuid::new_v4(),
+            generation: 1,
+            source_commit: "a".repeat(40),
+        };
+        let mut p = pod(
+            &c,
+            &s,
+            &s.name(),
+            "attempt-own/workspace",
+            &c.allowed_images[0],
+            &["true".into()],
+            &[],
+            60,
+        );
+        let before = p.clone();
+        operator_client_tmp(&mut p).unwrap();
+        assert_eq!(
+            p["spec"]["volumes"][1],
+            json!({"name":"tmp","emptyDir":{"medium":"Memory","sizeLimit":"64Mi"}})
+        );
+        p["spec"]["volumes"][1] = before["spec"]["volumes"][1].clone();
+        assert_eq!(p, before);
+        p["spec"]["volumes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name":"tmp","emptyDir":{}}));
+        assert!(operator_client_tmp(&mut p).is_err());
     }
     #[test]
     fn terminal_requires_exact_stopped_container_not_phase_or_absence() {

@@ -136,7 +136,35 @@ async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_ne
     ));
     let commit = "a".repeat(40);
     let publication = Uuid::new_v4();
-    for (machine, neighbor) in [(false, true), (true, false), (true, true)] {
+    let mut unresolved = Vec::new();
+    for (machine, neighbor, separate_target) in [
+        (false, true, false),
+        (true, false, false),
+        (true, false, true),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        // Both missing-receipt cases must retain unknown custody. Give the
+        // independent case its existing fixture workspace instead of trying to
+        // start a second unresolved operation in the first workspace.
+        let workspace = if machine && neighbor && separate_target {
+            f.other_workspace
+        } else {
+            f.workspace
+        };
+        let environment = if separate_target {
+            let id = Uuid::new_v4();
+            sqlx::query("INSERT INTO environments(id,project_id,name) VALUES($1,$2,$3)")
+                .bind(id)
+                .bind(f.project)
+                .bind(id.to_string())
+                .execute(&f.pool)
+                .await
+                .unwrap();
+            id
+        } else {
+            f.environment
+        };
         let (operation, pipeline, stage, job, attempt, deployment, lease, namespace) = (
             Uuid::new_v4(),
             Uuid::new_v4(),
@@ -147,13 +175,13 @@ async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_ne
             Uuid::new_v4(),
             Uuid::new_v4(),
         );
-        let recipe = json!({"version":1,"jobs":{"deploy":{"helm_deploy":{"environment_id":f.environment,
+        let recipe = json!({"version":1,"jobs":{"deploy":{"helm_deploy":{"environment_id":environment,
             "source_pipeline_id":publication,"images":{"image":{"job":"publish","artifact":"out/image.json"}},"receipt_artifact":"out/release.json"}}}});
         let raw = serde_json::to_string(&recipe).unwrap();
         let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
         let plan = json!({"format":"v1-dag","version":1,"config_source":"development_workspace","resolved_commit_sha":commit,"jobs":[{"key":"deploy","command":"forge:helm-deploy","image":"forge:runner-helm-deploy","commands":[],"required_secrets":[],"allow_failure":false,"artifact_paths":["out/release.json"],"needs":[],"helm_deploy":recipe["jobs"]["deploy"]["helm_deploy"]}]});
         sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,commit_sha,status,variables) VALUES($1,$2,$3,$3,'success',$4)")
-            .bind(pipeline).bind(f.project).bind(&commit).bind(json!({"development_workspace_id":f.workspace,"development_workspace_operation_id":operation})).execute(&f.pool).await.unwrap();
+            .bind(pipeline).bind(f.project).bind(&commit).bind(json!({"development_workspace_id":workspace,"development_workspace_operation_id":operation})).execute(&f.pool).await.unwrap();
         sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,'development_workspace','v1',$2,$2,$3,$4,$5,$6)")
             .bind(pipeline).bind(&commit).bind(hash(raw.as_bytes())).bind(hash(&serde_json::to_vec(&plan).unwrap())).bind(raw).bind(plan).execute(&f.pool).await.unwrap();
         sqlx::query("INSERT INTO stages(id,pipeline_id,name,position,status) VALUES($1,$2,'deploy',0,'success')").bind(stage).bind(pipeline).execute(&f.pool).await.unwrap();
@@ -167,18 +195,15 @@ async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_ne
         let observed = json!({"schema":"forge/kubernetes-deployment-observation/v1","phase":"deployed","deploymentId":deployment,
             "pipelineId":pipeline,"attemptId":attempt,"leaseId":lease,"generation":1,"sourceCommit":commit,
             "namespaceUid":namespace,"releaseRevision":2,"receipt":receipt});
-        let offer = json!({"environmentId":f.environment,"deploymentId":deployment,"pipelineId":pipeline,"sourcePipelineId":publication,
+        let offer = json!({"environmentId":environment,"deploymentId":deployment,"pipelineId":pipeline,"sourcePipelineId":publication,
             "jobId":job,"attemptId":attempt,"leaseId":lease,"generation":1,"sourceCommit":commit,"pipelineOrder":1,
             "target":{"schema":"forge/kubernetes-environment/v1","cluster":"fixture","namespace":"product","release":"product","chart":"chart","health_url":"https://product.example.test/health"},
             "images":{"image":{"schema":"forge/published-image/v1","sourceCommit":commit,"imageRef":image,"descriptorSha256":"c".repeat(64)}},"receiptArtifact":"out/release.json"});
         if !neighbor {
             sqlx::query("INSERT INTO deployments(id,environment_id,pipeline_id,git_ref,status,execution_attempt_id,runtime_phase,runtime_input,runtime_receipt) VALUES($1,$2,$3,$4,'success',$5,'finished',$6,$7)")
-                .bind(deployment).bind(f.environment).bind(pipeline).bind(&commit).bind(attempt).bind(offer).bind(&observed).execute(&f.pool).await.unwrap();
+                .bind(deployment).bind(environment).bind(pipeline).bind(&commit).bind(attempt).bind(offer).bind(&observed).execute(&f.pool).await.unwrap();
         }
-        let version = store::workspace(&f.pool, f.workspace)
-            .await
-            .unwrap()
-            .version;
+        let version = store::workspace(&f.pool, workspace).await.unwrap().version;
         let request = json!({"action":"check","recipe":"release","source_commit":commit,"source_pipeline_id":publication});
         // Projection reads retained execution evidence, never decrypts a historical
         // bearer or authorizes an effect. Real machine admission is exercised by
@@ -188,10 +213,10 @@ async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_ne
             execution_plan["developerAuthority"] = json!({"sealed":"fixture-readback-only"});
         }
         sqlx::query("INSERT INTO development_workspace_operations(id,workspace_id,actor_id,owner_subject,request_hash,request,expected_version,state,execution_plan,pipeline_id,started_at) VALUES($1,$2,$3,$3,$4,$5,$6,'running',$7,$8,now())")
-            .bind(operation).bind(f.workspace).bind(f.actor).bind(hash(operation.as_bytes())).bind(&request).bind(version).bind(execution_plan).bind(pipeline).execute(&f.pool).await.unwrap();
+            .bind(operation).bind(workspace).bind(f.actor).bind(hash(operation.as_bytes())).bind(&request).bind(version).bind(execution_plan).bind(pipeline).execute(&f.pool).await.unwrap();
         let result = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
-                let result = store::operation(&f.pool, f.workspace, operation)
+                let result = store::operation(&f.pool, workspace, operation)
                     .await
                     .unwrap();
                 if result.state != "running" {
@@ -202,10 +227,7 @@ async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_ne
         })
         .await
         .unwrap();
-        let path = format!(
-            "/api/v1/development-workspaces/{}/operations/{operation}",
-            f.workspace
-        );
+        let path = format!("/api/v1/development-workspaces/{workspace}/operations/{operation}");
         assert_eq!(
             http(&app, "GET", &path, None, json!(null)).await.0,
             StatusCode::UNAUTHORIZED
@@ -217,6 +239,7 @@ async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_ne
             assert_eq!(result.state, "unknown");
             assert_eq!(public["result"]["requiresReconciliation"], true);
             assert!(public["result"]["deploymentObservation"].is_null());
+            unresolved.push((workspace, operation, public));
         } else {
             assert_eq!(result.state, "succeeded", "{:?}", result.result);
             if machine {
@@ -229,6 +252,22 @@ async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_ne
                 public
             );
         }
+    }
+    assert_eq!(unresolved.len(), 2);
+    assert_ne!(unresolved[0].0, unresolved[1].0);
+    for (workspace, operation, original) in unresolved {
+        assert_eq!(
+            store::operation(&f.pool, workspace, operation)
+                .await
+                .unwrap()
+                .state,
+            "unknown"
+        );
+        let path = format!("/api/v1/development-workspaces/{workspace}/operations/{operation}");
+        assert_eq!(
+            http(&app, "GET", &path, Some(READER), json!(null)).await.1,
+            original
+        );
     }
     worker.abort();
     let _ = worker.await;
@@ -349,6 +388,10 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
         machine: bool,
         publication: Option<(&'static str, bool, bool)>,
         tampered_artifact: bool,
+        separate_target: bool,
+        target_drift: bool,
+        binding: i8,
+        matching_trigger: bool,
         allowed: bool,
     }
     let current = Case {
@@ -366,6 +409,10 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
         machine: false,
         publication: None,
         tampered_artifact: false,
+        separate_target: false,
+        target_drift: false,
+        binding: 0,
+        matching_trigger: true,
         allowed: true,
     };
     let retry = Case {
@@ -376,6 +423,71 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
     };
     for case in [
         current,
+        Case {
+            name: "source-only workspace publishes to a separate project target",
+            separate_target: true,
+            ..current
+        },
+        Case {
+            name: "selected target changed after workspace reservation",
+            separate_target: true,
+            target_drift: true,
+            allowed: false,
+            ..current
+        },
+        Case {
+            name: "same-environment pipeline creation precedes operation projection",
+            binding: -1,
+            ..current
+        },
+        Case {
+            name: "separate target pipeline creation precedes operation projection",
+            separate_target: true,
+            binding: -1,
+            ..current
+        },
+        Case {
+            name: "separate target has a conflicting operation pipeline",
+            separate_target: true,
+            binding: 1,
+            allowed: false,
+            ..current
+        },
+        Case {
+            name: "separate target has unrelated creation trigger",
+            separate_target: true,
+            matching_trigger: false,
+            allowed: false,
+            ..current
+        },
+        Case {
+            name: "separate target retains source session ownership",
+            separate_target: true,
+            original_owner: false,
+            allowed: false,
+            ..current
+        },
+        Case {
+            name: "separate target retains source session epoch",
+            separate_target: true,
+            stale_session: true,
+            allowed: false,
+            ..current
+        },
+        Case {
+            name: "separate target retains source preparation",
+            separate_target: true,
+            stale_source: true,
+            allowed: false,
+            ..current
+        },
+        Case {
+            name: "separate target retains unknown operation fence",
+            separate_target: true,
+            unknown: true,
+            allowed: false,
+            ..current
+        },
         Case {
             name: "completed publication from a separate pipeline",
             publication: Some(("success", false, false)),
@@ -502,7 +614,20 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
             config,
         )
         .unwrap();
-        let capabilities = json!({"executorKinds":["kubernetes"],"jobKinds":["helm-deploy-v1"],"helmTargets":[f.environment]});
+        let environment = if case.separate_target {
+            let id = Uuid::new_v4();
+            sqlx::query("INSERT INTO environments(id,project_id,name) VALUES($1,$2,$3)")
+                .bind(id)
+                .bind(f.project)
+                .bind(id.to_string())
+                .execute(&f.pool)
+                .await
+                .unwrap();
+            id
+        } else {
+            f.environment
+        };
+        let capabilities = json!({"executorKinds":["kubernetes"],"jobKinds":["helm-deploy-v1"],"helmTargets":[environment],"pipelineVariables":true});
         let (status, registered) = http(&app,"POST","/api/v1/runner/register",None,
             json!({"protocolVersion":1,"registrationToken":registration,"name":"delivery-owner-fixture","tags":["linux"],"capabilities":capabilities})).await;
         assert_eq!(status, StatusCode::CREATED, "{registered}");
@@ -511,7 +636,7 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
             json!({"protocolVersion":1,"status":"online","capacity":{"totalSlots":1,"busySlots":0},"capabilities":capabilities,"activeLeaseIds":[]})).await.0,StatusCode::NO_CONTENT);
         let target = json!({"schema":"forge/kubernetes-environment/v1","cluster":"fixture","namespace":"product","release":"product","chart":"chart","health_url":"https://product.example.test/health"});
         sqlx::query("UPDATE environments SET kubernetes_target=$2 WHERE id=$1")
-            .bind(f.environment)
+            .bind(environment)
             .bind(&target)
             .execute(&f.pool)
             .await
@@ -527,6 +652,12 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
                 .bind(f.workspace).fetch_one(&f.pool).await.unwrap(),"commit":selected_commit}]);
         sqlx::query("UPDATE development_workspaces SET desired_runtime='running',runtime='running',environment_hash=$2,preparation='prepared',sources=$3 WHERE id=$1")
             .bind(f.workspace).bind(store::request_hash(&target).unwrap()).bind(&sources).execute(&f.pool).await.unwrap();
+        if case.separate_target {
+            let source: Value = sqlx::query_scalar("SELECT jsonb_build_object('adapter','compose','environmentId',id,'projectId',project_id,'url',url) FROM environments WHERE id=$1")
+                .bind(f.environment).fetch_one(&f.pool).await.unwrap();
+            sqlx::query("UPDATE development_workspaces SET desired_runtime='stopped',runtime='stopped',environment_hash=$2 WHERE id=$1")
+                .bind(f.workspace).bind(store::request_hash(&source).unwrap()).execute(&f.pool).await.unwrap();
+        }
         sqlx::query("INSERT INTO development_workspace_sessions(id,workspace_id,actor_id,owner_subject,task_id,task_ref,sources,machine_assignment) VALUES($1,$2,$3,$4,$5,'DEV-1',$6,$7)")
             .bind(session).bind(f.workspace).bind(f.actor).bind(subject).bind(Uuid::new_v4()).bind(&sources)
             .bind(if case.machine { Some(json!({"fixture":true})) } else { None }).execute(&f.pool).await.unwrap();
@@ -534,6 +665,7 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
             .bind(session).bind(f.workspace).bind(f.actor).bind(subject).bind("a".repeat(64))
             .bind(if case.stale_session { 3_i64 } else { 1_i64 }).execute(&f.pool).await.unwrap();
         let pipeline = Uuid::new_v4();
+        let operation = Uuid::new_v4();
         let stage = Uuid::new_v4();
         let publication_pipeline = case.publication.map(|_| Uuid::new_v4());
         let publication_stage = publication_pipeline
@@ -546,11 +678,18 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
         let raw = "frozen owner recipe";
         let mut plan = json!({"format":"v1-dag","version":1,"config_source":source,"resolved_commit_sha":commit,"jobs":[
             {"key":"publish","image_publish":{"context":".","dockerfile":"Dockerfile","repository":"registry.example.test/team/application","descriptor_artifact":"out/build.json","published_artifact":"out/image.json"}},
-            {"key":"deploy","command":"forge:helm-deploy","image":"forge:runner-helm-deploy","commands":[],"required_secrets":[],"allow_failure":false,"artifact_paths":["out/release.json"],"needs":["publish"],"helm_deploy":{"environment_id":f.environment,"images":{"image":{"job":"publish","artifact":"out/image.json"}},"receipt_artifact":"out/release.json"}}
+            {"key":"deploy","command":"forge:helm-deploy","image":"forge:runner-helm-deploy","commands":[],"required_secrets":[],"allow_failure":false,"artifact_paths":["out/release.json"],"needs":["publish"],"helm_deploy":{"environment_id":environment,"images":{"image":{"job":"publish","artifact":"out/image.json"}},"receipt_artifact":"out/release.json"}}
         ]});
         let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
-        sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,commit_sha,status) VALUES($1,$2,$3,$3,'queued')")
-            .bind(pipeline).bind(f.project).bind(&commit).execute(&f.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,commit_sha,status,variables) VALUES($1,$2,$3,$3,'queued',$4)")
+            .bind(pipeline).bind(f.project).bind(&commit)
+            .bind(json!({"development_workspace_id":f.workspace,"development_workspace_operation_id":operation})).execute(&f.pool).await.unwrap();
+        if source == "development_workspace" {
+            sqlx::query("INSERT INTO pipeline_triggers(id,project_id,source,idempotency_key,request_fingerprint,pipeline_id) VALUES($1,$2,'development-workspace',$3,$4,$5)")
+                .bind(Uuid::new_v4()).bind(f.project)
+                .bind(if case.matching_trigger { operation } else { Uuid::new_v4() }.to_string())
+                .bind("d".repeat(64)).bind(pipeline).execute(&f.pool).await.unwrap();
+        }
         if let (Some(publication_id), Some((status, wrong_commit, wrong_project))) =
             (publication_pipeline, case.publication)
         {
@@ -597,7 +736,6 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
         } else {
             f.other_actor
         };
-        let operation = Uuid::new_v4();
         let operation_state = if case.unknown {
             "unknown"
         } else if case.retry {
@@ -605,10 +743,38 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
         } else {
             "running"
         };
-        sqlx::query("INSERT INTO development_workspace_operations(id,workspace_id,actor_id,owner_subject,request_hash,request,expected_version,state,pipeline_id,finished_at) VALUES($1,$2,$3,$4,$5,$6,2,$7,$8,CASE WHEN $7='failed' THEN now() END)")
+        let deployment = plan["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|job| job.get("helm_deploy").is_some())
+            .unwrap();
+        let saved = json!({"pipeline":{"version":1,"jobs":{"deploy":{"helm_deploy":deployment["helm_deploy"]}}},
+            "environment":target,"environmentHash":store::request_hash(&target).unwrap()});
+        let associated = match case.binding {
+            -1 => None,
+            1 => {
+                let other = Uuid::new_v4();
+                sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,commit_sha,status) VALUES($1,$2,$3,$3,'success')")
+                    .bind(other).bind(f.project).bind(&commit).execute(&f.pool).await.unwrap();
+                Some(other)
+            }
+            _ => Some(pipeline),
+        };
+        sqlx::query("INSERT INTO development_workspace_operations(id,workspace_id,actor_id,owner_subject,request_hash,request,expected_version,state,pipeline_id,finished_at,execution_plan) VALUES($1,$2,$3,$4,$5,$6,2,$7,$8,CASE WHEN $7='failed' THEN now() END,$9)")
             .bind(operation).bind(f.workspace).bind(actor).bind(if case.original_subject { subject } else { other_subject })
             .bind("b".repeat(64)).bind(json!({"action":"check","recipe":"dev-delivery","source_commit":commit}))
-            .bind(operation_state).bind(pipeline).execute(&f.pool).await.unwrap();
+            .bind(operation_state).bind(associated).bind(saved).execute(&f.pool).await.unwrap();
+        if case.target_drift {
+            let mut changed = target.clone();
+            changed["namespace"] = json!("changed");
+            sqlx::query("UPDATE environments SET kubernetes_target=$2 WHERE id=$1")
+                .bind(environment)
+                .bind(changed)
+                .execute(&f.pool)
+                .await
+                .unwrap();
+        }
         sqlx::query("INSERT INTO stages(id,pipeline_id,name,position,status) VALUES($1,$2,'delivery',0,'queued')")
             .bind(stage).bind(pipeline).execute(&f.pool).await.unwrap();
         for (id, name, image, command, position, status, attempt_id) in [
@@ -688,6 +854,28 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
             .await
             .unwrap();
         assert_eq!(leases, i64::from(case.allowed), "{}", case.name);
+        if case.allowed && case.binding == -1 {
+            let linked: Option<Uuid> = sqlx::query_scalar(
+                "SELECT pipeline_id FROM development_workspace_operations WHERE id=$1",
+            )
+            .bind(operation)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+            assert!(linked.is_none());
+            assert_eq!(sqlx::query("UPDATE development_workspace_operations SET pipeline_id=$2 WHERE id=$1 AND pipeline_id IS NULL")
+                .bind(operation).bind(pipeline).execute(&f.pool).await.unwrap().rows_affected(),1);
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*) FROM deployments WHERE pipeline_id=$1"
+                )
+                .bind(pipeline)
+                .fetch_one(&f.pool)
+                .await
+                .unwrap(),
+                1
+            );
+        }
         if case.allowed
             && let Some(publication_id) = publication_pipeline
         {
