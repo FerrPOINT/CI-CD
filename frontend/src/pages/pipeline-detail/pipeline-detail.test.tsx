@@ -35,6 +35,7 @@ function renderPipelineDetail(
   requests: string[],
   options: {
     jobStatus?: "running" | "failed";
+    historical?: boolean;
     attemptErrorTail?: string | null;
     failFirstDetail?: boolean;
     failFirstLogs?: boolean;
@@ -77,7 +78,7 @@ function renderPipelineDetail(
             started_at: now,
             finished_at: jobStatus === "failed" ? now : null,
           },
-          plan: {
+          plan: options.historical ? null : {
             pipeline_id: pipelineId,
             config_source: "repository",
             parser_version: "forge-dsl/1.0.0",
@@ -533,6 +534,14 @@ describe("PipelineDetailPage logs", () => {
         requests.filter((url) => url === `/api/v1/pipelines/${pipelineId}`),
       ).toHaveLength(2),
     );
+  });
+
+  it("keeps historical job details available without offering a retry", async () => {
+    renderPipelineDetail([], { jobStatus: "failed", historical: true });
+    expect(await screen.findByText("compile")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "pipelines.retry" }),
+    ).not.toBeInTheDocument();
   });
 
   it("keeps manual job transitions out of the primary actions", async () => {

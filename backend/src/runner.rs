@@ -277,6 +277,7 @@ async fn claim_embedded_job_lease(
             JOIN execution_attempts a ON a.id = q.attempt_id
             JOIN stages s ON s.id = j.stage_id
             JOIN pipelines p ON p.id = s.pipeline_id
+            JOIN pipeline_plans pp ON pp.pipeline_id = p.id
             JOIN projects pr ON pr.id = p.project_id
             WHERE j.id = $1
               AND ($3::uuid IS NULL OR q.attempt_id=$3)

@@ -213,6 +213,16 @@ pub(crate) async fn retry_origin(
     tx: &mut Transaction<'_, Postgres>,
     pipeline: Uuid,
 ) -> Result<Option<(Origin, bool)>, ApiError> {
+    let planned: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pipeline_plans WHERE pipeline_id=$1)",
+    )
+    .bind(pipeline)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(ApiError::internal)?;
+    if !planned {
+        return Err(ApiError::conflict("pipeline has no current execution plan"));
+    }
     // Keep the deployment decision stable until retry publication commits.
     let canceled: Vec<bool> = sqlx::query_scalar("SELECT cancel_requested_at IS NOT NULL FROM deployments WHERE pipeline_id=$1 ORDER BY id FOR SHARE")
         .bind(pipeline).fetch_all(&mut **tx).await.map_err(ApiError::internal)?;

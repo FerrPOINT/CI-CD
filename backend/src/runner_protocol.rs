@@ -1302,11 +1302,10 @@ async fn claim_next_work(
              JOIN stages s ON s.id = j.stage_id \
              JOIN pipelines p ON p.id = s.pipeline_id \
              JOIN projects pr ON pr.id = p.project_id \
-             LEFT JOIN pipeline_plans pp ON pp.pipeline_id = p.id \
+             JOIN pipeline_plans pp ON pp.pipeline_id = p.id \
              LEFT JOIN repository_catalog rc ON rc.id=pr.repository_id \
              LEFT JOIN git_groups gg ON gg.id=rc.group_id \
              WHERE q.state = 'queued' AND NOT EXISTS (SELECT 1 FROM task_pipeline_intents ti WHERE ti.pipeline_id=p.id) \
-                AND NOT EXISTS(SELECT 1 FROM task_pipeline_intents ti WHERE ti.pipeline_id=p.id) \
                 AND j.command <> 'forge:image-build' \
                 AND ($12::boolean OR p.variables IS NULL OR p.variables IN ('null'::jsonb, '{}'::jsonb)) \
                 AND (j.command <> 'forge:image-publish' OR $9::boolean) \

@@ -55,6 +55,10 @@ jobs:
 
 V1 MVP валидирует job keys, `needs`, циклы, unsafe image reference, runner tags, secret names, artifact file paths, число jobs/edges/commands/secrets/artifacts и timeout до 24h. Runtime пока использует stage-barrier projection, поэтому DAG проецируется в топологические стадии `dag-0`, `dag-1`, ...; `commands[]` собираются в shell script с `set -e`, чтобы выполнение останавливалось на первой ошибке. Сохранённый `pipeline_plans.plan` содержит исходные job keys, `commands[]`, `needs[]`, `required_tags[]`, `required_secrets[]`, `artifact_paths[]`, runtime command и dependency edges. `job_queue.required_tags` используется external runner protocol claim-ом; embedded runner выполняет только jobs без tags. `jobs.*.secrets` сохраняется как allow-list имён: embedded runner inject-ит только эти project secrets, а external runner получает только их через lease-scoped `secrets:resolve` после ack. `jobs.*.artifacts.paths` сохраняется в `jobs.artifact_paths`; embedded runner и external `forge-runner` собирают только эти relative file paths после выполнения команд. Ключи `on`, `retry`, `artifacts.expire_in` и policy diagnostics пока не исполняются и не игнорируются молча: такой config отклоняется как unsupported/unknown.
 
+Запись jobs в очередь, восстановление очереди и выдача lease требуют
+snapshot `v1-dag` версии 1. Миграция `0121` сохраняет прежние snapshots в
+аудите, где они доступны как исходные доказательства работы планировщика.
+
 `manual: true` удерживает обычный job до явного запуска существующей командой
 start. Флаг сохраняется в плане и строке job. Типизированные jobs build/publish/
 deploy и авторизованный task pipeline используют собственное допущение и

@@ -282,7 +282,7 @@ Composition root: чтение конфига, создание `PgPool`, реп
 
 ### 6.1 Pipeline lifecycle
 
-`projects → pipelines → pipeline_plans` и `projects → pipelines → stages → jobs → execution_attempts → job_logs` (CASCADE). Статусы `queued → running → success/failed/canceled`; правила — `JobStatus::transition_to()`. Агрегация job → stage → pipeline (`refresh_statuses`). Ручной trigger pipeline поддерживает `Idempotency-Key`, а `pipeline_triggers` хранит replay/fingerprint для защиты от duplicate run при повторе запроса. Для новых запусков `pipeline_plans` фиксирует один неизменяемый `v1-dag` snapshot с исходным рецептом, parser version, config/plan SHA-256 и dependency edges. Runner использует топологические стадии `dag-*`. Миграция прежних snapshots и квалификация остаются отдельными задачами перехода.
+`projects → pipelines → pipeline_plans` и `projects → pipelines → stages → jobs → execution_attempts → job_logs` (CASCADE). Статусы `queued → running → success/failed/canceled`; правила — `JobStatus::transition_to()`. Агрегация job → stage → pipeline (`refresh_statuses`). Ручной trigger pipeline поддерживает `Idempotency-Key`, а `pipeline_triggers` хранит replay/fingerprint для защиты от duplicate run при повторе запроса. Таблица `pipeline_plans` хранит один неизменяемый `v1-dag` snapshot с исходным рецептом, parser version, config/plan SHA-256 и dependency edges. Runner использует топологические стадии `dag-*`. Очередь, claim и retry требуют сохранённый план. Перенос прежних snapshots описан в [ADR-0048](adr/0048-current-pipeline-plans.md).
 
 ### 6.2 Git-хостинг
 
