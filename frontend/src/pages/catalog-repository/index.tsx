@@ -155,8 +155,8 @@ export function CatalogRepositoryPage() {
       </TextLink>
       {project.data && (
         <p className="flex items-center gap-2 text-sm">
-          <ProjectAvatar projectKey={project.data.project_key} size="xs" />
-          {project.data.name} · {project.data.project_key}
+          <ProjectAvatar projectKey={project.data.slug} size="xs" />
+          {project.data.name} · {project.data.slug}
         </p>
       )}
       <PageHeader

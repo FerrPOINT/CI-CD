@@ -5,8 +5,7 @@ Analyst получает `repository_id`, `base_ref` и `base_commit` из ко�
 исходной задачи Tracker. Исследуемая версия — `base_commit`, а не текущее
 состояние ветки.
 
-Активный SDK pin — `.namespace-base-revision`:
-`8bfb35abdedf02c13ed64c2e270106311a0127e2`. UI и skills pins независимы.
+Активный SDK pin — единственный `.base-revision`. UI и skills pins независимы.
 Base предоставляет `ApiClient::request_segments`; Forge передаёт имя
 репозитория одним сегментом URL. Это позволяет читать `group/repo`, сохраняя
 проверки origin, API prefix и запрет traversal. HTTP API сервера не меняется.

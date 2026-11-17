@@ -121,12 +121,18 @@ pub async fn task_reader(
     let tracker = Uuid::new_v4();
     let task = Uuid::new_v4();
     let reference = serde_json::json!({"tracker_instance_id":tracker,"task_id":task});
-    let readback = serde_json::json!({"schema_version":1,"namespace":{"registry_instance_id":registry,"namespace_id":namespace},"tracker_instance_id":tracker,"task_id":task,"task_key":"FIXTURE-1","state":"active"});
+    let now = chrono::Utc::now().timestamp();
+    let readback = serde_json::json!({
+        "space":{"registry_instance_id":registry,"space_id":namespace},
+        "project":{"tracker_instance_id":tracker,"project_id":Uuid::new_v4()},
+        "task":reference,"task_key":"FIXTURE-1","links_revision":1,"lifecycle_revision":1,"archived":false,
+        "validity":{"observed_at":now,"valid_until":now+60}
+    });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let router = axum::Router::new().route(
-        &format!("/api/v1/namespace-tasks/{task}"),
-        axum::routing::get(move || {
+        "/api/v2/project-contexts/readback",
+        axum::routing::post(move || {
             let readback = readback.clone();
             async move { axum::Json(readback) }
         }),

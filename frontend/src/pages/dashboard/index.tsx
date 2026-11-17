@@ -35,7 +35,7 @@ export function DashboardPage() {
         title="CI/CD"
         context={
           <>
-            <p>Показатели относятся к подключённым проектам.</p>
+            <p>Сводка по доступным пространствам.</p>
             <p className="flex flex-wrap gap-3">
               <TextLink asChild>
                 <Link to="/repositories">Все репозитории</Link>
@@ -54,7 +54,7 @@ export function DashboardPage() {
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {[
-            ["Проекты", summary.data.projects],
+            ["Пространства", summary.data.spaces],
             ["Репозитории", summary.data.repositories],
             ["CI-конфигурации", summary.data.configurations],
             ["В очереди", summary.data.queued],
@@ -94,7 +94,7 @@ export function DashboardPage() {
           </CardContent>
         </section>
       </Card>
-      <SectionHeader title={<>Пайплайны проектов</>} />
+      <SectionHeader title="Пайплайны" />
       <ExecutionList />
     </div>
   );

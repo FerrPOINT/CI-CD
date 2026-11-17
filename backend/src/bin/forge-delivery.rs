@@ -1,10 +1,7 @@
 //! Privileged owner-local verification CLI; never an agent dispatch or HTTP deployment adapter.
 use anyhow::{Context, ensure};
-use cicd::{
-    api::AppState,
-    config::RuntimeConfig,
-    domain::task_delivery::{DeliveryCommand, DeliveryStatus},
-};
+use cicd::{api::AppState, config::RuntimeConfig};
+use cicd_domain::task_delivery::{DeliveryCommand, DeliveryStatus};
 use clap::Parser;
 use std::{path::PathBuf, sync::Arc};
 use uuid::Uuid;

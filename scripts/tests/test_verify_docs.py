@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import importlib.util
 import unittest
+from unittest.mock import patch
+from subprocess import CompletedProcess
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "verify_docs.py"
@@ -39,28 +41,18 @@ class CapabilityStatusRegressionTests(unittest.TestCase):
             for phrase in forbidden:
                 self.assertNotIn(phrase, content, f"stale current-state claim in {relative_path}")
 
-    def test_readme_contract_rejects_missing_safe_proof(self) -> None:
-        readme = verify_docs.ROOT / "README.md"
-        original = readme.read_bytes()
-        try:
-            readme.write_text("# Forge\n<a name=\"overview\"></a>\n", encoding="utf-8")
+    def test_readme_contract_delegates_to_base_owner(self) -> None:
+        with patch("subprocess.run", return_value=CompletedProcess([], 0, "", "")) as run:
             verify_docs.check_readme_contract()
-            self.assertTrue(
-                any(problem.startswith("README lacks required safe visual proof: 06-pipeline-detail.png")
-                    for problem in verify_docs.problems)
-            )
-        finally:
-            readme.write_bytes(original)
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[-2:], ["--root", str(verify_docs.ROOT)])
+        self.assertIn("services-base/scripts/verify_readme.py", argv[2].replace("\\", "/"))
+        self.assertEqual(verify_docs.problems, [])
 
-    def test_readme_contract_rejects_mobile_gallery_images(self) -> None:
-        readme = verify_docs.ROOT / "README.md"
-        original = readme.read_bytes()
-        try:
-            readme.write_bytes(original + b"\n![Mobile](docs/screenshots/375x812/wide.png)\n")
+    def test_readme_contract_propagates_base_rejection(self) -> None:
+        with patch("subprocess.run", return_value=CompletedProcess([], 1, "RMD011: missing proof", "")):
             verify_docs.check_readme_contract()
-            self.assertTrue(any("must not include mobile screenshots" in item for item in verify_docs.problems))
-        finally:
-            readme.write_bytes(original)
+        self.assertTrue(any("RMD011: missing proof" in problem for problem in verify_docs.problems))
 
 
 if __name__ == "__main__":

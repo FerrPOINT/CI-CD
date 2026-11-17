@@ -51,8 +51,8 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
     }
     let f = Fixture::new().await;
     let workspace = store::workspace(&f.pool, f.workspace).await.unwrap();
-    let (registry,namespace):(Uuid,Uuid)=sqlx::query_as("SELECT registry_instance_id,namespace_id FROM forge_workspace_projects WHERE tracker_instance_id=$1 AND tracker_project_id=$2")
-        .bind(workspace.tracker_instance_id).bind(workspace.tracker_project_id).fetch_one(&f.pool).await.unwrap();
+    let registry = Uuid::new_v4();
+    let namespace = Uuid::new_v4();
     let subject = Uuid::new_v4();
     let forge_instance = Uuid::new_v4();
     let source_reader = Uuid::new_v4();
@@ -66,6 +66,13 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
         "operation_id":Uuid::new_v4(),"generation":1,"state":"active"});
     sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'active',$4)")
         .bind(group).bind(registry).bind(namespace["namespace_id"].as_str().unwrap().parse::<Uuid>().unwrap()).bind(command).execute(&f.pool).await.unwrap();
+    let space_operation = Uuid::new_v4();
+    let space_command = json!({"schema_version":2,"space":{"registry_instance_id":registry,"space_id":namespace["namespace_id"]},
+        "participant_instance_id":forge_instance,"operation_id":space_operation,"revision":1,"desired_state":"active",
+        "metadata":{"slug":"workspace-developer","name":"Workspace Developer fixture","description":"","responsible_subject":source_reader}});
+    sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command) VALUES($1,$2,$3,1,'active',$4,$5)")
+        .bind(registry).bind(namespace["namespace_id"].as_str().unwrap().parse::<Uuid>().unwrap())
+        .bind(group).bind(space_operation).bind(space_command).execute(&f.pool).await.unwrap();
     sqlx::query(
         "UPDATE repository_catalog SET group_id=$2,ready=true WHERE id=$1 AND group_id IS NULL",
     )
@@ -140,8 +147,11 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
         revoked: false,
         persistent: true,
         context: json!({
-        "schema_version":1,"namespace":namespace,"tracker_instance_id":workspace.tracker_instance_id,
-        "project_id":workspace.tracker_project_id,"task_id":task,"task_key":"DEV-1","state":"active",
+        "relation":{
+            "space":{"registry_instance_id":registry,"space_id":namespace["namespace_id"]},
+            "project":{"tracker_instance_id":workspace.tracker_instance_id,"project_id":workspace.tracker_project_id},
+            "task":{"tracker_instance_id":workspace.tracker_instance_id,"task_id":task},
+            "task_key":"DEV-1","links_revision":1,"lifecycle_revision":1,"archived":false},
         "execution":{"interaction_protocol":"configured-cli-v1","root_task_id":task,
             "stage":"Development","status":"InProgress","requirement_revision":1,"source_binding":source,
             "assignment":{"assignment_id":Uuid::new_v4(),"execution_id":Uuid::new_v4(),
@@ -193,15 +203,31 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
                 {"status":"active","id":owner.other_human,"email":"human@fixture.invalid","username":"human","display_name":"Human"}
             ]))
         }))
-        .route("/api/v1/namespace-tasks/{id}",get(|State(owner):State<Arc<RwLock<Owner>>>, headers:HeaderMap, axum::extract::Path(id):axum::extract::Path<Uuid>, uri:axum::http::Uri|async move {
+        .route("/api/v2/project-contexts/readback",post(|State(owner): State<Arc<RwLock<Owner>>>, headers: HeaderMap, Json(query): Json<Value>| async move {
+            assert_eq!(headers["authorization"],"Bearer workspace-reader-fixture");
+            let owner = owner.read().unwrap();
+            let mut relation = owner.context["relation"].clone();
+            assert_eq!(query["space"], relation["space"]);
+            if query["selector"]["kind"] == "project" {
+                assert_eq!(query["selector"], json!({"kind":"project","project":relation["project"]}));
+                relation["task"] = Value::Null;
+                relation["task_key"] = Value::Null;
+            } else {
+                assert!(query["selector"] == json!({"kind":"task","task":relation["task"]}) ||
+                    query["selector"] == json!({"kind":"task_key","tracker_instance_id":relation["task"]["tracker_instance_id"],
+                        "task_key":relation["task_key"]}));
+            }
+            let now=chrono::Utc::now().timestamp();
+            relation["validity"] = json!({"observed_at":now,"valid_until":now+60});
+            Json(relation)
+        }))
+        .route("/api/v2/project-contexts/execution",post(|State(owner):State<Arc<RwLock<Owner>>>, headers:HeaderMap, Json(query):Json<Value>|async move {
             assert_eq!(headers["authorization"],"Bearer workspace-reader-fixture");
             let mut context=owner.read().unwrap().context.clone();
-            assert_eq!(context["task_id"],id.to_string());
-            let query=reqwest::Url::parse(&format!("http://fixture{uri}")).unwrap();
-            let params:std::collections::BTreeMap<_,_>=query.query_pairs().into_owned().collect();
-            assert_eq!(params["registry_instance_id"],context["namespace"]["registry_instance_id"].as_str().unwrap());
-            assert_eq!(params["namespace_id"],context["namespace"]["namespace_id"].as_str().unwrap());
-            if params.get("include_execution").map(String::as_str)!=Some("true") {context.as_object_mut().unwrap().remove("execution");}
+            assert_eq!(query,json!({"space":context["relation"]["space"],
+                "project":context["relation"]["project"],"task":context["relation"]["task"]}));
+            let now=chrono::Utc::now().timestamp();
+            context["relation"]["validity"] = json!({"observed_at":now,"valid_until":now+60});
             Json(context)
         }))
         .route("/fixture",post(|State(owner):State<Arc<RwLock<Owner>>>,Json(mode):Json<String>|async move {
@@ -211,6 +237,8 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
                 "restore_repository"=>{ let repository=owner.repository; owner.context["execution"]["source_binding"]["repository_id"]=json!(repository); },
                 "stale"=>owner.context["execution"]["assignment"]["version"]=json!(2),
                 "restore"=>owner.context["execution"]["assignment"]["version"]=json!(1),
+                "archive_project"=>owner.context["relation"]["archived"]=json!(true),
+                "restore_project"=>owner.context["relation"]["archived"]=json!(false),
                 "deployment_ready"=>{
                     owner.context["execution"]["stage"]=json!("Deployment");
                     owner.context["execution"]["status"]=json!("Ready");
@@ -315,7 +343,11 @@ async fn child(data: serde_json::Value) {
         .unwrap();
     let catalog = tempfile::tempdir().unwrap();
     checks::publish(&pool, catalog.path(), workspace, true).await;
-    let mut config = cicd::config::RuntimeConfig::from_env_source(|_| None, false)
+    let mut config = cicd::config::RuntimeConfig::from_env_source(|key| match key {
+        "CICD_NAMESPACE__REGISTRY_INSTANCE_ID" | "CICD_NAMESPACE__TRACKER_INSTANCE_ID" |
+        "CICD_NAMESPACE__TRACKER_URL" | "CICD_NAMESPACE__TRACKER_TOKEN_FILE" => std::env::var(key).ok(),
+        _ => None,
+    }, false)
         .unwrap()
         .with_auth_secret(Some("workspace-developer-fixture-only".into()));
     let artifacts = tempfile::tempdir().unwrap();
@@ -459,6 +491,10 @@ async fn child(data: serde_json::Value) {
     let (status, proof) = http(&app, "GET", &endpoint, Some(SOURCE_READER), json!(null)).await;
     assert_eq!(status, StatusCode::OK, "{proof}");
     assert_eq!(proof["development_workspace_id"], workspace.to_string());
+    for (mode, expected) in [("archive_project", StatusCode::CONFLICT), ("restore_project", StatusCode::OK)] {
+        client.post(&control).json(mode).send().await.unwrap().error_for_status().unwrap();
+        assert_eq!(http(&app, "GET", &endpoint, Some(SOURCE_READER), json!(null)).await.0, expected);
+    }
     assert_eq!(
         http(
             &app,

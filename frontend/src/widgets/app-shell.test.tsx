@@ -142,7 +142,7 @@ describe("AppShell navigation", () => {
     ["/repositories/platform/pulls/1?view=diff", "wide"],
     ["/repositories/platform/pulls/1?view=summary", "detail-with-aside"],
     ["/repositories/platform/pulls", "wide"],
-    ["/projects/project-1/pipelines", "wide"],
+    ["/delivery-configs/project-1/pipelines", "wide"],
   ])("uses the semantic mode %s -> %s", (path, mode) => {
     renderShell(path);
 

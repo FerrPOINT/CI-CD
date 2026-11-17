@@ -818,7 +818,7 @@ impl Live {
             .await
             .unwrap();
         let authorization = format!("forge_sat_fixture_{}", Uuid::new_v4().simple());
-        sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,principal_type,service_account_id,project_id,scopes) VALUES($1,'QA sync', $2,'fixture','service_account',$3,$4,ARRAY['api:read','api:write','git:read','git:write'])").bind(Uuid::new_v4()).bind(cicd::auth::hash_token(&authorization)).bind(account).bind(project).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,principal_type,service_account_id,project_id,scopes) VALUES($1,'QA sync', $2,'fixture','service_account',$3,$4,ARRAY['api:read','api:write','git:read','git:write'])").bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(&authorization)).bind(account).bind(project).execute(&pool).await.unwrap();
         let provider = std::env::var("CICD_SYNC_LIVE_PROVIDER").unwrap();
         let origin = std::env::var("CICD_SYNC_LIVE_ORIGIN").unwrap();
         let path = std::env::var("CICD_SYNC_LIVE_REPOSITORY").unwrap();
@@ -1639,7 +1639,7 @@ async fn viewer_login_reads_history_but_cannot_mutate_real_connection() {
         .unwrap();
     sqlx::query("INSERT INTO user_credentials(user_id,password_hash) VALUES($1,$2)")
         .bind(viewer)
-        .bind(cicd::auth::hash_password(password).unwrap())
+        .bind(cicd_app::auth::hash_password(password).unwrap())
         .execute(&f.pool)
         .await
         .unwrap();
@@ -1814,7 +1814,7 @@ async fn actual_receive_pack_and_pr_merge_signal_automatic_sync() {
         .unwrap();
     sqlx::query("INSERT INTO user_credentials(user_id,password_hash) VALUES($1,$2)")
         .bind(developer)
-        .bind(cicd::auth::hash_password(password).unwrap())
+        .bind(cicd_app::auth::hash_password(password).unwrap())
         .execute(&f.pool)
         .await
         .unwrap();

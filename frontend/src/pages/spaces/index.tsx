@@ -19,28 +19,24 @@ import {
 import { withNamespaceLocation } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
 import type { components } from "@/api/schema";
-import { workspacePath, isUnarchivedWorkspace } from "@/api/workspaces";
+import { workspaceLocation, workspacePath } from "@/api/workspaces";
 import { WorkspaceLinks } from "@/widgets/workspace-links";
-export function ProjectsPage() {
+export function SpacesPage() {
   const { t } = useTranslation();
   const [search, setSearch] = useState("");
   const [offset, setOffset] = useState(0);
   const catalog = useQuery({
-    queryKey: ["workspace-projects", search, offset],
-    select: (page: components["schemas"]["WorkspacePage"]) => ({
-      ...page,
-      items: page.items.filter(isUnarchivedWorkspace),
-    }),
+    queryKey: ["workspace-spaces", search, offset],
     queryFn: ({ signal }) =>
-      api<components["schemas"]["WorkspacePage"]>(
-        `/workspace-projects?limit=50&offset=${offset}&search=${encodeURIComponent(search)}`,
+      api<components["schemas"]["WorkspaceSpacePage"]>(
+        `/workspace-spaces?limit=50&offset=${offset}&search=${encodeURIComponent(search)}`,
         { signal },
       ),
   });
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Проекты"
+        title="Пространства"
         actions={
           <>
             <WorkspaceLinks />
@@ -48,7 +44,7 @@ export function ProjectsPage() {
         }
       />
       <Input
-        aria-label="Поиск проектов"
+        aria-label="Поиск пространств"
         placeholder="Поиск по имени или ключу…"
         value={search}
         onChange={(event) => {
@@ -58,54 +54,53 @@ export function ProjectsPage() {
         className="max-w-md"
       />
       {catalog.isPending ? (
-        <LoadingState message="Загружаем проекты…" />
+        <LoadingState message="Загружаем пространства…" />
       ) : catalog.isError ? (
         <ErrorState
-          message={"Каталог проектов недоступен: " + catalog.error.message}
+          message={"Каталог пространств недоступен: " + catalog.error.message}
           onRetry={() => void catalog.refetch()}
         />
       ) : (
         <>
           <ResourceList asChild variant="bordered" density="comfortable">
             <ul>
-              {catalog.data.items.map((project) => (
-                <ResourceListRow asChild key={workspacePath(project)}>
+              {catalog.data.items.map((space) => (
+                <ResourceListRow asChild key={workspacePath(workspaceLocation(space))}>
                   <li className="flex flex-wrap items-center gap-3">
                     <Link
                       className="flex min-w-0 flex-1 flex-wrap items-center gap-3"
                       to={withNamespaceLocation(
-                        workspacePath(project) + "?project_scope=all",
-                        project,
+                        workspacePath(workspaceLocation(space)) + "?project_scope=all",
+                        workspaceLocation(space),
                       )}
                     >
                       <ProjectAvatar
-                        projectKey={project.project_key}
+                        projectKey={space.slug}
                         size="md"
                       />
                       <div className="min-w-0 flex-1">
-                        <ResourceListTitle asChild><span >{project.name}</span></ResourceListTitle>
+                        <ResourceListTitle asChild><span >{space.name}</span></ResourceListTitle>
                         <ResourceListDescription asChild>
                           <p>
-                          {project.project_key} ·{" "}
-                          {project.state === "archived"
-                            ? "В архиве"
-                            : "Активен"}
-                          {project.stale ? " · Метаданные устарели" : ""}
+                          {space.slug} ·{" "}
+                          {space.state === "archiving"
+                            ? "Архивируется"
+                            : "Активно"}
                         </p>
                         </ResourceListDescription>
                       </div>
                       <ResourceListDescription asChild>
                         <span>
-                        {project.group_id
-                          ? `Репозитории: ${project.repositories} · Git-группа ${project.group_slug}`
+                        {space.group_id
+                          ? `Репозитории: ${space.repositories} · Git-группа ${space.group_slug}`
                           : "Git не подключён"}
                       </span>
                       </ResourceListDescription>
                       <ResourceListDescription asChild>
                         <span>
-                        {project.latest_status
-                          ? t(`pipelines.${project.latest_status}`, {
-                              defaultValue: project.latest_status,
+                        {space.latest_status
+                          ? t(`pipelines.${space.latest_status}`, {
+                              defaultValue: space.latest_status,
                             })
                           : "Нет запусков"}
                       </span>
@@ -113,11 +108,11 @@ export function ProjectsPage() {
                     </Link>
                     <Button asChild variant="outline" size="sm">
                       <Link
-                        aria-label={`Стенды и workspace проекта ${project.project_key}`}
+                        aria-label={`Стенды и workspace пространства ${space.slug}`}
                         to={withNamespaceLocation(
-                          workspacePath(project, "development-workspaces") +
+                          workspacePath(workspaceLocation(space), "development-workspaces") +
                             "?project_scope=all",
-                          project,
+                          workspaceLocation(space),
                         )}
                       >
                         Стенды и workspace
@@ -129,7 +124,7 @@ export function ProjectsPage() {
             </ul>
           </ResourceList>
           {!catalog.data.total && (
-            <EmptyState message="Подключённых проектов пока нет. Создайте проект или подключите существующий через Admin." />
+            <EmptyState message="В каталоге Forge пока нет пространств." />
           )}
           <p className="text-sm text-text-muted">
             Показано: {catalog.data.items.length}

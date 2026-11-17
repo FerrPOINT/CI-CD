@@ -1015,7 +1015,7 @@ async fn multiple_sync_routes_reject_unconfirmed_local_admin_when_common_policy_
         .unwrap();
     let token = "cicd_fixture_review_local_admin";
     sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,principal_type,user_id,scopes) VALUES($1,'Review local principal',$2,'fixture','user',$3,ARRAY['api:read','api:write','git:write'])")
-        .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(token)).bind(actor).execute(&pool).await.unwrap();
+        .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(token)).bind(actor).execute(&pool).await.unwrap();
     let root = std::env::temp_dir().join(format!("forge-review-admission-{repository}"));
     std::fs::create_dir(&root).unwrap();
     let storage: String =

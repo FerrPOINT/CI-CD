@@ -70,7 +70,7 @@ export function AttachRepository({
         `/catalog/repositories/${command.repository}/group`,
         { method: "PUT", body: JSON.stringify(command.command) },
       );
-      journal.clear();
+      journal.clear(command);
       setRepository("");
       setSlug("");
       onAttached?.();

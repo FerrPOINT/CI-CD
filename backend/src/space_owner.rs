@@ -24,7 +24,7 @@ fn current(authority: &SpaceOwnerAuthority) -> Result<(), ApiError> {
         Err(ApiError::unauthorized())
     }
 }
-fn configured(key: &str) -> Result<Uuid, ApiError> {
+pub(crate) fn configured(key: &str) -> Result<Uuid, ApiError> {
     std::env::var(key)
         .ok()
         .and_then(|s| s.parse::<Uuid>().ok())

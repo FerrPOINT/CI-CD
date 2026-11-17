@@ -384,7 +384,7 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>) {
 
     let runner = Uuid::new_v4();
     let credential = "space-owner-runner-fixture";
-    sqlx::query("INSERT INTO runners(id,name,credential_hash,credential_expires_at) VALUES($1,$2,$3,now()+interval '1 hour')").bind(runner).bind(format!("space-owner-{runner}")).bind(cicd::auth::hash_token(credential)).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO runners(id,name,credential_hash,credential_expires_at) VALUES($1,$2,$3,now()+interval '1 hour')").bind(runner).bind(format!("space-owner-{runner}")).bind(cicd_app::auth::hash_token(credential)).execute(pool).await.unwrap();
     // A confirmed legacy archive can be explicitly restored by v2 without
     // rewriting the strict-v1 command; the effective lifecycle then comes from v2.
     let legacy_empty = command(registry, instance, Uuid::new_v4());

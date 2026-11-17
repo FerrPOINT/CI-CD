@@ -2,8 +2,8 @@ mod commands;
 mod dev_workspace;
 mod support;
 mod task_git;
+use pdlc_cli_core::command::ErrorFormat;
 use std::{path::PathBuf, time::Duration};
-use support::ErrorFormat;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use pdlc_cli_core::{ApiClient as CoreApiClient, CliError};
@@ -718,8 +718,8 @@ impl ApiClient {
         ))
     }
 
-    fn get(&self, path: &str) -> RequestBuilder {
-        self.transport.request_builder(Method::GET, path)
+    fn get(&self, path: &str) -> anyhow::Result<RequestBuilder> {
+        Ok(self.transport.request(Method::GET, path)?)
     }
 
     fn get_query(
@@ -727,7 +727,7 @@ impl ApiClient {
         path: &str,
         params: &[(&str, Option<String>)],
     ) -> anyhow::Result<RequestBuilder> {
-        Ok(self.get(&self.endpoint_with_query(path, params)?))
+        self.get(&self.endpoint_with_query(path, params)?)
     }
 
     fn get_segments(
@@ -745,24 +745,24 @@ impl ApiClient {
             .query(&pairs))
     }
 
-    fn post(&self, path: &str) -> RequestBuilder {
-        self.transport.request_builder(Method::POST, path)
+    fn post(&self, path: &str) -> anyhow::Result<RequestBuilder> {
+        Ok(self.transport.request(Method::POST, path)?)
     }
 
     fn post_segments(&self, segments: &[&str]) -> anyhow::Result<RequestBuilder> {
         Ok(self.transport.request_segments(Method::POST, segments)?)
     }
 
-    fn patch(&self, path: &str) -> RequestBuilder {
-        self.transport.request_builder(Method::PATCH, path)
+    fn patch(&self, path: &str) -> anyhow::Result<RequestBuilder> {
+        Ok(self.transport.request(Method::PATCH, path)?)
     }
 
-    fn put(&self, path: &str) -> RequestBuilder {
-        self.transport.request_builder(Method::PUT, path)
+    fn put(&self, path: &str) -> anyhow::Result<RequestBuilder> {
+        Ok(self.transport.request(Method::PUT, path)?)
     }
 
-    fn delete(&self, path: &str) -> RequestBuilder {
-        self.transport.request_builder(Method::DELETE, path)
+    fn delete(&self, path: &str) -> anyhow::Result<RequestBuilder> {
+        Ok(self.transport.request(Method::DELETE, path)?)
     }
 
     async fn json(&self, request: RequestBuilder) -> anyhow::Result<Value> {
@@ -778,7 +778,7 @@ impl ApiClient {
 async fn main() -> std::process::ExitCode {
     let matches = match Cli::command().try_get_matches() {
         Ok(matches) => matches,
-        Err(error) => return support::parse_error(error),
+        Err(error) => return pdlc_cli_core::command::parse_error(error, &["--variable"]),
     };
     let explicit_url =
         matches.value_source("api_url") == Some(clap::parser::ValueSource::CommandLine);
@@ -861,7 +861,7 @@ async fn main() -> std::process::ExitCode {
         },
     } = &mut cli.command
     {
-        match support::text_input(value.take(), from_file.take()) {
+        match pdlc_cli_core::command::text_input(value.take(), from_file.take()) {
             Ok(Some(text)) => {
                 sensitive.push(text.clone());
                 *value = Some(text);
@@ -871,7 +871,7 @@ async fn main() -> std::process::ExitCode {
                 return exit(exit_code::USAGE);
             }
             Err(e) => {
-                support::report(&e, error_format, &[]);
+                support::report(&e.into(), error_format, &[]);
                 return exit(exit_code::USAGE);
             }
         }
@@ -1185,7 +1185,7 @@ async fn project(api: &ApiClient, command: ProjectCommand) -> anyhow::Result<Val
             repository_url,
             branch,
         } => {
-            api.json(api.post("/projects").json(&json!({
+            api.json(api.post("/projects")?.json(&json!({
                 "name": name,
                 "repository_url": repository_url,
                 "default_branch": branch,
@@ -1198,10 +1198,11 @@ async fn project(api: &ApiClient, command: ProjectCommand) -> anyhow::Result<Val
 async fn pipeline(api: &ApiClient, command: PipelineCommand) -> anyhow::Result<Value> {
     match command {
         PipelineCommand::Cancel { id } => {
-            api.json(api.post(&format!("/pipelines/{id}/cancel"))).await
+            api.json(api.post(&format!("/pipelines/{id}/cancel"))?)
+                .await
         }
         PipelineCommand::Retry { id } => {
-            api.json(api.post(&format!("/pipelines/{id}/retry"))).await
+            api.json(api.post(&format!("/pipelines/{id}/retry"))?).await
         }
         PipelineCommand::Wait {
             id,
@@ -1238,7 +1239,7 @@ async fn pipeline(api: &ApiClient, command: PipelineCommand) -> anyhow::Result<V
             }
             let mut body = json!({"git_ref":git_ref,"variables":variables.into_iter().collect::<std::collections::BTreeMap<_,_>>()});
             if let Some(file) = task_intent {
-                let raw = support::read_text(&file)?;
+                let raw = pdlc_cli_core::command::read_text(&file)?;
                 if raw.len() > 16 * 1024 {
                     anyhow::bail!("Task intent превышает16KiB");
                 }
@@ -1250,7 +1251,7 @@ async fn pipeline(api: &ApiClient, command: PipelineCommand) -> anyhow::Result<V
                 body["task_intent"] = value;
             }
             if let Some(file) = credential_context {
-                let raw = support::read_text(&file)?;
+                let raw = pdlc_cli_core::command::read_text(&file)?;
                 if raw.len() > 16 * 1024 {
                     anyhow::bail!("Credential context превышает16KiB");
                 }
@@ -1264,17 +1265,17 @@ async fn pipeline(api: &ApiClient, command: PipelineCommand) -> anyhow::Result<V
             let idempotency_key =
                 idempotency_key.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             api.json(
-                api.post(&format!("/projects/{project}/pipelines"))
+                api.post(&format!("/projects/{project}/pipelines"))?
                     .header("Idempotency-Key", idempotency_key)
                     .json(&body),
             )
             .await
         }
-        PipelineCommand::Show { id } => api.json(api.get(&format!("/pipelines/{id}"))).await,
+        PipelineCommand::Show { id } => api.json(api.get(&format!("/pipelines/{id}"))?).await,
         PipelineCommand::TaskWorkspace { project, id } => {
             api.json(api.get(&format!(
                 "/projects/{project}/pipelines/{id}/task-workspace"
-            )))
+            ))?)
             .await
         }
     }
@@ -1282,8 +1283,8 @@ async fn pipeline(api: &ApiClient, command: PipelineCommand) -> anyhow::Result<V
 
 async fn job(api: &ApiClient, command: JobCommand) -> anyhow::Result<Value> {
     match command {
-        JobCommand::Play { id } => api.json(api.post(&format!("/jobs/{id}/start"))).await,
-        JobCommand::Retry { id } => api.json(api.post(&format!("/jobs/{id}/retry"))).await,
+        JobCommand::Play { id } => api.json(api.post(&format!("/jobs/{id}/start"))?).await,
+        JobCommand::Retry { id } => api.json(api.post(&format!("/jobs/{id}/retry"))?).await,
         JobCommand::LogsPage {
             id,
             attempt,
@@ -1312,25 +1313,25 @@ async fn job(api: &ApiClient, command: JobCommand) -> anyhow::Result<Value> {
         JobCommand::Fail { id } => set_job_status(api, &id, "failed").await,
         JobCommand::Logs { id, attempt } => match attempt {
             Some(attempt) => {
-                api.json(api.get(&format!("/jobs/{id}/attempts/{attempt}/logs")))
+                api.json(api.get(&format!("/jobs/{id}/attempts/{attempt}/logs"))?)
                     .await
             }
-            None => api.json(api.get(&format!("/jobs/{id}/logs"))).await,
+            None => api.json(api.get(&format!("/jobs/{id}/logs"))?).await,
         },
         JobCommand::Log { id, message } => {
             api.json(
-                api.post(&format!("/jobs/{id}/logs"))
+                api.post(&format!("/jobs/{id}/logs"))?
                     .json(&json!({"message": message})),
             )
             .await
         }
-        JobCommand::Attempts { id } => api.json(api.get(&format!("/jobs/{id}/attempts"))).await,
+        JobCommand::Attempts { id } => api.json(api.get(&format!("/jobs/{id}/attempts"))?).await,
     }
 }
 
 async fn set_job_status(api: &ApiClient, id: &str, status: &str) -> anyhow::Result<Value> {
     api.json(
-        api.post(&format!("/jobs/{id}/status"))
+        api.post(&format!("/jobs/{id}/status"))?
             .json(&json!({"status": status})),
     )
     .await
@@ -1338,9 +1339,9 @@ async fn set_job_status(api: &ApiClient, id: &str, status: &str) -> anyhow::Resu
 
 async fn runner(api: &ApiClient, command: RunnerCommand) -> anyhow::Result<Value> {
     match command {
-        RunnerCommand::List => api.json(api.get("/runners")).await,
+        RunnerCommand::List => api.json(api.get("/runners")?).await,
         RunnerCommand::Register { name, tags } => {
-            api.json(api.post("/runners").json(&json!({
+            api.json(api.post("/runners")?.json(&json!({
                 "name": name,
                 "tags": clean_values(tags),
             })))
@@ -1349,14 +1350,14 @@ async fn runner(api: &ApiClient, command: RunnerCommand) -> anyhow::Result<Value
         RunnerCommand::Heartbeat { .. } => {
             anyhow::bail!(LEGACY_HEARTBEAT_MESSAGE)
         }
-        RunnerCommand::Delete { id } => api.json(api.delete(&format!("/runners/{id}"))).await,
+        RunnerCommand::Delete { id } => api.json(api.delete(&format!("/runners/{id}"))?).await,
     }
 }
 
 async fn secret(api: &ApiClient, command: SecretCommand) -> anyhow::Result<Value> {
     match command {
         SecretCommand::List { project } => {
-            api.json(api.get(&format!("/projects/{project}/secrets")))
+            api.json(api.get(&format!("/projects/{project}/secrets"))?)
                 .await
         }
         SecretCommand::Set {
@@ -1366,18 +1367,20 @@ async fn secret(api: &ApiClient, command: SecretCommand) -> anyhow::Result<Value
             from_file,
         } => {
             api.json(
-                api.post(&format!("/projects/{project}/secrets"))
-                    .json(&json!({"key": key, "value": support::text_input(value,from_file)?.ok_or_else(||anyhow::anyhow!("Secret обязателен"))?})),
+                api.post(&format!("/projects/{project}/secrets"))?
+                    .json(&json!({"key": key, "value": pdlc_cli_core::command::text_input(value,from_file)?.ok_or_else(||anyhow::anyhow!("Secret обязателен"))?})),
             )
             .await
         }
-        SecretCommand::Delete { id } => api.json(api.delete(&format!("/secrets/{id}"))).await,
+        SecretCommand::Delete { id } => api.json(api.delete(&format!("/secrets/{id}"))?).await,
     }
 }
 
 async fn artifact(api: &ApiClient, command: ArtifactCommand) -> anyhow::Result<Value> {
     match command {
-        ArtifactCommand::List { job } => api.json(api.get(&format!("/jobs/{job}/artifacts"))).await,
+        ArtifactCommand::List { job } => {
+            api.json(api.get(&format!("/jobs/{job}/artifacts"))?).await
+        }
         ArtifactCommand::Upload {
             job,
             file,
@@ -1392,7 +1395,7 @@ async fn artifact(api: &ApiClient, command: ArtifactCommand) -> anyhow::Result<V
                     .to_string()
             });
             api.json(
-                api.post(&format!("/jobs/{job}/artifacts"))
+                api.post(&format!("/jobs/{job}/artifacts"))?
                     .header("X-Artifact-Name", artifact_name)
                     .header(header::CONTENT_TYPE, content_type)
                     .body(bytes),
@@ -1404,11 +1407,11 @@ async fn artifact(api: &ApiClient, command: ArtifactCommand) -> anyhow::Result<V
             output,
             overwrite,
         } => {
-            support::check_destination(&output, overwrite)?;
+            pdlc_cli_core::command::check_destination(&output, overwrite)?;
             let bytes = api
-                .download(api.get(&format!("/artifacts/{id}/download")))
+                .download(api.get(&format!("/artifacts/{id}/download"))?)
                 .await?;
-            support::save_download(&output, &bytes, overwrite)?;
+            pdlc_cli_core::command::save_download(&output, &bytes, overwrite)?;
             Ok(json!({"saved": output.display().to_string(), "bytes": bytes.len()}))
         }
     }
@@ -1417,7 +1420,7 @@ async fn artifact(api: &ApiClient, command: ArtifactCommand) -> anyhow::Result<V
 async fn environment(api: &ApiClient, command: EnvironmentCommand) -> anyhow::Result<Value> {
     match command {
         EnvironmentCommand::List { project } => {
-            api.json(api.get(&format!("/projects/{project}/environments")))
+            api.json(api.get(&format!("/projects/{project}/environments"))?)
                 .await
         }
         EnvironmentCommand::Create {
@@ -1428,7 +1431,7 @@ async fn environment(api: &ApiClient, command: EnvironmentCommand) -> anyhow::Re
             required_approvals,
         } => {
             api.json(
-                api.post(&format!("/projects/{project}/environments"))
+                api.post(&format!("/projects/{project}/environments"))?
                     .json(&json!({
                         "name": name,
                         "url": url,
@@ -1453,13 +1456,13 @@ async fn environment(api: &ApiClient, command: EnvironmentCommand) -> anyhow::Re
             insert_optional_bool(&mut body, "protected", protected);
             insert_optional_i32(&mut body, "required_approvals", required_approvals);
             api.json(
-                api.patch(&format!("/environments/{id}"))
+                api.patch(&format!("/environments/{id}"))?
                     .json(&Value::Object(body)),
             )
             .await
         }
         EnvironmentCommand::Delete { id } => {
-            api.json(api.delete(&format!("/environments/{id}"))).await
+            api.json(api.delete(&format!("/environments/{id}"))?).await
         }
     }
 }
@@ -1467,7 +1470,7 @@ async fn environment(api: &ApiClient, command: EnvironmentCommand) -> anyhow::Re
 async fn deployment(api: &ApiClient, command: DeploymentCommand) -> anyhow::Result<Value> {
     match command {
         DeploymentCommand::List { environment } => {
-            api.json(api.get(&format!("/environments/{environment}/deployments")))
+            api.json(api.get(&format!("/environments/{environment}/deployments"))?)
                 .await
         }
         DeploymentCommand::Create {
@@ -1483,13 +1486,13 @@ async fn deployment(api: &ApiClient, command: DeploymentCommand) -> anyhow::Resu
             insert_optional(&mut body, "source_pipeline_id", source_pipeline);
             insert_optional(&mut body, "status", status);
             api.json(
-                api.post(&format!("/environments/{environment}/deployments"))
+                api.post(&format!("/environments/{environment}/deployments"))?
                     .json(&Value::Object(body)),
             )
             .await
         }
         DeploymentCommand::Approvals { id } => {
-            api.json(api.get(&format!("/deployments/{id}/approvals")))
+            api.json(api.get(&format!("/deployments/{id}/approvals"))?)
                 .await
         }
         DeploymentCommand::Approve { id, actor, comment } => {
@@ -1502,7 +1505,7 @@ async fn deployment(api: &ApiClient, command: DeploymentCommand) -> anyhow::Resu
             let mut body = Map::new();
             insert_optional(&mut body, "git_ref", git_ref);
             api.json(
-                api.post(&format!("/deployments/{id}/rollback"))
+                api.post(&format!("/deployments/{id}/rollback"))?
                     .json(&Value::Object(body)),
             )
             .await
@@ -1522,7 +1525,7 @@ async fn deployment_approval(
     insert_optional(&mut body, "actor", actor);
     insert_optional(&mut body, "comment", comment);
     api.json(
-        api.post(&format!("/deployments/{id}/approvals"))
+        api.post(&format!("/deployments/{id}/approvals"))?
             .json(&Value::Object(body)),
     )
     .await
@@ -1531,7 +1534,7 @@ async fn deployment_approval(
 async fn schedule(api: &ApiClient, command: ScheduleCommand) -> anyhow::Result<Value> {
     match command {
         ScheduleCommand::List { project } => {
-            api.json(api.get(&format!("/projects/{project}/schedules")))
+            api.json(api.get(&format!("/projects/{project}/schedules"))?)
                 .await
         }
         ScheduleCommand::Create {
@@ -1541,7 +1544,7 @@ async fn schedule(api: &ApiClient, command: ScheduleCommand) -> anyhow::Result<V
             enabled,
         } => {
             api.json(
-                api.post(&format!("/projects/{project}/schedules"))
+                api.post(&format!("/projects/{project}/schedules"))?
                     .json(&json!({"cron": cron, "git_ref": git_ref, "enabled": enabled})),
             )
             .await
@@ -1553,19 +1556,19 @@ async fn schedule(api: &ApiClient, command: ScheduleCommand) -> anyhow::Result<V
             enabled,
         } => {
             api.json(
-                api.patch(&format!("/schedules/{id}"))
+                api.patch(&format!("/schedules/{id}"))?
                     .json(&json!({"cron": cron, "git_ref": git_ref, "enabled": enabled})),
             )
             .await
         }
-        ScheduleCommand::Delete { id } => api.json(api.delete(&format!("/schedules/{id}"))).await,
+        ScheduleCommand::Delete { id } => api.json(api.delete(&format!("/schedules/{id}"))?).await,
     }
 }
 
 async fn webhook(api: &ApiClient, command: WebhookCommand) -> anyhow::Result<Value> {
     match command {
         WebhookCommand::List { project } => {
-            api.json(api.get(&format!("/projects/{project}/webhooks")))
+            api.json(api.get(&format!("/projects/{project}/webhooks"))?)
                 .await
         }
         WebhookCommand::Create {
@@ -1576,7 +1579,7 @@ async fn webhook(api: &ApiClient, command: WebhookCommand) -> anyhow::Result<Val
             secret,
         } => {
             api.json(
-                api.post(&format!("/projects/{project}/webhooks"))
+                api.post(&format!("/projects/{project}/webhooks"))?
                     .json(&json!({
                         "url": url,
                         "events": clean_values(events),
@@ -1586,14 +1589,14 @@ async fn webhook(api: &ApiClient, command: WebhookCommand) -> anyhow::Result<Val
             )
             .await
         }
-        WebhookCommand::Delete { id } => api.json(api.delete(&format!("/webhooks/{id}"))).await,
+        WebhookCommand::Delete { id } => api.json(api.delete(&format!("/webhooks/{id}"))?).await,
     }
 }
 
 async fn notification(api: &ApiClient, command: NotificationCommand) -> anyhow::Result<Value> {
     match command {
         NotificationCommand::List { project } => {
-            api.json(api.get(&format!("/projects/{project}/notifications")))
+            api.json(api.get(&format!("/projects/{project}/notifications"))?)
                 .await
         }
         NotificationCommand::Replace { project, configs } => {
@@ -1602,7 +1605,7 @@ async fn notification(api: &ApiClient, command: NotificationCommand) -> anyhow::
                 .map(parse_notification_config)
                 .collect::<anyhow::Result<Vec<_>>>()?;
             api.json(
-                api.put(&format!("/projects/{project}/notifications"))
+                api.put(&format!("/projects/{project}/notifications"))?
                     .json(&body),
             )
             .await
@@ -1635,9 +1638,12 @@ async fn outbox(api: &ApiClient, command: OutboxCommand) -> anyhow::Result<Value
             )?;
             api.json(request).await
         }
-        OutboxCommand::Show { id } => api.json(api.get(&format!("/outbox-deliveries/{id}"))).await,
+        OutboxCommand::Show { id } => {
+            api.json(api.get(&format!("/outbox-deliveries/{id}"))?)
+                .await
+        }
         OutboxCommand::Requeue { id } => {
-            api.json(api.post(&format!("/outbox-deliveries/{id}/requeue")))
+            api.json(api.post(&format!("/outbox-deliveries/{id}/requeue"))?)
                 .await
         }
     }
@@ -1646,7 +1652,7 @@ async fn outbox(api: &ApiClient, command: OutboxCommand) -> anyhow::Result<Value
 async fn report(api: &ApiClient, command: ReportCommand) -> anyhow::Result<Value> {
     match command {
         ReportCommand::Summary { project } => {
-            api.json(api.get(&format!("/projects/{project}/reports/summary")))
+            api.json(api.get(&format!("/projects/{project}/reports/summary"))?)
                 .await
         }
     }
@@ -1654,20 +1660,20 @@ async fn report(api: &ApiClient, command: ReportCommand) -> anyhow::Result<Value
 
 async fn audit(api: &ApiClient, command: AuditCommand) -> anyhow::Result<Value> {
     match command {
-        AuditCommand::List => api.json(api.get("/audit-log")).await,
+        AuditCommand::List => api.json(api.get("/audit-log")?).await,
     }
 }
 
 async fn user(api: &ApiClient, command: UserCommand) -> anyhow::Result<Value> {
     match command {
-        UserCommand::List => api.json(api.get("/users")).await,
+        UserCommand::List => api.json(api.get("/users")?).await,
         UserCommand::Create {
             username,
             role,
             enabled,
             password,
         } => {
-            api.json(api.post("/users").json(&json!({
+            api.json(api.post("/users")?.json(&json!({
                 "username": username,
                 "role": role,
                 "enabled": enabled,
@@ -1682,7 +1688,7 @@ async fn user(api: &ApiClient, command: UserCommand) -> anyhow::Result<Value> {
             enabled,
             password,
         } => {
-            api.json(api.patch(&format!("/users/{id}")).json(&json!({
+            api.json(api.patch(&format!("/users/{id}"))?.json(&json!({
                 "username": username,
                 "role": role,
                 "enabled": enabled,
@@ -1696,7 +1702,7 @@ async fn user(api: &ApiClient, command: UserCommand) -> anyhow::Result<Value> {
 async fn member(api: &ApiClient, command: MemberCommand) -> anyhow::Result<Value> {
     match command {
         MemberCommand::List { project } => {
-            api.json(api.get(&format!("/projects/{project}/memberships")))
+            api.json(api.get(&format!("/projects/{project}/memberships"))?)
                 .await
         }
         MemberCommand::Upsert {
@@ -1705,13 +1711,13 @@ async fn member(api: &ApiClient, command: MemberCommand) -> anyhow::Result<Value
             role,
         } => {
             api.json(
-                api.post(&format!("/projects/{project}/memberships"))
+                api.post(&format!("/projects/{project}/memberships"))?
                     .json(&json!({"user_id": user, "role": role})),
             )
             .await
         }
         MemberCommand::Remove { project, user } => {
-            api.json(api.delete(&format!("/projects/{project}/memberships/{user}")))
+            api.json(api.delete(&format!("/projects/{project}/memberships/{user}"))?)
                 .await
         }
     }
@@ -1719,7 +1725,7 @@ async fn member(api: &ApiClient, command: MemberCommand) -> anyhow::Result<Value
 
 async fn token(api: &ApiClient, command: TokenCommand) -> anyhow::Result<Value> {
     match command {
-        TokenCommand::List => api.json(api.get("/api-tokens")).await,
+        TokenCommand::List => api.json(api.get("/api-tokens")?).await,
         TokenCommand::Create {
             name,
             user,
@@ -1739,10 +1745,10 @@ async fn token(api: &ApiClient, command: TokenCommand) -> anyhow::Result<Value> 
                     Value::Array(scopes.into_iter().map(Value::String).collect()),
                 );
             }
-            api.json(api.post("/api-tokens").json(&Value::Object(body)))
+            api.json(api.post("/api-tokens")?.json(&Value::Object(body)))
                 .await
         }
-        TokenCommand::Revoke { id } => api.json(api.delete(&format!("/api-tokens/{id}"))).await,
+        TokenCommand::Revoke { id } => api.json(api.delete(&format!("/api-tokens/{id}"))?).await,
     }
 }
 

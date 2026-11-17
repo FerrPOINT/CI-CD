@@ -23,8 +23,8 @@ beforeEach(() => {
         state: 'active',
         external_url: 'https://example.test/api.git',
       }
-    if (path.startsWith('/workspace-projects/'))
-      return { name: 'Same name', project_key: 'ONE', group_id: repository }
+    if (path.startsWith('/workspace-spaces/'))
+      return { name: 'Same name', slug: 'ONE', group_id: repository }
     if (path.startsWith('/namespace-contexts/')) return {}
     return { items: [], total: 0 }
   })

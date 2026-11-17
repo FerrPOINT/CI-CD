@@ -162,7 +162,7 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
         VALUES($1,'fixture',$2,'fixture',$3,$4,ARRAY['git:read','git:write'])",
     )
     .bind(token_id)
-    .bind(cicd::auth::hash_token(token))
+    .bind(cicd_app::auth::hash_token(token))
     .bind(local)
     .bind(project)
     .execute(&pool)
@@ -425,7 +425,7 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,user_id,project_id,scopes) VALUES($1,'retry-actor',$2,'fixture',$3,$4,ARRAY['api:read','api:write'])").bind(Uuid::new_v4()).bind(cicd::auth::hash_token(other_token)).bind(other_local).bind(project).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,user_id,project_id,scopes) VALUES($1,'retry-actor',$2,'fixture',$3,$4,ARRAY['api:read','api:write'])").bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(other_token)).bind(other_local).bind(project).execute(&pool).await.unwrap();
     owner.write().unwrap().subject = other;
     owner.write().unwrap().applications = vec!["ci-cd".into()];
     let response = http
@@ -646,7 +646,7 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
         .unwrap();
     let runner = Uuid::new_v4();
     let runner_token = "cicd_runner_owned_fixture";
-    sqlx::query("INSERT INTO runners(id,name,status,credential_hash,credential_expires_at,capabilities,last_seen_at) VALUES($1,'owned-protocol','online',$2,now()+interval '1 hour',$3,now())").bind(runner).bind(cicd::auth::hash_token(runner_token)).bind(json!({"executorKinds":["shell"]})).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO runners(id,name,status,credential_hash,credential_expires_at,capabilities,last_seen_at) VALUES($1,'owned-protocol','online',$2,now()+interval '1 hour',$3,now())").bind(runner).bind(cicd_app::auth::hash_token(runner_token)).bind(json!({"executorKinds":["shell"]})).execute(&pool).await.unwrap();
     let poll_url = format!("{origin}/api/v1/runner/work:poll");
     let poll = json!({"protocolVersion":1,"capacity":{"freeSlots":1},"waitSeconds":0,"tags":[]});
     owner.write().unwrap().applications.clear();
@@ -1182,7 +1182,7 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
         VALUES($1,'global-fixture',$2,'fixture',$3,ARRAY['api:read','api:write'])",
     )
     .bind(Uuid::new_v4())
-    .bind(cicd::auth::hash_token(global_token))
+    .bind(cicd_app::auth::hash_token(global_token))
     .bind(local)
     .execute(&pool)
     .await
@@ -1318,7 +1318,7 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
         .await
         .unwrap();
     sqlx::query("UPDATE api_tokens SET scopes=ARRAY['api:read','api:write','git:read','git:write'] WHERE token_hash=$1")
-        .bind(cicd::auth::hash_token(global_token)).execute(&pool).await.unwrap();
+        .bind(cicd_app::auth::hash_token(global_token)).execute(&pool).await.unwrap();
     for (path, credential, expected) in [
         (
             "/git/fixture/info/refs?service=git-upload-pack".to_string(),

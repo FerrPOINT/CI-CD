@@ -21,15 +21,16 @@ import { withNamespaceLocation } from '@pdlc/ui/lib'
 import {
   useWorkspaceCatalog,
   workspaceKey,
+  workspaceLocation,
   workspacePath,
   type Workspace,
 } from '@/api/workspaces'
 import { useNamespaceRef } from './namespace-context'
 
 export const disclosureKey = (project: Workspace) =>
-  `${project.tracker_instance_id}/${project.tracker_project_id}`
+  workspaceKey(workspaceLocation(project))
 export function useProjectDisclosures() {
-  return useDisclosures('forge:collapsed-projects:v1')
+  return useDisclosures('forge:collapsed-spaces:v1')
 }
 export function WorkspaceNavigation({
   collapsed,
@@ -54,41 +55,37 @@ export function WorkspaceNavigation({
   if (malformed || catalog.isError)
     return (
       <Notice role="alert" tone="warning" appearance="inline">
-        Проекты недоступны
+        Пространства недоступны
       </Notice>
     )
   if (catalog.isPending)
     return (
-      <LoadingState message="Загружаем проекты…" />
+      <LoadingState message="Загружаем пространства…" />
     )
   const projects = catalog.data.filter(
-    (project) => all || (ref && workspaceKey(project) === workspaceKey(ref)),
+    (project) => all || (ref && disclosureKey(project) === workspaceKey(ref)),
   )
   return (
     <SidebarList asChild separated className="mt-4">
-      <nav aria-label="Проекты">
+      <nav aria-label="Пространства">
         {projects.map((project) => (
           <ProjectNavigationGroup
             key={disclosureKey(project)}
             name={project.name}
-            projectKey={project.project_key}
+            projectKey={project.slug}
             compact={compact}
             open={!collapsed.includes(disclosureKey(project))}
             status={
               !project.group_id
                 ? 'Git не подключён'
-                : project.state === 'archived'
-                  ? 'В архиве'
-                  : project.stale
-                    ? 'Метаданные устарели'
-                    : undefined
+                : project.state === 'archiving' ? 'Архивируется' : undefined
             }
-            active={!!ref && workspaceKey(ref) === workspaceKey(project)}
+            active={!!ref && workspaceKey(ref) === disclosureKey(project)}
             onToggle={() => toggle(disclosureKey(project))}
           >
             {sections.map(([section, label, Icon]) => {
-              const path = workspacePath(project, section)
-              const to = withNamespaceLocation(path + (all ? '?project_scope=all' : ''), project)
+              const path = workspacePath(workspaceLocation(project), section)
+              const to = withNamespaceLocation(path + (all ? '?project_scope=all' : ''), workspaceLocation(project))
               return (
                 <SidebarItem
                   key={section}
@@ -108,7 +105,7 @@ export function WorkspaceNavigation({
         {!projects.length && (
           <span className="flex gap-2 p-3 text-sm text-text-muted">
             <FolderGit2 size={16} />
-            Нет подключённых проектов
+            Нет подключённых пространств
           </span>
         )}
       </nav>

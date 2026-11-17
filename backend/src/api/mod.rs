@@ -54,28 +54,10 @@ pub struct AppState {
 type ApiResult<T> = Result<Json<T>, ApiError>;
 const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 const READINESS_TIMEOUT: Duration = Duration::from_secs(2);
-const LEGACY_PIPELINE_PLAN_PARSER_VERSION: &str = "forge-legacy-linear/1";
 const V1_PIPELINE_PLAN_PARSER_VERSION: &str = "forge-dsl/1.0.0";
 pub(super) const AUTH_REFRESH_COOKIE: &str = "forge_refresh";
 pub(super) const AUTH_CSRF_COOKIE: &str = "forge_csrf";
 pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
-const LEGACY_TEMPLATE_CONFIG: &str = r#"stages:
-  - name: build
-    jobs:
-      - name: checkout
-        image: alpine/git:latest
-        command: git fetch --all
-  - name: test
-    jobs:
-      - name: unit-tests
-        image: rust:1.86
-        command: cargo test
-  - name: deploy
-    jobs:
-      - name: deploy
-        image: alpine:3.21
-        command: echo deploy
-"#;
 pub(crate) const PIPELINE_TRIGGER_SOURCE_API: &str = "api";
 pub(crate) const PIPELINE_TRIGGER_SOURCE_GIT_PUSH: &str = "git-push";
 pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
@@ -95,6 +77,7 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
     paths(
         crate::development_workspaces::list,
         crate::development_workspaces::profiles,
+        crate::development_workspaces::registration_projects,
         crate::development_workspaces::detail,
         crate::development_workspaces::register,
         crate::development_workspaces::submit,
@@ -106,18 +89,18 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::repository_sync::start, crate::repository_sync::runs,
         crate::repository_sync::run, crate::repository_sync::refs,
         crate::repository_sync::get_schedule, crate::repository_sync::save_schedule,
-        crate::workspace_projects::all_pipelines,
-        crate::workspace_projects::all_summary,
+        crate::workspace_spaces::all_pipelines,
+        crate::workspace_spaces::all_summary,
         crate::repository_catalog::all,
         crate::space_admission::human_window,
         crate::delivery_configs::readback,
-        crate::workspace_projects::list,
-        crate::workspace_projects::get,
-        crate::workspace_projects::summary,
-        crate::workspace_projects::pipelines,
-        crate::workspace_projects::deployments,
-        crate::workspace_projects::repository_pipelines,
-        crate::workspace_projects::repository_deployments,
+        crate::workspace_spaces::list,
+        crate::workspace_spaces::get,
+        crate::workspace_spaces::summary,
+        crate::workspace_spaces::pipelines,
+        crate::workspace_spaces::deployments,
+        crate::workspace_spaces::repository_pipelines,
+        crate::workspace_spaces::repository_deployments,
         crate::delivery_configs::unbound,
         crate::delivery_configs::get,
         crate::delivery_configs::list,
@@ -268,38 +251,38 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::repository_sync::RunPage,crate::repository_sync::RefPage,
         cicd_domain::repository_sync::Schedule,cicd_domain::repository_sync::SaveSchedule,
         crate::repository_sync::ScheduleStatus,
-        crate::domain::sdlc_workspace::WorkspaceOperationRequest,
-        crate::domain::sdlc_workspace::WorkspaceTaskBinding,
-        crate::domain::sdlc_workspace::TaskWorkspaceIntent,
+        cicd_domain::sdlc_workspace::WorkspaceOperationRequest,
+        cicd_domain::sdlc_workspace::WorkspaceTaskBinding,
+        cicd_domain::sdlc_workspace::TaskWorkspaceIntent,
         crate::delegated_credentials::TaskCredentialContext,
         sdlc_workspace::task_pipeline::renewal::RenewalRequest,
         crate::delegated_credentials::custody::RenewalReadback,
         crate::task_git::SourceBinding, crate::task_git::GitContext,
         crate::task_git::CandidateCheck, crate::task_git::CandidateCheckReadback,
-        crate::domain::sdlc_workspace::WorkspaceOperationReceipt,
-        crate::domain::sdlc_workspace::WorkspaceOperationReadback,
-        crate::domain::sdlc_workspace::WorkspaceOperationLookup,
-        crate::domain::sdlc_workspace::CandidateEvidenceReadback,
-        crate::domain::sdlc_workspace::CandidateArtifactEvidence,
-        crate::domain::task_delivery::DeliveryCommand,
-        crate::domain::task_delivery::DeliveryAction,
-        crate::domain::task_delivery::DeliveryManifest,
-        crate::domain::task_delivery::DeliveryReceipt,
-        crate::domain::task_delivery::DeliveryReadback,
+        cicd_domain::sdlc_workspace::WorkspaceOperationReceipt,
+        cicd_domain::sdlc_workspace::WorkspaceOperationReadback,
+        cicd_domain::sdlc_workspace::WorkspaceOperationLookup,
+        cicd_domain::sdlc_workspace::CandidateEvidenceReadback,
+        cicd_domain::sdlc_workspace::CandidateArtifactEvidence,
+        cicd_domain::task_delivery::DeliveryCommand,
+        cicd_domain::task_delivery::DeliveryAction,
+        cicd_domain::task_delivery::DeliveryManifest,
+        cicd_domain::task_delivery::DeliveryReceipt,
+        cicd_domain::task_delivery::DeliveryReadback,
         crate::task_delivery::TaskDeliveryReadback,
         crate::task_delivery::oci::Receipt,
         crate::task_delivery::oci::Readback,
-        crate::domain::task_delivery::DeliveryStatus,
-        crate::domain::task_delivery::DeliveryProbe,
-        crate::domain::sdlc_workspace::WorkspaceRole,
-        crate::domain::sdlc_workspace::WorkspaceAccess,
-        crate::domain::sdlc_workspace::WorkspaceOperationStatus,
-        crate::domain::sdlc_workspace::WorkspaceOperationBlocker,
-        crate::auth::LoginRequest, crate::auth::LogoutRequest, crate::auth::LogoutResponse, crate::auth::RefreshRequest, crate::auth::TokenPair,
+        cicd_domain::task_delivery::DeliveryStatus,
+        cicd_domain::task_delivery::DeliveryProbe,
+        cicd_domain::sdlc_workspace::WorkspaceRole,
+        cicd_domain::sdlc_workspace::WorkspaceAccess,
+        cicd_domain::sdlc_workspace::WorkspaceOperationStatus,
+        cicd_domain::sdlc_workspace::WorkspaceOperationBlocker,
+        cicd_app::auth::LoginRequest, cicd_app::auth::LogoutRequest, cicd_app::auth::LogoutResponse, cicd_app::auth::RefreshRequest, cicd_app::auth::TokenPair,
         dto::Project, dto::CreateProject, projects_routes::UpdateProject, dto::ProjectMembership, dto::ProjectMembershipInput,
         crate::api::readiness::Readiness,
         crate::api::readiness::MigrationReadiness,
-        dto::TriggerPipeline, pipelines_routes::TaskTriggerPipeline, dto::Pipeline, dto::Stage, dto::Job,
+        pipelines_routes::TaskTriggerPipeline, dto::Pipeline, dto::Stage, dto::Job,
         dto::PipelineDetail, dto::PipelinePlan, dto::StageDetail, jobs_routes::JobAttempt, jobs_routes::JobLog, jobs_routes::JobLogPage, jobs_routes::ChangeStatus, jobs_routes::AppendLog,
         jobs_routes::CanceledPipelineResult, jobs_routes::RetriedPipelineResult, jobs_routes::ManualJobStartResult,
         pipelines_routes::Release, pipelines_routes::CreateRelease, pipelines_routes::TestReport,
@@ -555,14 +538,14 @@ impl ApiError {
     }
 }
 
-impl From<crate::auth::AuthError> for ApiError {
-    fn from(error: crate::auth::AuthError) -> Self {
+impl From<cicd_app::auth::AuthError> for ApiError {
+    fn from(error: cicd_app::auth::AuthError) -> Self {
         match error {
-            crate::auth::AuthError::InvalidCredentials
-            | crate::auth::AuthError::Expired
-            | crate::auth::AuthError::Invalid
-            | crate::auth::AuthError::NotConfigured => ApiError::unauthorized(),
-            crate::auth::AuthError::Db(e) => ApiError::internal(e),
+            cicd_app::auth::AuthError::InvalidCredentials
+            | cicd_app::auth::AuthError::Expired
+            | cicd_app::auth::AuthError::Invalid
+            | cicd_app::auth::AuthError::NotConfigured => ApiError::unauthorized(),
+            cicd_app::auth::AuthError::Db(e) => ApiError::internal(e),
         }
     }
 }
@@ -802,7 +785,7 @@ mod tests {
 
     #[test]
     fn pat_scopes_are_enforced_by_method() {
-        let claims = crate::auth::AccessClaims {
+        let claims = cicd_app::auth::AccessClaims {
             service_account_name: None,
             sub: Uuid::new_v4(),
             sid: None,

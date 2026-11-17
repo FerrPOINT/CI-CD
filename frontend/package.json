@@ -17,7 +17,6 @@
     "shoot:evidence": "node scripts/shoot-evidence.mjs",
     "openapi:generate": "node scripts/generate-openapi.mjs",
     "openapi:check": "node node_modules/@pdlc/ui/scripts/pdlc-openapi-check.mjs",
-    "openapi:compat": "node scripts/base-openapi-compat.mjs",
     "postinstall": "pnpm run openapi:generate",
     "theme:check": "node ../../services-base/base-modules/ui/scripts/pdlc-effective-theme-check.mjs",
     "shell:check": "node ../../services-base/base-modules/ui/scripts/check-ui-contract.mjs --repo .. --shell-only --shell frontend/src/widgets/app-shell.tsx --tooling-from package.json"

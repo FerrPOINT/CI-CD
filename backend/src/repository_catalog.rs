@@ -506,7 +506,7 @@ pub async fn available(
 pub async fn attach(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
-    axum::Extension(actor): axum::Extension<crate::auth::AccessClaims>,
+    axum::Extension(actor): axum::Extension<cicd_app::auth::AccessClaims>,
     Json(input): Json<AttachRepository>,
 ) -> Result<Json<AttachReadback>, ApiError> {
     if id.is_nil()
@@ -740,10 +740,10 @@ pub async fn create(
 }
 
 #[utoipa::path(put,operation_id="forge_repository_catalog_connect_delivery",path="/api/v1/catalog/repositories/{id}/delivery-configs/{project_id}",tag="namespaces",params(("id"=Uuid,Path),("project_id"=Uuid,Path)),responses((status=200,description="Explicit stable repository/config mapping")))]
-pub async fn connect_delivery(
+pub(crate) async fn connect_delivery(
     State(state): State<Arc<AppState>>,
     Path((id, project)): Path<(Uuid, Uuid)>,
-    axum::Extension(claims): axum::Extension<crate::auth::AccessClaims>,
+    axum::Extension(claims): axum::Extension<cicd_app::auth::AccessClaims>,
     identity: Option<axum::Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
@@ -761,7 +761,14 @@ pub async fn connect_delivery(
     if affected != 1 {
         return Err(ApiError::conflict("delivery_repository_already_bound"));
     }
-    crate::api::projects_routes::enroll_default_agents(&state,&mut tx,project,id,identity.as_ref().map(|value|&value.0)).await?;
+    crate::api::projects_routes::enroll_default_agents(
+        &state,
+        &mut tx,
+        project,
+        id,
+        identity.as_ref().map(|value| &value.0),
+    )
+    .await?;
     tx.commit().await.map_err(catalog_database_error)?;
     Ok(Json(
         serde_json::json!({"repository_id":id,"project_id":project}),
@@ -902,7 +909,7 @@ pub struct CreatePull {
 pub(crate) async fn create_pull(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     permit: Option<axum::Extension<crate::pulls::RepositoryWrite>>,
     identity: Option<axum::Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
     Json(input): Json<CreatePull>,
@@ -932,7 +939,7 @@ pub async fn pull_action(
     Path((id, number)): Path<(Uuid, i32)>,
     permit: Option<axum::Extension<crate::pulls::RepositoryWrite>>,
     authority: Option<axum::Extension<pdlc_auth_core::http_authority::RequestAuthority>>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     Json(input): Json<crate::pulls::PrAction>,
 ) -> Result<Json<crate::pulls::PullRequest>, ApiError> {
     let storage = storage_by_id(state.pool.as_ref().ok_or_else(ApiError::unavailable)?, id).await?;

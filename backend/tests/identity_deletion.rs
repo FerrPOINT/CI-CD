@@ -8,19 +8,17 @@ use pdlc_shared::{identity_lifecycle::DeletionRequest, space_access::CentralIden
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use uuid::Uuid;
 const ISSUER: &str = "https://auth.example.test";
-fn window() -> cicd::store::identity_deletion::IdentityDeletionWindow {
-    cicd::store::identity_deletion::IdentityDeletionWindow::restricted(
+fn window() -> pdlc_shared::identity_lifecycle::IdentityDeletionWindow {
+    pdlc_shared::identity_lifecycle::IdentityDeletionWindow::restricted(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         chrono::Utc::now().timestamp() + 60,
     )
-    .unwrap()
 }
-fn expired_window() -> cicd::store::identity_deletion::IdentityDeletionWindow {
-    cicd::store::identity_deletion::IdentityDeletionWindow::restricted(
+fn expired_window() -> pdlc_shared::identity_lifecycle::IdentityDeletionWindow {
+    pdlc_shared::identity_lifecycle::IdentityDeletionWindow::restricted(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         chrono::Utc::now().timestamp() - 1,
     )
-    .unwrap()
 }
 
 fn request() -> DeletionRequest {
@@ -530,7 +528,7 @@ async fn verify_machine_denied_audit(pool: &PgPool, store: &IdentityDeletionStor
     use tower::ServiceExt;
     let token = "forge_sat_fixture_identity_denied";
     sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,principal_type,service_account_id,scopes) VALUES($1,'fixture-token',$2,'fixture','service_account',$3,$4)")
-        .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(token)).bind(machine).bind(vec!["api:read".to_owned()]).execute(pool).await.unwrap();
+        .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(token)).bind(machine).bind(vec!["api:read".to_owned()]).execute(pool).await.unwrap();
     let app = cicd::api::app_with_auth_secret(
         Some(pool.clone()),
         Some("fixture-owner-local-hmac".into()),
@@ -814,11 +812,10 @@ async fn verify_commit_deadlines(pool: &PgPool, store: &IdentityDeletionStore) {
             .await
             .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        let fixed = cicd::store::identity_deletion::IdentityDeletionWindow::restricted(
+        let fixed = pdlc_shared::identity_lifecycle::IdentityDeletionWindow::restricted(
             deadline,
             chrono::Utc::now().timestamp() + 30,
-        )
-        .unwrap();
+        );
         let snapshot_sql = "SELECT jsonb_build_object('journal',(SELECT COALESCE(jsonb_agg(to_jsonb(o)),'[]'::jsonb) FROM identity_deletion_operations o WHERE operation_id=$1),'epoch',(SELECT to_jsonb(e) FROM identity_fence_epoch e WHERE singleton))";
         let before: serde_json::Value = sqlx::query_scalar(snapshot_sql)
             .bind(command.operation_id)

@@ -29,7 +29,7 @@ PG = 'sdlc-qa-forge-pg-' + '1' * 12
 OCI = 'sdlc-qa-forge-oci-' + '1' * 12
 CONTEXT = 'qa-workspace-2'
 DAEMON_ID = '00000000-0000-0000-0000-000000000002'
-SDK_SHA256 = os.environ.get('SDLC_MAINTENANCE_SDK_SHA256')
+SDK_SHA256 = os.environ.get('PDLC_MAINTENANCE_SDK_SHA256')
 TARGET = dict(docker_context=CONTEXT, daemon_id=DAEMON_ID, sdk_sha256=SDK_SHA256)
 
 
@@ -112,9 +112,9 @@ class DockerModel:
 class NativeSdkTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        path = os.environ.get('SDLC_MAINTENANCE_BASE')
+        path = os.environ.get('PDLC_MAINTENANCE_BASE')
         if not path:
-            raise RuntimeError('Pure SDK integration requires explicit SDLC_MAINTENANCE_BASE; no old Base fallback')
+            raise RuntimeError('Pure SDK integration requires explicit PDLC_MAINTENANCE_BASE; no old Base fallback')
         cls.sdk = q.load_sdk(path, sdk_sha256=SDK_SHA256)
 
     def setUp(self):
@@ -129,7 +129,7 @@ class NativeSdkTests(unittest.TestCase):
         patch.object(self.sdk, 'checked', side_effect=self.model.checked).start()
         patch.object(self.sdk, 'restrict', lambda _: None).start()
         patch.object(self.sdk.shutil, 'disk_usage', return_value=type('Usage', (), {'free': 200 * 1024 ** 3})()).start()
-        patch.dict(os.environ, {'SDLC_RESOURCE_REGISTRY': str(self.root / 'registry'), 'SDLC_MIN_FREE_GIB': '30'}).start()
+        patch.dict(os.environ, {'PDLC_RESOURCE_REGISTRY': str(self.root / 'registry'), 'PDLC_MIN_FREE_GIB': '30'}).start()
         self.bridge = q.NativeComposeBridge(sdk=self.sdk, children=self.children,
             pg_project=PG, oci_project=OCI, registry=self.root / 'registry', **TARGET)
         self.data = self.root / 'data.json'

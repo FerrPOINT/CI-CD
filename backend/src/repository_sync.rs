@@ -63,7 +63,7 @@ pub(crate) fn store(state: &AppState) -> Result<PgSyncStore, ApiError> {
         interval_seconds: state.config.git_sync.interval_seconds,
     })
 }
-fn access(claims: &crate::auth::AccessClaims) -> Access {
+fn access(claims: &cicd_app::auth::AccessClaims) -> Access {
     let role = crate::authz::Role::parse(&claims.role).unwrap_or(crate::authz::Role::Viewer);
     Access {
         actor_id: claims.sub,
@@ -76,7 +76,7 @@ fn access(claims: &crate::auth::AccessClaims) -> Access {
 async fn authorize(
     state: &Arc<AppState>,
     repository: Uuid,
-    claims: &crate::auth::AccessClaims,
+    claims: &cicd_app::auth::AccessClaims,
     write: bool,
     common_read: bool,
 ) -> Result<Access, ApiError> {
@@ -125,7 +125,7 @@ async fn writable_lease<'a>(
 #[utoipa::path(get,operation_id="forge_repository_sync_list",path="/api/v1/repository-syncs",tag="repository-sync",params(SyncQuery),responses((status=200,body=ConnectionPage),(status=403)))]
 pub(crate) async fn list(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<crate::auth::AccessClaims>,
+    Extension(claims): Extension<cicd_app::auth::AccessClaims>,
     Query(query): Query<SyncQuery>,
     identity: Option<Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
 ) -> Result<Response, ApiError> {
@@ -204,7 +204,7 @@ pub(crate) async fn list(
 #[utoipa::path(get,operation_id="forge_repository_sync_get",path="/api/v1/catalog/repositories/{id}/sync",tag="repository-sync",params(("id"=Uuid,Path),SyncQuery),responses((status=200,body=Connection),(status=403)))]
 pub(crate) async fn get_connection(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<crate::auth::AccessClaims>,
+    Extension(claims): Extension<cicd_app::auth::AccessClaims>,
     common: Option<Extension<crate::space_admission::RepositoryRead>>,
     Path(id): Path<Uuid>,
     Query(query): Query<SyncQuery>,
@@ -260,7 +260,7 @@ pub(crate) async fn get_connection(
 #[utoipa::path(put,operation_id="forge_repository_sync_save",path="/api/v1/catalog/repositories/{id}/sync",tag="repository-sync",params(("id"=Uuid,Path),("Idempotency-Key"=Uuid,Header),SyncQuery),request_body=SaveConnection,responses((status=200,body=Connection),(status=409)))]
 pub(crate) async fn save_connection(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<crate::auth::AccessClaims>,
+    Extension(claims): Extension<cicd_app::auth::AccessClaims>,
     permit: Option<Extension<crate::space_admission::RepositoryWrite>>,
     Path(id): Path<Uuid>,
     Query(query): Query<SyncQuery>,
@@ -289,7 +289,7 @@ pub(crate) async fn save_connection(
 #[utoipa::path(post,operation_id="forge_repository_sync_check",path="/api/v1/catalog/repositories/{id}/sync/check",tag="repository-sync",params(("id"=Uuid,Path),SyncQuery),request_body=CheckConnection,responses((status=200,body=CheckResult),(status=503)))]
 pub(crate) async fn check(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<crate::auth::AccessClaims>,
+    Extension(claims): Extension<cicd_app::auth::AccessClaims>,
     permit: Option<Extension<crate::space_admission::RepositoryWrite>>,
     Path(id): Path<Uuid>,
     Query(query): Query<SyncQuery>,
@@ -360,7 +360,7 @@ pub(crate) async fn check(
 #[utoipa::path(post,operation_id="forge_repository_sync_start",path="/api/v1/catalog/repositories/{id}/sync/runs",tag="repository-sync",params(("id"=Uuid,Path),("Idempotency-Key"=Uuid,Header),SyncQuery),responses((status=202,body=SyncRun),(status=409),(status=503)))]
 pub(crate) async fn start(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<crate::auth::AccessClaims>,
+    Extension(claims): Extension<cicd_app::auth::AccessClaims>,
     permit: Option<Extension<crate::space_admission::RepositoryWrite>>,
     Path(id): Path<Uuid>,
     Query(query): Query<SyncQuery>,
@@ -387,7 +387,7 @@ pub(crate) async fn start(
 #[utoipa::path(get,operation_id="forge_repository_sync_runs",path="/api/v1/catalog/repositories/{id}/sync/runs",tag="repository-sync",params(("id"=Uuid,Path),SyncQuery),responses((status=200,body=RunPage)))]
 pub(crate) async fn runs(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<crate::auth::AccessClaims>,
+    Extension(claims): Extension<cicd_app::auth::AccessClaims>,
     common: Option<Extension<crate::space_admission::RepositoryRead>>,
     Path(id): Path<Uuid>,
     Query(query): Query<SyncQuery>,
@@ -407,7 +407,7 @@ pub(crate) async fn runs(
 #[utoipa::path(get,operation_id="forge_repository_sync_run",path="/api/v1/catalog/repositories/{id}/sync/runs/{run_id}",tag="repository-sync",params(("id"=Uuid,Path),("run_id"=Uuid,Path),SyncQuery),responses((status=200,body=SyncRun),(status=404)))]
 pub(crate) async fn run(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<crate::auth::AccessClaims>,
+    Extension(claims): Extension<cicd_app::auth::AccessClaims>,
     common: Option<Extension<crate::space_admission::RepositoryRead>>,
     Path((id, run_id)): Path<(Uuid, Uuid)>,
     Query(query): Query<SyncQuery>,
@@ -425,7 +425,7 @@ pub(crate) async fn run(
 #[utoipa::path(get,operation_id="forge_repository_sync_refs",path="/api/v1/catalog/repositories/{id}/sync/runs/{run_id}/refs",tag="repository-sync",params(("id"=Uuid,Path),("run_id"=Uuid,Path),SyncQuery),responses((status=200,body=RefPage)))]
 pub(crate) async fn refs(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<crate::auth::AccessClaims>,
+    Extension(claims): Extension<cicd_app::auth::AccessClaims>,
     common: Option<Extension<crate::space_admission::RepositoryRead>>,
     Path((id, run_id)): Path<(Uuid, Uuid)>,
     Query(query): Query<SyncQuery>,
@@ -466,7 +466,7 @@ fn schedule_status(state: &AppState, policy: ScheduleState) -> ScheduleStatus {
         concurrency: state.config.git_sync.concurrency,
     }
 }
-fn schedule_administrator(claims: &crate::auth::AccessClaims) -> Result<Access, ApiError> {
+fn schedule_administrator(claims: &cicd_app::auth::AccessClaims) -> Result<Access, ApiError> {
     let access = access(claims);
     if !access.can_manage_schedule() || claims.token_id.is_some() {
         return Err(ApiError::forbidden());
@@ -476,7 +476,7 @@ fn schedule_administrator(claims: &crate::auth::AccessClaims) -> Result<Access, 
 #[utoipa::path(get,operation_id="forge_repository_sync_schedule_get",path="/api/v1/repository-sync-schedule",tag="repository-sync",responses((status=200,body=ScheduleStatus),(status=403)))]
 pub(crate) async fn get_schedule(
     State(state): State<Arc<AppState>>,
-    claims: Option<Extension<crate::auth::AccessClaims>>,
+    claims: Option<Extension<cicd_app::auth::AccessClaims>>,
 ) -> Result<Json<ScheduleStatus>, ApiError> {
     let claims = claims.ok_or_else(ApiError::forbidden)?.0;
     schedule_administrator(&claims)?;
@@ -489,7 +489,7 @@ pub(crate) async fn get_schedule(
 #[utoipa::path(put,operation_id="forge_repository_sync_schedule_save",path="/api/v1/repository-sync-schedule",tag="repository-sync",params(("Idempotency-Key"=Uuid,Header)),request_body=SaveSchedule,responses((status=200,body=ScheduleStatus),(status=400),(status=403),(status=409)))]
 pub(crate) async fn save_schedule(
     State(state): State<Arc<AppState>>,
-    claims: Option<Extension<crate::auth::AccessClaims>>,
+    claims: Option<Extension<cicd_app::auth::AccessClaims>>,
     headers: HeaderMap,
     Json(input): Json<SaveSchedule>,
 ) -> Result<Json<ScheduleStatus>, ApiError> {

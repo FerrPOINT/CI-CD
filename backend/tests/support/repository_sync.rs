@@ -418,7 +418,7 @@ async fn sync_http_defaults_cas_history_and_effective_permissions() {
     config.git.root = root.clone();
     config.git_sync.enabled = true;
     config.secrets.key = Some([11; 32]);
-    let claims = cicd::auth::AccessClaims {
+    let claims = cicd_app::auth::AccessClaims {
         sub: actor,
         service_account_name: None,
         sid: None,
@@ -555,7 +555,7 @@ async fn sync_http_defaults_cas_history_and_effective_permissions() {
         .await
         .unwrap();
     assert_eq!(response_json(response).await["total"], 1);
-    let read_claims = cicd::auth::AccessClaims {
+    let read_claims = cicd_app::auth::AccessClaims {
         token_id: Some(Uuid::new_v4()),
         token_scopes: vec!["api:read".into()],
         ..claims
@@ -1685,7 +1685,7 @@ async fn machine_sync_settings_pass_full_http_middleware() {
         .unwrap();
     let raw = "forge_sat_fictional_audit_fixture_never_a_real_credential";
     sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,principal_type,service_account_id,project_id,scopes) VALUES($1,'audit-token',$2,'fictional','service_account',$3,$4,ARRAY['api:read','api:write','git:write'])")
-        .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(raw)).bind(account).bind(project)
+        .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(raw)).bind(account).bind(project)
         .execute(&pool).await.unwrap();
     let access = Access {
         actor_id: account,
@@ -1830,7 +1830,7 @@ async fn machine_sync_settings_pass_full_http_middleware() {
     ] {
         sqlx::query("UPDATE api_tokens SET scopes=$1 WHERE token_hash=$2")
             .bind(&scopes)
-            .bind(cicd::auth::hash_token(raw))
+            .bind(cicd_app::auth::hash_token(raw))
             .execute(&pool)
             .await
             .unwrap();
@@ -1869,7 +1869,7 @@ async fn machine_sync_settings_pass_full_http_middleware() {
             "write requires both api:write and git:write"
         );
     }
-    sqlx::query("UPDATE api_tokens SET scopes=ARRAY['api:read','api:write','git:write'],project_id=NULL WHERE token_hash=$1").bind(cicd::auth::hash_token(raw)).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE api_tokens SET scopes=ARRAY['api:read','api:write','git:write'],project_id=NULL WHERE token_hash=$1").bind(cicd_app::auth::hash_token(raw)).execute(&pool).await.unwrap();
     let response = app
         .clone()
         .oneshot(
@@ -1887,7 +1887,7 @@ async fn machine_sync_settings_pass_full_http_middleware() {
     );
     sqlx::query("UPDATE api_tokens SET project_id=$1 WHERE token_hash=$2")
         .bind(project)
-        .bind(cicd::auth::hash_token(raw))
+        .bind(cicd_app::auth::hash_token(raw))
         .execute(&pool)
         .await
         .unwrap();
@@ -2131,7 +2131,7 @@ async fn sync_server_pages_large_lists_history_and_refs() {
         running_jobs: None,
         rate_limiter: std::sync::Arc::new(cicd::rate_limit::RateLimiter::default()),
     });
-    let claims = cicd::auth::AccessClaims {
+    let claims = cicd_app::auth::AccessClaims {
         sub: access.actor_id,
         service_account_name: None,
         sid: None,

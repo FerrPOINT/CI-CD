@@ -57,8 +57,8 @@ class RequestLease:
 
     def checked(self, command, *, timeout=90, **kwargs):
         self.check()
-        if command[0] == 'docker' and os.environ.get('SDLC_DOCKER_EXECUTABLE'):
-            command = [os.environ['SDLC_DOCKER_EXECUTABLE'], *command[1:]]
+        if command[0] == 'docker' and os.environ.get('PDLC_DOCKER_EXECUTABLE'):
+            command = [os.environ['PDLC_DOCKER_EXECUTABLE'], *command[1:]]
         started = time.monotonic()
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    start_new_session=os.name == 'posix', **kwargs)
@@ -500,7 +500,7 @@ class NativeComposeBridge:
         self.children = plain(children).resolve()
         self.projects = {pg_project: 'pg', oci_project: 'oci'}
         self.registry = plain(registry).resolve()
-        if os.environ.get('SDLC_RESOURCE_REGISTRY') != str(self.registry):
+        if os.environ.get('PDLC_RESOURCE_REGISTRY') != str(self.registry):
             raise ValueError('Explicit private v2 registry required')
         self.operations = {}
         self.closed = []

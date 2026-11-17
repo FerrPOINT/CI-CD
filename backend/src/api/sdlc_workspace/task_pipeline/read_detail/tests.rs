@@ -1,6 +1,6 @@
 use super::*;
 use crate::api::dto::{Pipeline, PipelinePlan};
-use crate::domain::sdlc_workspace::WorkspaceRole;
+use cicd_domain::sdlc_workspace::WorkspaceRole;
 use pdlc_auth_core::AuthContext;
 
 fn fixture() -> (Identity, StoredCredential, ledger::TaskPipelineJournal) {

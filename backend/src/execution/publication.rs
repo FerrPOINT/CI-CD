@@ -1,7 +1,7 @@
 //! Readback of a remote build is independent from termination of its client Pod.
 use super::kubernetes::{Execution, Scope};
-use crate::domain::{image_publish::ImagePublishSpec, published_image::PublishedImage};
 use anyhow::{Context, ensure};
+use cicd_domain::{image_publish::ImagePublishSpec, published_image::PublishedImage};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write, path::Path};
@@ -244,7 +244,7 @@ fn validated_artifacts(
 
 pub(crate) fn retain_artifact(root: &Path, path: &str, bytes: &[u8]) -> anyhow::Result<()> {
     ensure!(
-        crate::domain::image_build::valid_relative_path(path, false),
+        cicd_domain::image_build::valid_relative_path(path, false),
         "Unsafe artifact path"
     );
     let root = root.canonicalize()?;

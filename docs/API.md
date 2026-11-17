@@ -34,6 +34,11 @@ receipt возвращается как `result.state:"unknown"` с
 
 Отдельное семейство `/development-workspaces`: реестр, сессии, именованные
 проверки и original-key async lifecycle. [Контракт и recovery](DEVELOPMENT_WORKSPACES.md).
+`GET /api/v1/projects/{project_id}/development-workspace-tracker-projects`
+возвращает страницы проектов Tracker для регистрации в пространстве репозитория.
+`POST /api/v1/projects/{project_id}/development-workspaces` требует точный
+`tracker_project` (`tracker_instance_id`, `project_id`). Повтор регистрации
+проверяет ту же привязку и исходный идентификатор операции.
 Существующие project/task workspace routes и identifiers сохраняются.
 Постоянная configured-cli-v1 machine identity Developer получает только scoped
 read/session/prepare/check adapter; регистрация, recovery, lifecycle и runtime
@@ -473,10 +478,10 @@ Central machine credential с `ci-cd:read` использует для этог�
 
 | Endpoint | Назначение |
 | --- | --- |
-| `GET /api/v1/workspace-projects` | Каталог Tracker-проектов с подтверждённым Namespace, `search`, `limit`, `offset` |
-| `GET /api/v1/workspace-projects/{registry}/{namespace}` | Метаданные, Tracker ResourceRef, Git binding и признак stale |
-| `GET .../summary` | Пакетные counters проекта |
-| `GET .../pipelines`, `GET .../deployments` | Общие списки проекта |
+| `GET /api/v1/workspace-spaces` | Допущенные пространства по метаданным Admin, `search`, `limit`, `offset` |
+| `GET /api/v1/workspace-spaces/{registry}/{space}` | Точные метаданные пространства и его Git-группа, если она привязана |
+| `GET .../summary` | Счётчики пространства |
+| `GET .../pipelines`, `GET .../deployments` | Пайплайны и деплои пространства |
 | `GET /api/v1/workspace-summary`, `GET /api/v1/workspace-pipelines` | Общая сводка и список для дашборда |
 | `GET /api/v1/catalog/repositories` | UUID-каталог hosted/external, `search`, `group_id`, `limit`, `offset` |
 | `GET /api/v1/catalog/repositories/{id}` | Метаданные точного UUID; ограниченное чтение service account по связи с проектом |
@@ -490,8 +495,9 @@ Execution lists возвращают `{items,total}` после серверны
 `repository_id`, `configuration_id`, `status`, `git_ref`, ISO `since`/`until`,
 `limit` (1–100), `offset`. Чужая repository/config identity относительно route
 возвращает 409. Counts используют тот же фильтр, страницы не размножаются joins.
-Неизвестный каталог — 503; успешно прочитанный пустой каталог — 200 с пустым
-списком. При outage сохраняется последний снимок с `stale=true`.
+При недоступном подтверждении допуска каталог отвечает 503. Подтверждённый
+пустой допуск возвращает 200 с пустым списком. Архивированное пространство
+убрано из списка, его история читается по точному адресу при наличии прав.
 
 Legacy `/api/v1/projects` и `project_id` продолжают обозначать CI-конфигурацию.
 `PUT .../delivery-configs/{project_id}` сохраняет явное immutable attach.
@@ -1006,7 +1012,11 @@ curl -sS http://127.0.0.1:22801/api/v1/projects/$PROJECT_ID/pipelines
 
 #### POST /api/v1/projects/{project_id}/pipelines
 
-Запускает новый пайплайн для указанного Git-рефа. Backend пытается разрешить ref в commit SHA, прочитать `.forge-ci.yml` из локального bare repository на этом commit; если файл недоступен, создаёт fallback `legacy_template` build/test/deploy. Все задачи — в статусе `queued`. `PipelineDetail.plan` содержит immutable snapshot с raw config, config/plan SHA-256, parser version, node keys и dependency edges. Поддерживаются два current формата plan: `legacy-linear` для unversioned `stages/jobs` и `v1-dag` для `.forge-ci.yml` с `version: 1`, top-level `jobs`, `commands`, `needs`, defaults `image/timeout` и `allow_failure`; current runner исполняет v1 DAG через топологические стадии `dag-*`.
+Новый запуск получает обязательный `.forge-ci.yml` выбранного локального
+commit. Единственный формат планирования описан в
+[Pipeline DSL](contracts/PIPELINE_DSL.md). Отсутствующий рецепт даёт 409,
+некорректный документ — 400. Отказ оставляет pipeline, plan и очередь без записи.
+Повтор принятого запроса возвращает сохранённый результат без планирования.
 
 **Path params:**
 
@@ -1035,125 +1045,10 @@ curl -sS http://127.0.0.1:22801/api/v1/projects/$PROJECT_ID/pipelines
 | `git_ref` | string | no | Git-реф, default `"main"` |
 | `variables` | object<string,string> | no | Переменные ручного запуска; runner экспортирует только `CICD_VAR_<UPPER_SNAKE_KEY>` |
 
-**Response 200** — `PipelineDetail`:
-```json
-{
-  "pipeline": {
-    "id": "a1b2c3d4-...",
-    "project_id": "550e8400-...",
-    "git_ref": "main",
-    "status": "queued",
-    "created_at": "2026-08-26T10:05:00Z",
-    "started_at": null,
-    "finished_at": null
-  },
-  "plan": {
-    "pipeline_id": "a1b2c3d4-...",
-    "config_source": "legacy_template",
-    "parser_version": "forge-legacy-linear/1",
-    "git_ref": "main",
-    "resolved_commit_sha": null,
-    "config_sha256": "64-char-hex-sha256",
-    "plan_sha256": "64-char-hex-sha256",
-    "raw_config": "stages:\n  - name: build\n    jobs:\n      - name: checkout\n        image: alpine/git:latest\n        command: git fetch --all\n",
-    "plan": {
-      "format": "legacy-linear",
-      "parser_version": "forge-legacy-linear/1",
-      "config_source": "legacy_template",
-      "git_ref": "main",
-      "resolved_commit_sha": null,
-      "stages": [
-        {
-          "name": "build",
-          "position": 0,
-          "jobs": [
-            {
-              "key": "stage-0/job-0",
-              "name": "checkout",
-              "stage": "build",
-              "stage_position": 0,
-              "position": 0,
-              "image": "alpine/git:latest",
-              "command": "git fetch --all",
-              "timeout_seconds": null,
-              "allow_failure": false,
-              "manual": false,
-              "needs": []
-            }
-          ]
-        }
-      ],
-      "dependencies": []
-    },
-    "created_at": "2026-09-01T10:05:00Z"
-  },
-  "stages": [
-    {
-      "id": "stage-uuid-1",
-      "pipeline_id": "a1b2c3d4-...",
-      "name": "build",
-      "position": 0,
-      "status": "queued",
-      "jobs": [
-        {
-          "id": "job-uuid-1",
-          "stage_id": "stage-uuid-1",
-          "name": "checkout",
-          "image": "alpine/git:latest",
-          "command": "git fetch --all",
-          "position": 0,
-          "status": "queued",
-          "started_at": null,
-          "finished_at": null
-        }
-      ]
-    },
-    {
-      "id": "stage-uuid-2",
-      "pipeline_id": "a1b2c3d4-...",
-      "name": "test",
-      "position": 1,
-      "status": "queued",
-      "jobs": [
-        {
-          "id": "job-uuid-2",
-          "stage_id": "stage-uuid-2",
-          "name": "unit-tests",
-          "image": "rust:1.86",
-          "command": "cargo test",
-          "position": 0,
-          "status": "queued",
-          "started_at": null,
-          "finished_at": null
-        }
-      ]
-    },
-    {
-      "id": "stage-uuid-3",
-      "pipeline_id": "a1b2c3d4-...",
-      "name": "deploy",
-      "position": 2,
-      "status": "queued",
-      "jobs": [
-        {
-          "id": "job-uuid-3",
-          "stage_id": "stage-uuid-3",
-          "name": "deploy",
-          "image": "alpine:3.21",
-          "command": "echo deploy",
-          "required_tags": [],
-          "required_secrets": [],
-          "artifact_paths": [],
-          "position": 0,
-          "status": "queued",
-          "started_at": null,
-          "finished_at": null
-        }
-      ]
-    }
-  ]
-}
-```
+**Response 200** — `PipelineDetail` с pipeline, runtime-стадиями и jobs.
+Поле `plan` содержит immutable `v1-dag` snapshot, исходный рецепт,
+SHA-256 рецепта и плана, parser version, выбранный commit и DAG edges.
+Сведения о полях хранилища приведены в [модели данных](DATA_MODEL.md#22-pipeline_plans).
 
 Для v1 `.forge-ci.yml` plan имеет `format: "v1-dag"`, `version: 1`, `parser_version: "forge-dsl/1.0.0"`, массив `jobs[]` с `key`, исходными `commands[]`, runtime `command` (`set -e` script), `needs[]`, `required_tags[]`, `required_secrets[]`, `artifact_paths[]`, resolved runtime stage/position и массив `dependencies[]` вида `{from,to}`. `defaults.tags` наследуется job-ами, `jobs.*.tags` заменяет defaults; tags сохраняются в `jobs.required_tags`/`job_queue.required_tags` и учитываются external runner claim. `jobs.*.secrets` сохраняется в `jobs.required_secrets`, попадает в `LeaseOffer.attempt.secrets` и ограничивает lease-scoped `secrets:resolve`. `jobs.*.artifacts.paths` сохраняется в `jobs.artifact_paths`, попадает в `LeaseOffer.attempt.artifacts`, embedded runner и external `forge-runner` собирают эти relative file paths и сохраняют metadata в `artifacts`. Unsupported v1 ключи (`on`, `retry`, `artifacts.expire_in`) пока отклоняются `400`, а не игнорируются.
 
@@ -2459,11 +2354,18 @@ Forge → «Конфигурация сервера» сохраняет нас�
 
 ## PR, обязательная Task и замечания Reviewer
 
+Forge подтверждает задачу для ссылки PR и рабочего пространства через
+`POST /api/v2/project-contexts/readback` у Tracker. Запрос передаёт точное
+пространство репозитория и TaskRef или ключ задачи. Tracker возвращает текущий
+ключ, UUID, проект и ревизии. При наличии проектной привязки Forge сверяет
+точный UUID проекта. Для проверки назначения Forge вызывает
+`POST /api/v2/project-contexts/execution` с точными SpaceRef, ProjectRef и TaskRef.
+
 Source-контракт 2026-11-08: POST `/api/v1/repos/{repo}/pulls` и
 `/api/v1/catalog/repositories/{id}/pulls` требует
 `primary_task: {tracker_instance_id, task_id}`. Ответ PR включает nullable
 `primary_tracker_instance_id`/`primary_task_id` для чтения сохранённой истории.
-Task проверяется прежним namespace-reader; PR и связь коммитятся атомарно.
+PR и проверенная связь коммитятся атомарно.
 
 | Метод и путь | Данные / результат |
 | --- | --- |

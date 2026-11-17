@@ -1,6 +1,6 @@
 use super::*;
 use crate::delegated_credentials::StoredCredential;
-use crate::domain::sdlc_workspace::{
+use cicd_domain::sdlc_workspace::{
     WorkspaceOperationBlocker, WorkspaceOperationStatus, WorkspaceTaskBinding,
 };
 use pdlc_auth_core::AuthContext;

@@ -71,7 +71,7 @@ state. [ADR-0021](adr/0021-owner-local-oci-readonly-data.md) сохраняет 
 Новый opt-in HTTP OCI source adapter использует текущую task authority и existing
 executor: [ADR-0026](adr/0026-task-bound-oci-owner-target.md). Компиляция, actual
 OCI qualification и установка ещё не подтверждены; Static остаётся default.
-[Сквозные проекты и CI-конфигурации](adr/0024-workspace-projects-delivery-configurations.md): Tracker владеет именем и ключом проекта; Forge хранит проверенную локальную проекцию, Git-группу, репозитории и выполнение. Старый `project_id` остаётся ID CI-конфигурации.
+[Пространства и CI-конфигурации](adr/0024-workspace-projects-delivery-configurations.md) описывает границы владения. Admin подтверждает метаданные пространства. Forge хранит локальную проекцию, Git-группу, репозитории и выполнение. `project_id` идентифицирует CI-конфигурацию.
 
 Target интеграция автономного SDLC: [delivery receipts v1](SDLC_DELIVERY_V1.md).
 Она переиспользует текущий Forge, не ограничивает его хранением исходников и
@@ -282,11 +282,11 @@ Composition root: чтение конфига, создание `PgPool`, реп
 
 ### 6.1 Pipeline lifecycle
 
-`projects → pipelines → pipeline_plans` и `projects → pipelines → stages → jobs → execution_attempts → job_logs` (CASCADE). Статусы `queued → running → success/failed/canceled`; правила — `JobStatus::transition_to()`. Агрегация job → stage → pipeline (`refresh_statuses`). Ручной trigger pipeline поддерживает `Idempotency-Key`, а `pipeline_triggers` хранит replay/fingerprint для защиты от duplicate run при повторе запроса. Текущий `pipeline_plans` фиксирует immutable snapshot с raw config/template, parser version, config/plan SHA-256 и dependency edges: `legacy-linear` для старого `stages/jobs` и `v1-dag` для `version: 1` + top-level `jobs.needs`/`tags`. V1 DAG пока исполняется через топологические runtime-стадии `dag-*`; policy diagnostics, triggers и job-level dispatcher остаются target.
+`projects → pipelines → pipeline_plans` и `projects → pipelines → stages → jobs → execution_attempts → job_logs` (CASCADE). Статусы `queued → running → success/failed/canceled`; правила — `JobStatus::transition_to()`. Агрегация job → stage → pipeline (`refresh_statuses`). Ручной trigger pipeline поддерживает `Idempotency-Key`, а `pipeline_triggers` хранит replay/fingerprint для защиты от duplicate run при повторе запроса. Для новых запусков `pipeline_plans` фиксирует один неизменяемый `v1-dag` snapshot с исходным рецептом, parser version, config/plan SHA-256 и dependency edges. Runner использует топологические стадии `dag-*`. Миграция прежних snapshots и квалификация остаются отдельными задачами перехода.
 
 ### 6.2 Git-хостинг
 
-Bare-репозитории в `CICD_GIT_ROOT`, Smart HTTP (`/git/<name>.git`), public read для public repo, legacy `CICD_GIT_TOKEN` и JWT/PAT project-membership auth при `CICD_AUTH_SECRET`, auto-generated `post-receive` hook → internal endpoint → pipeline по pushed ref. Новый hook передаёт `old_rev/new_rev`; повтор same `repository/ref/new_rev` дедуплицируется. `.forge-ci.yml` из репозитория читается best-effort по resolved commit SHA и задаёт legacy stages/jobs либо v1 `jobs.needs`; если файл недоступен, используется `legacy_template` build/test/deploy, а выбранный raw config фиксируется в `pipeline_plans`.
+Bare-репозитории в `CICD_GIT_ROOT`, Smart HTTP (`/git/<name>.git`), public read для public repo, legacy `CICD_GIT_TOKEN` и JWT/PAT project-membership auth при `CICD_AUTH_SECRET`, auto-generated `post-receive` hook → internal endpoint → pipeline по pushed ref. Новый hook передаёт `old_rev/new_rev`; повтор same `repository/ref/new_rev` дедуплицируется. `.forge-ci.yml` читается по точному commit SHA. Для нового запуска обязателен текущий рецепт, отсутствие файла явно отклоняет команду. Повтор принятого trigger использует сохранённую квитанцию.
 
 ### 6.3 Embedded runner
 
@@ -393,3 +393,25 @@ async executor. Прежний HTTP DTO и оригинальный admission de
 полным чтением diff и неизменяемыми замечаниями. Workflow владеет инструкциями,
 Tracker — результатом/назначением, Fleet — фактическим завершением native run.
 Новый сервис, очередь ревью, workspace или исполнитель проверок не добавляются.
+
+## Актуальные модули и маршруты конфигураций
+
+Auth/session primitives импортируются из `cicd_app::auth`, предметные типы —
+из `cicd_domain`. Сервер не предоставляет прежние `cicd::auth`, `cicd::domain`
+и `domain_types` re-export поверхности. Схема хранения и signed credentials этим
+переносом импортов не меняются.
+
+Конфигурации открываются по `/delivery-configs/:projectId/...`; предметные
+project/workspace страницы сохраняют собственный смысл. Старые пути конфигураций
+`/projects/:projectId/{pipelines,secrets,environments,schedules,webhooks,reports}`
+не преобразуются в новые; неизвестный UI route показывает отсутствие страницы.
+Текущие API `/api/v1/projects/...` этим переносом UI URL не заменяются.
+
+## SCM-19: общий протокол identity deletion
+
+Source cutover 2026-11-17: [Base владеет admission/window и owner transitions](https://github.com/FerrPOINT/services-base/blob/fix/react-ui-plan-20261114/docs/contracts/IDENTITY_DELETION_V1.md#code-owner).
+Продукт сохраняет SQL transactions, locks, inventory и deferred commit guards;
+общая policy не дублируется в adapter. SDK types импортируются напрямую.
+Stored rows, оригинальные receipts и runtime не менялись. Source refactor,
+SDK adoption и actual SQL/HTTP qualification — отдельные gates; новые native
+проверки и финальный pin пока открыты. Ранние receipts не подтверждают этот diff.

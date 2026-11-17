@@ -3,10 +3,10 @@ use crate::{
     api::{ApiError, AppState},
     config::SdlcWorkspaceConfig,
     delegated_credentials::digest,
-    domain::sdlc_workspace::{TaskWorkspaceIntent, WorkspaceRole},
 };
 use axum::http::{HeaderMap, header};
 use chrono::{DateTime, Utc};
+use cicd_domain::sdlc_workspace::{TaskWorkspaceIntent, WorkspaceRole};
 use pdlc_auth_core::AuthContext;
 use pdlc_shared::resource_context::{NamespaceRef, OwnerCommand};
 use serde::{Deserialize, Serialize};
@@ -300,13 +300,13 @@ async fn verify_context(
 ) -> Result<Option<crate::git_host::GitDeadline>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let mut conn = pool.acquire().await.map_err(ApiError::internal)?;
-    if !cicd_infra::sdlc_workspace::task_project_matches(
+    if !crate::api::sdlc_workspace::task_pipeline::task_project_matches(
         &mut conn,
+        &state.config.sdlc_workspace,
         context.project_id,
         &context.intent,
     )
-    .await
-    .map_err(ApiError::internal)?
+    .await?
     {
         return Err(ApiError::forbidden());
     }
@@ -398,7 +398,8 @@ async fn verify_context(
             {
                 return Err(ApiError::forbidden());
             }
-            clock = clock.map(|clock| clock.intersect(crate::git_host::GitDeadline::admission(&proof)));
+            clock =
+                clock.map(|clock| clock.intersect(crate::git_host::GitDeadline::admission(&proof)));
         }
     }
     if let Some(clock) = clock {

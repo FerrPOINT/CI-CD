@@ -78,7 +78,7 @@ pub(super) async fn work(pool: &PgPool, runner: Option<Uuid>) -> Work {
         .bind(w.attempt).bind(w.job).bind(status).execute(pool).await.unwrap();
     if let Some(runner) = runner {
         sqlx::query("INSERT INTO job_leases(id,job_id,attempt_id,runner_id,runner_name,generation,lease_expires_at,acknowledged_at,lease_token_hash) VALUES($1,$2,$3,$4,'drain-owner',1,now()+interval '1 minute',now(),$5)")
-        .bind(w.lease).bind(w.job).bind(w.attempt).bind(runner).bind(cicd::auth::hash_token(&format!("drain-lease-fixture-{}",w.lease))).execute(pool).await.unwrap();
+        .bind(w.lease).bind(w.job).bind(w.attempt).bind(runner).bind(cicd_app::auth::hash_token(&format!("drain-lease-fixture-{}",w.lease))).execute(pool).await.unwrap();
     }
 
     w
@@ -106,7 +106,7 @@ pub async fn verify(pool: &PgPool) {
         (foreign, "drain-foreign-fixture"),
     ] {
         sqlx::query("INSERT INTO runners(id,name,credential_hash,credential_expires_at) VALUES($1,$2,$3,now()+interval '1 hour')")
-            .bind(id).bind(format!("drain-{id}")).bind(cicd::auth::hash_token(secret)).execute(pool).await.unwrap();
+            .bind(id).bind(format!("drain-{id}")).bind(cicd_app::auth::hash_token(secret)).execute(pool).await.unwrap();
     }
     let a = work(pool, Some(runner)).await;
     let b = work(pool, Some(runner)).await;

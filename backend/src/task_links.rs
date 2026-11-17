@@ -13,87 +13,13 @@ pub(crate) async fn verify_task(
     namespace: &NamespaceRef,
     task: &TaskRef,
 ) -> Result<String, ApiError> {
-    let raw = std::env::var("CICD_NAMESPACE__TRACKER_URL")
-        .map_err(|_| ApiError::service_unavailable("tracker_reader_not_configured"))?;
-    let base = reqwest::Url::parse(&raw)
-        .map_err(|_| ApiError::service_unavailable("invalid_tracker_reader_endpoint"))?;
-    if !matches!(base.scheme(), "http" | "https")
-        || base.host_str().is_none()
-        || !base.username().is_empty()
-        || base.password().is_some()
-        || base.path() != "/"
-        || base.query().is_some()
-        || base.fragment().is_some()
-    {
-        return Err(ApiError::service_unavailable(
-            "invalid_tracker_reader_endpoint",
-        ));
-    }
-    let instance = std::env::var("CICD_NAMESPACE__TRACKER_INSTANCE_ID")
-        .ok()
-        .and_then(|value| value.parse::<Uuid>().ok())
-        .ok_or_else(|| ApiError::service_unavailable("tracker_reader_not_configured"))?;
-    if task.tracker_instance_id != instance || task.task_id.is_nil() || instance.is_nil() {
+    if task.task_id.is_nil() || task.tracker_instance_id.is_nil() {
         return Err(ApiError::bad_request("unregistered_task_ref"));
     }
-    let file = std::env::var("CICD_NAMESPACE__TRACKER_TOKEN_FILE")
-        .map_err(|_| ApiError::service_unavailable("tracker_reader_not_configured"))?;
-    let token = tokio::fs::read_to_string(file)
-        .await
-        .map_err(|_| ApiError::service_unavailable("tracker_reader_not_configured"))?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| ApiError::service_unavailable("tracker_reader_unavailable"))?;
-    let mut response = client
-        .get(
-            base.join(&format!("api/v1/namespace-tasks/{}", task.task_id))
-                .map_err(|_| ApiError::bad_request("invalid_task_ref"))?,
-        )
-        .query(&[
-            ("registry_instance_id", namespace.registry_instance_id),
-            ("namespace_id", namespace.namespace_id),
-        ])
-        .bearer_auth(token.trim())
-        .send()
-        .await
-        .map_err(|_| ApiError::service_unavailable("tracker_reader_unavailable"))?;
-    if response.status() == reqwest::StatusCode::FORBIDDEN
-        || response.status() == reqwest::StatusCode::NOT_FOUND
-    {
-        return Err(ApiError::bad_request("foreign_or_missing_task_ref"));
-    }
-    if !response.status().is_success() {
-        return Err(ApiError::service_unavailable("tracker_reader_unavailable"));
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| ApiError::service_unavailable("tracker_reader_unavailable"))?
-    {
-        if bytes.len() + chunk.len() > 65536 {
-            return Err(ApiError::service_unavailable("invalid_tracker_readback"));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    let value: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|_| ApiError::service_unavailable("invalid_tracker_readback"))?;
-    if value["namespace"]
-        != serde_json::to_value(namespace)
-            .map_err(|_| ApiError::bad_request("invalid_namespace"))?
-        || value["tracker_instance_id"] != task.tracker_instance_id.to_string()
-        || value["task_id"] != task.task_id.to_string()
-        || value["state"] != "active"
-    {
-        return Err(ApiError::bad_request("task_ref_not_verified"));
-    }
-    value["task_key"]
-        .as_str()
-        .filter(|key| !key.is_empty() && key.len() <= 64)
-        .map(str::to_owned)
-        .ok_or_else(|| ApiError::service_unavailable("invalid_tracker_readback"))
+    let (_, key) = crate::development_workspaces::tracker::read_namespace_task(
+        namespace, task.tracker_instance_id, &task.task_id.to_string(),
+    ).await?;
+    Ok(key)
 }
 
 pub(crate) async fn verify_primary_task(
@@ -139,7 +65,7 @@ pub(crate) async fn insert_link(
 pub async fn link(
     State(state): State<Arc<AppState>>,
     Path((repository, number)): Path<(Uuid, i32)>,
-    Extension(claims): Extension<crate::auth::AccessClaims>,
+    Extension(claims): Extension<cicd_app::auth::AccessClaims>,
     permit: Option<Extension<crate::space_admission::RepositoryWrite>>,
     Json(input): Json<LinkTaskRequest>,
 ) -> Result<Json<TaskRef>, ApiError> {
@@ -328,7 +254,7 @@ pub struct TaskPullQuery {
     responses((status=200,body=crate::pulls::PullRequestPage)))]
 pub async fn task_pulls(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<crate::auth::AccessClaims>,
+    Extension(claims): Extension<cicd_app::auth::AccessClaims>,
     Query(query): Query<TaskPullQuery>,
     request: axum::extract::Request,
 ) -> Result<axum::response::Response, ApiError> {

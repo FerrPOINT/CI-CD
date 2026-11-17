@@ -57,7 +57,7 @@ function NavigationList({
   const canAdmin = useForgePermissions()?.permits([], true) === true;
   const navItems = [
     { to: "/", icon: LayoutDashboard, label: t("navigation.dashboard") },
-    { to: "/projects", icon: FolderGit2, label: t("navigation.projects") },
+    { to: "/spaces", icon: FolderGit2, label: "Пространства" },
     { to: "/repositories", icon: GitFork, label: "Все репозитории" },
     { to: "/repository-syncs", icon: RefreshCw, label: "Синхронизации" },
   ];

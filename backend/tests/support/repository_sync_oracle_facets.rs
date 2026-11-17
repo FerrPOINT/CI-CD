@@ -104,7 +104,7 @@ async fn manual_mode_real_receive_and_merge_stay_idle_beyond_interval_then_manua
         .unwrap();
     sqlx::query("INSERT INTO user_credentials(user_id,password_hash) VALUES($1,$2)")
         .bind(developer)
-        .bind(cicd::auth::hash_password(password).unwrap())
+        .bind(cicd_app::auth::hash_password(password).unwrap())
         .execute(&f.pool)
         .await
         .unwrap();

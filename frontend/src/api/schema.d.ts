@@ -1076,7 +1076,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Starts a manual (`when: manual`) job — approval gate (GitLab parity). */
+        /** Starts a command job declared with `manual: true` in the current Forge recipe. */
         post: operations["start_manual_job"];
         delete?: never;
         options?: never;
@@ -1461,6 +1461,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["profiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/development-workspace-tracker-projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["registration_projects"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2575,14 +2591,14 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/workspace-projects": {
+    "/api/v1/workspace-spaces": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get: operations["forge_workspace_list"];
+        get: operations["forge_workspace_space_list"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2591,14 +2607,14 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/workspace-projects/{registry}/{namespace}": {
+    "/api/v1/workspace-spaces/{registry}/{space}": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get: operations["forge_workspace_get"];
+        get: operations["forge_workspace_space_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2607,7 +2623,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/workspace-projects/{registry}/{namespace}/deployments": {
+    "/api/v1/workspace-spaces/{registry}/{space}/deployments": {
         parameters: {
             query?: never;
             header?: never;
@@ -2623,7 +2639,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/workspace-projects/{registry}/{namespace}/pipelines": {
+    "/api/v1/workspace-spaces/{registry}/{space}/pipelines": {
         parameters: {
             query?: never;
             header?: never;
@@ -2639,7 +2655,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/workspace-projects/{registry}/{namespace}/summary": {
+    "/api/v1/workspace-spaces/{registry}/{space}/summary": {
         parameters: {
             query?: never;
             header?: never;
@@ -4081,6 +4097,12 @@ export interface components {
             /** Format: uuid */
             user_id: string;
         };
+        ProjectRef: {
+            /** Format: uuid */
+            project_id: string;
+            /** Format: uuid */
+            tracker_instance_id: string;
+        };
         PublishedImage: {
             descriptorSha256: string;
             imageRef: string;
@@ -4197,6 +4219,7 @@ export interface components {
             name: string;
             /** Format: uuid */
             operation_id: string;
+            tracker_project: components["schemas"]["ProjectRef"];
         };
         Release: {
             /** Format: date-time */
@@ -4871,7 +4894,7 @@ export interface components {
             /** Format: uuid */
             tracker_instance_id: string;
         };
-        /** @description Additive task branch; legacy field types/defaults and ordinary trigger remain unchanged. */
+        /** @description Pipeline trigger request, with optional task admission and delegated credentials. */
         TaskTriggerPipeline: {
             credential_context?: null | components["schemas"]["TaskCredentialContext"];
             git_ref?: string | null;
@@ -4948,13 +4971,6 @@ export interface components {
             sha: string;
             /** Format: int64 */
             size?: number | null;
-        };
-        TriggerPipeline: {
-            git_ref?: string | null;
-            /** @description Optional run variables; exposed to every job as CICD_VAR_<KEY>. */
-            variables?: {
-                [key: string]: string;
-            } | null;
         };
         UpdateEnvironment: {
             kubernetes_target?: null | components["schemas"]["KubernetesTarget"];
@@ -5163,51 +5179,41 @@ export interface components {
         };
         /** @enum {string} */
         WorkspaceOperationStatus: "blocked";
-        WorkspacePage: {
-            items: components["schemas"]["WorkspaceProject"][];
-            /** Format: int64 */
-            total: number;
-        };
-        WorkspaceProject: {
-            /** Format: int64 */
-            generation: number;
-            git_state?: string | null;
+        /** @enum {string} */
+        WorkspaceRole: "analyst" | "architect" | "developer" | "reviewer" | "tester" | "devops";
+        WorkspaceSpace: {
             /** Format: uuid */
             group_id?: string | null;
             group_slug?: string | null;
             latest_status?: string | null;
             name: string;
             /** Format: uuid */
-            namespace_id: string;
-            /** Format: date-time */
-            observed_at: string;
-            project_key: string;
-            /** Format: uuid */
             registry_instance_id: string;
             /** Format: int64 */
             repositories: number;
-            stale: boolean;
+            slug: string;
+            /** Format: uuid */
+            space_id: string;
             state: string;
-            /** Format: uuid */
-            tracker_instance_id: string;
-            /** Format: uuid */
-            tracker_project_id: string;
         };
-        /** @enum {string} */
-        WorkspaceRole: "analyst" | "architect" | "developer" | "reviewer" | "tester" | "devops";
+        WorkspaceSpacePage: {
+            items: components["schemas"]["WorkspaceSpace"][];
+            /** Format: int64 */
+            total: number;
+        };
         WorkspaceSummary: {
             /** Format: int64 */
             configurations: number;
             /** Format: int64 */
             failed: number;
             /** Format: int64 */
-            projects: number;
-            /** Format: int64 */
             queued: number;
             /** Format: int64 */
             repositories: number;
             /** Format: int64 */
             running: number;
+            /** Format: int64 */
+            spaces: number;
         };
         WorkspaceTaskBinding: {
             assignmentHash: string;
@@ -5229,6 +5235,17 @@ export interface components {
             /** Format: uuid */
             trackerProjectId: string;
             workflowTaskRef: string;
+        };
+        WorkspaceTrackerProject: {
+            archived: boolean;
+            key: string;
+            name: string;
+            project: components["schemas"]["ProjectRef"];
+        };
+        WorkspaceTrackerProjectPage: {
+            items: components["schemas"]["WorkspaceTrackerProject"][];
+            /** Format: int64 */
+            total: number;
         };
     };
     responses: never;
@@ -8557,6 +8574,30 @@ export interface operations {
             };
         };
     };
+    registration_projects: {
+        parameters: {
+            query?: {
+                limit?: number | null;
+                offset?: number | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceTrackerProjectPage"];
+                };
+            };
+        };
+    };
     list: {
         parameters: {
             query?: {
@@ -11646,7 +11687,7 @@ export interface operations {
             };
         };
     };
-    forge_workspace_list: {
+    forge_workspace_space_list: {
         parameters: {
             query?: {
                 limit?: number | null;
@@ -11672,10 +11713,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WorkspacePage"];
+                    "application/json": components["schemas"]["WorkspaceSpacePage"];
                 };
             };
-            /** @description Tracker project catalog unavailable */
+            /** @description Space admission unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -11684,13 +11725,13 @@ export interface operations {
             };
         };
     };
-    forge_workspace_get: {
+    forge_workspace_space_get: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 registry: string;
-                namespace: string;
+                space: string;
             };
             cookie?: never;
         };
@@ -11701,7 +11742,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WorkspaceProject"];
+                    "application/json": components["schemas"]["WorkspaceSpace"];
                 };
             };
         };
@@ -11724,7 +11765,7 @@ export interface operations {
             header?: never;
             path: {
                 registry: string;
-                namespace: string;
+                space: string;
             };
             cookie?: never;
         };
@@ -11758,7 +11799,7 @@ export interface operations {
             header?: never;
             path: {
                 registry: string;
-                namespace: string;
+                space: string;
             };
             cookie?: never;
         };
@@ -11780,7 +11821,7 @@ export interface operations {
             header?: never;
             path: {
                 registry: string;
-                namespace: string;
+                space: string;
             };
             cookie?: never;
         };

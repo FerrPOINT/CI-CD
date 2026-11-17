@@ -2,7 +2,6 @@
 use crate::{
     api::{ApiError, AppState, sdlc_workspace},
     delegated_credentials::{StoredCredential, digest},
-    domain::sdlc_workspace::*,
     registered_source::{RepositoryQuery, VerifiedSource},
     store::sdlc_workspace::{self as ledger, TaskPipelineJournal},
     task_delivery::owner_evidence::TargetEvidence,
@@ -12,6 +11,7 @@ use axum::{
     extract::{Path, Query, State},
     routing::get,
 };
+use cicd_domain::sdlc_workspace::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -201,10 +201,7 @@ pub async fn readback(
     let source_query = query.source_query()?;
     let mut tx = crate::repository_catalog::catalog_write_lease(&state, repository).await?;
     let mapped: Option<Uuid> = sqlx::query_scalar(
-        "SELECT p.id FROM projects p JOIN repository_catalog r ON r.id=p.repository_id \
-         JOIN forge_namespace_bindings b ON b.resource_id=r.group_id \
-         JOIN forge_workspace_projects w ON w.registry_instance_id=b.registry_instance_id AND w.namespace_id=b.namespace_id \
-         WHERE p.id=$1 AND r.id=$2 AND p.name=$3 AND w.state='active' FOR SHARE OF p,w",
+        "SELECT id FROM projects WHERE id=$1 AND repository_id=$2 AND name=$3 FOR SHARE",
     ).bind(query.project_id).bind(repository).bind(&query.delivery_configuration_name)
         .fetch_optional(&mut *tx).await.map_err(|_| unavailable())?;
     if mapped.is_none() {
@@ -239,12 +236,6 @@ pub async fn readback(
         || record.delegated_credential.is_none()
     {
         return Err(ApiError::forbidden());
-    }
-    if !ledger::task_project_matches(&mut tx, query.project_id, &record.intent)
-        .await
-        .map_err(|_| unavailable())?
-    {
-        return Err(ApiError::conflict("devops_project_mapping_mismatch"));
     }
     let receipt = sdlc_workspace::task_pipeline::find_owned_receipt(&mut tx, &record)
         .await

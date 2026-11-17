@@ -38,7 +38,7 @@ export function RepositoriesPage() {
           <>
             {canAdmin && (
               <TextLink asChild>
-                <Link to="/projects?project_scope=all">
+                <Link to="/spaces?project_scope=all">
                   Добавить репозиторий в проект
                 </Link>
               </TextLink>

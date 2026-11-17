@@ -43,8 +43,8 @@ image, поскольку закреплённый Rust image содержит �
 Docker. Tool binaries копируются в одноразовый QA volume; source/runtime images
 проверяемых компонентов не меняются.
 
-Локальный `verify-task-delivery.ps1` выбирает `.namespace-base-revision`, если
-он присутствует, иначе `.base-revision`. Это тот же порядок, что у build и CI.
+Локальный `verify-task-delivery.ps1` выбирает только `.base-revision`.
+Это тот же единственный SDK pin, что у build и CI.
 Ошибка выбранного pin завершает preflight до Docker-операций; она не разрешает
 fallback на legacy SDK. Регрессии исполняют настоящий PowerShell preflight
 с остановкой на границе Base verifier, без запуска контейнеров.
@@ -56,7 +56,7 @@ Normal merge `25d376f` сохраняет main/PR88 `972e5ac47be555b720195fb4207
 fixture correction. Следующее объединение сохраняет main/PR93
 `f5cb2b81c7201f5333e51f5dab027e11cf28f6db`: bounded pointer rejection и его
 шесть tests, без изменения delivery authority. Обе истории сохранены;
-source commit не означает qualification. Pin текущего main сохранён:
+source commit не означает qualification. На том историческом main был закреплён:
 `.namespace-base-revision=0ddd38e62163b7cfbbc0276d16ae8857a93eba8d`.
 Full12 run38144495380 закрепляет исходный53e935 и Base0e1c982, а не это
 объединение. Следующие датированные packets сохраняют прежние source/Base

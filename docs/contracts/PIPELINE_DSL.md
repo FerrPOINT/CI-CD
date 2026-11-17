@@ -1,6 +1,8 @@
 # Pipeline DSL
 
-**Статус:** Target approved + current v1 DAG MVP. Нормативный контракт `.forge-ci.yml`; текущее runtime-поведение приведено отдельно от целевого, чтобы не выдавать совместимость за завершённый production planner. Канонические правила контрактов закреплены [ADR-0009](../adr/0009-canonical-registry.md).
+**Статус:** Кандидат перехода на один DSL. Здесь описан контракт нового
+планирования. Квалификация миграции и запуска остаётся открытой.
+Канонические правила контрактов закреплены [ADR-0009](../adr/0009-canonical-registry.md).
 
 ## 1. Источник и модель
 
@@ -12,35 +14,19 @@ Forge читает `.forge-ci.yml` только из полного immutable `r
 
 | Область | Current verified | Target approved |
 |---|---|---|
-| Формат | unversioned `stages`/`jobs` + v1 subset `version: 1`/top-level `jobs` | обязательный `version: 1`, job-level DAG |
-| Job | legacy `name`/`image`/один `command`; v1 `jobs.<key>` с `commands`, `needs`, `defaults.image/timeout/tags`, `jobs.*.tags`, `jobs.*.secrets`, `jobs.*.artifacts.paths`, `allow_failure` | mapping `jobs.<key>` с `commands`, `needs`, policy и metadata |
-| Порядок | legacy порядок stages; v1 `needs` валидируется и проецируется в топологические runtime-стадии `dag-*`; snapshot хранит dependency edges | `needs` определяет DAG; stages не задают зависимости |
+| Формат | Обязательный `version: 1` и top-level `jobs` | job-level DAG |
+| Job | `jobs.<key>` с `commands`, `needs`, тегами, секретами, артефактами, `allow_failure` и `manual` | mapping `jobs.<key>` с policy и metadata |
+| Порядок | `needs` проецируется в топологические стадии `dag-*`, snapshot хранит рёбра | `needs` определяет зависимости непосредственно |
 | Trigger | pipeline создаётся manual или текущим Git push hook | `on.push`, `on.pull_request`, `on.schedule` |
-| Parser | `serde_yaml`-compatible API через maintained `yaml_serde`, durable `pipeline_plans` snapshot с parser version `forge-legacy-linear/1` или `forge-dsl/1.0.0`, config/plan SHA-256 | safe parser wrapper/implementation, line/column diagnostics, full policy-aware immutable plan |
-| Fallback | если локальный config не прочитан, сохраняется `legacy_template` source и template YAML snapshot | только явный `legacy_template` source для migration/demo |
+| Parser | `yaml_serde` и единственный planner `forge-dsl/1.0.0`, config/plan SHA-256 | line/column diagnostics, policy-aware immutable plan |
+| Источник | Обязательная recipe из выбранного commit или явная типизированная recipe владельца операции | тот же контракт |
 
-Текущий parser принимает два совместимых режима. Legacy shape остаётся для существующих проектов:
+Новый запуск требует читаемый UTF-8 рецепт. Отсутствующий файл, неизвестная
+версия и старый `stages/jobs` дают отказ до записи pipeline. Повтор уже принятой
+операции читает сохранённую квитанцию по исходному ключу и отпечатку запроса.
 
-```yaml
-stages:
-  - name: build
-    jobs:
-      - name: compile
-        image: rust:1.86
-        command: cargo build --release
-```
-
-Пустые stages отбрасываются; после этого нужен хотя бы один job. `image` по умолчанию `alpine:3.21`. Legacy режим сохраняет immutable `legacy-linear` snapshot и остаётся compatibility behaviour.
-
-В существующем unversioned формате отсутствие `timeout` сохраняет прежний
-default исполнителя. Явно заданная длительность должна быть положительной:
-поддерживаются прежние единицы секунд, минут и часов, включая число без единицы
-как секунды. Пустое, неправильное, нулевое, отрицательное или переполненное
-значение отклоняется до создания executable jobs. Ошибка содержит путь
-`stages[i].jobs[j].timeout`, без значений и пользовательских имён. Правила v1,
-шаблон пайплайна и действующие ограничения исполнения этим не меняются.
-
-Текущий v1 MVP принимает `version: 1`, `defaults.image`, `defaults.timeout`, `defaults.tags`, top-level `jobs`, `jobs.*.needs`, `jobs.*.image`, `jobs.*.commands`, `jobs.*.timeout`, `jobs.*.tags`, `jobs.*.secrets` и `jobs.*.allow_failure`:
+Текущий v1 принимает `version: 1`, `defaults.image`, `defaults.timeout`,
+`defaults.tags` и следующие параметры job:
 
 ```yaml
 version: 1
@@ -61,9 +47,18 @@ jobs:
     commands:
       - cargo test
       - cargo clippy --all-targets
+  approval:
+    needs: [test]
+    commands: ["echo approved"]
+    manual: true
 ```
 
 V1 MVP валидирует job keys, `needs`, циклы, unsafe image reference, runner tags, secret names, artifact file paths, число jobs/edges/commands/secrets/artifacts и timeout до 24h. Runtime пока использует stage-barrier projection, поэтому DAG проецируется в топологические стадии `dag-0`, `dag-1`, ...; `commands[]` собираются в shell script с `set -e`, чтобы выполнение останавливалось на первой ошибке. Сохранённый `pipeline_plans.plan` содержит исходные job keys, `commands[]`, `needs[]`, `required_tags[]`, `required_secrets[]`, `artifact_paths[]`, runtime command и dependency edges. `job_queue.required_tags` используется external runner protocol claim-ом; embedded runner выполняет только jobs без tags. `jobs.*.secrets` сохраняется как allow-list имён: embedded runner inject-ит только эти project secrets, а external runner получает только их через lease-scoped `secrets:resolve` после ack. `jobs.*.artifacts.paths` сохраняется в `jobs.artifact_paths`; embedded runner и external `forge-runner` собирают только эти relative file paths после выполнения команд. Ключи `on`, `retry`, `artifacts.expire_in` и policy diagnostics пока не исполняются и не игнорируются молча: такой config отклоняется как unsupported/unknown.
+
+`manual: true` удерживает обычный job до явного запуска существующей командой
+start. Флаг сохраняется в плане и строке job. Типизированные jobs build/publish/
+deploy и авторизованный task pipeline используют собственное допущение и
+отклоняют ручной режим.
 
 ## 3. Грамматика target v1
 
@@ -172,9 +167,14 @@ on:
 
 Parser обязан применять size/depth limits до materialisation, validate image/tag/secret/artifact allowlists и проверять, что project policy допускает secret, runner pool и retention. Matrix syntax не поддерживается в v1, поэтому expanded jobs равны declared jobs; лимит заранее резервирует совместимый будущий extension. Любой limit/policy violation - diagnostic, а не truncation.
 
-## 8. Fallback template
+## 8. Перевод рецептов и истории
 
-`legacy_template` - отдельный server-side `config_source`, разрешённый только migration/demo project policy. Он создаёт фиксированные linear stages `build`, `test`, `deploy` с legacy jobs; template snapshot/hash сохраняется вместе с pipeline. Пользовательский YAML не может включить fallback ключом.
+Текущие рецепты переводятся отдельным Git-коммитом. При переносе этапа каждый
+job получает `needs` на все jobs предыдущего непустого этапа. Ручной запуск
+передаётся через `manual: true`, команда — через `commands`. Все изменённые
+рецепты проверяются текущим parser. Исходный commit и подтверждённые hashes
+истории сохраняются. Сохранённая история требует отдельной миграции и
+квалификации, чтобы исключить прежний формат из рабочего исполнения.
 
 При `config_source=repository` отсутствие, unreadability или invalid `.forge-ci.yml` является planning error. Forge не подменяет её template и особенно не запускает deploy. Существующее current behaviour, где отсутствующий local config использует template, сохраняется только до migration за явным compatibility flag и должно быть наблюдаемым в pipeline metadata.
 

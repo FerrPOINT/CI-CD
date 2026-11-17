@@ -214,7 +214,7 @@ async fn available_hosted_catalog_pages_filter_exclusions_and_save_by_exact_uuid
     )
     .await
     .unwrap();
-    let claims = cicd::auth::AccessClaims {
+    let claims = cicd_app::auth::AccessClaims {
         sub: actor,
         service_account_name: None,
         sid: None,

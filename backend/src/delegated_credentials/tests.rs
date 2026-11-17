@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::sdlc_workspace::{WorkspaceRole, WorkspaceTaskBinding};
+use cicd_domain::sdlc_workspace::{WorkspaceRole, WorkspaceTaskBinding};
 use std::collections::HashSet;
 
 fn live_child(central: AuthContext) -> (AuthContext, std::time::Instant) {
