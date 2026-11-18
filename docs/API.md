@@ -88,6 +88,10 @@ invalid request, 503 — source/storage/unbound/unresolved legacy references.
 JSON/path/body-limit отказы сохраняют штатные HTTP статусы. Секреты и значения
 legacy actor не возвращаются. [Inventory, deployment и gates](plans/2026-10-22-identity-deletion-owner.md).
 
+Base `identity_deletion_http` владеет допуском, пределом тела 16 KiB и
+девятисекундным deadline запроса. Forge передаёт ограниченное окно полномочий
+в собственную транзакцию и проверку COMMIT.
+
 Source candidate: [write admission PR](adr/0037-pull-request-write-admission.md)
 сохраняет прежние DTO/URL, добавляет opaque request permit, atomic PR number
 transaction и original proof до native publication. GET связанных задач PR
