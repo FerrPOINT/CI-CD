@@ -434,43 +434,6 @@ pub struct CandidateCheck {
     pub task_candidate: GitContext,
 }
 
-pub enum PushRequest {
-    Candidate(Box<CandidateCheck>),
-    Legacy(crate::git_host::GitPushEvent),
-}
-
-impl PushRequest {
-    pub(crate) fn legacy(self) -> Result<crate::git_host::GitPushEvent, ApiError> {
-        match self {
-            Self::Legacy(event) => Ok(event),
-            Self::Candidate(_) => Err(ApiError::bad_request(
-                "task_candidate_requires_task_git_check",
-            )),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for PushRequest {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        if value.get("developer_workspace").is_some() {
-            return Err(serde::de::Error::custom(
-                "developer_workspace_requires_task_git_check",
-            ));
-        }
-        // A malformed/mixed task variant must NEVER fall through to legacy auto-pipeline.
-        if value.get("task_candidate").is_some() {
-            serde_json::from_value(value)
-                .map(Self::Candidate)
-                .map_err(serde::de::Error::custom)
-        } else {
-            serde_json::from_value(value)
-                .map(Self::Legacy)
-                .map_err(serde::de::Error::custom)
-        }
-    }
-}
-
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct CandidateCheckReadback {
     pub verified: bool,

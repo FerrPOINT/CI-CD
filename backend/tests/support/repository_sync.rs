@@ -810,7 +810,36 @@ async fn incoming_event_ci_uses_exact_sha_and_shared_push_receipt() {
         config.clone(),
     )
     .unwrap();
-    let event = serde_json::json!({"repository_id":repository,"repository":name,"ref_name":"refs/heads/main","new_rev":a});
+    cicd::git_host::ensure_post_receive_hooks(&pool, &config.git.to_git_config()).await;
+    let transport = root.join("hook-transport");
+    std::fs::create_dir(&transport).unwrap();
+    let curl = transport.join("curl");
+    let capture = transport.join("event.json");
+    std::fs::write(&curl, "#!/bin/sh\nwhile test $# -gt 0; do if test \"$1\" = -d; then printf '%s' \"$2\" > \"$FORGE_HOOK_CAPTURE\"; exit 0; fi; shift; done\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut hook = tokio::process::Command::new("sh")
+        .arg(local.join("hooks/post-receive"))
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", transport.display()))
+        .env("FORGE_HOOK_CAPTURE", &capture)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use tokio::io::AsyncWriteExt;
+        let mut input = hook.stdin.take().unwrap();
+        input.write_all(format!("{} {a} refs/heads/main\n", "0".repeat(40)).as_bytes()).await.unwrap();
+    }
+    assert!(hook.wait().await.unwrap().success());
+    let event: serde_json::Value = serde_json::from_slice(&std::fs::read(&capture).unwrap()).unwrap();
+    assert_eq!(event, serde_json::json!({"repository_id":repository,"ref_name":"refs/heads/main","new_rev":a}));
+    sqlx::query("DELETE FROM repository_aliases WHERE repository_id=$1")
+        .bind(repository).execute(&pool).await.unwrap();
+
     for _ in 0..2 {
         let response = app
             .clone()
@@ -942,7 +971,7 @@ async fn incoming_event_ci_uses_exact_sha_and_shared_push_receipt() {
         .execute(&pool)
         .await
         .unwrap();
-    let response=app.oneshot(Request::builder().method("POST").uri("/api/v1/internal/git-push").header("content-type","application/json").body(Body::from(serde_json::json!({"repository_id":repository,"repository":name,"ref_name":"refs/heads/main","new_rev":b}).to_string())).unwrap()).await.unwrap();
+    let response=app.oneshot(Request::builder().method("POST").uri("/api/v1/internal/git-push").header("content-type","application/json").body(Body::from(serde_json::json!({"repository_id":repository,"ref_name":"refs/heads/main","new_rev":b}).to_string())).unwrap()).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pipelines WHERE project_id=$1")

@@ -74,20 +74,20 @@ fn namespace_owner_and_reader_routes_never_grant_human_roles() {
 }
 
 #[test]
-fn legacy_operations_keep_object_contracts_and_new_routes_are_explicit() {
+fn git_and_repository_operations_have_explicit_object_contracts() {
     let doc = serde_json::to_value(<ApiDoc as utoipa::OpenApi>::openapi()).unwrap();
     let paths = &doc["paths"];
     let schemas = &doc["components"]["schemas"];
-    let legacy_push = &paths["/api/v1/internal/git-push"]["post"]["requestBody"]["content"]["application/json"]
+    let ordinary_push = &paths["/api/v1/internal/git-push"]["post"]["requestBody"]["content"]["application/json"]
         ["schema"];
     assert_eq!(
-        legacy_push,
+        ordinary_push,
         &serde_json::json!({"$ref":"#/components/schemas/GitPushEvent"})
     );
-    let legacy_read = &paths["/api/v1/namespace-repositories/{id}"]["get"]["responses"]["200"]["content"]
-        ["application/json"]["schema"];
+    let repository_read = &paths["/api/v1/namespace-repositories/{id}"]["get"]["responses"]["200"]
+        ["content"]["application/json"]["schema"];
     assert_eq!(
-        legacy_read,
+        repository_read,
         &serde_json::json!({"$ref":"#/components/schemas/VerifiedRepository"})
     );
     for name in [
@@ -103,7 +103,8 @@ fn legacy_operations_keep_object_contracts_and_new_routes_are_explicit() {
         }
     }
     for (schema, field) in [
-        ("GitPushEvent", "repository"),
+        ("GitPushEvent", "repository_id"),
+        ("GitPushEvent", "new_rev"),
         ("GitPushEvent", "ref_name"),
         ("VerifiedRepository", "kind"),
     ] {

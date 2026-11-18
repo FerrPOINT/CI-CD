@@ -9183,26 +9183,18 @@ components:
     GitPushEvent:
       type: object
       required:
-      - repository
+      - repository_id
       - ref_name
+      - new_rev
       properties:
         new_rev:
-          type:
-          - string
-          - 'null'
-        old_rev:
-          type:
-          - string
-          - 'null'
+          type: string
         ref_name:
           type: string
-        repository:
-          type: string
         repository_id:
-          type:
-          - string
-          - 'null'
+          type: string
           format: uuid
+      additionalProperties: false
     HumanAdmissionWindowV1:
       type: object
       description: A display descriptor, never a reusable repository/Git capability.

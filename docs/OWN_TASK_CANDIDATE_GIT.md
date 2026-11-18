@@ -54,10 +54,10 @@ nonzero old. Нет tag/delete/non-FF/multiref/foreign-ref; префикс не 
 `POST /api/v1/internal/task-git-check` с `{task_candidate: GitContext}`.
 Он проверяет existing internal header, live Base introspection/expiry, exact
 context, namespace/repository mapping и fresh Tracker source/current Developer
-readback. Malformed/mixed task variant не падает в legacy pipeline branch.
-Проверка только читает authority и не создает pipeline.
-Прежний `/api/v1/internal/git-push` остаётся legacy-only с `GitPushEvent`:
-candidate/mixed payload отклоняется, а не маршрутизируется в pipeline. Callback
+readback. Проверка только читает authority и не создаёт pipeline.
+Обычный post-receive вызывает `/api/v1/internal/git-push` с закрытым
+`GitPushEvent`: repository_id, ref_name и new_rev. Candidate/mixed payload
+отклоняется стандартным декодированием, ручного union-парсера нет. Callback
 не переобретает MutationGuard, который уже удерживает native receive owner.
 
 Bearer/internal headers находятся в mode0600 файле внутри существующего private

@@ -3550,12 +3550,10 @@ export interface components {
             version: number;
         };
         GitPushEvent: {
-            new_rev?: string | null;
-            old_rev?: string | null;
+            new_rev: string;
             ref_name: string;
-            repository: string;
             /** Format: uuid */
-            repository_id?: string | null;
+            repository_id: string;
         };
         /** @description A display descriptor, never a reusable repository/Git capability. */
         HumanAdmissionWindowV1: {

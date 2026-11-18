@@ -389,7 +389,7 @@ exec /usr/bin/git "$@"
     for _ in 0..2 {
         let response = f.api.clone().oneshot(Request::post("/api/v1/internal/git-push")
             .header("content-type", "application/json")
-            .body(Body::from(serde_json::json!({"repository_id":f.repository,"repository":f.local.file_stem().unwrap().to_str().unwrap(),"ref_name":incoming,"new_rev":sha}).to_string())).unwrap())
+            .body(Body::from(serde_json::json!({"repository_id":f.repository,"ref_name":incoming,"new_rev":sha}).to_string())).unwrap())
             .await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
     }

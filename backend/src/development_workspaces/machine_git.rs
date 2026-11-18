@@ -358,14 +358,14 @@ pub(crate) mod tests {
         let body = serde_json::json!({"developer_workspace":"synthetic-ciphertext"});
         assert!(serde_json::from_value::<CandidateCheck>(body.clone()).is_ok());
         assert!(serde_json::from_value::<crate::task_git::CandidateCheck>(body.clone()).is_err());
-        assert!(serde_json::from_value::<crate::task_git::PushRequest>(body).is_err());
+        assert!(serde_json::from_value::<crate::git_host::GitPushEvent>(body).is_err());
         for body in [
             serde_json::json!({"developer_workspace":123}),
             serde_json::json!({"developer_workspace":"synthetic-ciphertext","task_candidate":{}}),
             serde_json::json!({"developer_workspace":"synthetic-ciphertext","ref":"main"}),
         ] {
             assert!(serde_json::from_value::<CandidateCheck>(body.clone()).is_err());
-            assert!(serde_json::from_value::<crate::task_git::PushRequest>(body).is_err());
+            assert!(serde_json::from_value::<crate::git_host::GitPushEvent>(body).is_err());
         }
     }
     #[test]

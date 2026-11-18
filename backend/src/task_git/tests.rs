@@ -251,14 +251,9 @@ fn malformed_candidate_never_decodes_as_ordinary_pipeline_event() {
     let (_, _, _, _) = fixture();
     let mixed =
         json!({"task_candidate":{},"repository":"fixture/repo","ref_name":"refs/heads/main"});
-    assert!(serde_json::from_value::<PushRequest>(mixed).is_err());
-    assert!(matches!(
-        serde_json::from_value::<PushRequest>(
-            json!({"repository":"fixture/repo","ref_name":"refs/heads/main"})
-        )
-        .unwrap(),
-        PushRequest::Legacy(_)
-    ));
+    assert!(serde_json::from_value::<crate::git_host::GitPushEvent>(mixed).is_err());
+    let valid = json!({"repository_id":Uuid::new_v4(),"ref_name":"refs/heads/main","new_rev":"a".repeat(40)});
+    assert!(serde_json::from_value::<crate::git_host::GitPushEvent>(valid).is_ok());
 }
 
 #[tokio::test]
@@ -271,7 +266,7 @@ async fn separate_callback_routes_reject_cross_variant_payloads_before_any_enque
 
     let (context, _, _, policy) = fixture();
     let candidate = json!({"task_candidate":context});
-    let legacy = json!({"repository":"fixture/repo","ref_name":"refs/heads/main"});
+    let ordinary = json!({"repository_id":Uuid::new_v4(),"ref_name":"refs/heads/main","new_rev":"a".repeat(40)});
     let mut mixed = candidate.clone();
     mixed["repository"] = json!("fixture/repo");
     mixed["ref_name"] = json!("refs/heads/main");
@@ -286,7 +281,7 @@ async fn separate_callback_routes_reject_cross_variant_payloads_before_any_enque
             candidate.clone(),
             Some("fixture-internal"),
             None,
-            StatusCode::BAD_REQUEST,
+            StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (
             "/api/v1/internal/git-push",
@@ -304,14 +299,14 @@ async fn separate_callback_routes_reject_cross_variant_payloads_before_any_enque
         ),
         (
             "/api/v1/internal/git-push",
-            legacy.clone(),
+            ordinary.clone(),
             Some("fixture-internal"),
             None,
             StatusCode::SERVICE_UNAVAILABLE,
         ),
         (
             "/api/v1/internal/task-git-check",
-            legacy,
+            ordinary,
             Some("fixture-internal"),
             None,
             StatusCode::UNPROCESSABLE_ENTITY,

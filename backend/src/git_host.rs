@@ -181,10 +181,7 @@ pub(crate) async fn ensure_owned_bare_repository(
             .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
         init_bare_repository(&path).await?;
     }
-    let hook = post_receive_hook(&storage, config.internal_token.as_deref()).replace(
-        "\\\"repository\\\":",
-        &format!("\\\"repository_id\\\":\\\"{id}\\\",\\\"repository\\\":"),
-    );
+    let hook = post_receive_hook(id, config.internal_token.as_deref());
     let hook_path = path.join("hooks/post-receive");
     tokio::fs::write(&hook_path, hook)
         .await
@@ -233,12 +230,12 @@ impl GitOperation {
     }
 }
 
-fn post_receive_hook(name: &str, internal_token: Option<&str>) -> String {
+fn post_receive_hook(repository_id: Uuid, internal_token: Option<&str>) -> String {
     // A blank rendered line under a backslash continuation used to truncate
     // the curl command before `-d`: pushes silently failed with HTTP 400 on
     // deployments without an internal token. Build the curl block explicitly.
     let payload = format!(
-        "{{\\\"repository\\\":\\\"{name}\\\",\\\"ref_name\\\":\\\"$refname_json\\\",\\\"old_rev\\\":\\\"$oldrev\\\",\\\"new_rev\\\":\\\"$newrev\\\"}}"
+        "{{\\\"repository_id\\\":\\\"{repository_id}\\\",\\\"ref_name\\\":\\\"$refname_json\\\",\\\"new_rev\\\":\\\"$newrev\\\"}}"
     );
     let token_line = configured_internal_token(internal_token)
         .map(|token| format!("    -H 'x-internal-token: {token}' \\\n"))
@@ -279,10 +276,7 @@ pub async fn ensure_post_receive_hooks(pool: &PgPool, config: &GitConfig) {
         let hook_path = path.join("hooks").join("post-receive");
         if let Err(error) = tokio::fs::write(
             &hook_path,
-            post_receive_hook(&name, config.internal_token.as_deref()).replace(
-                "\\\"repository\\\":",
-                &format!("\\\"repository_id\\\":\\\"{id}\\\",\\\"repository\\\":"),
-            ),
+            post_receive_hook(id, config.internal_token.as_deref()),
         )
         .await
         {
@@ -302,6 +296,7 @@ pub async fn create_repository_core(
         _ => "private".to_string(),
     };
     let name = validate_repo_name(raw_name).map_err(ApiError::bad_request)?;
+    let id = Uuid::new_v4();
     let path = repo_path(&config.root, &name);
     if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM repositories WHERE name = $1)")
         .bind(&name)
@@ -320,7 +315,7 @@ pub async fn create_repository_core(
     let hook_path = path.join("hooks").join("post-receive");
     tokio::fs::write(
         &hook_path,
-        post_receive_hook(&name, config.internal_token.as_deref()),
+        post_receive_hook(id, config.internal_token.as_deref()),
     )
     .await
     .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
@@ -336,7 +331,7 @@ pub async fn create_repository_core(
     let repo = sqlx::query_as::<_, Repository>(
         "INSERT INTO repositories (id, name, visibility) VALUES ($1, $2, $3) RETURNING id, name, visibility, created_at",
     )
-    .bind(Uuid::new_v4())
+    .bind(id)
     .bind(&name)
     .bind(&visibility)
     .fetch_one(pool)
@@ -919,7 +914,7 @@ async fn run_git_service(
             &state,
             GitServiceRequest {
                 access,
-                storage: write.then_some(repository.storage.as_str()),
+                repository: write.then_some(&repository),
                 path: &path,
                 service: operation.service(),
                 body,
@@ -936,7 +931,7 @@ async fn run_git_service(
 
 struct GitServiceRequest<'a> {
     access: GitAccess,
-    storage: Option<&'a str>,
+    repository: Option<&'a HostedRepository>,
     path: &'a Path,
     service: &'a str,
     body: Bytes,
@@ -951,7 +946,7 @@ async fn run_git_service_owned(
 ) -> Result<std::fs::File, ApiError> {
     let GitServiceRequest {
         access,
-        storage,
+        repository,
         path,
         service,
         body,
@@ -990,7 +985,7 @@ async fn run_git_service_owned(
         && !task_variant
         && crate::central_auth::application_policy_required()?
     {
-        notify_human_push(state, path, storage, origin, proof, hooks.as_ref()).await
+        notify_human_push(state, path, repository, origin, proof, hooks.as_ref()).await
     } else {
         Ok(())
     };
@@ -1113,15 +1108,11 @@ pub async fn git_service_endpoint(
 pub async fn git_receive_pack_openapi() {}
 
 #[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GitPushEvent {
-    #[serde(default)]
-    pub repository_id: Option<Uuid>,
-    pub repository: String,
+    pub repository_id: Uuid,
     pub ref_name: String,
-    #[serde(default)]
-    pub old_rev: Option<String>,
-    #[serde(default)]
-    pub new_rev: Option<String>,
+    pub new_rev: String,
 }
 
 pub async fn canonical_info_refs(
@@ -1169,9 +1160,8 @@ pub async fn canonical_service(
 pub async fn internal_git_push(
     State(state): State<std::sync::Arc<AppState>>,
     headers: HeaderMap,
-    axum::Json(request): axum::Json<crate::task_git::PushRequest>,
+    axum::Json(event): axum::Json<GitPushEvent>,
 ) -> Result<axum::Json<serde_json::Value>, ApiError> {
-    let event = request.legacy()?;
     if let Some(expected) = configured_internal_token(state.git.internal_token.as_deref()) {
         let provided = headers
             .get("x-internal-token")
@@ -1181,86 +1171,79 @@ pub async fn internal_git_push(
             return Err(ApiError::unauthorized());
         }
     }
-    process_git_push(&state, event).await
+    if event.repository_id.is_nil() || !is_probable_object_id(&event.new_rev) {
+        return Err(ApiError::bad_request("invalid_git_push_identity_or_commit"));
+    }
+    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
+    let repository_id = event.repository_id;
+    let name: String = sqlx::query_scalar(
+        "SELECT storage_name FROM repository_catalog WHERE id=$1 AND kind='hosted' AND ready",
+    )
+    .bind(repository_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(ApiError::not_found)?;
+    process_git_push(
+        &state,
+        &HostedRepository {
+            id: repository_id,
+            storage: name,
+        },
+        &event.ref_name,
+        &event.new_rev,
+    )
+    .await
 }
 
 async fn process_git_push(
     state: &AppState,
-    event: GitPushEvent,
+    repository: &HostedRepository,
+    ref_name: &str,
+    new_rev: &str,
 ) -> Result<axum::Json<serde_json::Value>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let name = crate::repository_catalog::resolve_hosted(pool, &event.repository)
-        .await?
-        .storage;
-    crate::quiescence::require_git_hook_owner(&name).map_err(|_| {
+    let repository_id = repository.id;
+    let name = repository.storage.as_str();
+    crate::quiescence::require_git_hook_owner(name).map_err(|_| {
         ApiError::service_unavailable("Forge draining; no admitted Git callback owner")
     })?;
-    let repository_id: Uuid =
-        sqlx::query_scalar("SELECT id FROM repository_catalog WHERE storage_name=$1")
-            .bind(&name)
-            .fetch_one(pool)
-            .await
-            .map_err(ApiError::internal)?;
-    // receive-pack may hold a shared admission lease while invoking this hook.
-    // Re-acquiring it can deadlock behind a waiting archive. Pipeline INSERT owns
-    // the transactional lifecycle guard; standalone legacy hooks get the same check.
-    crate::repository_catalog::require_storage_writable(pool, &name).await?;
-    if event.repository_id.is_some_and(|id| id != repository_id) {
-        return Err(ApiError::conflict("hook_repository_identity_mismatch"));
-    }
+    // receive-pack owns the shared admission lease. Re-acquiring it here can
+    // deadlock behind an archive waiter; pipeline INSERT owns its write guard.
+    crate::repository_catalog::require_storage_writable(pool, name).await?;
     crate::repository_sync::signal(pool, repository_id).await;
-    let short_ref = event
-        .ref_name
+    let short_ref = ref_name
         .strip_prefix("refs/heads/")
-        .or_else(|| event.ref_name.strip_prefix("refs/tags/"))
-        .unwrap_or(&event.ref_name)
+        .or_else(|| ref_name.strip_prefix("refs/tags/"))
+        .unwrap_or(ref_name)
         .to_string();
-    if event.new_rev.as_deref().is_some_and(is_zero_object_id) {
+    if is_zero_object_id(new_rev) {
         return Ok(axum::Json(serde_json::json!({
             "triggered": false,
             "pipeline_id": null,
             "reason": "deleted_ref"
         })));
     }
-    let idempotency_key = event
-        .new_rev
-        .as_deref()
-        .filter(|rev| is_probable_object_id(rev))
-        .map(|rev| git_push_idempotency_key(&name, &event.ref_name, rev));
+    let idempotency_key = git_push_idempotency_key(name, ref_name, new_rev);
     let project_id = crate::delivery_configs::push_decision_for_ref(
         pool,
         repository_id,
-        idempotency_key.as_deref(),
-        Some(&event.ref_name),
+        Some(&idempotency_key),
+        Some(ref_name),
     )
     .await?;
     match project_id {
         Some(project_id) => {
-            let outcome = if let (Some(key), Some(sha)) =
-                (idempotency_key.as_deref(), event.new_rev.as_deref())
-            {
-                crate::api::pipelines_routes::create_pipeline_at_commit(
-                    pool,
-                    project_id,
-                    short_ref,
-                    crate::api::PIPELINE_TRIGGER_SOURCE_GIT_PUSH,
-                    key,
-                    &state.config.git.root,
-                    sha,
-                )
-                .await?
-            } else {
-                crate::api::create_pipeline_with_vars_idempotent(
-                    pool,
-                    project_id,
-                    short_ref,
-                    serde_json::json!({}),
-                    crate::api::PIPELINE_TRIGGER_SOURCE_GIT_PUSH,
-                    idempotency_key.as_deref(),
-                    &state.config.git.root,
-                )
-                .await?
-            };
+            let outcome = crate::api::pipelines_routes::create_pipeline_at_commit(
+                pool,
+                project_id,
+                short_ref,
+                crate::api::PIPELINE_TRIGGER_SOURCE_GIT_PUSH,
+                &idempotency_key,
+                &state.config.git.root,
+                new_rev,
+            )
+            .await?;
             Ok(axum::Json(serde_json::json!({
                 "triggered": true,
                 "pipeline_id": outcome.pipeline.id,
@@ -1278,7 +1261,7 @@ fn is_zero_object_id(value: &str) -> bool {
 }
 
 fn is_probable_object_id(value: &str) -> bool {
-    value.len() >= 40 && value.chars().all(|c| c.is_ascii_hexdigit())
+    matches!(value.len(), 40 | 64) && value.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 pub(crate) fn git_push_idempotency_key(repository: &str, ref_name: &str, new_rev: &str) -> String {
@@ -1365,7 +1348,7 @@ pub async fn delete_repository(
 async fn notify_human_push(
     state: &AppState,
     path: &Path,
-    storage: Option<&str>,
+    repository: Option<&HostedRepository>,
     origin: Option<crate::pipeline_authority::Origin>,
     proof: Option<GitDeadline>,
     hooks: Option<&receive_hooks::ReceiveHooks>,
@@ -1373,10 +1356,10 @@ async fn notify_human_push(
     let origin = origin
         .ok_or_else(ApiError::forbidden)?
         .restrict(proof.ok_or_else(ApiError::forbidden)?);
-    let storage = storage.ok_or_else(ApiError::forbidden)?;
+    let repository = repository.ok_or_else(ApiError::forbidden)?;
     let updates = hooks.ok_or_else(ApiError::forbidden)?.updates()?;
     crate::pipeline_authority::with_origin(Some(origin), async {
-        for (old, new, reference) in updates {
+        for (_, new, reference) in updates {
             if is_zero_object_id(&new) {
                 continue;
             }
@@ -1396,17 +1379,7 @@ async fn notify_human_push(
             {
                 continue;
             }
-            let _ = process_git_push(
-                state,
-                GitPushEvent {
-                    repository_id: None,
-                    repository: storage.into(),
-                    ref_name: reference,
-                    old_rev: Some(old),
-                    new_rev: Some(new),
-                },
-            )
-            .await?;
+            let _ = process_git_push(state, repository, &reference, &new).await?;
         }
         Ok(())
     })
@@ -1577,11 +1550,10 @@ mod tests {
                 .expect("read repository HEAD"),
             "ref: refs/heads/main\n"
         );
-        let hook = post_receive_hook("demo", config.internal_token.as_deref());
+        let hook = post_receive_hook(Uuid::from_u128(1), config.internal_token.as_deref());
         assert!(hook.contains("x-internal-token: test-internal"));
-        assert!(hook.contains("demo"));
+        assert!(hook.contains(&Uuid::from_u128(1).to_string()));
         assert!(hook.contains("$refname"));
-        assert!(hook.contains("$oldrev"));
         assert!(hook.contains("$newrev"));
         assert!(hook.contains("/api/v1/internal/git-push"));
         let key = git_push_idempotency_key(
@@ -1616,7 +1588,11 @@ mod tests {
         let _cleanup = Cleanup(root.clone());
         let hook = root.join("post-receive");
         let capture = root.join("payload.json");
-        std::fs::write(&hook, post_receive_hook("demo", Some("fixture-internal"))).unwrap();
+        std::fs::write(
+            &hook,
+            post_receive_hook(Uuid::from_u128(1), Some("fixture-internal")),
+        )
+        .unwrap();
         let curl = root.join("curl");
         std::fs::write(&curl, "#!/bin/sh\nwhile test $# -gt 0; do if test \"$1\" = -d; then printf '%s' \"$2\" > \"$FORGE_HOOK_CAPTURE\"; exit 0; fi; shift; done\nexit 1\n").unwrap();
         std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1646,20 +1622,22 @@ mod tests {
         assert!(child.wait().unwrap().success());
         let payload: serde_json::Value = serde_json::from_slice(&std::fs::read(capture).unwrap())
             .expect("actual hook emits valid JSON for every Git-valid quote");
+        assert_eq!(payload["repository_id"], Uuid::from_u128(1).to_string());
+        assert_eq!(payload.as_object().unwrap().len(), 3);
         assert_eq!(payload["ref_name"], reference);
         assert_eq!(payload["new_rev"], "a".repeat(40));
     }
 
     #[test]
     fn post_receive_hook_omits_blank_internal_token() {
-        let hook = post_receive_hook("demo", Some(" \t "));
+        let hook = post_receive_hook(Uuid::from_u128(1), Some(" \t "));
         assert!(!hook.contains("x-internal-token"));
         assert!(hook.contains("/api/v1/internal/git-push"));
     }
 
     #[test]
     fn post_receive_hook_without_token_keeps_valid_shell_continuation() {
-        let hook = post_receive_hook("demo", None);
+        let hook = post_receive_hook(Uuid::from_u128(1), None);
         // No blank line may sit between a backslash continuation and the next
         // curl argument: that truncated the command before `-d` and broke
         // push-triggered pipelines on deployments without an internal token.
@@ -1675,13 +1653,13 @@ mod tests {
                 );
             }
         }
-        // The generator emits shell-escaped JSON: \"repository\":\"demo\".
-        assert!(hook.contains("\\\"repository\\\":\\\"demo\\\""));
+        assert!(hook.contains(&Uuid::from_u128(1).to_string()));
+        assert!(!hook.contains("\\\"repository\\\""));
     }
 
     #[test]
     fn post_receive_hook_with_token_keeps_valid_shell_continuation() {
-        let hook = post_receive_hook("demo", Some("secret-token"));
+        let hook = post_receive_hook(Uuid::from_u128(1), Some("secret-token"));
         assert!(hook.contains("x-internal-token: secret-token"));
         for (index, line) in hook.lines().enumerate() {
             if line.trim_end().ends_with('\\') {
