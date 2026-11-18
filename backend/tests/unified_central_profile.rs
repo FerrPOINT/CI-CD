@@ -11,8 +11,11 @@ mod group_drain;
 mod pull_fixture;
 #[path = "support/space_owner.rs"]
 mod space_owner;
-use axum::{Json, Router, routing::get};
+use axum::{Json, Router, routing::{get, post}};
 use cicd::central_auth::{link_central_user, try_verified_central};
+use pdlc_auth_core::application_access::{
+    ApplicationAccessBatchV1, ApplicationAccessDecisionsV1, ApplicationAccessV1, HumanRole,
+};
 use sqlx::PgPool;
 use std::sync::{Arc, RwLock};
 use uuid::Uuid;
@@ -23,6 +26,23 @@ struct Profile {
     expires_in: i64,
     scopes: Vec<&'static str>,
 }
+const OWNER_READER_TOKEN: &str = "forge-current-owner-reader-fixture";
+
+fn application_access(issuer: String, subject: Uuid, role: HumanRole) -> ApplicationAccessV1 {
+    let observed_at = chrono::Utc::now();
+    ApplicationAccessV1 {
+        schema_version: 1,
+        issuer,
+        subject: subject.to_string(),
+        role,
+        applications: vec!["ci-cd".into()],
+        revision: 1,
+        enforced: true,
+        observed_at,
+        expires_at: observed_at + chrono::Duration::seconds(60),
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires owned forge_space_test PostgreSQL and isolated test process"]
 async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expired_identity() {
@@ -64,6 +84,8 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let issuer = origin.clone();
+    let owner_issuer = origin.clone();
+    let runner_owner = Uuid::new_v4();
     let router = Router::new()
         .route("/oidc/jwks", get(|| async { Json(serde_json::json!({"keys": []})) }))
         .route("/auth/tokens/introspect", get(move |headers: axum::http::HeaderMap| {
@@ -73,13 +95,8 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
                 assert_eq!(headers["authorization"], "Bearer sdlc_pat_fixture_product_roles");
                 let observed_at = chrono::Utc::now();
                 let access = (profile.role != "service_account").then(|| {
-                    serde_json::json!({
-                        "schema_version": 1, "issuer": issuer, "subject": profile.subject,
-                        "role": if profile.role == "admin" { "admin" } else { "user" },
-                        "applications": ["ci-cd"], "revision": 1, "enforced": true,
-                        "observed_at": observed_at,
-                        "expires_at": observed_at + chrono::Duration::seconds(60),
-                    })
+                    let role = if profile.role == "admin" { HumanRole::Admin } else { HumanRole::User };
+                    application_access(issuer, profile.subject, role)
                 });
                 Json(serde_json::json!({
                     "sub": profile.subject, "email": "fixture@example.test",
@@ -89,12 +106,28 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
                     "application_access": access,
                 }))
             }
-        }));
+        }))
+        .route(
+            "/auth/access/decisions",
+            post(move |headers: axum::http::HeaderMap, Json(batch): Json<ApplicationAccessBatchV1>| {
+                let issuer = owner_issuer.clone();
+                async move {
+                    assert_eq!(headers["authorization"], format!("Bearer {OWNER_READER_TOKEN}"));
+                    assert_eq!(batch.schema_version, 1);
+                    assert_eq!(batch.subjects, vec![runner_owner]);
+                    Json(ApplicationAccessDecisionsV1 {
+                        schema_version: 1,
+                        decisions: vec![application_access(issuer, runner_owner, HumanRole::User)],
+                    })
+                }
+            }),
+        );
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     unsafe {
         std::env::set_var("CICD_AUTH__CENTRAL_JWKS_URI", format!("{origin}/oidc/jwks"));
         std::env::set_var("CICD_AUTH__CENTRAL_ISSUER", &origin);
         std::env::set_var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_REQUIRED", "true");
+        std::env::set_var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_READER_TOKEN", OWNER_READER_TOKEN);
     }
     let actor = try_verified_central("sdlc_pat_fixture_product_roles")
         .await
@@ -297,7 +330,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
         "late JIT INSERT is rolled back, not just hidden by an error response"
     );
     git_scope::verify(&pool, profile.clone()).await;
-    space_owner::verify(&pool, profile.clone()).await;
+    space_owner::verify(&pool, profile.clone(), runner_owner).await;
     group_drain::verify(&pool).await;
     server.abort();
     pool.close().await;

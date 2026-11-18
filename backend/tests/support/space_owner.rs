@@ -160,7 +160,7 @@ async fn attached(response: reqwest::Response, group: Uuid, instance: Uuid) {
     assert_eq!(attached, ResourceRef { kind: ResourceKind::GitGroup, instance_id: instance, resource_id: group });
 }
 
-pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>) {
+pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_owner: Uuid) {
     let original = profile.read().unwrap().clone();
     let owner = Uuid::new_v4();
     let registry = Uuid::new_v4();
@@ -313,6 +313,12 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>) {
         .unwrap();
     let restored_space = command(registry, instance, Uuid::new_v4());
     let restored_work = group_drain::work(pool, None).await;
+    sqlx::query("INSERT INTO pipeline_human_owners(pipeline_id,owner_subject) VALUES($1,$2)")
+        .bind(restored_work.pipeline)
+        .bind(runner_owner)
+        .execute(pool)
+        .await
+        .unwrap();
     let restored_group = restored_work.group;
     assert!(ack(send(&http, &origin, &restored_space).await, &restored_space)
         .await.local_resource.is_none());
