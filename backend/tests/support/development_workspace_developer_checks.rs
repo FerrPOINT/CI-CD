@@ -437,7 +437,11 @@ pub(super) async fn exercise_devops(app:&Router,pool:&PgPool,workspace:Uuid,data
     let session=store::session(pool,workspace).await.unwrap().unwrap();
     assert_eq!(session.machine_assignment.unwrap()["stage"],"Deployment");
     let version=store::workspace(pool,workspace).await.unwrap().version;
-    let commit=current.sources[0]["commit"].as_str().unwrap();
+    let primary_repository = current.repository_id.to_string();
+    let primary_index = current.sources.as_array().unwrap().iter().position(|source| {
+        source["repository_id"].as_str() == Some(primary_repository.as_str())
+    }).expect("prepared sources include the workspace repository");
+    let commit=current.sources[primary_index]["commit"].as_str().unwrap();
     let publication=Uuid::new_v4();
     let release=json!({"action":"check","recipe":"release","source_commit":commit,"source_pipeline_id":publication});
     assert_eq!(http(app,"POST",&path,Some(DEVOPS_TOKEN),json!({"operation_id":Uuid::new_v4(),"expected_version":version,"command":release})).await.0,StatusCode::FORBIDDEN);
@@ -467,7 +471,7 @@ pub(super) async fn exercise_devops(app:&Router,pool:&PgPool,workspace:Uuid,data
     // A prepared historical source is insufficient once the candidate moved.
     let base=data["base_commit"].as_str().unwrap();
     assert_ne!(base,commit);
-    let mut stale_sources=current.sources.clone(); stale_sources[0]["commit"]=json!(base);
+    let mut stale_sources=current.sources.clone(); stale_sources[primary_index]["commit"]=json!(base);
     sqlx::query("UPDATE development_workspaces SET sources=$2 WHERE id=$1").bind(workspace).bind(stale_sources).execute(pool).await.unwrap();
     let stale=Uuid::new_v4();
     let mut stale_check=release.clone(); stale_check["source_commit"]=json!(base);
