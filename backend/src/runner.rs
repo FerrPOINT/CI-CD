@@ -1864,8 +1864,7 @@ async fn run_job_inner(
         }
         publication_guard = Some(guard);
         if let Some(until) = until {
-            publication_until =
-                Some(publication_until.map_or(until, |previous| previous.min(until)));
+            publication_until = Some(publication_until.map_or(until, |previous| previous.min(until)));
         }
     }
     let artifact_root = if let Some(build) = &completed_build {

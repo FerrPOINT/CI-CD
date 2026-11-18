@@ -86,11 +86,8 @@ impl IdentityDeletionWindow {
     pub(crate) fn confirmed(
         source: &pdlc_auth_core::service_bridge::VerifiedCentralToken,
     ) -> Result<Self, OwnerError> {
-        let confirmation = source
-            .confirmation_validity()
-            .map_err(|_| OwnerError::Expired)?;
-        let clock =
-            crate::git_host::GitDeadline::identity(source).cap_until(confirmation.valid_until);
+        let confirmation = source.confirmation_validity().map_err(|_| OwnerError::Expired)?;
+        let clock = crate::git_host::GitDeadline::identity(source).cap_until(confirmation.valid_until);
         clock.require().map_err(|_| OwnerError::Expired)?;
         Ok(Self { clock })
     }

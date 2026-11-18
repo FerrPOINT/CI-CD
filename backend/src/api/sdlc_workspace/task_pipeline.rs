@@ -159,8 +159,9 @@ async fn tracker_bound(
     if context.is_some_and(|context| !context.native_matches(&value)) {
         return Err(ApiError::conflict("Original native task run changed"));
     }
-    current(&value, intent)
-        .map_err(|_| ApiError::conflict("Текущее назначение Tracker не совпадает"))?;
+    current(&value, intent).map_err(|_| {
+        ApiError::conflict("Текущее назначение Tracker не совпадает")
+    })?;
     crate::task_owner::intersect(
         value["receipt"]["task"]["owner_subject"]
             .as_str()
@@ -235,9 +236,7 @@ where
     if Instant::now() >= child_until {
         return Err(ApiError::forbidden());
     }
-    let until = tracker
-        .await?
-        .map_or(child_until, |owner_until| child_until.min(owner_until));
+    let until = tracker.await?.map_or(child_until, |owner_until| child_until.min(owner_until));
     if Instant::now() >= until {
         return Err(ApiError::forbidden());
     }
