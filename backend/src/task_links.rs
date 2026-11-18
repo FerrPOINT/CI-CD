@@ -284,7 +284,9 @@ pub async fn lookup(
     Query(query): Query<TaskLookupQuery>,
 ) -> Result<Json<TaskLookup>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let storage = crate::repository_catalog::resolve_storage(pool, &repo).await?;
+    let storage = crate::repository_catalog::resolve_hosted(pool, &repo)
+        .await?
+        .storage;
     let group: Option<Uuid> =
         sqlx::query_scalar("SELECT group_id FROM repository_catalog WHERE storage_name=$1")
             .bind(storage)

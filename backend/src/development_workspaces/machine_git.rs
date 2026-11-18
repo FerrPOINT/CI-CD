@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 use uuid::Uuid;
 
+use crate::repository_catalog::{HostedRepository, resolve_hosted};
+
 const PURPOSE: &str = "forge/development-workspace-git/v1";
 
 // No Debug: bearer/ciphertext stay inside server-owned hook custody.
@@ -68,7 +70,7 @@ pub(crate) async fn admit(
     repo: &str,
     headers: &HeaderMap,
     write: bool,
-) -> Result<Option<Authorization>, ApiError> {
+) -> Result<Option<(HostedRepository, Authorization)>, ApiError> {
     let Some(raw) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -106,14 +108,8 @@ pub(crate) async fn admit(
     let workspace = store::workspace(pool, workspace_id)
         .await
         .map_err(super::error)?;
-    let storage = crate::repository_catalog::resolve_storage(pool, repo).await?;
-    let repository: Uuid =
-        sqlx::query_scalar("SELECT id FROM repository_catalog WHERE storage_name=$1")
-            .bind(storage)
-            .fetch_one(pool)
-            .await
-            .map_err(ApiError::internal)?;
-    if repository != workspace.repository_id {
+    let repository = resolve_hosted(pool, repo).await?;
+    if repository.id != workspace.repository_id {
         return Err(ApiError::forbidden());
     }
     let session = store::session(pool, workspace_id)
@@ -161,11 +157,14 @@ pub(crate) async fn admit(
     } else {
         None
     };
-    Ok(Some(Authorization {
-        deadline: proof.clock,
-        source: proof.assignment.source,
-        sealed,
-    }))
+    Ok(Some((
+        repository,
+        Authorization {
+            deadline: proof.clock,
+            source: proof.assignment.source,
+            sealed,
+        },
+    )))
 }
 
 #[utoipa::path(post,operation_id="forge_development_workspace_git_check",path="/api/v1/internal/development-workspace-git-check",tag="git",

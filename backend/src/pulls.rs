@@ -671,7 +671,9 @@ pub async fn list_pull_requests(
     AxumPath(repo): AxumPath<String>,
 ) -> Result<Json<Vec<PullRequest>>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let repo = crate::repository_catalog::resolve_storage(pool, &repo).await?;
+    let repo = crate::repository_catalog::resolve_hosted(pool, &repo)
+        .await?
+        .storage;
     let prs = sqlx::query_as::<_, PullRequest>(
         "SELECT id, repository_id, repository_name, number, title, description, source_branch, target_branch, status, created_by, created_at, updated_at, merged_at, merge_commit_sha, primary_tracker_instance_id, primary_task_id \
          FROM pull_requests WHERE repository_name = $1 ORDER BY number DESC",
@@ -696,7 +698,9 @@ pub async fn list_pull_request_page(
     Query(params): Query<PullRequestListParams>,
 ) -> Result<Json<PullRequestPage>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let repo = crate::repository_catalog::resolve_storage(pool, &repo).await?;
+    let repo = crate::repository_catalog::resolve_hosted(pool, &repo)
+        .await?
+        .storage;
     let params = params.normalize()?;
     let total = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM pull_requests \
@@ -750,7 +754,9 @@ pub async fn get_pull_request(
     AxumPath((repo, number)): AxumPath<(String, i32)>,
 ) -> Result<Json<PullRequest>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let repo = crate::repository_catalog::resolve_storage(pool, &repo).await?;
+    let repo = crate::repository_catalog::resolve_hosted(pool, &repo)
+        .await?
+        .storage;
     let pr = sqlx::query_as::<_, PullRequest>(
         "SELECT id, repository_id, repository_name, number, title, description, source_branch, target_branch, status, created_by, created_at, updated_at, merged_at, merge_commit_sha, primary_tracker_instance_id, primary_task_id \
          FROM pull_requests WHERE repository_name = $1 AND number = $2",
@@ -781,9 +787,12 @@ pub(crate) async fn create_pull_request(
     Json(mut input): Json<CreatePullRequest>,
 ) -> Result<Json<PullRequest>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let repository = crate::repository_catalog::resolve_storage(pool, &repo).await?;
-    let requested =
-        crate::repository_catalog::resolve_storage(pool, &input.repository_name).await?;
+    let repository = crate::repository_catalog::resolve_hosted(pool, &repo)
+        .await?
+        .storage;
+    let requested = crate::repository_catalog::resolve_hosted(pool, &input.repository_name)
+        .await?
+        .storage;
     if repository != requested {
         return Err(ApiError::bad_request("repository_identity_mismatch"));
     }
@@ -981,7 +990,9 @@ async fn pr_action_owned(
     input: PrAction,
 ) -> Result<Json<PullRequest>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let repo = crate::repository_catalog::resolve_storage(pool, &repo).await?;
+    let repo = crate::repository_catalog::resolve_hosted(pool, &repo)
+        .await?
+        .storage;
     let _namespace_lease = crate::repository_catalog::write_lease(&state, &repo).await?;
     let path = resolve_repo_path(&state, &repo).await?;
     let write = RepositoryWrite::for_repository(pool, &repo, permit).await?;
@@ -1525,7 +1536,9 @@ async fn publish_merge(
 
 async fn resolve_repo_path(state: &AppState, raw: &str) -> Result<PathBuf, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let storage = crate::repository_catalog::resolve_storage(pool, raw).await?;
+    let storage = crate::repository_catalog::resolve_hosted(pool, raw)
+        .await?
+        .storage;
     let name = crate::git_host::validate_repo_name(&storage).map_err(ApiError::bad_request)?;
     Ok(state.git.root.join(format!("{name}.git")))
 }

@@ -264,9 +264,7 @@ pub(crate) async fn authenticate(
         },
         Target::Storage => {
             let storage = decoded_repository.ok_or_else(ApiError::forbidden)?;
-            let storage = crate::repository_catalog::resolve_storage(pool, storage).await?;
-            let repository = sqlx::query_scalar("SELECT id FROM repository_catalog WHERE storage_name=$1")
-                .bind(storage).fetch_one(pool).await.map_err(ApiError::internal)?;
+            let repository = crate::repository_catalog::resolve_hosted(pool, storage).await?.id;
             repository_access(pool, actor, repository, method != "GET").await?;
             None
         },
