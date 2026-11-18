@@ -212,6 +212,10 @@ Custom hooks могут отказать первичной публикации
 работать по прежним ACL/scopes.
 Новый task-bound credential не выдаётся, `git:write` остаётся repository-wide.
 
+Smart HTTP получает UUID и имя хранилища из проверки доступа. Объявление
+refs и native Git используют это имя. Lease и блокировка обновления refs
+используют UUID того же репозитория запроса.
+
 Guard создаётся внутри bare repository на его Git volume, не в `/tmp`.
 Временный private `core.hooksPath` делегирует executable custom hooks исходного
 effective hook directory с прежними argv/stdin. Repo hooks и Git config не

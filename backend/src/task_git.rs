@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 
+use crate::repository_catalog::HostedRepository;
+
 pub(crate) mod hooks;
 pub const HEADER: &str = "x-forge-task-git-context";
 pub const GRANT_PREFIX: &str = "ci-cd:sdlc:git:v1:";
@@ -222,7 +224,7 @@ pub(crate) async fn admit(
     state: &AppState,
     repository: &str,
     headers: &HeaderMap,
-) -> Result<Option<Authorization>, ApiError> {
+) -> Result<Option<(HostedRepository, Authorization)>, ApiError> {
     if !headers.contains_key(HEADER) {
         return Ok(None);
     }
@@ -238,30 +240,34 @@ pub(crate) async fn admit(
         .strip_prefix("Bearer ")
         .ok_or_else(ApiError::forbidden)?
         .to_owned();
-    let deadline = verify(state, &context, &token).await?;
-    Ok(Some(Authorization {
-        context,
-        token,
-        deadline,
-    }))
+    let (repository, deadline) = verify(state, &context, &token).await?;
+    Ok(Some((
+        repository,
+        Authorization {
+            context,
+            token,
+            deadline,
+        },
+    )))
 }
 
 async fn verify(
     state: &AppState,
     context: &GitContext,
     token: &str,
-) -> Result<crate::git_host::GitDeadline, ApiError> {
+) -> Result<(HostedRepository, crate::git_host::GitDeadline), ApiError> {
     context.validate()?;
     let (ctx, child_until) = crate::central_auth::try_central_child(token)
         .await?
         .ok_or_else(ApiError::forbidden)?;
     identity(&ctx, &state.config.sdlc_workspace, context)?;
     let mut clock = crate::git_host::GitDeadline::native(child_until)?;
-    if let Some(owner_clock) = verify_context(state, context).await? {
+    let (repository, owner_clock) = verify_context(state, context).await?;
+    if let Some(owner_clock) = owner_clock {
         clock = clock.intersect(owner_clock);
     }
     clock.require()?;
-    Ok(clock)
+    Ok((repository, clock))
 }
 
 /// Server-only caller supplies its current assignment/run and proposed exact OID CAS.
@@ -284,7 +290,7 @@ pub async fn prepare_delegation(
     {
         return Err(ApiError::forbidden());
     }
-    let clock = verify_context(state, context).await?;
+    let (_, clock) = verify_context(state, context).await?;
     let request = delegation_request(context, key, ttl)?;
     if let Some(clock) = clock {
         clock.require()?;
@@ -295,7 +301,7 @@ pub async fn prepare_delegation(
 async fn verify_context(
     state: &AppState,
     context: &GitContext,
-) -> Result<Option<crate::git_host::GitDeadline>, ApiError> {
+) -> Result<(HostedRepository, Option<crate::git_host::GitDeadline>), ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let mut conn = pool.acquire().await.map_err(ApiError::internal)?;
     if !cicd_infra::sdlc_workspace::task_project_matches(
@@ -402,7 +408,13 @@ async fn verify_context(
     if let Some(clock) = clock {
         clock.require()?;
     }
-    Ok(clock)
+    Ok((
+        HostedRepository {
+            id: context.source.repository_id,
+            storage,
+        },
+        clock,
+    ))
 }
 
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
@@ -483,7 +495,7 @@ pub(crate) async fn check_callback(
     let token = one_header(headers, "authorization")?
         .strip_prefix("Bearer ")
         .ok_or_else(ApiError::forbidden)?;
-    verify(state, &request.task_candidate, token).await?;
+    let _ = verify(state, &request.task_candidate, token).await?;
     // Verification only. NEVER enter the legacy push_decision/create_pipeline branch.
     Ok(CandidateCheckReadback {
         verified: true,

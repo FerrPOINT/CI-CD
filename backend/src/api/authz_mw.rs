@@ -741,7 +741,9 @@ pub(crate) async fn repository_scope_allows(
     min_role: crate::authz::Role,
     token_project_id: Option<Uuid>,
 ) -> Result<bool, ApiError> {
-    let name = crate::repository_catalog::resolve_storage(pool, repo).await?;
+    let name = crate::repository_catalog::resolve_hosted(pool, repo)
+        .await?
+        .storage;
     if global_role >= min_role
         && crate::repository_catalog::shared_human_repository(pool, &name, token_project_id).await?
     {
