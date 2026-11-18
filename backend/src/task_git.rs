@@ -252,9 +252,7 @@ async fn verify(
     token: &str,
 ) -> Result<crate::git_host::GitDeadline, ApiError> {
     context.validate()?;
-    let (ctx, child_until) = crate::central_auth::try_central_child(token)
-        .await?
-        .ok_or_else(ApiError::forbidden)?;
+    let (ctx, child_until) = crate::central_auth::delegated_central(token).await?;
     identity(&ctx, &state.config.sdlc_workspace, context)?;
     let mut clock = crate::git_host::GitDeadline::native(child_until)?;
     if let Some(owner_clock) = verify_context(state, context).await? {

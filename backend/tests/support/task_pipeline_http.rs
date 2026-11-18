@@ -565,7 +565,11 @@ async fn task_git_receive_waits_for_busy_repository_sync_guard_without_pipeline_
         // Isolate central-auth environment from every other server/PG test.
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = calls.clone();
-        let app = axum::Router::new().route(
+        let app = axum::Router::new()
+            .route("/oidc/jwks", axum::routing::get(|| async {
+                axum::Json(serde_json::json!({"keys":[]}))
+            }))
+            .route(
             "/auth/tokens/introspect",
             axum::routing::get(move |uri: axum::http::Uri, headers: HeaderMap| {
                 let calls = counted.clone();
@@ -581,7 +585,7 @@ async fn task_git_receive_waits_for_busy_repository_sync_guard_without_pipeline_
                     calls.fetch_add(1, Ordering::SeqCst);
                     let now = Utc::now();
                     axum::Json(
-                        serde_json::json!({"sub":SUBJECT,"email":"fixture@example.invalid",
+                        serde_json::json!({"sub":SUBJECT,"subject_role":"service_account","email":"fixture@example.invalid",
                         "scopes":["ci-cd:read","ci-cd:write",format!("ci-cd:sdlc:git:v1:{digest}")],
                         "observed_at":now,"expires_at":now+Duration::seconds(30)}),
                     )

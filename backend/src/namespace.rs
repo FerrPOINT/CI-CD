@@ -39,9 +39,10 @@ async fn machine_auth(req: Request, next: Next, key: &str) -> Result<Response, A
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .ok_or_else(ApiError::unauthorized)?;
-    let ctx = crate::central_auth::try_central(token)
+    let verified = crate::central_auth::try_verified_central(token)
         .await?
         .ok_or_else(ApiError::unauthorized)?;
+    let ctx = verified.context;
     let registered = std::env::var(key)
         .unwrap_or_default()
         .split(',')

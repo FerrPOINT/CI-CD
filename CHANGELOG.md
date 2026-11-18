@@ -15,6 +15,10 @@
 
 ## [Unreleased]
 
+- Проверка central credentials в Forge использует единый текущий SDK. Удалены
+  context-only bridge, отдельный HTTP-client introspection и ручной child clock.
+  Уже истёкший credential не получает новый срок из устаревшего ответа Auth.
+  Исходные task grants, finite child expiry и постоянные machine roots сохранены.
 - Проверка владельца при выдаче runner job использует соединение уже открытой
   транзакции: занятые остальные pool slots не вызывают вложенный acquire.
   Проверки доступа, project cap и COMMIT fence сохранены. Embedded completion

@@ -1,50 +1,17 @@
 //! Forge CI/CD wiring of the shared central-auth bridge.
 //!
-//! JWKS validation and the login proxy live in
+//! JWKS, current identity and lifetime validation live in
 //! `pdlc_auth_core::service_bridge`; this file maps the central identity
 //! to a local profile keyed by the immutable central subject.
 
 use crate::auth::AccessClaims;
 use pdlc_auth_core::AuthContext;
-use pdlc_auth_core::service_bridge::{BridgeOutcome, ServiceBridge};
+use pdlc_auth_core::service_bridge::ServiceBridge;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-/// Env prefix: CICD_AUTH__CENTRAL_{JWKS_URI,ISSUER,LOGIN_URL,TIMEOUT_SECS}.
+/// Env prefix: CICD_AUTH__CENTRAL_{JWKS_URI,ISSUER,TIMEOUT_SECS}.
 pub static BRIDGE: ServiceBridge = ServiceBridge::for_application("CICD_AUTH__CENTRAL", "ci-cd");
-
-/// Central-first bearer check. `None` means the token is explicitly outside
-/// the central namespace; configured consumers still reject legacy human JWTs.
-pub async fn try_central(token: &str) -> Result<Option<AuthContext>, crate::api::ApiError> {
-    Ok(try_central_with_policy(token)
-        .await?
-        .map(|(context, _)| context))
-}
-
-pub async fn try_central_with_policy(
-    token: &str,
-) -> Result<
-    Option<(
-        AuthContext,
-        Option<pdlc_auth_core::application_access::VerifiedApplicationAccess>,
-    )>,
-    crate::api::ApiError,
-> {
-    let (outcome, _, proof) = BRIDGE.try_token_with_policy(token).await;
-    match outcome {
-        BridgeOutcome::Validated(ctx) => Ok(Some((ctx, proof))),
-        BridgeOutcome::Forbidden => Err(crate::api::ApiError::forbidden()),
-        BridgeOutcome::Expired => Err(crate::api::ApiError::unauthorized()),
-        BridgeOutcome::NotOurs | BridgeOutcome::NotConfigured => Ok(None),
-        BridgeOutcome::Invalid(reason) => {
-            tracing::debug!(reason, "central token rejected");
-            Err(crate::api::ApiError::unauthorized())
-        }
-        BridgeOutcome::Unavailable => Err(crate::api::ApiError::service_unavailable(
-            "Central Auth is temporarily unavailable",
-        )),
-    }
-}
 
 /// Token kind remains explicit even when synthetic local claims have no local token id.
 pub(crate) fn personal_scope_allows(token: &str, scopes: &[String], method: &str) -> bool {
@@ -59,8 +26,7 @@ pub(crate) fn personal_scope_allows(token: &str, scopes: &[String], method: &str
         })
 }
 
-/// Fresh metadata for human application/Git authentication. The old bridge
-/// remains a separate compatibility adapter for registered owner protocols.
+/// One current SDK identity for human, machine and delegated authentication.
 pub async fn try_verified_central(
     token: &str,
 ) -> Result<Option<pdlc_auth_core::service_bridge::VerifiedCentralToken>, crate::api::ApiError> {
@@ -76,124 +42,24 @@ pub async fn try_verified_central(
     }
 }
 
-/// Same configured PAT endpoint, with authoritative expiry for delegated effects.
-/// The pinned SDK intentionally ignores additive introspection metadata.
-pub(crate) async fn try_central_child(
+/// Delegated effects require an original finite credential, not an untimed root
+/// narrowed only by an operation proof. Grant and task binding remain with the caller.
+pub(crate) async fn delegated_central(
     token: &str,
-) -> Result<Option<(AuthContext, std::time::Instant)>, crate::api::ApiError> {
+) -> Result<(AuthContext, std::time::Instant), crate::api::ApiError> {
     use crate::api::ApiError;
-    let unavailable = || ApiError::service_unavailable("Central child expiry unavailable");
     if !pdlc_auth_core::is_personal_token(token) {
         return Err(ApiError::forbidden());
     }
-    let uri = std::env::var("CICD_AUTH__CENTRAL_JWKS_URI").map_err(|_| unavailable())?;
-    let mut url = reqwest::Url::parse(&uri).map_err(|_| unavailable())?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return Err(unavailable());
-    }
-    url.set_path("/auth/tokens/introspect");
-    url.set_query(Some("include_lifetime=true"));
-    url.set_fragment(None);
-    let timeout = std::env::var("CICD_AUTH__CENTRAL_TIMEOUT_SECS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(5u64);
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(timeout))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| unavailable())?;
-    introspect_child(&client, url, token).await
-}
-
-#[derive(serde::Deserialize)]
-struct ChildIntrospection {
-    sub: String,
-    email: String,
-    scopes: Vec<String>,
-    expires_at: chrono::DateTime<chrono::Utc>,
-    observed_at: chrono::DateTime<chrono::Utc>,
-}
-
-fn child_deadline(
-    started: std::time::Instant,
-    metadata: &ChildIntrospection,
-) -> Result<std::time::Instant, crate::api::ApiError> {
-    let remaining = metadata
-        .expires_at
-        .signed_duration_since(metadata.observed_at);
-    if metadata.sub.is_empty()
-        || metadata.email.is_empty()
-        || remaining <= chrono::Duration::zero()
-        || remaining > chrono::Duration::seconds(1800)
-    {
-        return Err(crate::api::ApiError::forbidden());
-    }
-    let deadline = started
-        .checked_add(
-            remaining
-                .to_std()
-                .map_err(|_| crate::api::ApiError::forbidden())?,
-        )
-        .ok_or_else(crate::api::ApiError::forbidden)?;
-    if std::time::Instant::now() >= deadline {
-        return Err(crate::api::ApiError::forbidden());
-    }
-    Ok(deadline)
-}
-
-async fn introspect_child(
-    client: &reqwest::Client,
-    url: reqwest::Url,
-    token: &str,
-) -> Result<Option<(AuthContext, std::time::Instant)>, crate::api::ApiError> {
-    use crate::api::ApiError;
-    let unavailable = || ApiError::service_unavailable("Central child expiry unavailable");
-    let started = std::time::Instant::now();
-    let mut response = client
-        .get(url)
-        .bearer_auth(token)
-        .header("accept-encoding", "identity")
-        .header("cache-control", "no-store")
-        .send()
-        .await
-        .map_err(|_| unavailable())?;
-    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(ApiError::unauthorized());
-    }
-    if response.status() != reqwest::StatusCode::OK
-        || response.content_length().is_some_and(|size| size > 16_384)
-        || response
-            .headers()
-            .get("content-encoding")
-            .is_some_and(|v| v != "identity")
-    {
-        return Err(unavailable());
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
-        if bytes.len().saturating_add(chunk.len()) > 16_384 {
-            return Err(unavailable());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    let metadata: ChildIntrospection = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-    let until = child_deadline(started, &metadata)?;
-    Ok(Some((
-        AuthContext {
-            user_id: metadata.sub,
-            email: Some(metadata.email),
-            scopes: metadata.scopes.into_iter().collect(),
-            role: None,
-            session_id: None,
-            token: token.into(),
-        },
-        until,
-    )))
+    let verified = try_verified_central(token)
+        .await?
+        .ok_or_else(|| ApiError::service_unavailable("Central delegated identity unavailable"))?;
+    let until = verified
+        .lifetime
+        .monotonic_deadline()
+        .filter(|_| verified.lifetime.source_expires_at.is_some() && verified.lifetime.is_current())
+        .ok_or_else(ApiError::forbidden)?;
+    Ok((verified.context, until))
 }
 
 /// Resolves only by the immutable central subject; historical usernames stay
@@ -319,43 +185,6 @@ mod child_expiry_tests {
     use serde_json::json;
     use std::time::{Duration, Instant};
 
-    fn metadata() -> ChildIntrospection {
-        let observed = chrono::Utc::now();
-        serde_json::from_value(
-            json!({"sub":Uuid::new_v4(),"email":"fixture@example.invalid",
-            "scopes":["ci-cd:read"],"display_name":"Fixture",
-            "observed_at":observed,"expires_at":observed+chrono::Duration::seconds(30)}),
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn child_expiry_wire_is_required_and_bounded_without_using_client_wall_clock() {
-        let started = Instant::now();
-        let mut value = metadata();
-        assert_eq!(
-            child_deadline(started, &value).unwrap(),
-            started + Duration::from_secs(30)
-        );
-        value.expires_at = value.observed_at;
-        assert!(child_deadline(started, &value).is_err());
-        value.expires_at = value.observed_at + chrono::Duration::seconds(1801);
-        assert!(child_deadline(started, &value).is_err());
-        for missing in ["observed_at", "expires_at"] {
-            let mut raw = json!({"sub":Uuid::new_v4(),"email":"fixture@example.invalid",
-                "scopes":["ci-cd:read"],"observed_at":value.observed_at,"expires_at":value.expires_at});
-            raw.as_object_mut().unwrap().remove(missing);
-            assert!(serde_json::from_value::<ChildIntrospection>(raw).is_err());
-        }
-    }
-
-    #[test]
-    fn child_deadline_subtracts_elapsed_transport_and_decode_time() {
-        let mut value = metadata();
-        value.expires_at = value.observed_at + chrono::Duration::seconds(1);
-        assert!(child_deadline(Instant::now() - Duration::from_secs(2), &value).is_err());
-    }
-
     #[tokio::test]
     async fn child_introspection_http_requires_authoritative_expiry_on_same_identity_response() {
         use axum::{Json, Router, http::HeaderMap, http::Uri, routing::get, response::IntoResponse};
@@ -365,15 +194,18 @@ mod child_expiry_tests {
         const SUBJECT: &str = "00000000-0000-0000-0000-000000000001";
         if std::env::var_os(CHILD_PROCESS).is_some() {
             let token = "sdlc_pat_fixture_valid";
-            let legacy = try_central(token).await.unwrap().unwrap();
-            assert_eq!(legacy.user_id, SUBJECT);
-            assert_eq!(legacy.email.as_deref(), Some("fixture@example.invalid"));
-            assert_eq!(legacy.scopes.len(), 1);
-            assert!(legacy.scopes.contains("ci-cd:read"));
-            let (identity, until) = try_central_child(token).await.unwrap().unwrap();
-            assert_eq!(identity.user_id, legacy.user_id);
-            assert_eq!(identity.email, legacy.email);
-            assert_eq!(identity.scopes, legacy.scopes);
+            let current = try_verified_central(token).await.unwrap().unwrap();
+            assert_eq!(current.context.user_id, SUBJECT);
+            assert_eq!(
+                current.context.email.as_deref(),
+                Some("fixture@example.invalid")
+            );
+            assert_eq!(current.context.scopes.len(), 1);
+            assert!(current.context.scopes.contains("ci-cd:read"));
+            let (identity, until) = delegated_central(token).await.unwrap();
+            assert_eq!(identity.user_id, current.context.user_id);
+            assert_eq!(identity.email, current.context.email);
+            assert_eq!(identity.scopes, current.context.scopes);
             assert_eq!(identity.token, token);
             assert!(until > Instant::now());
             for case in [
@@ -385,7 +217,7 @@ mod child_expiry_tests {
                 "malformed",
             ] {
                 assert!(
-                    try_central_child(&format!("sdlc_pat_fixture_{case}"))
+                    delegated_central(&format!("sdlc_pat_fixture_{case}"))
                         .await
                         .is_err(),
                     "{case}"
@@ -408,7 +240,9 @@ mod child_expiry_tests {
             );
             assert_eq!(root.lifetime.local_valid_until(), None);
             assert!(
-                try_central_child("sdlc_pat_fixture_persistent").await.is_err(),
+                delegated_central("sdlc_pat_fixture_persistent")
+                    .await
+                    .is_err(),
                 "Auth delegated child remains finite",
             );
             let dated = try_verified_central("sdlc_pat_fixture_dated_root").await.unwrap().unwrap();
@@ -420,26 +254,19 @@ mod child_expiry_tests {
             return;
         }
 
-        let legacy_calls = Arc::new(AtomicUsize::new(0));
-        let child_calls = Arc::new(AtomicUsize::new(0));
-        let legacy_count = legacy_calls.clone();
-        let child_count = child_calls.clone();
+        let identity_calls = Arc::new(AtomicUsize::new(0));
+        let identity_count = identity_calls.clone();
         let router = Router::new()
             .route("/oidc/jwks", get(|| async { Json(json!({"keys":[]})) }))
             .route(
                 "/auth/tokens/introspect",
                 get(move |uri: Uri, headers: HeaderMap| {
-                    let legacy_count = legacy_count.clone();
-                    let child_count = child_count.clone();
+                    let identity_count = identity_count.clone();
                     async move {
                         let mut wire = json!({"sub":SUBJECT,"email":"fixture@example.invalid",
                             "scopes":["ci-cd:read"],"display_name":"Fixture"});
-                        if uri.query().is_none() {
-                            legacy_count.fetch_add(1, Ordering::SeqCst);
-                            return Json(wire).into_response();
-                        }
                         assert_eq!(uri.query(), Some("include_lifetime=true"));
-                        child_count.fetch_add(1, Ordering::SeqCst);
+                        identity_count.fetch_add(1, Ordering::SeqCst);
                         let observed = chrono::Utc::now();
                         wire["observed_at"] = json!(observed);
                         wire["expires_at"] = json!(observed + chrono::Duration::seconds(30));
@@ -515,8 +342,7 @@ mod child_expiry_tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        assert_eq!(legacy_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(child_calls.load(Ordering::SeqCst), 13);
+        assert_eq!(identity_calls.load(Ordering::SeqCst), 14);
     }
 }
 
