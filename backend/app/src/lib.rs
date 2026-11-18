@@ -368,12 +368,6 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     ),
     work(
         GET,
-        "/api/v1/namespace-stats/{registry}/{namespace}",
-        Action::Read,
-        Role::Viewer,
-    ),
-    work(
-        GET,
         "/api/v1/catalog/available-repositories",
         Action::Read,
         Role::Viewer,
@@ -524,18 +518,6 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
         "/api/v1/catalog/repositories/{id}/push-config",
         Action::Write,
         Role::Developer,
-    ),
-    work(
-        GET,
-        "/api/v1/namespace-contexts",
-        Action::Read,
-        Role::Viewer,
-    ),
-    work(
-        GET,
-        "/api/v1/namespace-contexts/{registry}/{namespace}",
-        Action::Read,
-        Role::Viewer,
     ),
     work(
         GET,

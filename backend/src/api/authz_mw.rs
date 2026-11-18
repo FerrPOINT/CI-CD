@@ -297,7 +297,6 @@ pub(crate) async fn require_auth(
             || path.contains("/development-workspace-tracker-projects")
             || path.starts_with("/api/v1/git-groups/")
             || (path.starts_with("/api/v1/catalog/repositories") && native_repository.is_none())
-            || path.starts_with("/api/v1/namespace-contexts")
             || path.starts_with("/api/v1/workspace-")
             || path.starts_with("/api/v1/delivery-configurations"))
     {

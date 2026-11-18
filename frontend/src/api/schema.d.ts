@@ -1133,38 +1133,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/namespace-contexts": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["forge_namespace_contexts"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/namespace-contexts/{registry}/{namespace}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["forge_namespace_context"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/namespace-repositories": {
         parameters: {
             query?: never;
@@ -1238,22 +1206,6 @@ export interface paths {
         };
         get: operations["forge_namespace_readback"];
         put: operations["forge_namespace_apply"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/namespace-stats/{registry}/{namespace}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["forge_namespace_stats"];
-        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -4423,12 +4375,6 @@ export interface components {
             resource: components["schemas"]["ResourceRef"];
             resource_key: string;
         };
-        /** @description Owner-local navigation metadata. Labels and keys are never used as identities. */
-        ResourceContextSummary: {
-            binding: components["schemas"]["OwnerReadback"];
-            label: string;
-            resource_key: string;
-        };
         /** @enum {string} */
         ResourceKind: "tracker_project" | "wiki_space" | "git_group";
         ResourceRef: {
@@ -4437,12 +4383,6 @@ export interface components {
             kind: components["schemas"]["ResourceKind"];
             /** Format: uuid */
             resource_id: string;
-        };
-        ResourceStats: {
-            binding: components["schemas"]["OwnerReadback"];
-            counters: {
-                [key: string]: number;
-            };
         };
         RetriedPipelineResult: {
             /** Format: uuid */
@@ -7821,57 +7761,6 @@ export interface operations {
             };
         };
     };
-    forge_namespace_contexts: {
-        parameters: {
-            query?: {
-                limit?: number | null;
-                offset?: number | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ResourceContextSummary"][];
-                };
-            };
-        };
-    };
-    forge_namespace_context: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                registry: string;
-                namespace: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ResourceContextSummary"];
-                };
-            };
-            /** @description No confirmed local binding */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
     forge_namespace_repository_catalog: {
         parameters: {
             query: {
@@ -8127,28 +8016,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-        };
-    };
-    forge_namespace_stats: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                registry: string;
-                namespace: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ResourceStats"];
-                };
             };
         };
     };

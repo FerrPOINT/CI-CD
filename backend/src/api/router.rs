@@ -221,20 +221,8 @@ pub(crate) fn build_router_with_cors(
             get(crate::repository_catalog::list).post(crate::repository_catalog::create),
         )
         .route(
-            "/api/v1/namespace-contexts",
-            get(crate::namespace::contexts),
-        )
-        .route(
             "/api/v1/namespace-available-resources",
             get(crate::namespace::available_resources),
-        )
-        .route(
-            "/api/v1/namespace-stats/{registry}/{namespace}",
-            get(crate::namespace::stats),
-        )
-        .route(
-            "/api/v1/namespace-contexts/{registry}/{namespace}",
-            get(crate::namespace::context),
         )
         .route(
             "/api/v1/catalog/repositories/{id}/delivery-configs/{project_id}",

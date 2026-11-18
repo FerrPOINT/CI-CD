@@ -121,9 +121,6 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::pull_comments::patch,
         crate::pull_comments::checks,
         crate::namespace::available_resources,
-        crate::namespace::stats,
-        crate::namespace::contexts,
-        crate::namespace::context,
         crate::namespace::readback,
         crate::repository_catalog::verified_repository,
         crate::repository_catalog::verified_repository_source,
@@ -639,6 +636,45 @@ mod tests {
     use utoipa::OpenApi;
 
     use super::*;
+
+    #[tokio::test]
+    async fn retired_namespace_readers_are_absent_from_router_and_openapi() {
+        let app = app_with_auth_secret(None, None);
+        let document = ApiDoc::openapi();
+        let space = Uuid::nil();
+        for (schema_path, request_path) in [
+            (
+                "/api/v1/namespace-contexts",
+                "/api/v1/namespace-contexts".to_string(),
+            ),
+            (
+                "/api/v1/namespace-contexts/{registry}/{namespace}",
+                format!("/api/v1/namespace-contexts/{space}/{space}"),
+            ),
+            (
+                "/api/v1/namespace-stats/{registry}/{namespace}",
+                format!("/api/v1/namespace-stats/{space}/{space}"),
+            ),
+        ] {
+            assert!(!document.paths.paths.contains_key(schema_path));
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::get(request_path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        }
+        assert!(
+            document
+                .paths
+                .paths
+                .contains_key("/api/v1/workspace-spaces/{registry}/{space}")
+        );
+    }
 
     #[test]
     fn credential_renewal_routes_have_distinct_generated_operations_and_schemas() {

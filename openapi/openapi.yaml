@@ -3088,64 +3088,6 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/ResourceCatalogItem'
-  /api/v1/namespace-contexts:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_namespace_contexts
-      parameters:
-      - name: limit
-        in: query
-        required: false
-        schema:
-          type:
-          - integer
-          - 'null'
-          format: int64
-      - name: offset
-        in: query
-        required: false
-        schema:
-          type:
-          - integer
-          - 'null'
-          format: int64
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/ResourceContextSummary'
-  /api/v1/namespace-contexts/{registry}/{namespace}:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_namespace_context
-      parameters:
-      - name: registry
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: namespace
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ResourceContextSummary'
-        '404':
-          description: No confirmed local binding
   /api/v1/namespace-repositories:
     get:
       tags:
@@ -3454,31 +3396,6 @@ paths:
                 $ref: '#/components/schemas/OwnerReadback'
         '409':
           description: Binding/fence conflict
-  /api/v1/namespace-stats/{registry}/{namespace}:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_namespace_stats
-      parameters:
-      - name: registry
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: namespace
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ResourceStats'
   /api/v1/namespace-task-evidence/{tracker}/{task}:
     get:
       tags:
@@ -11355,20 +11272,6 @@ components:
           $ref: '#/components/schemas/ResourceRef'
         resource_key:
           type: string
-    ResourceContextSummary:
-      type: object
-      description: Owner-local navigation metadata. Labels and keys are never used as identities.
-      required:
-      - binding
-      - label
-      - resource_key
-      properties:
-        binding:
-          $ref: '#/components/schemas/OwnerReadback'
-        label:
-          type: string
-        resource_key:
-          type: string
     ResourceKind:
       type: string
       enum:
@@ -11391,21 +11294,6 @@ components:
           type: string
           format: uuid
       additionalProperties: false
-    ResourceStats:
-      type: object
-      required:
-      - binding
-      - counters
-      properties:
-        binding:
-          $ref: '#/components/schemas/OwnerReadback'
-        counters:
-          type: object
-          additionalProperties:
-            type: integer
-            format: int64
-          propertyNames:
-            type: string
     RetriedPipelineResult:
       type: object
       required:
