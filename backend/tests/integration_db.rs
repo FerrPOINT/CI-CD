@@ -46,6 +46,9 @@ mod task_pipeline_migration;
 #[path = "support/current_repository_name.rs"]
 mod current_repository_name;
 
+#[path = "support/repository_browsing.rs"]
+mod repository_browsing;
+
 #[path = "support/task_credential_successor_migration.rs"]
 mod task_credential_successor_migration;
 

@@ -280,7 +280,6 @@ pub async fn list_commits(
     let path = resolve_repo_path(&state, &repo).await?;
     let (limit, offset) = params.page();
     let ref_spec = params.branch.unwrap_or_else(|| "HEAD".into());
-    let ref_spec = resolve_view_ref(&path, &ref_spec).await;
     Ok(Json(read_commits(&path, &ref_spec, limit, offset).await?))
 }
 
@@ -1591,29 +1590,6 @@ async fn resolve_repo_path(state: &AppState, raw: &str) -> Result<PathBuf, ApiEr
     Ok(state.git.root.join(format!("{name}.git")))
 }
 
-/// Resolves a user ref for bare repos: HEAD may be unset after fresh pushes,
-/// so fall back to main, then master only for the implicit HEAD.
-async fn resolve_view_ref(path: &std::path::Path, raw: &str) -> String {
-    let candidates: Vec<&str> = if raw == "HEAD" {
-        vec![raw, "main", "master"]
-    } else {
-        vec![raw]
-    };
-    for candidate in candidates {
-        let ok = tokio::process::Command::new("git")
-            .arg(format!("--git-dir={}", path.display()))
-            .args(["rev-parse", "--verify", &format!("{candidate}^{{commit}}")])
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-        if ok {
-            return candidate.to_string();
-        }
-    }
-    raw.to_string()
-}
-
 // ---- Code browsing: tree + blob (P0 git-server parity) ----
 
 #[utoipa::path(get, path = "/api/v1/repos/{repo}/tree", tag = "git", params(("repo" = String, Path), ("ref" = Option<String>, Query), ("path" = Option<String>, Query), ("limit" = Option<usize>, Query), ("offset" = Option<usize>, Query), ("search" = Option<String>, Query)), responses((status = 200, body = [TreeEntry])))]
@@ -1628,7 +1604,6 @@ pub async fn list_tree(
         .as_deref()
         .filter(|r| !r.is_empty())
         .unwrap_or("HEAD");
-    let git_ref = resolve_view_ref(&path, git_ref).await;
     let subpath = params.path.as_deref().unwrap_or("");
     let spec = if subpath.is_empty() {
         git_ref.to_string()
@@ -1859,7 +1834,6 @@ pub async fn get_blob(
         .as_deref()
         .filter(|r| !r.is_empty())
         .unwrap_or("HEAD");
-    let git_ref = resolve_view_ref(&path, git_ref).await;
     let spec = format!("{git_ref}:{}", params.path);
     let (bytes, size, truncated) = read_blob(&path, &spec).await?;
     let binary = bytes.iter().take(8000).any(|b| *b == 0);

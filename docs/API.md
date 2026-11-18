@@ -1236,7 +1236,11 @@ Git-клиент мог вызвать credential helper. Запрет по пр
 | GET/POST | `/repos/{repo}/releases` | Список / создание или обновление release metadata |
 | GET/DELETE | `/repos/{repo}/releases/{tag}` | Один release / удаление metadata (Git tag сохраняется) |
 
-`ref` проходит только в Git через уже валидированный bare repository; пустой `HEAD` автоматически берёт `main`, затем `master`. Для Smart HTTP fetch public repository доступен без credential; private repository и весь `git-receive-pack` требуют credential. При непустом `CICD_AUTH_SECRET` принимается legacy `CICD_GIT_TOKEN` либо JWT/PAT в `Authorization: Bearer`/Basic password с проверкой роли в проекте, связанном через `repository_url` exact tail `/{repo}.git`, `:{repo}.git` или `{repo}.git`; PAT дополнительно требует `git:read` или `git:write` и соблюдает свой `project_id`.
+Чтение файлов, дерева и истории передаёт в Git выбранный `ref`/`branch`.
+Если параметр отсутствует, используется `HEAD` самого bare-репозитория.
+Неразрешимый `HEAD` возвращает ошибку; подстановки `main` или `master` нет.
+Явный ref остаётся доступен независимо от настройки `HEAD`.
+Правила Smart HTTP описаны в [Git hosting](GIT_HOSTING.md#4-smart-http).
 
 `GET /repos/{repo}/refs` и `GET /repos/{repo}/tags` сохраняют legacy-форму полного
 array, когда paging/search параметры отсутствуют. Любой `limit`, `offset`,
