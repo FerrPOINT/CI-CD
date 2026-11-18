@@ -293,7 +293,7 @@ Git-группы назначенного проекта. Forge при кажд�
 сессию и назначение. Push с этими данными разрешён только в ветку задачи
 назначенного репозитория.
 
-Git Group, стабильный repository UUID, aliases и archive admission описаны в [Namespace](NAMESPACE.md) и [ADR 0023](adr/0023-namespace-repository-identity.md). Старые bare paths и clone URLs сохраняются; отсутствующее storage требует восстановления исходных данных.
+Git Group, стабильный repository UUID, единственное публичное имя и archive admission описаны в [Namespace](NAMESPACE.md) и [ADR 0023](adr/0023-namespace-repository-identity.md). Bare paths сохраняются. Clone URL после подключения к группе меняется на текущий group/slug из каталога, прежний flat адрес возвращает 404. Отсутствующее storage требует восстановления исходных данных.
 
 ## Внешняя синхронизация
 

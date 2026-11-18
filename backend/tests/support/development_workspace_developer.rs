@@ -74,8 +74,6 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
     .execute(&f.pool)
     .await
     .unwrap();
-    // Hosted creation also publishes the public alias; storage names alone do
-    // not become canonical Git URLs when a repository joins a namespace.
     let public_name: String = sqlx::query_scalar(
         "SELECT g.slug||'/'||r.slug FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id WHERE r.id=$1",
     )
@@ -83,12 +81,6 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
     .fetch_one(&f.pool)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO repository_aliases(alias,repository_id) VALUES($1,$2)")
-        .bind(&public_name)
-        .bind(workspace.repository_id)
-        .execute(&f.pool)
-        .await
-        .unwrap();
     let native = tempfile::tempdir().unwrap();
     let checkout = native.path().join("checkout");
     let git_root = native.path().join("repositories");
@@ -977,8 +969,12 @@ async fn exercise_automatic_memberships(app: &Router, pool: &PgPool, data: &Valu
         .bind(foreign["generation"].as_i64().unwrap()).bind(foreign["state"].as_str().unwrap())
         .bind(&foreign).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO repositories(id,name,visibility) VALUES($1,$2,'private')")
-        .bind(foreign_repository).bind(format!("foreign-{}",foreign_repository.simple())).execute(pool).await.unwrap();
-    // repositories already projects an unbound hosted catalog row and alias.
+        .bind(foreign_repository)
+        .bind(format!("foreign-{}", foreign_repository.simple()))
+        .execute(pool)
+        .await
+        .unwrap();
+    // repositories already projects an unbound hosted catalog row.
     // Bind that exact new projection, as the normal catalog owner does.
     let bound = sqlx::query("UPDATE repository_catalog SET group_id=$2,slug='foreign',kind='external',storage_name=NULL,external_url='https://example.invalid/foreign.git',ready=true WHERE id=$1 AND group_id IS NULL AND kind='hosted' AND storage_name=(SELECT name FROM repositories WHERE id=$1)")
         .bind(foreign_repository).bind(foreign_group).execute(pool).await.unwrap();

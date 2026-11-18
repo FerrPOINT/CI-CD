@@ -375,11 +375,6 @@ pub async fn delete_repository_core(
     if referenced {
         return Err(ApiError::conflict("repository_history_must_be_preserved"));
     }
-    sqlx::query("DELETE FROM repository_aliases WHERE repository_id=$1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
     sqlx::query("DELETE FROM repository_pr_counters WHERE repository_id=$1")
         .bind(id)
         .execute(&mut *tx)

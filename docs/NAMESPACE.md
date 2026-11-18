@@ -14,14 +14,23 @@ Repository catalog: `GET/POST /api/v1/git-groups/{id}/repositories`,
 сохраняет operation ID, actor и original payload/readback.
 
 Migration 0090 добавляет Git Groups, immutable managed marker, local bindings,
-stable repository catalog, aliases, attach operations, permanent PR counter и
+stable repository catalog, attach operations, permanent PR counter и
 TaskRef links. PR получает repository UUID без изменения IDs, номеров и legacy
 names. CI configuration получает repository UUID; legacy `project_id` не
 заменяется Namespace ID. Delivery mapping задаётся явным
 `PUT /catalog/repositories/{id}/delivery-configs/{project_id}`.
 
 Hosted storage identity отделён от `group/slug`; одинаковые slugs в разных
-группах допустимы. Flat clone URLs и прежние bare paths сохраняются aliases.
+группах допустимы. У репозитория одно текущее публичное имя из каталога:
+`group/slug` после подключения к группе, `slug` у неподключённого репозитория.
+Migration 0123 удаляет отдельную таблицу aliases и прежний trigger. Текущий
+trigger сразу создаёт запись каталога. Разрешение публичного имени в UUID
+принадлежит `forge_repository_public_id`; допуск читает только идентичность,
+а kind/readiness проверяются после авторизации. Ungrouped slug уникален.
+
+Подключение сохраняет UUID, storage path, PR numbers и original operation
+readback, меняя публичный clone URL. Владелец обновляет remote на адрес из
+каталога; старое flat имя после подключения не обслуживается и не перенаправляется.
 Отсутствующее историческое storage диагностируется и не инициализируется заново.
 External repositories используют provider refs и существующий Git/CI;
 external PR provider в эту поставку не входит.

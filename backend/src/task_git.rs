@@ -240,9 +240,9 @@ pub(crate) async fn admit(
         .strip_prefix("Bearer ")
         .ok_or_else(ApiError::forbidden)?
         .to_owned();
-    let (published, deadline) = verify(state, &context, &token).await?;
+    let (repository, deadline) = verify(state, &context, &token).await?;
     Ok(Some((
-        published.ok_or_else(ApiError::not_found)?,
+        repository,
         Authorization {
             context,
             token,
@@ -255,19 +255,19 @@ async fn verify(
     state: &AppState,
     context: &GitContext,
     token: &str,
-) -> Result<(Option<HostedRepository>, crate::git_host::GitDeadline), ApiError> {
+) -> Result<(HostedRepository, crate::git_host::GitDeadline), ApiError> {
     context.validate()?;
     let (ctx, child_until) = crate::central_auth::try_central_child(token)
         .await?
         .ok_or_else(ApiError::forbidden)?;
     identity(&ctx, &state.config.sdlc_workspace, context)?;
     let mut clock = crate::git_host::GitDeadline::native(child_until)?;
-    let (published, owner_clock) = verify_context(state, context).await?;
+    let (repository, owner_clock) = verify_context(state, context).await?;
     if let Some(owner_clock) = owner_clock {
         clock = clock.intersect(owner_clock);
     }
     clock.require()?;
-    Ok((published, clock))
+    Ok((repository, clock))
 }
 
 /// Server-only caller supplies its current assignment/run and proposed exact OID CAS.
@@ -301,7 +301,7 @@ pub async fn prepare_delegation(
 async fn verify_context(
     state: &AppState,
     context: &GitContext,
-) -> Result<(Option<HostedRepository>, Option<crate::git_host::GitDeadline>), ApiError> {
+) -> Result<(HostedRepository, Option<crate::git_host::GitDeadline>), ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let mut conn = pool.acquire().await.map_err(ApiError::internal)?;
     if !cicd_infra::sdlc_workspace::task_project_matches(
@@ -315,9 +315,7 @@ async fn verify_context(
         return Err(ApiError::forbidden());
     }
     let row = sqlx::query(
-        "SELECT r.group_id, g.slug||'/'||r.slug AS public_name, b.command, r.storage_name,
-                EXISTS(SELECT 1 FROM repository_aliases a
-                       WHERE a.alias=g.slug||'/'||r.slug AND a.repository_id=r.id) AS published
+        "SELECT r.group_id, g.slug||'/'||r.slug AS public_name, b.command, r.storage_name
          FROM repository_catalog r
          JOIN git_groups g ON g.id=r.group_id
          JOIN forge_namespace_bindings b ON b.resource_id=g.id
@@ -343,7 +341,6 @@ async fn verify_context(
         return Err(ApiError::forbidden());
     }
     let storage: String = row.try_get("storage_name").map_err(ApiError::internal)?;
-    let published: bool = row.try_get("published").map_err(ApiError::internal)?;
     let protected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE repository_id=$1 AND ($2='refs/heads/'||default_branch OR $2=ANY(SELECT 'refs/heads/'||unnest(protected_branches))))")
         .bind(context.source.repository_id).bind(&context.source.candidate_ref).fetch_one(&mut *conn).await.map_err(ApiError::internal)?;
     if protected {
@@ -418,10 +415,10 @@ async fn verify_context(
         clock.require()?;
     }
     Ok((
-        published.then_some(HostedRepository {
+        HostedRepository {
             id: context.source.repository_id,
             storage,
-        }),
+        },
         clock,
     ))
 }

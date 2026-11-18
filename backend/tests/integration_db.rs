@@ -43,6 +43,9 @@ mod task_pipeline_http;
 #[path = "support/task_pipeline_migration.rs"]
 mod task_pipeline_migration;
 
+#[path = "support/current_repository_name.rs"]
+mod current_repository_name;
+
 #[path = "support/task_credential_successor_migration.rs"]
 mod task_credential_successor_migration;
 
@@ -1289,7 +1292,7 @@ async fn scoped_api_tokens_limit_project_routes_and_soft_revoke() {
         .await
         .expect("cleanup token admin");
     fixture_cleanup::projects(&pool).await;
-    for table in ["repository_aliases", "repository_pr_counters"] {
+    for table in ["repository_pr_counters"] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE repository_id = ANY($1)"
         ))
@@ -3085,7 +3088,6 @@ async fn git_smart_http_uses_project_membership_when_auth_enabled() {
         .expect("cleanup git users");
     fixture_cleanup::projects(&pool).await;
     for statement in [
-        "DELETE FROM repository_aliases WHERE repository_id IN (SELECT id FROM repository_catalog WHERE storage_name=ANY($1))",
         "DELETE FROM repository_pr_counters WHERE repository_id IN (SELECT id FROM repository_catalog WHERE storage_name=ANY($1))",
         "DELETE FROM repository_catalog WHERE storage_name=ANY($1)",
     ] {
@@ -9738,6 +9740,7 @@ async fn namespace_git_shares_human_access_without_project_memberships() {
     let project = Uuid::new_v4();
     let foreign = Uuid::new_v4();
     let name = format!("shared_{}", repository.simple());
+    let public_name = format!("shared-{}/{name}", group.simple());
     let root = std::env::temp_dir().join(format!("forge-namespace-human-{repository}"));
     tokio::fs::create_dir_all(&root).await.unwrap();
     run_git(
@@ -9839,6 +9842,30 @@ async fn namespace_git_shares_human_access_without_project_memberships() {
         "SharedPass1!",
     )
     .await;
+    let retired = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/git/{name}.git/info/refs?service=git-upload-pack"))
+                .header("authorization", format!("Bearer {developer_access}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(retired.status(), StatusCode::NOT_FOUND);
+    let duplicate_suffix = app
+        .clone()
+        .oneshot(
+            Request::get(format!(
+                "/git/{public_name}.git.git/info/refs?service=git-upload-pack"
+            ))
+            .header("authorization", format!("Bearer {developer_access}"))
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(duplicate_suffix.status(), StatusCode::NOT_FOUND);
     for (access, service, status) in [
         (&developer_access, "git-upload-pack", StatusCode::OK),
         (&viewer_access, "git-upload-pack", StatusCode::OK),
@@ -9848,10 +9875,12 @@ async fn namespace_git_shares_human_access_without_project_memberships() {
         let response = app
             .clone()
             .oneshot(
-                Request::get(format!("/git/{name}.git/info/refs?service={service}"))
-                    .header("authorization", format!("Bearer {access}"))
-                    .body(Body::empty())
-                    .unwrap(),
+                Request::get(format!(
+                    "/git/{public_name}.git/info/refs?service={service}"
+                ))
+                .header("authorization", format!("Bearer {access}"))
+                .body(Body::empty())
+                .unwrap(),
             )
             .await
             .unwrap();
@@ -9906,7 +9935,7 @@ async fn namespace_git_shares_human_access_without_project_memberships() {
             .clone()
             .oneshot(
                 Request::get(format!(
-                    "/git/{name}.git/info/refs?service=git-receive-pack"
+                    "/git/{public_name}.git/info/refs?service=git-receive-pack"
                 ))
                 .header("authorization", format!("Bearer {token}"))
                 .body(Body::empty())
@@ -9985,7 +10014,7 @@ async fn namespace_git_shares_human_access_without_project_memberships() {
         .clone()
         .oneshot(
             Request::get(format!(
-                "/git/{name}.git/info/refs?service=git-receive-pack"
+                "/git/{public_name}.git/info/refs?service=git-receive-pack"
             ))
             .header("authorization", format!("Bearer {developer_access}"))
             .body(Body::empty())
@@ -9996,10 +10025,12 @@ async fn namespace_git_shares_human_access_without_project_memberships() {
     assert_eq!(response.status(), StatusCode::CONFLICT);
     let response = app
         .oneshot(
-            Request::get(format!("/git/{name}.git/info/refs?service=git-upload-pack"))
-                .header("authorization", format!("Bearer {viewer_access}"))
-                .body(Body::empty())
-                .unwrap(),
+            Request::get(format!(
+                "/git/{public_name}.git/info/refs?service=git-upload-pack"
+            ))
+            .header("authorization", format!("Bearer {viewer_access}"))
+            .body(Body::empty())
+            .unwrap(),
         )
         .await
         .unwrap();

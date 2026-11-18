@@ -1,16 +1,20 @@
 # ADR 0023: Git Group и стабильная идентичность repository
 
-Дата: 2026-10-08. Статус: принято для реализации Namespace.
+Дата: 2026-10-08. Статус: актуализировано для единственного публичного имени.
 
 Admin владеет Namespace; Forge владеет Git Group, repository catalog, Git,
 PR и CI configurations. Старый delivery `project_id` остаётся своим ID.
 Catalog repository ID совпадает с существующим repository UUID; публичное
 `group/slug` и внутреннее hosted storage identity независимы.
 
-Публичные aliases разрешаются однозначно. Новое hosted storage использует
-UUID; attach существующего repository сохраняет старый bare path и flat alias.
-Неоднозначный URL-tail и создание пустого bare repository при утрате истории
-не допускаются. External repository регистрируется без hosted storage.
+Публичное имя однозначно задаётся текущим каталогом: group/slug для
+подключённого repository и slug для unbound repository. Отдельные aliases
+удалены. SQL lookup имени в UUID общий для Git и read admission, без чтения
+kind/readiness до допуска. Новое hosted storage использует UUID; attach
+сохраняет исходный bare path и историю, меняя публичный clone URL.
+Неоднозначный URL-tail, старый flat адрес после attach и создание пустого
+bare repository при утрате истории не допускаются. External repository
+регистрируется без hosted storage.
 
 Git push и PR mutation держат shared admission lock по Repository ID, затем
 Git Group. Attach держит exclusive Repository lock в том же порядке. Archive
