@@ -558,7 +558,7 @@ pub(super) async fn verify(
         .bearer_auth("sdlc_pat_fixture_product_roles")
         .send()
     };
-    // The old public behavior is distinct and remains available only while OFF.
+    // Public visibility never skips current application authentication.
     assert_eq!(
         http.get(format!(
             "{origin}/git/{other_public}/info/refs?service=git-upload-pack"
@@ -567,8 +567,9 @@ pub(super) async fn verify(
         .await
         .unwrap()
         .status(),
-        200
+        401
     );
+    assert_eq!(read(other_public.clone()).await.unwrap().status(), 200);
     sqlx::query("UPDATE forge_space_admission_state SET active=true")
         .execute(pool)
         .await
