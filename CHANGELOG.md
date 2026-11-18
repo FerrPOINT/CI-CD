@@ -15,6 +15,10 @@
 
 ## [Unreleased]
 
+- Проверка central credentials в Forge использует единый текущий SDK. Удалены
+  context-only bridge, отдельный HTTP-client introspection и ручной child clock.
+  Уже истёкший credential не получает новый срок из устаревшего ответа Auth.
+  Исходные task grants, finite child expiry и постоянные machine roots сохранены.
 - Git Smart HTTP больше не принимает общий `CICD_GIT_TOKEN` и `x-git-token`
   как operator bypass. Используется существующая JWT/PAT identity с Git scopes;
   первая публикация protected default ref остаётся доступна admin. Старый параметр

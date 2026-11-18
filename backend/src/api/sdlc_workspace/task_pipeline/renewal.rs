@@ -94,10 +94,10 @@ fn bearer(headers: &HeaderMap) -> Result<&str, ApiError> {
 }
 
 async fn owner(state: &AppState, headers: &HeaderMap) -> Result<Uuid, ApiError> {
-    let ctx = crate::central_auth::try_central(bearer(headers)?)
+    let verified = crate::central_auth::try_verified_central(bearer(headers)?)
         .await?
         .ok_or_else(ApiError::unauthorized)?;
-    owner_identity(&ctx, &state.config.sdlc_workspace)
+    owner_identity(&verified.context, &state.config.sdlc_workspace)
 }
 
 fn original(
@@ -228,9 +228,8 @@ pub(crate) async fn renew(
     }
     let current = custody::current(&mut tx, &record).await?;
     compare_predecessor(&current, &request)?;
-    let (ctx, child_until) = crate::central_auth::try_central_child(&request.replacement_token)
-        .await?
-        .ok_or_else(ApiError::forbidden)?;
+    let (ctx, child_until) =
+        crate::central_auth::delegated_central(&request.replacement_token).await?;
     let replacement = replacement(
         &ctx,
         &state.config.sdlc_workspace,

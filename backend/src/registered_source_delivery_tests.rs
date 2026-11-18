@@ -241,12 +241,12 @@ async fn namespace_delivery_reader_middleware_preserves_machine_and_human_bounda
             &jsonwebtoken::EncodingKey::from_ec_der(&STANDARD.decode(TEST_KEY).unwrap()),
         )
         .unwrap();
-        let verified_human = crate::central_auth::try_central(&human)
+        let verified_human = crate::central_auth::try_verified_central(&human)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(verified_human.role.as_deref(), Some("admin"));
-        assert!(verified_human.session_id.is_some());
+        assert_eq!(verified_human.context.role.as_deref(), Some("admin"));
+        assert!(verified_human.context.session_id.is_some());
         let response = app
             .clone()
             .oneshot(
