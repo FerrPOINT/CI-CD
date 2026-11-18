@@ -816,7 +816,7 @@ pub(super) async fn verify(
     let reviews = repository_read(
         &http,
         origin,
-        &format!("/api/v1/repos/{other_name}/pulls"),
+        &format!("/api/v1/repos/{}/pulls", other_public.replace('/', "%2F")),
         200,
     )
     .await;
@@ -833,9 +833,11 @@ pub(super) async fn verify(
         cicd::git_host::create_repository_core(pool, &config, &future_name, Some("private"))
             .await
             .unwrap();
-    attach(pool, future_repo.id, &future, &owner_fixture).await;
+    let future_canonical = attach(pool, future_repo.id, &future, &owner_fixture).await;
+    let future_public = format!("{future_canonical}/repository");
+    assert_eq!(read(future_name).await.unwrap().status(), 404);
     assert_eq!(
-        read(future_name.clone()).await.unwrap().status(),
+        read(future_public.clone()).await.unwrap().status(),
         200,
         "all includes a future Space"
     );
@@ -851,7 +853,7 @@ pub(super) async fn verify(
         "selected filters the future catalog"
     );
     assert_eq!(
-        read(future_name).await.unwrap().status(),
+        read(future_public).await.unwrap().status(),
         403,
         "selected does not include the future Space"
     );
