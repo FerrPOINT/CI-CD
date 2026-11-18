@@ -55,6 +55,10 @@ advisory lock → legacy binding FOR UPDATE → v2 catalog row. Старый own
 архив не подтверждается поверх ещё выполняющейся записи. SQL lifecycle guards
 читают effective state под binding/catalog locks; после adoption состояние v2
 приоритетно без изменения старого command JSON.
+Выбор задания для runner читает то же состояние через
+`forge_effective_group_state`. Восстановление пространства снова разрешает
+выдачу ожидающих заданий. Для архивируемого или архивного пространства
+очередь не выдаёт новую работу.
 
 При архивировании catalog сначала переходит в archiving: новые pipeline/job/
 lease starts и мутации ресурса запрещены. Уже работающим заданиям остаётся

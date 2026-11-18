@@ -1319,7 +1319,7 @@ async fn claim_next_work(
                   WHERE planned->>'key'=j.name \
                     AND d.environment_id::text=planned->'helm_deploy'->>'environment_id' \
                     AND d.runtime_phase IN ('prepared','running','held'))) \
-               AND NOT EXISTS(SELECT 1 FROM repository_catalog nr JOIN forge_namespace_bindings nb ON nb.resource_id=nr.group_id WHERE nr.id=pr.repository_id AND nb.state<>'active') \
+               AND COALESCE(forge_effective_group_state(gg.id) = 'active', gg.namespace_managed IS DISTINCT FROM TRUE) \
                AND q.not_before <= now() \
                AND q.required_tags <@ $8::text[] \
                AND j.status = 'queued' \

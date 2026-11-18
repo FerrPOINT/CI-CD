@@ -22,10 +22,6 @@ async fn catalog_projection(
     reader.expires_in = 300;
     reader.scopes = vec!["ci-cd:read"];
     *profile.write().unwrap() = reader;
-    let previous_origin = std::env::var("CICD_NAMESPACE__PUBLIC_GIT_ORIGIN").ok();
-    unsafe {
-        std::env::set_var("CICD_NAMESPACE__PUBLIC_GIT_ORIGIN", origin);
-    }
     for path in [
         format!("/api/v1/catalog/repositories?group_id={group}&managed=true&limit=1"),
         format!("/api/v1/git-groups/{group}/repositories?limit=1"),
@@ -87,13 +83,6 @@ async fn catalog_projection(
         "lifecycle projection must not duplicate pagination rows"
     );
     *profile.write().unwrap() = owner;
-    unsafe {
-        if let Some(previous) = previous_origin {
-            std::env::set_var("CICD_NAMESPACE__PUBLIC_GIT_ORIGIN", previous);
-        } else {
-            std::env::remove_var("CICD_NAMESPACE__PUBLIC_GIT_ORIGIN");
-        }
-    }
 }
 
 fn command(registry: Uuid, instance: Uuid, space: Uuid) -> SpaceOwnerCommandV2 {
@@ -210,6 +199,10 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>) {
         cicd::api::app_with_auth_secret(Some(pool.clone()), Some("fixture-owner-secret".into()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
+    let previous_origin = std::env::var("CICD_NAMESPACE__PUBLIC_GIT_ORIGIN").ok();
+    unsafe {
+        std::env::set_var("CICD_NAMESPACE__PUBLIC_GIT_ORIGIN", &origin);
+    }
     let served = app.clone();
     let server = tokio::spawn(async move { axum::serve(listener, served).await.unwrap() });
     let http = reqwest::Client::builder()
@@ -384,19 +377,33 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>) {
 
     let runner = Uuid::new_v4();
     let credential = "space-owner-runner-fixture";
-    sqlx::query("INSERT INTO runners(id,name,credential_hash,credential_expires_at) VALUES($1,$2,$3,now()+interval '1 hour')").bind(runner).bind(format!("space-owner-{runner}")).bind(cicd_app::auth::hash_token(credential)).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO runners(id,name,credential_hash,credential_expires_at,status,capabilities)
+                 VALUES($1,$2,$3,now()+interval '1 hour','online','{\"executorKinds\":[\"shell\"]}')")
+        .bind(runner)
+        .bind(format!("space-owner-{runner}"))
+        .bind(cicd_app::auth::hash_token(credential))
+        .execute(pool)
+        .await
+        .unwrap();
     // A confirmed legacy archive can be explicitly restored by v2 without
     // rewriting the strict-v1 command; the effective lifecycle then comes from v2.
-    let legacy_empty = command(registry, instance, Uuid::new_v4());
-    let empty_group = Uuid::new_v4();
-    let mut old_archive = bind_legacy(&http, &origin, &legacy_empty, empty_group, true).await;
+    let restored_space = command(registry, instance, Uuid::new_v4());
+    let restored_work = group_drain::work(pool, None).await;
+    let restored_group = restored_work.group;
+    let mut old_archive = bind_legacy(&http, &origin, &restored_space, restored_group, false).await;
+    sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,config_sha256,plan_sha256,raw_config,plan)
+                 VALUES($1,'repository','forge-dsl/1.0.0','main',repeat('a',64),repeat('b',64),'fixture','{\"format\":\"v1-dag\",\"version\":1}')")
+        .bind(restored_work.pipeline)
+        .execute(pool)
+        .await
+        .unwrap();
     old_archive.generation += 1;
     old_archive.operation_id = Uuid::new_v4();
     old_archive.state = "archived".into();
     old_archive.create_spec = None;
     let archived = http
         .put(format!(
-            "{origin}/api/v1/namespace-resources/git_group/{empty_group}"
+            "{origin}/api/v1/namespace-resources/git_group/{restored_group}"
         ))
         .bearer_auth(TOKEN)
         .json(&old_archive)
@@ -407,26 +414,18 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>) {
     let old_receipt: OwnerReadback = archived.json().await.unwrap();
     assert!(old_receipt.drained);
     assert_eq!(
-        ack(send(&http, &origin, &legacy_empty).await, &legacy_empty)
+        ack(send(&http, &origin, &restored_space).await, &restored_space)
             .await
             .local_resource
             .unwrap()
             .resource_id,
-        empty_group
+        restored_group
     );
-    let pair:(String,Option<String>)=sqlx::query_as("SELECT b.state,forge_effective_group_state(b.resource_id) FROM forge_namespace_bindings b WHERE resource_id=$1").bind(empty_group).fetch_one(pool).await.unwrap();
+    let pair:(String,Option<String>)=sqlx::query_as("SELECT b.state,forge_effective_group_state(b.resource_id) FROM forge_namespace_bindings b WHERE resource_id=$1").bind(restored_group).fetch_one(pool).await.unwrap();
     assert_eq!(pair, ("archived".into(), Some("active".into())));
-    let extra_repo = Uuid::new_v4();
-    sqlx::query("INSERT INTO repositories(id,name,visibility) VALUES($1,$2,'private')")
-        .bind(extra_repo)
-        .bind(format!("restored-{}", extra_repo.simple()))
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE repository_catalog SET group_id=$1 WHERE id=$2")
-        .bind(empty_group)
-        .bind(extra_repo)
-        .execute(pool)
+    let restored_repo = sqlx::query_scalar("SELECT repository_id FROM projects WHERE id=$1")
+        .bind(restored_work.project)
+        .fetch_one(pool)
         .await
         .unwrap();
     catalog_projection(
@@ -435,14 +434,14 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>) {
         &profile,
         &original,
         (
-            empty_group,
-            extra_repo,
-            legacy_empty.space.clone(),
+            restored_group,
+            restored_repo,
+            restored_space.space.clone(),
             "active",
         ),
     )
     .await;
-    let mut rename_archived = next(&legacy_empty, DesiredSpaceState::Archived);
+    let mut rename_archived = next(&restored_space, DesiredSpaceState::Archived);
     rename_archived.metadata.name = "Архив знаний".into();
     assert!(
         ack(
@@ -454,7 +453,7 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>) {
     );
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT name FROM git_groups WHERE id=$1")
-            .bind(empty_group)
+            .bind(restored_group)
             .fetch_one(pool)
             .await
             .unwrap(),
@@ -467,13 +466,31 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>) {
         &profile,
         &original,
         (
-            empty_group,
-            extra_repo,
-            legacy_empty.space.clone(),
+            restored_group,
+            restored_repo,
+            restored_space.space.clone(),
             "archived",
         ),
     )
     .await;
+
+    let poll = || {
+        http.post(format!("{origin}/api/v1/runner/work:poll"))
+            .bearer_auth(credential)
+            .json(&serde_json::json!({
+                "protocolVersion": 1, "capacity": {"freeSlots": 1}, "waitSeconds": 0
+            }))
+            .send()
+    };
+    assert_eq!(poll().await.unwrap().status(), reqwest::StatusCode::NO_CONTENT);
+    let resume = next(&rename_archived, DesiredSpaceState::Active);
+    assert!(ack(send(&http, &origin, &resume).await, &resume).await.drained);
+    let offered = poll().await.unwrap();
+    let status = offered.status();
+    let payload = offered.text().await.unwrap();
+    assert_eq!(status, reqwest::StatusCode::OK, "restored job: {payload}");
+    let offer: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(offer["attempt"]["id"], restored_work.attempt.to_string());
 
     let unknown = group_drain::work(pool, Some(runner)).await;
     let unknown_space = command(registry, instance, Uuid::new_v4());
@@ -818,5 +835,10 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>) {
         std::env::remove_var("CICD_NAMESPACE__REGISTRY_INSTANCE_ID");
         std::env::remove_var("CICD_NAMESPACE__INSTANCE_ID");
         std::env::remove_var("CICD_NAMESPACE__OWNER_SUBJECTS");
+        if let Some(previous) = previous_origin {
+            std::env::set_var("CICD_NAMESPACE__PUBLIC_GIT_ORIGIN", previous);
+        } else {
+            std::env::remove_var("CICD_NAMESPACE__PUBLIC_GIT_ORIGIN");
+        }
     }
 }
