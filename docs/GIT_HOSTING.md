@@ -179,7 +179,6 @@ pipeline и публикует результат через native source verif
 | Переменная | Default | Назначение |
 |---|---|---|
 | `CICD_GIT_ROOT` | `/var/lib/forge/git` | Корень bare-репозиториев в backend container |
-| `CICD_GIT_TOKEN` | empty | Legacy shared token Smart HTTP. Empty отключает shared bypass; без `CICD_AUTH_SECRET` это допустимо только для local development |
 | `CICD_GIT_INTERNAL_TOKEN` | empty | Токен для `post-receive -> internal endpoint`; empty допустим только для isolated local development |
 
 Данные репозиториев находятся в named volume `cicd_git_repos`, независимом от PostgreSQL volume. Удаление проекта не удаляет репозиторий; удаление репозитория через API удаляет и строку БД, и bare directory.
@@ -194,7 +193,6 @@ Git Smart HTTP различает read и write:
 
 - `git-upload-pack` для repository с `visibility = public` доступен без credential.
 - Private `git-upload-pack` и любой `git-receive-pack` требуют credential.
-- Legacy `CICD_GIT_TOKEN` остаётся operator bypass для совместимости.
 - При непустом `CICD_AUTH_SECRET` можно передать JWT/PAT пользователя: `viewer+` читает связанный project repository, `developer+` может push, `admin` имеет bypass. PAT дополнительно должен иметь `git:read` для fetch/clone или `git:write` для push и, если задан `project_id`, совпадать со связанным проектом. Для центрального PAT исходное подтверждение Auth и scopes сохраняются отдельно от локальных claims: отсутствие локального `api_tokens.id` не означает browser session. Срок повторно проверяется после асинхронной ACL-проверки; scope не заменяет подтверждённую роль.
   Private proof сохраняет исходный срок также на native advertisement/RPC,
   owner lock wait и body handoff; private, no-store запрещает кешировать
@@ -216,8 +214,8 @@ Git Smart HTTP различает read и write:
 Smart HTTP receive использует native `pre-receive` до изменения refs: прямые
 update/delete default branch или точного имени из `protected_branches`
 любой связанной CI-конфигурации запрещают весь push. Изменение этих branches
-проходит через существующий PR merge gate. Только admin либо существующий
-операторский `CICD_GIT_TOKEN` может впервые создать один default ref в
+проходит через существующий PR merge gate. Только admin с проверенным JWT/PAT
+может впервые создать один default ref в
 репозитории без любых refs, с нулевым old OID. Service account, developer,
 read-only и foreign-project credentials не получают bootstrap. Mixed push,
 создание другого protected ref, повторный update и delete запрещены и оператору.
@@ -238,17 +236,18 @@ effective hook directory с прежними argv/stdin. Repo hooks и Git confi
 guard directory; при неизвестном writer outcome он сохраняется. Подробности:
 [ADR-0028](adr/0028-git-sat-native-receive-policy.md).
 
-Если используется legacy `CICD_GIT_TOKEN`, Git HTTP принимает один из вариантов:
+Обычный Git-клиент передаёт JWT/PAT как пароль Basic auth через credential
+helper либо интерактивный запрос; raw HTTP может использовать Bearer.
+Токен в URL не сохраняется. Общее поле `CICD_GIT_TOKEN` удалено: при наличии
+переменной backend отказывает в запуске с безопасной ошибкой. Удалите её из
+конфигурации и используйте существующего пользователя с JWT/PAT и нужными
+Git scopes. Общий секрет не переносится в персональную учётную запись и
+не создаёт новые полномочия.
 
-```bash
-# Basic auth: username произвольный, password = token или JWT/PAT
-git clone http://any-user:<TOKEN>@host/git/platform-core.git
-
-# Или для raw HTTP запросов
-curl -H "x-git-token: <TOKEN>" ...
-```
-
-В trusted local development без `CICD_AUTH_SECRET` и без `CICD_GIT_TOKEN` проверка отключена. Нельзя запускать shared/public Git endpoint в таком режиме.
+В isolated trusted-local development без `CICD_AUTH_SECRET` проверка
+личности отключена; этот режим не предназначен для shared/public endpoint
+и не даёт bootstrap защищённого ref. Штатный bootstrap использует admin
+через тот же resolver, что остальные Git-операции.
 
 `CICD_GIT_INTERNAL_TOKEN` ведёт себя так же строго по границе окружения: пустое значение отключает проверку только для trusted-local hook traffic, shared deployment обязан задать уникальный токен. Устаревшее значение `forge-internal-dev-token` отклоняется при старте backend.
 

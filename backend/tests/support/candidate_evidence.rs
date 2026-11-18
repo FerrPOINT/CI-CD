@@ -28,7 +28,6 @@ async fn sdlc_workspace_history_delete_returns_conflict_and_preserves_owner_reso
         &f.pool,
         &cicd::git_host::GitConfig {
             root: p.temp.join("git"),
-            token: None,
             internal_token: None,
         },
         &name,
@@ -122,7 +121,6 @@ async fn sdlc_candidate_actual_runner_pipeline_artifacts_and_blocked_delivery() 
         Some(f.pool.clone()),
         cicd::git_host::GitConfig {
             root: git_root,
-            token: None,
             internal_token: None,
         },
         None,

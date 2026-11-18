@@ -151,7 +151,6 @@ impl ActualDelivery {
             Some(f.pool.clone()),
             cicd::git_host::GitConfig {
                 root: git_root.clone(),
-                token: None,
                 internal_token: None,
             },
             None,
@@ -631,7 +630,6 @@ async fn task_bound_http_delivery_uses_live_devops_and_preserves_rollback_and_re
         Some(t.f.pool.clone()),
         cicd::git_host::GitConfig {
             root: t.git_root.clone(),
-            token: None,
             internal_token: None,
         },
         None,

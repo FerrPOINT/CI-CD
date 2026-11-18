@@ -153,7 +153,6 @@ async fn git_sat_project_scope_and_native_receive_protect_refs_without_bypassing
         Some(pool.clone()),
         cicd::git_host::GitConfig {
             root: root.clone(),
-            token: None,
             internal_token: None,
         },
         Some(format!("synthetic-secret-{account}")),
@@ -525,7 +524,6 @@ impl ReceiveRace {
         .unwrap();
         let git_config = cicd::git_host::GitConfig {
             root: root.clone(),
-            token: None,
             internal_token: None,
         };
         let secret = format!("synthetic-race-{repository}");
@@ -855,19 +853,16 @@ async fn namespace_write_lease_covers_receive_policy_and_hook_preparation() {
         .execute(&mut *blocker)
         .await
         .unwrap();
-    let token = format!("synthetic-git-{}", Uuid::new_v4());
-    let app = cicd::api::app_with_git_and_auth_secret(
-        Some(pool.clone()),
+    let app = authenticated_app_with_git(
+        pool.clone(),
         cicd::git_host::GitConfig {
             root: root.clone(),
-            token: Some(token.clone()),
             internal_token: None,
         },
-        Some("synthetic-auth-secret".into()),
-    );
+    )
+    .await;
     let request = Request::post(format!("/git/{name}.git/git-receive-pack"))
         .header("content-type", "application/x-git-receive-pack-request")
-        .header("x-git-token", token)
         .body(Body::from("0000"))
         .unwrap();
     let receive = tokio::spawn(async move { app.oneshot(request).await.unwrap() });

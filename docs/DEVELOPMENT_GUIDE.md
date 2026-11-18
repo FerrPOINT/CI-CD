@@ -141,7 +141,7 @@ Vite proxy направляет `/api` на `http://localhost:22801`; отдел
 | Compose database | `CICD_DATABASE_USER`, `CICD_DATABASE_PASSWORD`, `CICD_DATABASE_NAME`, `CICD_DATABASE_PORT` | PostgreSQL в Compose |
 | Публикация сервисов | `CICD_API_PORT`, `CICD_WEB_PORT`, `CICD_BIND` | Изменение host port или bind address |
 | Прямой backend запуск | `CICD_DATABASE_URL`, `RUST_LOG` | Сервер запущен вне Compose |
-| Git и embedded runner | `CICD_GIT_ROOT`, `CICD_GIT_TOKEN`, `CICD_GIT_INTERNAL_TOKEN`, `CICD_EMBEDDED_RUNNER_ENABLED`, `CICD_RUNNER_MODE`, `CICD_RUNNER_KEEP_WORKSPACE` | Local Git hosting и встроенное выполнение job |
+| Git и embedded runner | `CICD_GIT_ROOT`, `CICD_GIT_INTERNAL_TOKEN`, `CICD_EMBEDDED_RUNNER_ENABLED`, `CICD_RUNNER_MODE`, `CICD_RUNNER_KEEP_WORKSPACE` | Local Git hosting и встроенное выполнение job |
 | External runner | `CICD_API_URL`, `CICD_RUNNER_REGISTRATION_TOKEN`, `CICD_RUNNER_CREDENTIAL`, `CICD_RUNNER_NAME`, `CICD_RUNNER_TAGS`, `CICD_RUNNER_TOTAL_SLOTS`, `CICD_RUNNER_POLL_INTERVAL_SECONDS`, `CICD_RUNNER_NO_CHECKOUT`, `CICD_RUNNER_WORK_DIR`, `CICD_RUNNER_KEEP_WORKSPACE` | Отдельный `forge-runner` shell process поверх runner protocol MVP |
 | Secrets и artifacts | `CICD_SECRETS_KEY`, `CICD_ARTIFACTS_DIR` | Project secrets и локальные artifacts |
 | CLI | `CICD_API_URL`, `CICD_API_TOKEN`, `CICD_TIMEOUT_SECONDS`, `CICD_OUTPUT` | `cicd-cli` вне контейнера |

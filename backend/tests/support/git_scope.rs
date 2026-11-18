@@ -25,7 +25,6 @@ pub(super) async fn verify(pool: &sqlx::PgPool, profile: Arc<RwLock<Profile>>) {
     let root = std::env::temp_dir().join(format!("forge-git-scope-{}", Uuid::new_v4()));
     let config = cicd::git_host::GitConfig {
         root: root.clone(),
-        token: None,
         internal_token: None,
     };
     let name = format!("scoped-{}", Uuid::new_v4().simple());

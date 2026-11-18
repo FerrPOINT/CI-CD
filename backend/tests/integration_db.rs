@@ -2854,7 +2854,6 @@ async fn git_smart_http_uses_project_membership_when_auth_enabled() {
         Some(pool.clone()),
         cicd::git_host::GitConfig {
             root: root.clone(),
-            token: None,
             internal_token: None,
         },
         Some(format!("git-auth-secret-{namespace}")),
@@ -3058,33 +3057,48 @@ async fn git_smart_http_uses_project_membership_when_auth_enabled() {
     assert_eq!(response.status(), StatusCode::OK);
 
     let legacy_token = format!("legacy-git-token-{namespace}");
-    let legacy_app = cicd::api::app_with_git_and_auth_secret(
+    let obsolete_header_app = cicd::api::app_with_git_and_auth_secret(
         Some(pool.clone()),
         cicd::git_host::GitConfig {
             root: root.clone(),
-            token: Some(legacy_token.clone()),
             internal_token: None,
         },
         Some(format!("git-auth-secret-{namespace}")),
     );
-    let response = legacy_app
-        .oneshot(
-            Request::get(format!(
-                "/git/{private_repo}.git/info/refs?service=git-receive-pack"
-            ))
-            .header("x-git-token", legacy_token)
-            .body(Body::empty())
-            .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    for (header, value) in [
+        ("x-git-token", legacy_token.clone()),
+        (
+            "authorization",
+            format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD
+                    .encode(format!("operator:{legacy_token}"))
+            ),
+        ),
+    ] {
+        let response = obsolete_header_app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/git/{private_repo}.git/info/refs?service=git-receive-pack"
+                ))
+                .header(header, value)
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "a shared Git secret is not an authenticated principal"
+        );
+    }
 
     let trusted_app = cicd::api::app_with_git_and_auth_secret(
         Some(pool.clone()),
         cicd::git_host::GitConfig {
             root: root.clone(),
-            token: None,
             internal_token: None,
         },
         None,
@@ -9850,7 +9864,6 @@ async fn namespace_git_shares_human_access_without_project_memberships() {
         Some(pool.clone()),
         cicd::git_host::GitConfig {
             root: root.clone(),
-            token: None,
             internal_token: None,
         },
         Some(format!("shared-secret-{repository}")),

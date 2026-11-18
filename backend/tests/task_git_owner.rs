@@ -312,7 +312,6 @@ async fn current_owner_admits_native_child_without_borrowing_human_or_unrestrict
     config.git.internal_token = Some("native-fixture-internal".into());
     let git_config = cicd::git_host::GitConfig {
         root: config.git.root.clone(),
-        token: config.git.token.clone(),
         internal_token: config.git.internal_token.clone(),
     };
     let repo =

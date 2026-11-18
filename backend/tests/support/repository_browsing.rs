@@ -101,7 +101,6 @@ async fn selected_ref_and_actual_head_are_never_replaced_by_other_branches() {
     let files = tempfile::tempdir().unwrap();
     let config = cicd::git_host::GitConfig {
         root: files.path().into(),
-        token: None,
         internal_token: None,
     };
     let name = format!("browse-{}", Uuid::new_v4().simple());

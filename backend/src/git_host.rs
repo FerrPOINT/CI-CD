@@ -109,7 +109,6 @@ impl GitAccess {
 #[derive(Clone, Debug)]
 pub struct GitConfig {
     pub root: PathBuf,
-    pub token: Option<String>,
     pub internal_token: Option<String>,
 }
 
@@ -117,7 +116,6 @@ impl Default for GitConfig {
     fn default() -> Self {
         Self {
             root: PathBuf::from("/tmp/forge-test-repos"),
-            token: None,
             internal_token: None,
         }
     }
@@ -396,14 +394,9 @@ pub async fn delete_repository_core(
     Ok(())
 }
 
-/// Checks Git Smart HTTP access.
-/// With common admission OFF, public repositories allow unauthenticated read only. Legacy
-/// `CICD_GIT_TOKEN` is still accepted as an operator bypass; otherwise, when
-/// `CICD_AUTH_SECRET` is configured, Git accepts Bearer/JWT/PAT credentials
-/// from an Authorization header or Basic auth password and checks project role.
-/// After activation every human path additionally requires owner Space admission;
-/// public/legacy are not fallbacks. Task credentials are handled by the request admission.
-/// Private access retains bootstrap permission and the original central proof deadline.
+/// Git uses the same JWT/PAT principal and project scope as the product API.
+/// Public reads and isolated unauthenticated development retain their declared modes;
+/// current Space/application admission and protected-ref bootstrap still apply.
 async fn check_repo_access(
     state: &std::sync::Arc<AppState>,
     repository: &HostedRepository,
@@ -412,7 +405,7 @@ async fn check_repo_access(
     admission_active: bool,
     application_active: bool,
 ) -> Result<GitAccess, ApiError> {
-    let restrict_legacy = admission_active || application_active;
+    let require_central = admission_active || application_active;
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let name = repository.storage.as_str();
     if operation == GitOperation::Write {
@@ -425,35 +418,23 @@ async fn check_repo_access(
             .await
             .map_err(ApiError::internal)?;
 
-    if !restrict_legacy
+    if !require_central
         && operation == GitOperation::Read
         && visibility.as_deref() == Some("public")
     {
         return Ok(GitAccess::default());
     }
 
-    if !restrict_legacy && legacy_git_token_matches(&state.git, headers)? {
-        return if visibility.is_some() {
-            Ok(GitAccess {
-                bootstrap: true,
-                deadline: None,
-                origin: None,
-            })
-        } else {
-            Err(ApiError::not_found())
-        };
-    }
-
     let Some(auth_secret) = state.auth_secret.as_deref() else {
-        if restrict_legacy {
+        if require_central {
             return Err(ApiError::service_unavailable(
                 "central_auth_required_for_space_admission",
             ));
         }
-        if configured_git_token(&state.git).is_none() && visibility.is_none() {
+        if visibility.is_none() {
             return Err(ApiError::not_found());
         }
-        return check_git_auth(&state.git, headers).map(|()| GitAccess::default());
+        return Ok(GitAccess::default());
     };
     let token = bearer_or_basic_password(headers)?.ok_or_else(ApiError::unauthorized)?;
     let identity =
@@ -546,39 +527,6 @@ async fn check_repo_access(
                     })
             }),
     })
-}
-
-pub fn check_git_auth(config: &GitConfig, headers: &HeaderMap) -> Result<(), ApiError> {
-    if legacy_git_token_matches(config, headers)? {
-        return Ok(());
-    }
-    if configured_git_token(config).is_none() {
-        return Ok(());
-    }
-    Err(ApiError::unauthorized())
-}
-
-fn configured_git_token(config: &GitConfig) -> Option<&str> {
-    config
-        .token
-        .as_deref()
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-}
-
-fn legacy_git_token_matches(config: &GitConfig, headers: &HeaderMap) -> Result<bool, ApiError> {
-    let Some(expected) = configured_git_token(config) else {
-        return Ok(false);
-    };
-    if let Some(provided) = headers
-        .get("x-git-token")
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| *v == expected)
-    {
-        let _ = provided;
-        return Ok(true);
-    }
-    Ok(basic_password(headers)?.as_deref() == Some(expected))
 }
 
 fn bearer_or_basic_password(headers: &HeaderMap) -> Result<Option<String>, ApiError> {
@@ -1530,7 +1478,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("forge-git-test-{}", Uuid::new_v4()));
         let config = GitConfig {
             root: dir.clone(),
-            token: None,
             internal_token: Some("test-internal".into()),
         };
         tokio::fs::create_dir_all(&dir)

@@ -473,7 +473,6 @@ pub(super) async fn verify(
     };
     let config = cicd::git_host::GitConfig {
         root: root.to_owned(),
-        token: None,
         internal_token: None,
     };
     let other_name = format!("public-{}", Uuid::new_v4().simple());
@@ -621,21 +620,21 @@ pub(super) async fn verify(
         401,
         "public requires central identity after activation"
     );
-    let legacy = cicd::api::app_with_git_and_auth_secret(
+    let unauthenticated = cicd::api::app_with_git_and_auth_secret(
         Some(pool.clone()),
         cicd::git_host::GitConfig {
             root: root.to_owned(),
-            token: Some("fixture-legacy".into()),
             internal_token: None,
         },
         Some("fixture-auth-secret-not-a-live-secret".into()),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let legacy_origin = format!("http://{}", listener.local_addr().unwrap());
-    let legacy_server = tokio::spawn(async move { axum::serve(listener, legacy).await.unwrap() });
+    let unauthenticated_origin = format!("http://{}", listener.local_addr().unwrap());
+    let unauthenticated_server =
+        tokio::spawn(async move { axum::serve(listener, unauthenticated).await.unwrap() });
     assert_eq!(
         http.get(format!(
-            "{legacy_origin}/git/{public_name}/info/refs?service=git-upload-pack"
+            "{unauthenticated_origin}/git/{public_name}/info/refs?service=git-upload-pack"
         ))
         .header("x-git-token", "fixture-legacy")
         .send()
@@ -643,7 +642,7 @@ pub(super) async fn verify(
         .unwrap()
         .status(),
         401,
-        "configured legacy operator token is not common admission"
+        "obsolete header is not common admission"
     );
     assert_eq!(
         http.post(format!("{origin}/git/{other_public}/git-upload-pack"))
@@ -1195,9 +1194,9 @@ pub(super) async fn verify(
         }
     }
     owner_server.abort();
-    legacy_server.abort();
+    unauthenticated_server.abort();
     let _ = owner_server.await;
-    let _ = legacy_server.await;
+    let _ = unauthenticated_server.await;
     println!(
         "Git common Space admission: selected/all/future, public, aliases, real clone/RPC, legacy, unbound, roles and machine fences: PASS"
     );
