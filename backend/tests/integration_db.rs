@@ -10615,6 +10615,20 @@ async fn delivery_configurations_replay_and_archive_preserve_identity_and_histor
         a,
         "original replay remains readable after archive"
     );
+    let changed_payload =
+        serde_json::json!({"operation_id":operation,"name":"Changed","default_branch":"main"});
+    let request = Request::post(format!(
+        "/api/v1/catalog/repositories/{repository}/delivery-configs"
+    ))
+    .header("content-type", "application/json")
+    .body(Body::from(changed_payload.to_string()))
+    .unwrap();
+    let conflict = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        response_json(conflict).await["error"]["message"],
+        "delivery_operation_payload_conflict"
+    );
     let fresh =
         serde_json::json!({"operation_id":Uuid::new_v4(),"name":"Second","default_branch":"main"});
     let request = Request::post(format!(
@@ -10636,6 +10650,17 @@ async fn delivery_configurations_replay_and_archive_preserve_identity_and_histor
     )
     .await;
     assert_eq!(replay, a);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM delivery_configuration_operations WHERE repository_id=$1",
+        )
+        .bind(repository)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1,
+        "replay and rejected mutations preserve one committed operation"
+    );
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pipelines WHERE project_id=$1")
             .bind(id.parse::<Uuid>().unwrap())
