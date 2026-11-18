@@ -751,6 +751,10 @@ Auth enforcement включается только если задан непу�
 
 #### POST /api/v1/auth/login
 
+Маршрут принимает локальные учётные данные Forge в режиме standalone.
+При настроенном `CICD_AUTH__CENTRAL_JWKS_URI` он возвращает 403.
+Платформенный браузерный вход выполняет Central Auth.
+
 **Request body:**
 ```json
 {"username":"admin","password":"..."}
