@@ -66,9 +66,7 @@ async fn handle(
         Err(AdmissionError::IssuerUnconfigured) => return failure(OwnerError::Unbound),
         Err(AdmissionError::Unavailable) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         Err(AdmissionError::Forbidden) => return StatusCode::FORBIDDEN.into_response(),
-        Err(AdmissionError::InvalidRequest | AdmissionError::InvalidAuthority) => {
-            return failure(OwnerError::Invalid);
-        }
+        Err(AdmissionError::InvalidRequest) => return failure(OwnerError::Invalid),
         Err(AdmissionError::Unauthorized) => return StatusCode::UNAUTHORIZED.into_response(),
     };
     let Some(pool) = state.pool.as_ref() else {
