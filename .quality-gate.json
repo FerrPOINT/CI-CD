@@ -22,7 +22,6 @@
       "backend/migrations/**",
       "backend/Cargo.*",
       "rust-toolchain*",
-      ".base-revision",
       ".namespace-base-revision",
       "openapi/**",
       "scripts/postgres-delivery.py",
@@ -76,7 +75,6 @@
       "scripts/tests/test_postgres_import_boundary.py",
       "scripts/postgres-delivery.py",
       "backend/src/task_delivery/postgres.rs",
-      ".base-revision",
       ".namespace-base-revision"
     ]
   },
@@ -509,7 +507,6 @@
         "backend/migrations/**",
         "backend/Cargo.*",
         "rust-toolchain*",
-        ".base-revision",
         ".namespace-base-revision",
         "scripts/postgres-delivery.py",
         "scripts/workspace_deploy_admission.py",
@@ -602,7 +599,6 @@
       "inputs": [
         "backend/cli/**",
         "backend/Cargo.*",
-        ".base-revision",
         ".namespace-base-revision",
         "rust-toolchain*",
         ".cargo/**",
@@ -693,7 +689,6 @@
         "backend/migrations/**",
         "backend/Cargo.*",
         "rust-toolchain*",
-        ".base-revision",
         ".namespace-base-revision",
         "scripts/postgres-delivery.py",
         "scripts/workspace_deploy_admission.py",
@@ -792,7 +787,6 @@
         "backend/migrations/**",
         "backend/Cargo.*",
         "rust-toolchain*",
-        ".base-revision",
         ".namespace-base-revision",
         "scripts/postgres-delivery.py",
         "scripts/workspace_deploy_admission.py",
@@ -886,7 +880,6 @@
         "backend/migration/**",
         "backend/Cargo.*",
         "rust-toolchain*",
-        ".base-revision",
         ".namespace-base-revision",
         ".cargo/**",
         ".gitattributes"
@@ -1145,7 +1138,6 @@
       "inputs": [
         "scripts/tests/test_delivery_pin_preflight_integration.py",
         "scripts/verify-task-delivery.ps1",
-        ".base-revision",
         ".namespace-base-revision",
         "scripts/tests/test_ci_contract_checks.py"
       ],
@@ -1183,7 +1175,6 @@
         "scripts/tests/test_postgres_import_boundary.py",
         "scripts/postgres-delivery.py",
         "backend/src/task_delivery/postgres.rs",
-        ".base-revision",
         ".namespace-base-revision"
       ],
       "cacheable": false,
@@ -1222,7 +1213,6 @@
       "paths": [
         "backend/Cargo.*",
         "rust-toolchain*",
-        ".base-revision",
         ".namespace-base-revision"
       ],
       "components": [
