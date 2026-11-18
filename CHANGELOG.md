@@ -15,6 +15,9 @@
 
 ## [Unreleased]
 
+- Обычный central-пользователь больше не получает роль admin из-за выключенной
+  application-access политики. Глобальная роль определяется свежим ответом Auth
+  во всех режимах; существующие профили, UUID и сохранённые роли не переписываются.
 - Проверка central credentials в Forge использует единый текущий SDK. Удалены
   context-only bridge, отдельный HTTP-client introspection и ручной child clock.
   Уже истёкший credential не получает новый срок из устаревшего ответа Auth.

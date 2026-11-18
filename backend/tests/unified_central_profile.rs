@@ -33,6 +33,51 @@ fn application_access(profile: &Profile, headers: &axum::http::HeaderMap) -> ser
         "applications":["ci-cd"],"revision":1,"enforced":true,"observed_at":observed,
         "expires_at":observed+chrono::Duration::seconds(profile.expires_in.min(30))})
 }
+async fn assert_current_role_for_each_policy_mode(
+    pool: &PgPool,
+    app: &Router,
+    actor: &pdlc_auth_core::service_bridge::VerifiedCentralToken,
+    expected_role: &str,
+    expected_status: axum::http::StatusCode,
+) {
+    use tower::ServiceExt;
+    for required in [None, Some("false"), Some("true")] {
+        unsafe {
+            match required {
+                Some(value) => {
+                    std::env::set_var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_REQUIRED", value)
+                }
+                None => std::env::remove_var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_REQUIRED"),
+            }
+        }
+        let response = app
+            .clone()
+            .oneshot(
+                axum::http::Request::get("/api/v1/runners")
+                    .header("authorization", format!("Bearer {}", actor.context.token))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            expected_status,
+            "application policy mode {required:?} must not grant product administration: {}",
+            String::from_utf8_lossy(&body)
+        );
+        assert_eq!(
+            link_central_user(pool, actor).await.unwrap().role,
+            expected_role,
+            "current Auth role is independent of application policy mode"
+        );
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires owned forge_space_test PostgreSQL and isolated test process"]
 async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expired_identity() {
@@ -117,6 +162,11 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     let central = profile.read().unwrap().subject;
     let local = Uuid::new_v4();
     sqlx::query("INSERT INTO users(id,username,role,enabled,central_sub) VALUES($1,'Preserved user','viewer',true,$2)").bind(local).bind(central.to_string()).execute(&pool).await.unwrap();
+    let role_app = cicd::api::app_with_git_and_auth_secret(
+        Some(pool.clone()),
+        cicd::git_host::GitConfig::default(),
+        Some("fixture-current-role-secret".into()),
+    );
     for role in ["viewer", "developer", "maintainer", "admin"] {
         sqlx::query("UPDATE users SET role=$1 WHERE id=$2")
             .bind(role)
@@ -128,6 +178,14 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
             sqlx::query("INSERT INTO forge_confirmed_user_roles(user_id,role,provenance) VALUES($1,$2,'Explicit native role fixture') ON CONFLICT(user_id) DO UPDATE SET role=EXCLUDED.role")
                 .bind(local).bind(role).execute(&pool).await.unwrap();
         }
+        assert_current_role_for_each_policy_mode(
+            &pool,
+            &role_app,
+            &actor,
+            "user",
+            axum::http::StatusCode::FORBIDDEN,
+        )
+        .await;
         let claims = link_central_user(&pool, &actor).await.unwrap();
         assert_eq!(
             claims.sub, local,
@@ -207,6 +265,14 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
         .await
         .unwrap()
         .unwrap();
+    assert_current_role_for_each_policy_mode(
+        &pool,
+        &role_app,
+        &platform_admin,
+        "admin",
+        axum::http::StatusCode::OK,
+    )
+    .await;
     assert_eq!(
         link_central_user(&pool, &platform_admin)
             .await
