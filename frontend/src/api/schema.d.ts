@@ -9850,6 +9850,13 @@ export interface operations {
                     "application/json": components["schemas"]["BlobContent"];
                 };
             };
+            /** @description Repository, ref or object not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     list_commits: {
@@ -10301,6 +10308,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TreeEntry"][];
                 };
+            };
+            /** @description Repository, ref or object not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
