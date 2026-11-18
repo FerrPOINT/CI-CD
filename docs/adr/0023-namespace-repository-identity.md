@@ -16,6 +16,11 @@ kind/readiness до допуска. Новое hosted storage используе
 bare repository при утрате истории не допускаются. External repository
 регистрируется без hosted storage.
 
+Публичное имя разрешается на границе HTTP. Внутренние проверки прав и операции
+принимают уже разрешённую storage identity и не ищут её как публичное имя.
+Входы PR по UUID и имени вызывают общие операции; HTTP handlers не вызывают
+друг друга с подменёнными path parameters.
+
 Git push и PR mutation держат shared admission lock по Repository ID, затем
 Git Group. Attach держит exclusive Repository lock в том же порядке. Archive
 держит exclusive Group lock и закрывает новые starts. Уже работающие jobs
