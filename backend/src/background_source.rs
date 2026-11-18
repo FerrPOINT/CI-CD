@@ -33,6 +33,12 @@ struct Source {
     branch: String,
     sha: String,
 }
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SourceObservation {
+    source: Source,
+    content_read: bool,
+}
 #[derive(Deserialize)]
 struct Grant {
     repository: Uuid,
@@ -56,7 +62,7 @@ struct Admission {
     state: String,
     workflow_revision: String,
     context: Context,
-    sources: Vec<Source>,
+    sources: Vec<SourceObservation>,
 }
 
 fn unavailable() -> ApiError {
@@ -119,7 +125,16 @@ impl FleetReader {
         }
         response.json().await.map_err(|_| unavailable())
     }
-    async fn record(&self, run: Uuid, source: &Source) -> Result<(), ApiError> {
+    async fn record(
+        &self,
+        run: Uuid,
+        source: &Source,
+        content: Option<&str>,
+    ) -> Result<(), ApiError> {
+        let observation = SourceObservation {
+            source: source.clone(),
+            content_read: content.is_some_and(|text| !text.is_empty()),
+        };
         let url = self
             .root
             .join(&format!("internal/background/v1/runs/{run}/sources"))
@@ -128,7 +143,7 @@ impl FleetReader {
             .client
             .post(url)
             .bearer_auth(&self.token)
-            .json(source)
+            .json(&observation)
             .send()
             .await
             .map_err(|_| unavailable())?;
@@ -268,6 +283,7 @@ async fn source(
     let saved = admission
         .sources
         .iter()
+        .map(|item| &item.source)
         .filter(|item| item.repository == grant.repository && item.branch == grant.branch)
         .collect::<Vec<_>>();
     if saved.len() > 1 {
@@ -348,7 +364,7 @@ pub async fn tree(
         None
     };
     current(&credential)?;
-    reader.record(run, &source).await?;
+    reader.record(run, &source, None).await?;
     current(&credential)?;
     lease.commit().await.map_err(ApiError::internal)?;
     Ok(Json(
@@ -379,7 +395,7 @@ pub async fn blob(
     let source = source(&path, &admission, grant).await?;
     let result = crate::pulls::read_blob_content(&path, &source.sha, query.path).await?;
     current(&credential)?;
-    reader.record(run, &source).await?;
+    reader.record(run, &source, Some(&result.content)).await?;
     current(&credential)?;
     lease.commit().await.map_err(ApiError::internal)?;
     Ok(Json(json!({"source":source,"blob":result})))
@@ -388,6 +404,56 @@ pub async fn blob(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn source_observation_records_only_delivered_content() {
+        use axum::http::StatusCode;
+        use axum::routing::post;
+        let (received, mut observations) = tokio::sync::mpsc::channel(3);
+        let router = Router::new().route(
+            "/internal/background/v1/runs/{run}/sources",
+            post(
+                move |Path(run): Path<Uuid>, Json(observation): Json<SourceObservation>| {
+                    let received = received.clone();
+                    async move {
+                        received.send((run, observation)).await.unwrap();
+                        StatusCode::OK
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root =
+            reqwest::Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let reader = FleetReader {
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap(),
+            root,
+            token: "fixture-reader".into(),
+        };
+        let run_id = Uuid::new_v4();
+        let source = Source {
+            repository: Uuid::new_v4(),
+            branch: "refs/heads/main".into(),
+            sha: "a".repeat(40),
+        };
+        for (content, expected) in [
+            (None, false),
+            (Some(""), false),
+            (Some("source bytes"), true),
+        ] {
+            reader.record(run_id, &source, content).await.unwrap();
+            let (run, observation) = observations.recv().await.unwrap();
+            assert_eq!(run, run_id);
+            assert!(observation.source == source);
+            assert_eq!(observation.content_read, expected);
+        }
+        server.abort();
+    }
 
     fn fixture() -> Admission {
         serde_json::from_value(json!({"run_id":Uuid::new_v4(),"project_id":Uuid::new_v4(),"process_id":Uuid::new_v4(),
@@ -509,10 +575,13 @@ mod tests {
         let selected = &admission.context.repositories[0];
         let initial = source(&bare, &admission, selected).await.unwrap();
         assert_eq!(initial.sha, current);
-        admission.sources.push(Source {
-            repository: initial.repository,
-            branch: initial.branch,
-            sha: original.clone(),
+        admission.sources.push(SourceObservation {
+            source: Source {
+                repository: initial.repository,
+                branch: initial.branch,
+                sha: original.clone(),
+            },
+            content_read: false,
         });
         let pinned = source(&bare, &admission, &admission.context.repositories[0])
             .await
