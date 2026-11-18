@@ -71,6 +71,7 @@ pub(super) async fn exercise(
     workspace: Uuid,
     data: &Value,
     auxiliary: &Value,
+    recipe: &str,
 ) {
     let (status, registered) = http(app,"POST","/api/v1/runner/register",None,
         json!({"protocolVersion":1,"registrationToken":"workspace-runner-fixture","name":format!("workspace-checks-{}",Uuid::new_v4()),"capabilities":{"executorKinds":["shell"],"pipelineVariables":true}})).await;
@@ -99,7 +100,7 @@ pub(super) async fn exercise(
         "commit":auxiliary_commit,"dirty":false}));
     for command in [
         prepare,
-        json!({"action":"check","recipe":"unit","source_commit":commit}),
+        json!({"action":"check","recipe":recipe,"source_commit":commit}),
     ] {
         let operation = Uuid::new_v4();
         let version: i64 =
@@ -622,7 +623,7 @@ async fn exercise_base_delivery(app:&Router,pool:&PgPool,workspace:Uuid,catalog:
 
 
 pub(super) async fn exercise_profile_adoption(app:&Router,pool:&PgPool,workspace:Uuid,data:&Value,
-    catalog:&std::path::Path,old_operation:Uuid) {
+    catalog:&std::path::Path,old_operation:Uuid,auxiliary:&Value) {
     let before=store::workspace(pool,workspace).await.unwrap();
     let old_folder=catalog.join("targets").join(before.catalog_target_id.to_string());
     let mut public:Value=serde_json::from_slice(&std::fs::read(old_folder.join("public.json")).unwrap()).unwrap();
@@ -708,7 +709,7 @@ pub(super) async fn exercise_profile_adoption(app:&Router,pool:&PgPool,workspace
         assert!(!matches!(row.state.as_str(),"failed"|"unknown"),"{:?}",row.result);
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     }}).await.unwrap();
-    exercise(app,pool,workspace,data,"adopted-unit").await;
+    exercise(app,pool,workspace,data,auxiliary,"adopted-unit").await;
     let end=Uuid::new_v4();let version=store::workspace(pool,workspace).await.unwrap().version;
     assert_eq!(http(app,"POST",&path,Some(TOKEN),json!({"operation_id":end,"expected_version":version,"command":{"action":"end_session","session_id":begin}})).await.0,StatusCode::OK);
     tokio::time::timeout(std::time::Duration::from_secs(10),async {loop {

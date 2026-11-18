@@ -758,7 +758,7 @@ async fn child(data: serde_json::Value) {
     let foreign_url = auxiliary_url.replace(&alias, &foreign_alias);
     let foreign = git_output(checkout, Some(workspace), &["ls-remote", &foreign_url, "HEAD"]).await;
     assert!(!foreign.status.success(), "workspace credentials read a repository from another group");
-    checks::exercise(&app, &pool, workspace, &data, binding).await;
+    checks::exercise(&app, &pool, workspace, &data, binding, "unit").await;
     checks::exercise_publication(&app, &pool, workspace, &data, catalog.path()).await;
     let version: i64 = sqlx::query_scalar("SELECT version FROM development_workspaces WHERE id=$1")
         .bind(workspace)
@@ -870,7 +870,7 @@ async fn child(data: serde_json::Value) {
         .unwrap(),
         1
     );
-    checks::exercise_profile_adoption(&app,&pool,workspace,&data,catalog.path(),begin).await;
+    checks::exercise_profile_adoption(&app,&pool,workspace,&data,catalog.path(),begin,binding).await;
     checks::exercise_devops(&app,&pool,workspace,&data,catalog.path(),artifacts.path(),begin).await;
     exercise_automatic_memberships(&app, &pool, &data, &pull).await;
     assert_eq!(http(&app,"DELETE",&format!("{memberships}/{actor}"),Some(TOKEN),json!(null)).await.0,StatusCode::FORBIDDEN);
