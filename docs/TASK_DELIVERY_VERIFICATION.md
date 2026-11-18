@@ -43,11 +43,9 @@ image, поскольку закреплённый Rust image содержит �
 Docker. Tool binaries копируются в одноразовый QA volume; source/runtime images
 проверяемых компонентов не меняются.
 
-Локальный `verify-task-delivery.ps1` выбирает `.namespace-base-revision`, если
-он присутствует, иначе `.base-revision`. Это тот же порядок, что у build и CI.
-Ошибка выбранного pin завершает preflight до Docker-операций; она не разрешает
-fallback на legacy SDK. Регрессии исполняют настоящий PowerShell preflight
-с остановкой на границе Base verifier, без запуска контейнеров.
+Локальный `verify-task-delivery.ps1` проверяет тот же `.namespace-base-revision`,
+что и сборка. Ошибка pin завершает preflight до операций Docker. Регрессии
+проверяют этот путь в PowerShell до запуска контейнеров.
 
 ## Prepared Main / OCI Integration, 11 Октября
 

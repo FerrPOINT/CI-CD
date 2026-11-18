@@ -115,9 +115,8 @@ SDK и skills pins независимы и этим обновлением не 
 Датированные разделы ниже описывают историю квалификаций. Текущий pin сам по себе не подтверждает установку или authenticated-приёмку.
 
 Активный Base SHA закреплён в [`.namespace-base-revision`](../.namespace-base-revision).
-При отсутствии этого файла CI и `scripts/build.py` используют legacy
-[`.base-revision`](../.base-revision). `main` Base не является воспроизводимой
-зависимостью. Checkout Base должен лежать соседним каталогом
+Сборка backend проверяет этот файл и чистый checkout Base.
+Checkout Base должен лежать соседним каталогом
 `services-base`. Перед standalone build выполнить из корня продукта:
 
 ```sh
