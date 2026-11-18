@@ -264,7 +264,7 @@ pub(super) async fn verify(
     assert_eq!(inserted.rows_affected(), 1);
     for (path, expected) in [
         (
-            format!("/api/v1/catalog/repositories/{repository}/pulls/1/tasks?limit=1"),
+            format!("/api/v1/catalog/repositories/{repository}/pulls/1/tasks"),
             200,
         ),
         (
@@ -283,8 +283,11 @@ pub(super) async fn verify(
         assert_eq!(status.as_u16(), expected, "task links: {text}");
         if expected == 200 {
             let value: Value = serde_json::from_str(&text).unwrap();
-            assert_eq!(value[0]["task_key"], "TASK-42");
-            assert_eq!(value[0]["task"]["task_id"], task.to_string());
+            let (first, linked) = value.as_array().unwrap().split_at(1);
+            assert_eq!(first[0]["task_key"], "FIXTURE-1");
+            assert_eq!(linked.len(), 1);
+            assert_eq!(linked[0]["task_key"], "TASK-42");
+            assert_eq!(linked[0]["task"]["task_id"], task.to_string());
         } else {
             assert!(!text.contains("TASK-42"));
         }
