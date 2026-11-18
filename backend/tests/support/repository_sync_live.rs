@@ -1265,7 +1265,20 @@ async fn all_directions_modes_tags_conflicts_and_actual_schedule() {
     })
     .await
     .unwrap();
-    let response=f.api.clone().oneshot(Request::post("/api/v1/internal/git-push").header("content-type","application/json").body(Body::from(serde_json::json!({"repository_id":f.repository,"repository":f.local.file_stem().unwrap().to_str().unwrap(),"ref_name":ci,"new_rev":a}).to_string())).unwrap()).await.unwrap();
+    let response = f
+        .api
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/internal/git-push")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"repository_id":f.repository,"ref_name":ci,"new_rev":a})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pipelines WHERE project_id=$1")
@@ -1342,7 +1355,7 @@ async fn all_directions_modes_tags_conflicts_and_actual_schedule() {
         });
         f.local(&name, &b).await;
         // The existing post-receive HTTP ingress signals the real scheduler.
-        let response=f.api.clone().oneshot(Request::post("/api/v1/internal/git-push").header("content-type","application/json").body(Body::from(serde_json::json!({"repository_id":f.repository,"repository":f.local.file_stem().unwrap().to_str().unwrap(),"ref_name":name,"new_rev":b}).to_string())).unwrap()).await.unwrap();
+        let response=f.api.clone().oneshot(Request::post("/api/v1/internal/git-push").header("content-type","application/json").body(Body::from(serde_json::json!({"repository_id":f.repository,"ref_name":name,"new_rev":b}).to_string())).unwrap()).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let run = f.automatic(previous, "git_change", 30).await;
         f.ref_result(run.id, &name, "applied").await;

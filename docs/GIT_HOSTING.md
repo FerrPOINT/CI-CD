@@ -133,7 +133,15 @@ curl -fsS -X POST http://127.0.0.1:22801/api/v1/projects \
   }'
 ```
 
-Каждый созданный репозиторий получает executable `hooks/post-receive`. Hook отправляет storage identity, pushed ref, `old_rev` и `new_rev` на internal endpoint. Backend разрешает stable repository UUID по однозначному alias и читает явную push policy: одна CI-конфигурация либо «Отключён». Совпадение URL tail и выбор первой конфигурации не используются. `project_id` по-прежнему обозначает CI-конфигурацию.
+Hook передаёт обязательные `repository_id`, `ref_name` и `new_rev`.
+UUID принадлежит каталогу и включается в hook при создании репозитория
+и при штатном обновлении hooks. Имя/storage не являются входом callback.
+Обработчик читает текущее storage по UUID один раз и создаёт pipeline на точном
+SHA. Нативный receive owner передаёт уже разрешённую идентичность напрямую.
+Прежние payload по имени и без SHA отклоняются, общего union/fallback нет.
+Исходные квитанции повторных push сохраняют свои ключи и pipeline ID.
+Явная push policy выбирает одну CI-конфигурацию либо «Отключён».
+
 
 Повтор того же hook event с тем же `repository/ref_name/new_rev` сохраняет исходное push-решение в `repository_push_operations`, включая отключённый запуск. Изменение policy не перенаправляет повтор на другую конфигурацию. `pipeline_triggers` возвращает существующий `pipeline_id` для исходного запуска. Удаление ref (`new_rev` из нулей) не запускает pipeline.
 

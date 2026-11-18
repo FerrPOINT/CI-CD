@@ -2192,7 +2192,7 @@ Git Smart HTTP допускает unauthenticated read только для `repo
 
 `POST /api/v1/internal/git-push` вызывается generated `post-receive` hook. Заголовок `X-Internal-Token` обязан совпадать с `CICD_GIT_INTERNAL_TOKEN`, когда токен сконфигурирован.
 
-Этот legacy endpoint принимает только `GitPushEvent`; `task_candidate`, включая
+Этот endpoint принимает только `GitPushEvent`; `task_candidate`, включая
 mixed payload, отклоняется до enqueue, без fallback. Task-only pre-receive и
 prepared reference-transaction используют отдельный
 `POST /api/v1/internal/task-git-check` с `CandidateCheck`. Он требует exact internal
@@ -2201,16 +2201,25 @@ header И fresh central Git child/current context, возвращает
 
 ```json
 {
-  "repository": "my-service",
+  "repository_id": "4a09cff8-870b-4a94-af0c-8fc32222033d",
   "ref_name": "refs/heads/main",
-  "old_rev": "0000000000000000000000000000000000000000",
   "new_rev": "0123456789abcdef0123456789abcdef01234567"
 }
 ```
 
-`old_rev`/`new_rev` необязательны для совместимости со старыми hook, но новый hook всегда отправляет их. Когда `new_rev` похож на Git object id, backend создаёт стабильный idempotency key по `repository/ref_name/new_rev`; повтор того же события возвращает существующий pipeline и `"replayed": true`. Удаление ref (`new_rev` из нулей) не запускает pipeline.
+Все три поля обязательны. Репозиторий выбирается по UUID из каталога,
+а не по публичному имени или alias. Неизвестные поля и прежний payload по имени
+отклоняются. SHA проверяется до чтения каталога; pipeline закреплён за этим
+коммитом, даже если ветка уже продвинулась. Повтор сохраняет прежний idempotency
+key и возвращает исходный pipeline с `"replayed": true`. Удаление ref
+(`new_rev` из нулей) сигнализирует синхронизации и не запускает pipeline.
+`old_rev` не использовался этим обработчиком и удалён из контракта.
 
-Ответ: `{"triggered":true,"pipeline_id":"...","replayed":false}` либо `{"triggered":false,"pipeline_id":null}`, если project с данным local Git URL не найден или ref удалён. Ошибочная hook-доставка не откатывает Git push.
+Ответ: `{"triggered":true,"pipeline_id":"...","replayed":false}` либо
+`{"triggered":false,"pipeline_id":null}`, если сохранённая конфигурация не
+запускает CI или ref удалён. Ошибочная hook-доставка не откатывает Git push.
+Штатная генерация и обновление hooks используют этот же обязательный UUID.
+
 
 ## Полный route inventory
 

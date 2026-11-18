@@ -24,7 +24,7 @@ PostgreSQL остаётся единственным источником ист
 | Область | Сейчас | Целевое состояние |
 |---|---|---|
 | Расписания | Таблица `schedules`, CRUD, строгий 5-польный UTC cron, persisted `next_fire_at`, `schedule_fires` unique slot и idempotent pipeline trigger. | Durable scheduler с IANA timezone, учётом DST, политикой пропущенных запусков, multi-replica leases и аудитом. |
-| Git push | `post-receive` вызывает `/api/v1/internal/git-push`; передаются repository/ref/old_rev/new_rev. Hook best-effort, ошибка не влияет на push; повтор same `repository/ref/new_rev` дедуплицируется через `pipeline_triggers`. | Надёжный ingress с immutable delivery id, типом ref-операции, идемпотентным сохранением входящего события и периодической сверкой refs. |
+| Git push | Generated post-receive вызывает `/api/v1/internal/git-push` с обязательными repository UUID/ref/commit SHA. Нативный receive owner с application admission передаёт уже разрешённую идентичность в тот же обработчик. Прежние payload по имени/без SHA и смешанные task payload отклоняются. Pipeline закрепляется за исходным SHA; повтор использует сохранённый ключ. Hook best-effort не откатывает push. | Надёжная доставка уведомления с проверяемым исходом и immutable ingress evidence. |
 | Связь проекта с репозиторием | Поиск первого `projects.repository_url ILIKE '%<repo>.git'`. | Явная связь `project_repositories`, уникальная в пределах назначения и независимая от URL-шаблонов. |
 | Запуск pipeline | Pipeline создаётся сразу в HTTP-обработчике; нет `source_event_id`, SHA и dedupe key. | Создание pipeline в транзакции с причиной запуска, неизменяемым commit SHA и уникальностью по событию-триггеру. |
 | Webhooks | Сохраняются `url`, `events`, `enabled`, optional secret; terminal pipeline events создают `domain_events`/`outbox_messages`, worker выполняет basic retry/backoff, HMAC signing и пишет bounded delivery attempts/history. | Подписки с HMAC, версиями секретов, full delivery history, ограниченными повторными попытками, replay и dead-letter состояниями. |
@@ -1192,21 +1192,30 @@ HTTP webhook span фиксирует только hostname и status class, не
 2. Настроить per-destination concurrency и egress controls. — done: атомарный lease-claim доставки (`FOR UPDATE SKIP LOCKED` + 300 c lease) даёт exactly-once при N воркеров (тест `parallel_delivery_claims_message_exactly_once`); egress-allowlist `CICD_WEBHOOK_ALLOWLIST` блокирует неавторизованные webhook-хосты fail-closed (тест `egress_allowlist_blocks_disallowed_webhook_host`).
 3. Включить retention worker и backup/restore tests. — done: `outbox::retention_sweep` (delivered старше 30 дней, часовой каденс в worker-роли; тест `outbox_retention_sweeps_old_delivered_messages`); backup/restore-путь = полный chain миграций на чистой схеме, проходится каждым интеграционным тестом (`test_pool`).
 4. Утвердить runbook: requeue, replay, secret rotation, reconciliation и incident response. — done: `docs/RUNBOOK.md`.
-5. Удалить legacy Git trigger endpoint и configuration-only API поведение после migration window. — решение 2026-09-15: удаление отложено обоснованно. `/api/v1/internal/git-push` остаётся ЕДИНСТВЕННЫМ ingress-путём (его вызывает generated `post-receive` hook всех репозиториев), in-process receive-pack триггера ещё нет. Endpoint не удаляется до реализации `forge.git.push.received.v1` in-process ingress (§ event-модель); когда она появится — hook-вызовы начнут записывать `forge.git.push.legacy_received.v1` для измерения доли устаревших вызовов, и удаление произойдёт после обнуления этой доли. Configuration-only API поведение удалено ранее (этап 4 п.4).
+5. Обычный Git push использует один `GitPushEvent`: repository_id, ref_name и new_rev. Generated hooks и встроенный receive owner переведены одновременно. Декодирование закрытое, ручной union и запуск по текущей ветке без исходного SHA удалены. Проверки Task/Developer остаются отдельным read-only callback и не создают pipeline.
 
 ---
 
-## 19. Обратная совместимость и миграция данных
+## 19. Изменение контрактов и перенос данных
 
-- Существующие schedule records получают `timezone = 'UTC'`; это явно отображается в UI, чтобы владелец мог изменить timezone.
-- Существующие `webhooks.url/events/enabled` мигрируют в subscriptions без секрета и остаются disabled до явного создания/ротации секрета.
-- Существующие `notification_configs` конвертируются в destinations с выключенными rules; нельзя автоматически начать отправку на старые targets.
-- Существующие pipelines получают `trigger_type = 'legacy'`, `resolved_sha = NULL`; история не подделывается.
-- Старый endpoint `/internal/git-push` остаётся доступен ограниченное время и записывает событие типа `forge.git.push.legacy_received.v1`, но не должен быть основным путём.
-- Каждая миграция проходит backup/restore rehearsal на production-like snapshot.
-- Rollback кода не должен требовать удаления новых таблиц или колонок; schema changes выполняются expand/contract-подходом.
+При замене контракта обновляются все реальные производители и потребители,
+переносятся сохранённые данные и удаляются прежние поля, пути и исполняемый код.
+Migration window, параллельный endpoint и fallback к старому формату не
+используются. У обычного Git push один закрытый объект из трёх обязательных
+полей. Native callbacks и hooks используют один обработчик точного коммита;
+идемпотентность ранее завершённых операций сохраняет исходные ключи и pipeline ID.
 
----
+Перенос schedule/subscription/notification records должен явно отображать
+исходное поведение. Он не включает отправку сообщений на прежние targets
+или изменение секретов без поручения. Неизвестные исторические значения
+не выдумываются: например, отсутствие подтверждённого SHA у прежней pipeline
+остаётся фактом истории, а не основанием выполнять прежний протокол.
+
+Миграции проверяются на изолированных заполненных fixtures с доказательством
+сохранности IDs, истории и связей. Production snapshots и backup не создаются
+побочно. Возврат к коду допустим только при доказанной поддержке актуальной
+модели данных всем выбранным cohort.
+
 
 ## 20. Критерии принятия целевой архитектуры
 
