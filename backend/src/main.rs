@@ -1,12 +1,23 @@
 use cicd::{
-    api::app_with_git_and_config, config::RuntimeConfig, config::parse_roles, dispatch_signal,
-    outbox, platform, runner,
+    api::app_with_git_and_config,
+    config::{ConfigError, RuntimeConfig, parse_roles},
+    dispatch_signal, outbox, platform, runner,
 };
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Fleet-standard tracing setup (JSON in prod via PDLC_LOG_JSON).
     pdlc_telemetry::init_tracing("forge-cicd");
+    let raw_roles = match std::env::var("CICD_ROLES") {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => String::new(),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(ConfigError::invalid("CICD_ROLES", "expected UTF-8 role names").into());
+        }
+    };
+    let roles = parse_roles(&raw_roles)?;
+    tracing::info!(?roles, "role selection");
+    let has_role = |role: &str| roles.contains(&role);
     // Wire the storage-layer enqueue hook to the in-process dispatch signal
     // (the storage crate itself is transport-agnostic; ADR-0012).
     let config = RuntimeConfig::from_env()?;
@@ -66,14 +77,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(std::env::VarError::NotPresent) => (),
         Err(error) => return Err(error.into()),
     }
-
-    // Stage 5 scale-out: split roles across deployments. A pod started with
-    // CICD_ROLES=api serves only the API; CICD_ROLES=worker runs the outbox/
-    // scheduler/retention workers; CICD_ROLES=runner executes jobs. Default
-    // keeps the all-in-one behaviour for local compose.
-    let roles = parse_roles(&std::env::var("CICD_ROLES").unwrap_or_default());
-    tracing::info!(?roles, "role selection");
-    let has_role = |role: &str| roles.contains(&role);
 
     let running = runner::RunningJobs::default();
     let runner_runtime = runner::RuntimeRunnerConfig::from_config(&config);
