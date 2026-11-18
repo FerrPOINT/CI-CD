@@ -313,32 +313,6 @@ pub async fn link_central_user(
     })
 }
 
-/// Legacy login bridge used only when browser SSO is not configured.
-pub async fn try_login(
-    username: &str,
-    password: &str,
-) -> Option<pdlc_auth_core::service_bridge::CentralTokenPair> {
-    // The central server authenticates by email; extend the bare username
-    // with the configured domain, if any.
-    let email = if username.contains('@') {
-        username.to_string()
-    } else {
-        match std::env::var("CICD_AUTH__CENTRAL_EMAIL_DOMAIN").ok() {
-            Some(domain) if !domain.trim().is_empty() => {
-                format!("{username}@{}", domain.trim())
-            }
-            _ => username.to_string(),
-        }
-    };
-    match BRIDGE.try_login(&email, password).await {
-        Ok(pair) => pair,
-        Err(transport) => {
-            tracing::warn!(%transport, "central login failed; local fallback");
-            None
-        }
-    }
-}
-
 #[cfg(test)]
 mod child_expiry_tests {
     use super::*;
