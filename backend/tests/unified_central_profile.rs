@@ -68,11 +68,11 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
    assert_eq!(headers.get("authorization").unwrap(),"Bearer sdlc_pat_fixture_product_roles");
    let observed=chrono::Utc::now();
    let expires=observed+chrono::Duration::seconds(profile.expires_in);
-   let mut payload=serde_json::json!({"sub":profile.subject,"email":"fixture@example.test","subject_role":profile.role,"scopes":profile.scopes,"observed_at":observed,"expires_at":expires});
+   let mut payload=serde_json::json!({"sub":profile.subject,"email":"fixture@example.test","subject_role":profile.role,"role":profile.role,"scopes":profile.scopes,"observed_at":observed,"expires_at":expires});
    if profile.role!="service_account" {
     payload["application_access"]=serde_json::json!({"schema_version":1,"issuer":format!("http://{}",headers["host"].to_str().unwrap()),
       "subject":profile.subject,"role":if profile.role=="admin" {"admin"}else{"user"},
-      "applications":["ci-cd"],"revision":1,"enforced":true,"observed_at":observed,"expires_at":expires});
+      "applications":["ci-cd"],"revision":1,"enforced":true,"observed_at":observed,"expires_at":observed+chrono::Duration::seconds(profile.expires_in.min(30))});
    }
    Json(payload)
   }
