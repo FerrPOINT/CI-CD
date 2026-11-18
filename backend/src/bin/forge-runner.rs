@@ -273,15 +273,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     drop(startup);
 
     if cli.reconcile_workspaces {
-        reconcile_workspaces(
-            &client,
-            &base,
-            &credential,
-            &root,
-            cli.keep_workspace,
-            kubernetes_mode(),
-        )
-        .await?;
+        reconcile_workspaces(&client, &base, &credential, &root, cli.keep_workspace, kubernetes_mode()).await?;
         return Ok(());
     }
     // A local ACK file is recovery metadata, not fresh server authority.
@@ -448,15 +440,10 @@ async fn reconcile_workspaces(
             workspace.verify_identity(record.attempt_id, record.lease_id, record.generation)?;
             if kubernetes {
                 if let Some(directory) = cicd::execution::kubernetes::unprepared_closure(
-                    root,
-                    record.attempt_id,
-                    record.lease_id,
-                    record.generation,
-                    workspace.checkout(),
+                    root, record.attempt_id, record.lease_id, record.generation, workspace.checkout(),
                 )? {
                     validate_unsubmitted_owner_readback(&record, &receipt)?;
-                    finish_unsubmitted_workspace(workspace, &directory, &receipt, keep_workspace)
-                        .await?;
+                    finish_unsubmitted_workspace(workspace, &directory, &receipt, keep_workspace).await?;
                     continue;
                 }
                 cicd::execution::kubernetes::Execution::reopen(
@@ -2406,16 +2393,9 @@ mod tests {
         assert_eq!(posts.load(Ordering::SeqCst), 1);
         assert!(cicd::runner_workspace::OwnedWorkspace::inventory(&root).unwrap()[0].acknowledged);
         ensure_no_unresolved_workspaces(&root).unwrap();
-        reconcile_workspaces(
-            &reqwest::Client::new(),
-            &base,
-            "fixture",
-            &root,
-            false,
-            false,
-        )
-        .await
-        .unwrap();
+        reconcile_workspaces(&reqwest::Client::new(), &base, "fixture", &root, false, false)
+            .await
+            .unwrap();
         assert!(
             cicd::runner_workspace::OwnedWorkspace::inventory(&root)
                 .unwrap()
@@ -2456,16 +2436,9 @@ mod tests {
             );
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             assert!(
-                reconcile_workspaces(
-                    &reqwest::Client::new(),
-                    &base,
-                    "fixture",
-                    &root,
-                    false,
-                    false
-                )
-                .await
-                .is_err()
+                reconcile_workspaces(&reqwest::Client::new(), &base, "fixture", &root, false, false)
+                    .await
+                    .is_err()
             );
             assert!(path.exists());
             assert!(
@@ -2482,16 +2455,9 @@ mod tests {
             axum::routing::get(move || async { axum::Json(body) }),
         );
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        reconcile_workspaces(
-            &reqwest::Client::new(),
-            &base,
-            "fixture",
-            &root,
-            false,
-            false,
-        )
-        .await
-        .unwrap();
+        reconcile_workspaces(&reqwest::Client::new(), &base, "fixture", &root, false, false)
+            .await
+            .unwrap();
         assert!(!path.exists());
         server.abort();
         let _ = server.await;
@@ -2501,33 +2467,18 @@ mod tests {
     fn unprepared_workspace_fixture(
         root: &Path,
         offer: &LeaseOffer,
-    ) -> (
-        cicd::runner_workspace::OwnedWorkspace,
-        PathBuf,
-        serde_json::Value,
-    ) {
+    ) -> (cicd::runner_workspace::OwnedWorkspace, PathBuf, serde_json::Value) {
         let workspace = cicd::runner_workspace::OwnedWorkspace::create(
-            root,
-            offer.attempt.id,
-            offer.lease_id,
-            offer.fencing_token,
-        )
-        .unwrap();
-        let directory = root.join(".kubernetes-control").join(format!(
-            "forge-{}-g{}",
-            offer.attempt.id.simple(),
-            offer.fencing_token
-        ));
+            root, offer.attempt.id, offer.lease_id, offer.fencing_token,
+        ).unwrap();
+        let directory = root.join(".kubernetes-control")
+            .join(format!("forge-{}-g{}", offer.attempt.id.simple(), offer.fencing_token));
         std::fs::create_dir_all(&directory).unwrap();
         // Synthetic bytes of the existing native owner's sealed no-submit proof.
         let proof = json!({"schemaVersion":1,"kind":"forge/kubernetes-unprepared/v1",
             "attemptId":offer.attempt.id,"leaseId":offer.lease_id,"generation":offer.fencing_token,
             "workspace":workspace.checkout().strip_prefix(root).unwrap(),"configSha256":"a".repeat(64)});
-        std::fs::write(
-            directory.join("not-submitted.json"),
-            serde_json::to_vec(&proof).unwrap(),
-        )
-        .unwrap();
+        std::fs::write(directory.join("not-submitted.json"), serde_json::to_vec(&proof).unwrap()).unwrap();
         workspace.record_completion("failed").unwrap();
         workspace.acknowledge_completion("failed").unwrap();
         let mut receipt = receipt_body(offer);
@@ -2537,10 +2488,7 @@ mod tests {
 
     #[tokio::test]
     async fn acknowledged_unprepared_workspace_reconciles_without_native_execution() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
         let root = std::env::temp_dir().join(format!("forge-unprepared-ack-{}", Uuid::new_v4()));
         let offer = test_offer("this-must-never-run", 5);
         let (workspace, directory, receipt) = unprepared_workspace_fixture(&root, &offer);
@@ -2549,83 +2497,44 @@ mod tests {
         assert!(!checkout.exists());
         let mut original_readback = receipt.clone();
         original_readback["terminalAcknowledged"] = json!(false);
-        std::fs::write(
-            directory.join("not-submitted-owner-readback.json"),
-            serde_json::to_vec(&original_readback).unwrap(),
-        )
-        .unwrap();
+        std::fs::write(directory.join("not-submitted-owner-readback.json"),
+            serde_json::to_vec(&original_readback).unwrap()).unwrap();
         drop(workspace);
         let count = Arc::new(AtomicUsize::new(0));
         let requests = count.clone();
         let path = format!("/api/v1/runner/leases/{}/receipt", offer.lease_id);
         let response = receipt.clone();
-        let app = axum::Router::new().route(
-            "/{*path}",
-            axum::routing::any(
-                move |method: axum::http::Method,
-                      uri: axum::http::Uri,
-                      headers: axum::http::HeaderMap| {
-                    let count = count.clone();
-                    let path = path.clone();
-                    let body = response.clone();
-                    async move {
-                        assert_eq!(method, axum::http::Method::GET);
-                        assert_eq!(uri.path(), path);
-                        assert_eq!(headers["authorization"], "Bearer fixture");
-                        count.fetch_add(1, Ordering::SeqCst);
-                        axum::Json(body)
-                    }
-                },
-            ),
-        );
+        let app = axum::Router::new().route("/{*path}", axum::routing::any(
+            move |method: axum::http::Method, uri: axum::http::Uri, headers: axum::http::HeaderMap| {
+                let count = count.clone(); let path = path.clone(); let body = response.clone();
+                async move {
+                    assert_eq!(method, axum::http::Method::GET);
+                    assert_eq!(uri.path(), path);
+                    assert_eq!(headers["authorization"], "Bearer fixture");
+                    count.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(body)
+                }
+            }
+        ));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = reqwest::Client::new();
-        reconcile_workspaces(&client, &base, "fixture", &root, true, true)
-            .await
-            .unwrap();
+        reconcile_workspaces(&client, &base, "fixture", &root, true, true).await.unwrap();
         assert!(attempt_directory.exists());
         assert!(!checkout.exists());
         assert!(cicd::runner_workspace::OwnedWorkspace::inventory(&root).unwrap()[0].acknowledged);
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(
-                &std::fs::read(directory.join("not-submitted-owner-readback.json")).unwrap()
-            )
-            .unwrap(),
-            original_readback
-        );
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(
-                &std::fs::read(directory.join("not-submitted-owner-confirmed.json")).unwrap()
-            )
-            .unwrap(),
-            receipt
-        );
-        for name in [
-            "intent.json",
-            "issued.json",
-            "created.json",
-            "terminal.json",
-            "ack.json",
-        ] {
-            assert!(
-                !directory.join(name).exists(),
-                "native execution/ACK must not be fabricated: {name}"
-            );
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(
+            directory.join("not-submitted-owner-readback.json")).unwrap()).unwrap(), original_readback);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(
+            directory.join("not-submitted-owner-confirmed.json")).unwrap()).unwrap(), receipt);
+        for name in ["intent.json", "issued.json", "created.json", "terminal.json", "ack.json"] {
+            assert!(!directory.join(name).exists(), "native execution/ACK must not be fabricated: {name}");
         }
-        reconcile_workspaces(&client, &base, "fixture", &root, false, true)
-            .await
-            .unwrap();
+        reconcile_workspaces(&client, &base, "fixture", &root, false, true).await.unwrap();
         assert!(!attempt_directory.exists());
-        assert!(
-            cicd::runner_workspace::OwnedWorkspace::inventory(&root)
-                .unwrap()
-                .is_empty()
-        );
-        reconcile_workspaces(&client, &base, "fixture", &root, false, true)
-            .await
-            .unwrap();
+        assert!(cicd::runner_workspace::OwnedWorkspace::inventory(&root).unwrap().is_empty());
+        reconcile_workspaces(&client, &base, "fixture", &root, false, true).await.unwrap();
         assert_eq!(requests.load(Ordering::SeqCst), 4);
         server.abort();
         let _ = server.await;
@@ -2634,111 +2543,56 @@ mod tests {
 
     #[tokio::test]
     async fn unprepared_reconciliation_preserves_issued_active_unknown_and_foreign_custody() {
-        for case in [
-            "issued",
-            "intent",
-            "active",
-            "unknown",
-            "foreign_proof",
-            "missing_proof",
-            "foreign_receipt",
-            "unacknowledged",
-        ] {
-            let root =
-                std::env::temp_dir().join(format!("forge-unprepared-{case}-{}", Uuid::new_v4()));
+        for case in ["issued", "intent", "active", "unknown", "foreign_proof", "missing_proof", "foreign_receipt", "unacknowledged"] {
+            let root = std::env::temp_dir().join(format!("forge-unprepared-{case}-{}", Uuid::new_v4()));
             let offer = test_offer("this-must-never-run", 5);
             let (workspace, directory, mut receipt) = unprepared_workspace_fixture(&root, &offer);
             let checkout = workspace.checkout().to_path_buf();
             let attempt_directory = checkout.parent().unwrap().to_path_buf();
             drop(workspace);
             match case {
-                "issued" | "intent" => {
-                    std::fs::write(directory.join(format!("{case}.json")), b"{}").unwrap()
-                }
-                "missing_proof" => {
-                    std::fs::remove_file(directory.join("not-submitted.json")).unwrap()
-                }
+                "issued" | "intent" => std::fs::write(directory.join(format!("{case}.json")), b"{}").unwrap(),
+                "missing_proof" => std::fs::remove_file(directory.join("not-submitted.json")).unwrap(),
                 "foreign_proof" => {
                     let path = directory.join("not-submitted.json");
-                    let mut proof: serde_json::Value =
-                        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                    let mut proof: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
                     proof["leaseId"] = json!(Uuid::new_v4());
                     std::fs::write(path, serde_json::to_vec(&proof).unwrap()).unwrap();
                 }
-                "active" => {
-                    receipt["leaseStatus"] = json!("active");
-                    receipt["completedAt"] = json!(null);
-                }
+                "active" => { receipt["leaseStatus"] = json!("active"); receipt["completedAt"] = json!(null); }
                 "foreign_receipt" => receipt["attemptId"] = json!(Uuid::new_v4()),
                 "unacknowledged" => receipt["terminalAcknowledged"] = json!(false),
                 _ => {}
             }
-            let metadata: Vec<_> = std::fs::read_dir(checkout.parent().unwrap())
-                .unwrap()
-                .map(|entry| {
-                    let path = entry.unwrap().path();
-                    (
-                        path.clone(),
-                        path.is_file().then(|| std::fs::read(path).unwrap()),
-                    )
-                })
-                .collect();
+            let metadata: Vec<_> = std::fs::read_dir(checkout.parent().unwrap()).unwrap()
+                .map(|entry| { let path = entry.unwrap().path();
+                    (path.clone(), path.is_file().then(|| std::fs::read(path).unwrap())) }).collect();
             let custody: Vec<_> = ["not-submitted.json", "issued.json", "intent.json"]
-                .into_iter()
-                .map(|name| (name, std::fs::read(directory.join(name)).ok()))
-                .collect();
-            let app = axum::Router::new().route(
-                "/{*path}",
-                axum::routing::any(move |method: axum::http::Method| {
+                .into_iter().map(|name| (name, std::fs::read(directory.join(name)).ok())).collect();
+            let app = axum::Router::new().route("/{*path}", axum::routing::any(
+                move |method: axum::http::Method| {
                     let body = receipt.clone();
                     async move {
                         assert_eq!(method, axum::http::Method::GET);
-                        (
-                            if case == "unknown" {
-                                axum::http::StatusCode::SERVICE_UNAVAILABLE
-                            } else {
-                                axum::http::StatusCode::OK
-                            },
-                            axum::Json(body),
-                        )
+                        (if case == "unknown" { axum::http::StatusCode::SERVICE_UNAVAILABLE }
+                         else { axum::http::StatusCode::OK }, axum::Json(body))
                     }
-                }),
-            );
+                }
+            ));
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            assert!(
-                reconcile_workspaces(
-                    &reqwest::Client::new(),
-                    &base,
-                    "fixture",
-                    &root,
-                    false,
-                    true
-                )
-                .await
-                .is_err(),
-                "{case}"
-            );
+            assert!(reconcile_workspaces(&reqwest::Client::new(), &base, "fixture", &root, false, true).await.is_err(), "{case}");
             assert!(attempt_directory.exists(), "{case}");
             assert!(!checkout.exists(), "{case}");
             for (path, bytes) in metadata {
                 assert!(path.exists(), "{case}");
-                if let Some(bytes) = bytes {
-                    assert_eq!(std::fs::read(path).unwrap(), bytes, "{case}");
-                }
+                if let Some(bytes) = bytes { assert_eq!(std::fs::read(path).unwrap(), bytes, "{case}"); }
             }
             for (name, bytes) in custody {
-                assert_eq!(
-                    std::fs::read(directory.join(name)).ok(),
-                    bytes,
-                    "{case}: {name}"
-                );
+                assert_eq!(std::fs::read(directory.join(name)).ok(), bytes, "{case}: {name}");
             }
-            assert!(
-                !directory.join("not-submitted-owner-readback.json").exists(),
-                "{case}"
-            );
+            assert!(!directory.join("not-submitted-owner-readback.json").exists(), "{case}");
             assert!(!directory.join("ack.json").exists(), "{case}");
             server.abort();
             let _ = server.await;

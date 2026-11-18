@@ -30,13 +30,11 @@ pub(crate) async fn prepare(
 ) -> Result<Option<DeploymentOffer>, ApiError> {
     use crate::domain::helm_deploy::{DeploymentObservation, ReleaseMetadata, RollbackRelease};
     spec.validate().map_err(ApiError::conflict)?;
-    let source_delivery: Option<(Uuid, Uuid, Value)> =
-        if plan["config_source"] == "development_workspace" {
-            // The trigger and operation variables commit with pipeline creation.
-            // Human creation may precede the worker's pipeline_id projection.
-            Some(
-                sqlx::query_as(
-                    "SELECT o.id,w.id,o.execution_plan FROM development_workspace_operations o
+    let source_delivery: Option<(Uuid, Uuid, Value)> = if plan["config_source"] == "development_workspace" {
+        // The trigger and operation variables commit with pipeline creation.
+        // Human creation may precede the worker's pipeline_id projection.
+        Some(sqlx::query_as(
+            "SELECT o.id,w.id,o.execution_plan FROM development_workspace_operations o
              JOIN development_workspaces w ON w.id=o.workspace_id
              JOIN pipelines p ON p.id=$1 AND p.project_id=w.project_id
              JOIN pipeline_triggers t ON t.pipeline_id=p.id AND t.project_id=p.project_id
@@ -46,16 +44,9 @@ pub(crate) async fn prepare(
              AND w.retired_at IS NULL
              AND (o.pipeline_id IS NULL OR o.pipeline_id=p.id)
              FOR UPDATE OF w",
-                )
-                .bind(pipeline_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(ApiError::internal)?
-                .ok_or_else(|| ApiError::conflict("workspace_delivery_requires_session_owner"))?,
-            )
-        } else {
-            None
-        };
+        ).bind(pipeline_id).fetch_optional(&mut **tx).await.map_err(ApiError::internal)?
+            .ok_or_else(|| ApiError::conflict("workspace_delivery_requires_session_owner"))?)
+    } else { None };
     // The instance row is the common delivery/lifecycle fence. Admission is
     // checked before Helm can apply replicas from an ordinary manifest.
     let workspace: Option<(Uuid,String,String,String)> = sqlx::query_as(
@@ -67,22 +58,13 @@ pub(crate) async fn prepare(
         if desired != "running" || observed != "running" {
             return Err(ApiError::conflict("workspace_must_be_running_for_delivery"));
         }
-        if source_delivery
-            .as_ref()
-            .is_some_and(|(_, source, _)| *source != workspace)
-        {
-            return Err(ApiError::conflict(
-                "workspace_delivery_requires_session_owner",
-            ));
+        if source_delivery.as_ref().is_some_and(|(_, source, _)| *source != workspace) {
+            return Err(ApiError::conflict("workspace_delivery_requires_session_owner"));
         }
     }
     // Source authority belongs to the original workspace even when the app is
     // delivered into an independent project environment with no runtime owner.
-    if let Some(workspace) = source_delivery
-        .as_ref()
-        .map(|(_, workspace, _)| *workspace)
-        .or(workspace_id)
-    {
+    if let Some(workspace) = source_delivery.as_ref().map(|(_, workspace, _)| *workspace).or(workspace_id) {
         let blocked: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM development_workspace_operations WHERE workspace_id=$1
              AND state IN ('queued','running','unknown') AND (pipeline_id IS NULL OR pipeline_id<>$2)
@@ -191,9 +173,8 @@ pub(crate) async fn prepare(
         // the Helm effect; a delayed job must not adopt an edited environment.
         if crate::development_workspaces::delivery_environment(&saved)? != Some(spec.environment_id)
             || saved["environment"] != target_config
-            || saved["environmentHash"]
-                != cicd_infra::development_workspace::request_hash(&target_config)
-                    .map_err(crate::development_workspaces::error)?
+            || saved["environmentHash"] != cicd_infra::development_workspace::request_hash(&target_config)
+                .map_err(crate::development_workspaces::error)?
         {
             return Err(ApiError::conflict("workspace_environment_target_drift"));
         }
@@ -348,14 +329,7 @@ pub(crate) async fn prepare(
                     "Completed publication pipeline for this project and commit required",
                 )
             })?;
-            require_immutable_plan(
-                &source_plan,
-                &plan_hash,
-                &config_hash,
-                &raw_config,
-                &config_source,
-                commit,
-            )?;
+            require_immutable_plan(&source_plan,&plan_hash,&config_hash,&raw_config,&config_source,commit)?;
             Some(source_plan)
         } else {
             None
@@ -371,27 +345,12 @@ pub(crate) async fn prepare(
             .ok_or_else(|| ApiError::conflict("Deployment job absent from immutable plan"))?;
         let mut images = BTreeMap::new();
         for (value_path, binding) in &spec.images {
-            if external_plan.is_none()
-                && !current["needs"].as_array().is_some_and(|needs| {
-                    needs
-                        .iter()
-                        .any(|v| v.as_str() == Some(binding.job.as_str()))
-                })
-            {
-                return Err(ApiError::conflict(
-                    "Deployment image binding differs from its required producer",
-                ));
+            if external_plan.is_none() && !current["needs"].as_array().is_some_and(|needs|
+                needs.iter().any(|v| v.as_str() == Some(binding.job.as_str()))) {
+                return Err(ApiError::conflict("Deployment image binding differs from its required producer"));
             }
-            let published = publication_image(
-                tx,
-                artifacts,
-                producer_plan,
-                producer_pipeline,
-                commit,
-                &binding.job,
-                &binding.artifact,
-            )
-            .await?;
+            let published = publication_image(tx, artifacts, producer_plan, producer_pipeline,
+                commit, &binding.job, &binding.artifact).await?;
             images.insert(value_path.clone(), published);
         }
 
@@ -461,95 +420,54 @@ pub(crate) async fn prepare(
     Ok(Some(offer))
 }
 
+
 /// Exact successful publication bytes shared by Helm delivery and Base-owned delivery.
 async fn publication_image(
-    tx: &mut Transaction<'_, Postgres>,
-    artifacts: &ArtifactsConfig,
-    producer_plan: &Value,
-    pipeline: Uuid,
-    commit: &str,
-    job: &str,
-    artifact_name: &str,
+    tx: &mut Transaction<'_, Postgres>, artifacts: &ArtifactsConfig, producer_plan: &Value,
+    pipeline: Uuid, commit: &str, job: &str, artifact_name: &str,
 ) -> Result<PublishedImage, ApiError> {
-    let entry = producer_plan["jobs"]
-        .as_array()
-        .and_then(|entries| {
-            entries
-                .iter()
-                .find(|entry| entry["key"].as_str() == Some(job))
-        })
+    let entry = producer_plan["jobs"].as_array().and_then(|entries|
+        entries.iter().find(|entry| entry["key"].as_str() == Some(job)))
         .ok_or_else(|| ApiError::conflict("Publication producer absent from immutable plan"))?;
     let build: ImagePublishSpec = serde_json::from_value(entry["image_publish"].clone())
         .map_err(|_| ApiError::conflict("Deployment image is not a typed publication"))?;
     build.validate().map_err(ApiError::conflict)?;
     if artifact_name != build.published_artifact {
-        return Err(ApiError::conflict(
-            "Deployment image binding differs from its required producer",
-        ));
+        return Err(ApiError::conflict("Deployment image binding differs from its required producer"));
     }
     let (producer_job, attempt): (Uuid, Uuid) = sqlx::query_as(
         "SELECT j.id,a.id FROM jobs j JOIN stages s ON s.id=j.stage_id
          JOIN execution_attempts a ON a.job_id=j.id
          WHERE s.pipeline_id=$1 AND j.name=$2 AND j.status='success'
          AND j.command='forge:image-publish' AND a.status='success'
-         ORDER BY a.attempt_no DESC LIMIT 1",
-    )
-    .bind(pipeline)
-    .bind(job)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(ApiError::internal)?
-    .ok_or_else(|| ApiError::conflict("Publication producer is not successful"))?;
+         ORDER BY a.attempt_no DESC LIMIT 1")
+        .bind(pipeline).bind(job).fetch_optional(&mut **tx).await.map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::conflict("Publication producer is not successful"))?;
     let bytes = artifact(tx, artifacts, producer_job, attempt, artifact_name).await?;
-    let descriptor = artifact(
-        tx,
-        artifacts,
-        producer_job,
-        attempt,
-        &build.descriptor_artifact,
-    )
-    .await?;
+    let descriptor = artifact(tx, artifacts, producer_job, attempt, &build.descriptor_artifact).await?;
     let published: PublishedImage = serde_json::from_slice(&bytes)
         .map_err(|_| ApiError::conflict("Invalid publication artifact"))?;
     let hash = format!("{:x}", Sha256::digest(&descriptor));
     if !published.binds(commit, &hash)
-        || published.image_ref.split_once('@').map(|v| v.0) != Some(build.repository.as_str())
-    {
-        return Err(ApiError::conflict(
-            "Published image does not bind this pipeline commit and descriptor",
-        ));
+        || published.image_ref.split_once('@').map(|v| v.0) != Some(build.repository.as_str()) {
+        return Err(ApiError::conflict("Published image does not bind this pipeline commit and descriptor"));
     }
     Ok(published)
 }
 
 pub(crate) async fn completed_publication_image(
-    tx: &mut Transaction<'_, Postgres>,
-    artifacts: &ArtifactsConfig,
-    pipeline: Uuid,
-    project: Uuid,
-    commit: &str,
-    job: &str,
-    artifact_name: &str,
+    tx: &mut Transaction<'_, Postgres>, artifacts: &ArtifactsConfig,
+    pipeline: Uuid, project: Uuid, commit: &str, job: &str, artifact_name: &str,
 ) -> Result<PublishedImage, ApiError> {
     let (plan, plan_hash, config_hash, raw, source): (Value, String, String, String, String) =
-        sqlx::query_as(
-            "SELECT pp.plan,pp.plan_sha256,pp.config_sha256,pp.raw_config,pp.config_source
+        sqlx::query_as("SELECT pp.plan,pp.plan_sha256,pp.config_sha256,pp.raw_config,pp.config_source
             FROM pipelines p JOIN pipeline_plans pp ON pp.pipeline_id=p.id
             WHERE p.id=$1 AND p.project_id=$2 AND p.status='success'
             AND p.commit_sha=$3 AND pp.resolved_commit_sha=$3
-            AND pp.config_source IN ('repository','development_workspace') FOR SHARE OF p,pp",
-        )
-        .bind(pipeline)
-        .bind(project)
-        .bind(commit)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(|| {
-            ApiError::conflict(
-                "Completed publication pipeline for this project and commit required",
-            )
-        })?;
+            AND pp.config_source IN ('repository','development_workspace') FOR SHARE OF p,pp")
+            .bind(pipeline).bind(project).bind(commit).fetch_optional(&mut **tx).await
+            .map_err(ApiError::internal)?
+            .ok_or_else(|| ApiError::conflict("Completed publication pipeline for this project and commit required"))?;
     require_immutable_plan(&plan, &plan_hash, &config_hash, &raw, &source, commit)?;
     publication_image(tx, artifacts, &plan, pipeline, commit, job, artifact_name).await
 }
@@ -653,26 +571,12 @@ pub(crate) async fn finish(
     Ok(())
 }
 
-fn require_immutable_plan(
-    plan: &Value,
-    plan_hash: &str,
-    config_hash: &str,
-    raw_config: &str,
-    config_source: &str,
-    commit: &str,
-) -> Result<(), ApiError> {
-    let encoded = serde_json::to_vec(plan)
-        .map_err(|_| ApiError::conflict("Invalid publication execution plan"))?;
-    if plan["format"] != "v1-dag"
-        || plan["version"] != 1
-        || plan["resolved_commit_sha"] != commit
-        || plan["config_source"] != config_source
-        || format!("{:x}", Sha256::digest(encoded)) != plan_hash
-        || format!("{:x}", Sha256::digest(raw_config.as_bytes())) != config_hash
-    {
-        return Err(ApiError::conflict(
-            "Publication pipeline differs from its immutable execution plan",
-        ));
+fn require_immutable_plan(plan:&Value, plan_hash:&str, config_hash:&str, raw_config:&str, config_source:&str, commit:&str) -> Result<(),ApiError> {
+    let encoded=serde_json::to_vec(plan).map_err(|_|ApiError::conflict("Invalid publication execution plan"))?;
+    if plan["format"]!="v1-dag" || plan["version"]!=1 || plan["resolved_commit_sha"]!=commit
+        || plan["config_source"]!=config_source || format!("{:x}",Sha256::digest(encoded))!=plan_hash
+        || format!("{:x}",Sha256::digest(raw_config.as_bytes()))!=config_hash {
+        return Err(ApiError::conflict("Publication pipeline differs from its immutable execution plan"));
     }
     Ok(())
 }
@@ -690,34 +594,16 @@ pub(crate) async fn workspace_observation(
     source_pipeline: Uuid,
     recipe: &Value,
 ) -> Result<Value, ApiError> {
-    #[derive(sqlx::FromRow)]
-    struct WorkspaceDeploymentRow {
-        id: Uuid,
-        environment_id: Uuid,
-        attempt_id: Uuid,
-        job_id: Uuid,
-        runtime_input: Value,
-        runtime_receipt: Value,
-        plan: Value,
-        plan_sha256: String,
-    }
-
     let unavailable = || ApiError::conflict("workspace_deployment_receipt_unconfirmed");
-    let jobs = recipe["jobs"]
-        .as_object()
-        .filter(|jobs| jobs.len() == 1)
-        .ok_or_else(unavailable)?;
+    let jobs = recipe["jobs"].as_object().filter(|jobs| jobs.len() == 1).ok_or_else(unavailable)?;
     let (key, job) = jobs.iter().next().ok_or_else(unavailable)?;
-    let spec: HelmDeploySpec =
-        serde_json::from_value(job["helm_deploy"].clone()).map_err(|_| unavailable())?;
+    let spec: HelmDeploySpec = serde_json::from_value(job["helm_deploy"].clone()).map_err(|_| unavailable())?;
     spec.validate().map_err(|_| unavailable())?;
-    if spec.source_pipeline_id != Some(source_pipeline) {
-        return Err(unavailable());
-    }
+    if spec.source_pipeline_id != Some(source_pipeline) { return Err(unavailable()); }
     let raw = serde_json::to_string(recipe).map_err(|_| unavailable())?;
     let hash = format!("{:x}", Sha256::digest(raw.as_bytes()));
-    let rows: Vec<WorkspaceDeploymentRow> = sqlx::query_as(
-        "SELECT d.id,d.environment_id,a.id AS attempt_id,j.id AS job_id,d.runtime_input,d.runtime_receipt,pp.plan,pp.plan_sha256
+    let rows: Vec<(Uuid, Uuid, Uuid, Uuid, Value, Value, Value, String)> = sqlx::query_as(
+        "SELECT d.id,d.environment_id,a.id,j.id,d.runtime_input,d.runtime_receipt,pp.plan,pp.plan_sha256
          FROM development_workspace_operations o
          JOIN development_workspaces w ON w.id=o.workspace_id
          JOIN pipelines p ON p.id=o.pipeline_id AND p.project_id=w.project_id
@@ -735,51 +621,23 @@ pub(crate) async fn workspace_observation(
          AND d.runtime_phase='finished' AND d.runtime_input IS NOT NULL AND d.runtime_receipt IS NOT NULL"
     ).bind(operation).bind(workspace).bind(pipeline).bind(commit).bind(&raw).bind(&hash).bind(key).bind(spec.environment_id)
         .fetch_all(&mut **tx).await.map_err(ApiError::internal)?;
-    if rows.len() != 1 {
-        return Err(unavailable());
-    }
-    let row = &rows[0];
-    require_immutable_plan(
-        &row.plan,
-        &row.plan_sha256,
-        &hash,
-        &raw,
-        "development_workspace",
-        commit,
-    )
-    .map_err(|_| unavailable())?;
-    let selected = row.plan["jobs"]
-        .as_array()
-        .and_then(|jobs| {
-            let mut matches = jobs.iter().filter(|entry| entry["key"] == *key);
-            let selected = matches.next()?;
-            if matches.next().is_some() {
-                None
-            } else {
-                Some(selected)
-            }
-        })
-        .ok_or_else(unavailable)?;
-    if selected["helm_deploy"] != job["helm_deploy"] {
-        return Err(unavailable());
-    }
-    let offer: DeploymentOffer =
-        serde_json::from_value(row.runtime_input.clone()).map_err(|_| unavailable())?;
+    if rows.len() != 1 { return Err(unavailable()); }
+    let (id, environment, attempt, job_id, input, observed, plan, plan_hash) = &rows[0];
+    require_immutable_plan(plan,plan_hash,&hash,&raw,"development_workspace",commit).map_err(|_|unavailable())?;
+    let selected=plan["jobs"].as_array().and_then(|jobs| {
+        let mut matches=jobs.iter().filter(|entry|entry["key"]==*key);
+        let selected=matches.next()?;
+        if matches.next().is_some() {None}else{Some(selected)}
+    }).ok_or_else(unavailable)?;
+    if selected["helm_deploy"]!=job["helm_deploy"] { return Err(unavailable()); }
+    let offer: DeploymentOffer = serde_json::from_value(input.clone()).map_err(|_| unavailable())?;
     let observation: crate::domain::helm_deploy::DeploymentObservation =
-        serde_json::from_value(row.runtime_receipt.clone()).map_err(|_| unavailable())?;
+        serde_json::from_value(observed.clone()).map_err(|_| unavailable())?;
     offer.validate().map_err(|_| unavailable())?;
-    if offer.deployment_id != row.id
-        || offer.environment_id != row.environment_id
-        || offer.environment_id != spec.environment_id
-        || offer.pipeline_id != pipeline
-        || offer.source_pipeline_id != Some(source_pipeline)
-        || offer.source_commit != commit
-        || offer.attempt_id != row.attempt_id
-        || offer.job_id != row.job_id
-        || offer.receipt_artifact != spec.receipt_artifact
-        || !observation.validates(&offer)
-    {
-        return Err(unavailable());
-    }
+    if offer.deployment_id != *id || offer.environment_id != *environment || offer.environment_id != spec.environment_id
+        || offer.pipeline_id != pipeline || offer.source_pipeline_id != Some(source_pipeline)
+        || offer.source_commit != commit || offer.attempt_id != *attempt || offer.job_id != *job_id
+        || offer.receipt_artifact != spec.receipt_artifact || !observation.validates(&offer)
+    { return Err(unavailable()); }
     serde_json::to_value(observation).map_err(|_| unavailable())
 }

@@ -1528,15 +1528,10 @@ fn transport(config: &Config) -> anyhow::Result<(Client, String, Option<PathBuf>
 // Typed operator clients retain their separately qualified admission envelope;
 // repository commands use the ordinary job's existing ephemeral-storage budget.
 fn operator_client_tmp(manifest: &mut Value) -> anyhow::Result<()> {
-    let volumes = manifest["spec"]["volumes"]
-        .as_array_mut()
-        .context("volumes missing")?;
+    let volumes = manifest["spec"]["volumes"].as_array_mut().context("volumes missing")?;
     let mut selected = volumes.iter_mut().filter(|volume| volume["name"] == "tmp");
     let tmp = selected.next().context("operator client tmp missing")?;
-    ensure!(
-        selected.next().is_none(),
-        "operator client tmp is ambiguous"
-    );
+    ensure!(selected.next().is_none(), "operator client tmp is ambiguous");
     tmp["emptyDir"] = json!({"medium":"Memory","sizeLimit":"64Mi"});
     Ok(())
 }
@@ -1771,15 +1766,9 @@ pub fn unprepared_closure(
     generation: i64,
     workspace: &Path,
 ) -> anyhow::Result<Option<PathBuf>> {
-    ensure!(
-        generation > 0 && !attempt.is_nil() && !lease.is_nil(),
-        "invalid unprepared scope"
-    );
-    let directory = root.join(".kubernetes-control").join(format!(
-        "forge-{}-g{}",
-        attempt.simple(),
-        generation
-    ));
+    ensure!(generation > 0 && !attempt.is_nil() && !lease.is_nil(), "invalid unprepared scope");
+    let directory = root.join(".kubernetes-control")
+        .join(format!("forge-{}-g{}", attempt.simple(), generation));
     match fs::symlink_metadata(&directory) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
@@ -1796,36 +1785,18 @@ pub fn unprepared_closure(
         return Ok(None); // A prepared execution validates its own native custody.
     }
     let relative = workspace.strip_prefix(root)?;
-    ensure!(
-        proof.as_object().is_some_and(|value| value.len() == 7)
-            && proof["schemaVersion"] == 1
-            && proof["attemptId"] == json!(attempt)
-            && proof["leaseId"] == json!(lease)
-            && proof["generation"] == generation
-            && proof["workspace"] == json!(relative)
-            && proof["configSha256"]
-                .as_str()
-                .is_some_and(|value| value.len() == 64
-                    && value
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
-        "unprepared closure identity changed"
-    );
+    ensure!(proof.as_object().is_some_and(|value| value.len() == 7)
+        && proof["schemaVersion"] == 1 && proof["attemptId"] == json!(attempt)
+        && proof["leaseId"] == json!(lease) && proof["generation"] == generation
+        && proof["workspace"] == json!(relative)
+        && proof["configSha256"].as_str().is_some_and(|value|
+            value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
+        "unprepared closure identity changed");
     let _submission = submission_lock(&directory)?;
-    for name in [
-        "intent.json",
-        "issued.json",
-        "created.json",
-        "terminal.json",
-        "ack.json",
-        "cancel.json",
-        "cleanup-intent.json",
-    ] {
-        ensure!(
-            fs::symlink_metadata(directory.join(name))
-                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
-            "unprepared closure contains submitted state"
-        );
+    for name in ["intent.json", "issued.json", "created.json", "terminal.json", "ack.json", "cancel.json", "cleanup-intent.json"] {
+        ensure!(fs::symlink_metadata(directory.join(name))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+            "unprepared closure contains submitted state");
     }
     Ok(Some(directory))
 }
@@ -2101,99 +2072,44 @@ mod tests {
     #[test]
     fn application_venv_tmp_uses_disk_budget_and_keeps_attempts_isolated() {
         let c = config();
-        let scope = |generation| Scope {
-            job_id: Uuid::new_v4(),
-            attempt_id: Uuid::new_v4(),
-            lease_id: Uuid::new_v4(),
-            generation,
-            source_commit: "a".repeat(40),
-        };
-        let first = scope(1);
-        let second = scope(2);
+        let scope = |generation| Scope {job_id:Uuid::new_v4(),attempt_id:Uuid::new_v4(),
+            lease_id:Uuid::new_v4(),generation,source_commit:"a".repeat(40)};
+        let first = scope(1);let second = scope(2);
         let command = vec!["sh".into(),"-ec".into(),
             "python -m venv /tmp/marketplace-venv; /tmp/marketplace-venv/bin/python -m pip install '.[dev]'".into()];
-        let make = |s: &Scope, path: &str| {
-            pod(
-                &c,
-                s,
-                &s.name(),
-                path,
-                &c.allowed_images[0],
-                &command,
-                &[],
-                60,
-            )
-        };
-        let one = make(&first, "attempt-first/workspace");
-        let two = make(&second, "attempt-second/workspace");
-        for p in [&one, &two] {
-            let tmp = p["spec"]["volumes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|v| v["name"] == "tmp")
-                .unwrap();
-            assert_eq!(
-                tmp["emptyDir"],
-                json!({"sizeLimit":c.resources.ephemeral_storage_bytes.to_string()})
-            );
-            assert!(c.resources.ephemeral_storage_bytes > 64 * 1024 * 1024);
-            for kind in ["requests", "limits"] {
-                assert_eq!(
-                    p["spec"]["containers"][0]["resources"][kind]["ephemeral-storage"],
-                    c.resources.ephemeral_storage_bytes.to_string()
-                );
+        let make = |s:&Scope, path:&str| pod(&c,s,&s.name(),path,&c.allowed_images[0],&command,&[],60);
+        let one = make(&first,"attempt-first/workspace");
+        let two = make(&second,"attempt-second/workspace");
+        for p in [&one,&two] {
+            let tmp = p["spec"]["volumes"].as_array().unwrap().iter().find(|v|v["name"]=="tmp").unwrap();
+            assert_eq!(tmp["emptyDir"],json!({"sizeLimit":c.resources.ephemeral_storage_bytes.to_string()}));
+            assert!(c.resources.ephemeral_storage_bytes > 64*1024*1024);
+            for kind in ["requests","limits"] {
+                assert_eq!(p["spec"]["containers"][0]["resources"][kind]["ephemeral-storage"],
+                    c.resources.ephemeral_storage_bytes.to_string());
             }
-            assert_eq!(p["spec"]["containers"][0]["command"], json!(command));
-            assert_eq!(
-                p["spec"]["containers"][0]["volumeMounts"][1],
-                json!({"name":"tmp","mountPath":"/tmp"})
-            );
-            assert_eq!(
-                p["spec"]["containers"][0]["securityContext"]["readOnlyRootFilesystem"],
-                true
-            );
+            assert_eq!(p["spec"]["containers"][0]["command"],json!(command));
+            assert_eq!(p["spec"]["containers"][0]["volumeMounts"][1],json!({"name":"tmp","mountPath":"/tmp"}));
+            assert_eq!(p["spec"]["containers"][0]["securityContext"]["readOnlyRootFilesystem"],true);
             assert!(!p.to_string().contains("hostPath"));
         }
-        assert_ne!(one["metadata"]["name"], two["metadata"]["name"]);
-        assert_ne!(
-            one["spec"]["containers"][0]["volumeMounts"][0]["subPath"],
-            two["spec"]["containers"][0]["volumeMounts"][0]["subPath"]
-        );
+        assert_ne!(one["metadata"]["name"],two["metadata"]["name"]);
+        assert_ne!(one["spec"]["containers"][0]["volumeMounts"][0]["subPath"],
+            two["spec"]["containers"][0]["volumeMounts"][0]["subPath"]);
     }
 
     #[test]
     fn typed_operator_clients_keep_the_accepted_tmp_contract_without_changing_workspace() {
         let c = config();
-        let s = Scope {
-            job_id: Uuid::new_v4(),
-            attempt_id: Uuid::new_v4(),
-            lease_id: Uuid::new_v4(),
-            generation: 1,
-            source_commit: "a".repeat(40),
-        };
-        let mut p = pod(
-            &c,
-            &s,
-            &s.name(),
-            "attempt-own/workspace",
-            &c.allowed_images[0],
-            &["true".into()],
-            &[],
-            60,
-        );
+        let s = Scope {job_id:Uuid::new_v4(),attempt_id:Uuid::new_v4(),lease_id:Uuid::new_v4(),
+            generation:1,source_commit:"a".repeat(40)};
+        let mut p = pod(&c,&s,&s.name(),"attempt-own/workspace",&c.allowed_images[0],&["true".into()],&[],60);
         let before = p.clone();
         operator_client_tmp(&mut p).unwrap();
-        assert_eq!(
-            p["spec"]["volumes"][1],
-            json!({"name":"tmp","emptyDir":{"medium":"Memory","sizeLimit":"64Mi"}})
-        );
+        assert_eq!(p["spec"]["volumes"][1],json!({"name":"tmp","emptyDir":{"medium":"Memory","sizeLimit":"64Mi"}}));
         p["spec"]["volumes"][1] = before["spec"]["volumes"][1].clone();
-        assert_eq!(p, before);
-        p["spec"]["volumes"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"name":"tmp","emptyDir":{}}));
+        assert_eq!(p,before);
+        p["spec"]["volumes"].as_array_mut().unwrap().push(json!({"name":"tmp","emptyDir":{}}));
         assert!(operator_client_tmp(&mut p).is_err());
     }
     #[test]
@@ -2673,37 +2589,12 @@ mod lifecycle_tests {
         assert!(!workspace.checkout().exists());
         assert_eq!(state.lock().unwrap().creates, 0);
         assert_eq!(
-            unprepared_closure(
-                &root,
-                scope.attempt_id,
-                scope.lease_id,
-                scope.generation,
-                workspace.checkout()
-            )
-            .unwrap(),
+            unprepared_closure(&root, scope.attempt_id, scope.lease_id, scope.generation, workspace.checkout()).unwrap(),
             Some(directory.clone())
         );
-        assert!(
-            unprepared_closure(
-                &root,
-                scope.attempt_id,
-                Uuid::new_v4(),
-                scope.generation,
-                workspace.checkout()
-            )
-            .is_err()
-        );
+        assert!(unprepared_closure(&root, scope.attempt_id, Uuid::new_v4(), scope.generation, workspace.checkout()).is_err());
         write_once(&directory.join("issued.json"), b"{}").unwrap();
-        assert!(
-            unprepared_closure(
-                &root,
-                scope.attempt_id,
-                scope.lease_id,
-                scope.generation,
-                workspace.checkout()
-            )
-            .is_err()
-        );
+        assert!(unprepared_closure(&root, scope.attempt_id, scope.lease_id, scope.generation, workspace.checkout()).is_err());
         assert!(
             close_unprepared_with_transport(
                 &execution.config,

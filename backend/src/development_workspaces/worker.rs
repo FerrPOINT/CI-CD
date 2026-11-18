@@ -122,22 +122,10 @@ pub(super) async fn tick(state: &AppState) -> Result<(), ApiError> {
                     Some("register" | "create" | "observe" | "start" | "stop")
                 );
                 let mut result = json!({"reason":if native {"native_result_unconfirmed"}else{error.message.as_str()},"status":error.status.as_u16()});
-                if work.execution_plan.get("baseResourceTarget").is_some()
-                    && error.status.is_server_error()
-                {
+                if work.execution_plan.get("baseResourceTarget").is_some() && error.status.is_server_error() {
                     result["requiresReconciliation"] = json!(true);
                 }
-                finish(
-                    pool,
-                    &work,
-                    if native || error.status.is_server_error() {
-                        "unknown"
-                    } else {
-                        "failed"
-                    },
-                    result,
-                )
-                .await?;
+                finish(pool,&work,if native || error.status.is_server_error() {"unknown"}else{"failed"},result).await?;
             }
         }
     }
@@ -162,14 +150,11 @@ async fn execute(
         }
         let selected = super::catalog::delivery_environment(&work.execution_plan)?
             .unwrap_or(workspace.environment_id);
-        let environment = if selected == workspace.environment_id {
-            environment
-        } else {
+        let environment = if selected == workspace.environment_id { environment } else {
             super::catalog::execution_target(pool, selected, workspace.project_id).await?
         };
         if work.execution_plan["environment"] != environment
-            || work.execution_plan["environmentHash"]
-                != store::request_hash(&environment).map_err(super::error)?
+            || work.execution_plan["environmentHash"] != store::request_hash(&environment).map_err(super::error)?
         {
             return Err(ApiError::conflict("workspace_environment_target_drift"));
         }
@@ -278,7 +263,7 @@ async fn execute(
         sqlx::query("SELECT id FROM development_workspaces WHERE id=$1 FOR UPDATE").bind(workspace.id).fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
         if work.execution_plan.get("baseResourceTarget").is_some() {
             // Recovery authorizes observation, never adoption of another actor's session.
-            let original = super::machine::verify(&mut tx, &workspace, work.id, work.actor_id,
+            let original = super::machine::verify(&mut *tx, &workspace, work.id, work.actor_id,
                 work.owner_subject, &action, &work.execution_plan, &state.config.secrets).await?;
             let WorkspaceAction::Check { source_commit, .. } = &action else {
                 return Err(ApiError::forbidden());
@@ -415,12 +400,7 @@ async fn execute(
     }).await
 }
 
-pub(super) async fn confirm_commit(
-    root: &std::path::Path,
-    storage: &str,
-    commit: &str,
-    candidate: Option<&str>,
-) -> Result<(), ApiError> {
+pub(super) async fn confirm_commit(root: &std::path::Path, storage: &str, commit: &str, candidate: Option<&str>) -> Result<(), ApiError> {
     let name = crate::git_host::validate_repo_name(storage)
         .map_err(|_| ApiError::conflict("workspace_repository_identity_invalid"))?;
     let mut command = tokio::process::Command::new("git");
@@ -441,11 +421,7 @@ pub(super) async fn confirm_commit(
         .map_err(|_| ApiError::service_unavailable("workspace_source_observation_timeout"))?
         .map_err(|_| ApiError::conflict("workspace_source_unavailable"))?;
     if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim() != commit {
-        return Err(ApiError::conflict(if candidate.is_some() {
-            "workspace_candidate_commit_changed"
-        } else {
-            "workspace_source_commit_missing"
-        }));
+        return Err(ApiError::conflict(if candidate.is_some() {"workspace_candidate_commit_changed"} else {"workspace_source_commit_missing"}));
     }
     Ok(())
 }
@@ -511,13 +487,8 @@ async fn poll_pipeline(pool: &PgPool, work: &Work) -> Result<(), ApiError> {
         .await
         .map_err(ApiError::internal)?;
     let status: String = sqlx::query_scalar("SELECT status FROM pipelines WHERE id=$1 FOR SHARE")
-        .bind(pipeline)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
-    if !matches!(status.as_str(), "success" | "failed" | "canceled") {
-        return Ok(());
-    }
+        .bind(pipeline).fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
+    if !matches!(status.as_str(), "success" | "failed" | "canceled") { return Ok(()); }
     if store::workspace_busy(&mut tx, work.workspace_id)
         .await
         .map_err(super::error)?
@@ -538,24 +509,11 @@ async fn poll_pipeline(pool: &PgPool, work: &Work) -> Result<(), ApiError> {
     }
     let mut result = json!({"state":if status=="success" {"succeeded"}else{"failed"},"pipelineId":pipeline,"pipelineStatus":status});
     if work.execution_plan.get("developerAuthority").is_some()
-        && let WorkspaceAction::Check {
-            source_commit,
-            source_pipeline_id: Some(source),
-            ..
-        } = serde_json::from_value(work.request.clone())
-            .map_err(|_| ApiError::conflict("workspace_saved_command_invalid"))?
+        && let WorkspaceAction::Check { source_commit, source_pipeline_id: Some(source), .. } =
+            serde_json::from_value(work.request.clone()).map_err(|_| ApiError::conflict("workspace_saved_command_invalid"))?
     {
-        match crate::deployment_runtime::workspace_observation(
-            &mut tx,
-            work.id,
-            work.workspace_id,
-            pipeline,
-            &source_commit,
-            source,
-            &work.execution_plan["pipeline"],
-        )
-        .await
-        {
+        match crate::deployment_runtime::workspace_observation(&mut tx, work.id, work.workspace_id,
+            pipeline, &source_commit, source, &work.execution_plan["pipeline"]).await {
             Ok(observation) if status != "success" || observation["phase"] == "deployed" => {
                 result["deploymentObservation"] = observation;
             }
@@ -566,7 +524,7 @@ async fn poll_pipeline(pool: &PgPool, work: &Work) -> Result<(), ApiError> {
             }
         }
     }
-    finish_tx(&mut tx, work, &result).await?;
+    finish_tx(&mut tx,work,&result).await?;
     tx.commit().await.map_err(ApiError::internal)?;
     Ok(())
 }
