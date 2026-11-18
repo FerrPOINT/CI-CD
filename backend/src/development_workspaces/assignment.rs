@@ -482,22 +482,22 @@ mod tests {
 
     #[test]
     fn deployment_assignment_rejects_runtime_free_forge_checks_without_changing_developer_access() {
-        let namespace = NamespaceRef {
+        let space = SpaceRef {
             registry_instance_id: Uuid::new_v4(),
-            namespace_id: Uuid::new_v4(),
+            space_id: Uuid::new_v4(),
         };
         let (tracker, project, task, actor, repository, workspace) = (
             Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(),
             Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(),
         );
-        let mut value = context(&namespace, tracker, project, task, actor, repository, workspace);
+        let mut value = context(&space, tracker, project, task, actor, repository, workspace);
         let developer = WorkspaceAssignment::read(
-            &value, &namespace, tracker, project, task, actor, repository, workspace,
+            &value, &space, tracker, project, task, actor, repository, workspace,
             AssignmentAccess::Active,
         ).unwrap().0;
         value["execution"]["stage"] = json!("Deployment");
         let deployment = WorkspaceAssignment::read(
-            &value, &namespace, tracker, project, task, actor, repository, workspace,
+            &value, &space, tracker, project, task, actor, repository, workspace,
             AssignmentAccess::Active,
         ).unwrap().0;
         for recipe in ["application-acceptance", "checkout-verification"] {
