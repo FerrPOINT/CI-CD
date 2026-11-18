@@ -331,7 +331,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     );
     git_scope::verify(&pool, profile.clone()).await;
     space_owner::verify(&pool, profile.clone(), runner_owner).await;
-    group_drain::verify(&pool).await;
+    group_drain::verify(&pool, runner_owner).await;
     server.abort();
     pool.close().await;
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
