@@ -19,13 +19,21 @@ pub(super) struct Work {
 }
 
 impl Work {
-    pub(super) async fn record_owner(&self, pool: &PgPool, subject: Uuid) {
+    pub(super) async fn prepare_execution(&self, pool: &PgPool, subject: Uuid) {
         sqlx::query("INSERT INTO pipeline_human_owners(pipeline_id,owner_subject) VALUES($1,$2)")
             .bind(self.pipeline)
             .bind(subject)
             .execute(pool)
             .await
             .unwrap();
+        sqlx::query(
+            "INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,config_sha256,plan_sha256,raw_config,plan)
+             VALUES($1,'repository','forge-dsl/1.0.0','main',repeat('a',64),repeat('b',64),'fixture','{\"format\":\"v1-dag\",\"version\":1}')",
+        )
+        .bind(self.pipeline)
+        .execute(pool)
+        .await
+        .unwrap();
     }
 }
 
@@ -226,7 +234,7 @@ pub async fn verify(pool: &PgPool, runner_owner: Uuid) {
 
 async fn verify_embedded_completion(pool: &PgPool, runner_owner: Uuid) {
     let w = work(pool, None).await;
-    w.record_owner(pool, runner_owner).await;
+    w.prepare_execution(pool, runner_owner).await;
     let root = std::env::temp_dir().join(format!("forge-drain-native-{}", w.pipeline));
     let source = root.join("source");
     let bare = root.join("bare");

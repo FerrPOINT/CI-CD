@@ -313,7 +313,7 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
         .unwrap();
     let restored_space = command(registry, instance, Uuid::new_v4());
     let restored_work = group_drain::work(pool, None).await;
-    restored_work.record_owner(pool, runner_owner).await;
+    restored_work.prepare_execution(pool, runner_owner).await;
     let restored_group = restored_work.group;
     assert!(ack(send(&http, &origin, &restored_space).await, &restored_space)
         .await.local_resource.is_none());
@@ -323,12 +323,6 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
         restored_group,
         instance,
     ).await;
-    sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,config_sha256,plan_sha256,raw_config,plan)
-                 VALUES($1,'repository','forge-dsl/1.0.0','main',repeat('a',64),repeat('b',64),'fixture','{\"format\":\"v1-dag\",\"version\":1}')")
-        .bind(restored_work.pipeline)
-        .execute(pool)
-        .await
-        .unwrap();
     let restored_repo = sqlx::query_scalar("SELECT repository_id FROM projects WHERE id=$1")
         .bind(restored_work.project)
         .fetch_one(pool)
