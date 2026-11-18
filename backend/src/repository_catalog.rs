@@ -740,7 +740,7 @@ pub async fn create(
 }
 
 #[utoipa::path(put,operation_id="forge_repository_catalog_connect_delivery",path="/api/v1/catalog/repositories/{id}/delivery-configs/{project_id}",tag="namespaces",params(("id"=Uuid,Path),("project_id"=Uuid,Path)),responses((status=200,description="Explicit stable repository/config mapping")))]
-pub async fn connect_delivery(
+pub(crate) async fn connect_delivery(
     State(state): State<Arc<AppState>>,
     Path((id, project)): Path<(Uuid, Uuid)>,
     axum::Extension(claims): axum::Extension<crate::auth::AccessClaims>,
