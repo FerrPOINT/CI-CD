@@ -64,9 +64,9 @@ Machine subjects проверяются до human/admin mapping; service scopes
 
 Admission pool имеет две дополнительные connections, основной pool остаётся
 для API/hooks. Общий PostgreSQL budget проверяется до cohort rollout.
-UI включается `VITE_NAMESPACE_ENABLED=true` после compatible schema/cohort.
-Rollback сохраняет guards даже с выключенным UI; старые namespace-unaware
-writers после активации не допускаются.
+UI всегда использует актуальный каталог пространств. Перед установкой
+согласуйте схему и сервисы установки. Rollback сохраняет ограничения записи
+для пространств и требует соответствующего актуальному контракту writer.
 
 ## Пространства и CI-конфигурации
 

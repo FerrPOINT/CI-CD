@@ -13,8 +13,6 @@ RUN corepack enable && corepack prepare pnpm@10.28.1 --activate && pnpm install 
 COPY CI-CD/frontend/ ./
 ARG VITE_APP_BASE_PATH="/"
 ENV VITE_APP_BASE_PATH=${VITE_APP_BASE_PATH}
-ARG VITE_NAMESPACE_ENABLED="false"
-ENV VITE_NAMESPACE_ENABLED=${VITE_NAMESPACE_ENABLED}
 ARG VITE_PLATFORM_BRANDING_URL=""
 ENV VITE_PLATFORM_BRANDING_URL=${VITE_PLATFORM_BRANDING_URL}
 ARG VITE_PLATFORM_SERVICES_URL=""
@@ -31,8 +29,6 @@ RUN pnpm build
 
 FROM nginx:1.31.4-alpine
 ENV NGINX_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE=1
-ARG VITE_NAMESPACE_ENABLED="false"
-LABEL io.pdlc.namespace-ui.enabled=${VITE_NAMESPACE_ENABLED}
 COPY CI-CD/frontend/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
 EXPOSE 80
