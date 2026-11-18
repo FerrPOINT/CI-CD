@@ -66,7 +66,15 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
   let profile=expected.read().unwrap().clone();async move{
    assert!(matches!(uri.query(), None | Some("include_lifetime=true")),"known legacy/v2 introspection contracts only");
    assert_eq!(headers.get("authorization").unwrap(),"Bearer sdlc_pat_fixture_product_roles");
-   Json(serde_json::json!({"sub":profile.subject,"email":"fixture@example.test","subject_role":profile.role,"scopes":profile.scopes,"observed_at":chrono::Utc::now(),"expires_at":chrono::Utc::now()+chrono::Duration::seconds(profile.expires_in)}))
+   let observed=chrono::Utc::now();
+   let expires=observed+chrono::Duration::seconds(profile.expires_in);
+   let mut payload=serde_json::json!({"sub":profile.subject,"email":"fixture@example.test","subject_role":profile.role,"scopes":profile.scopes,"observed_at":observed,"expires_at":expires});
+   if profile.role!="service_account" {
+    payload["application_access"]=serde_json::json!({"schema_version":1,"issuer":format!("http://{}",headers["host"].to_str().unwrap()),
+      "subject":profile.subject,"role":if profile.role=="admin" {"admin"}else{"user"},
+      "applications":["ci-cd"],"revision":1,"enforced":true,"observed_at":observed,"expires_at":expires});
+   }
+   Json(payload)
   }
  }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -75,6 +83,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     unsafe {
         std::env::set_var("CICD_AUTH__CENTRAL_JWKS_URI", format!("{origin}/oidc/jwks"));
         std::env::set_var("CICD_AUTH__CENTRAL_ISSUER", &origin);
+        std::env::set_var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_REQUIRED", "true");
     }
     let actor = try_verified_central("sdlc_pat_fixture_product_roles")
         .await
