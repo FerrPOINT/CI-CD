@@ -262,6 +262,8 @@ pub(super) async fn verify(
     );
     println!("PR create/action scopes, owner aliases, viewer denial and SQL expiry rollback: PASS");
     // Task-link metadata is the same repository-owned resource, not a separate bypass.
+    let primary: Value = sqlx::query_scalar("SELECT jsonb_build_object('tracker_instance_id',primary_tracker_instance_id,'task_id',primary_task_id) FROM pull_requests WHERE repository_id=$1 AND number=1")
+        .bind(repository).fetch_one(pool).await.unwrap();
     let tracker = Uuid::new_v4();
     let task = Uuid::new_v4();
     let inserted=sqlx::query(
@@ -270,7 +272,7 @@ pub(super) async fn verify(
     assert_eq!(inserted.rows_affected(), 1);
     for (path, expected) in [
         (
-            format!("/api/v1/catalog/repositories/{repository}/pulls/1/tasks?limit=1"),
+            format!("/api/v1/catalog/repositories/{repository}/pulls/1/tasks"),
             200,
         ),
         (
@@ -289,8 +291,25 @@ pub(super) async fn verify(
         assert_eq!(status.as_u16(), expected, "task links: {text}");
         if expected == 200 {
             let value: Value = serde_json::from_str(&text).unwrap();
-            assert_eq!(value[0]["task_key"], "TASK-42");
-            assert_eq!(value[0]["task"]["task_id"], task.to_string());
+            let links = value.as_array().unwrap();
+            assert_eq!(
+                links.len(),
+                2,
+                "primary and additional task links are retained"
+            );
+            let added = links
+                .iter()
+                .find(|link| {
+                    link["task"]["task_id"] == task.to_string()
+                        && link["task"]["tracker_instance_id"] == tracker.to_string()
+                })
+                .unwrap();
+            assert_eq!(added["task_key"], "TASK-42");
+            assert!(
+                links
+                    .iter()
+                    .any(|link| link["task"] == primary && link["task_key"] == "FIXTURE-1")
+            );
         } else {
             assert!(!text.contains("TASK-42"));
         }
