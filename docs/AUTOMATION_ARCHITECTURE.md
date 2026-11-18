@@ -25,8 +25,8 @@ PostgreSQL остаётся единственным источником ист
 |---|---|---|
 | Расписания | Таблица `schedules`, CRUD, строгий 5-польный UTC cron, persisted `next_fire_at`, `schedule_fires` unique slot и idempotent pipeline trigger. | Durable scheduler с IANA timezone, учётом DST, политикой пропущенных запусков, multi-replica leases и аудитом. |
 | Git push | Generated post-receive вызывает `/api/v1/internal/git-push` с обязательными repository UUID/ref/commit SHA. Нативный receive owner с application admission передаёт уже разрешённую идентичность в тот же обработчик. Прежние payload по имени/без SHA и смешанные task payload отклоняются. Pipeline закрепляется за исходным SHA; повтор использует сохранённый ключ. Hook best-effort не откатывает push. | Надёжная доставка уведомления с проверяемым исходом и immutable ingress evidence. |
-| Связь проекта с репозиторием | Поиск первого `projects.repository_url ILIKE '%<repo>.git'`. | Явная связь `project_repositories`, уникальная в пределах назначения и независимая от URL-шаблонов. |
-| Запуск pipeline | Pipeline создаётся сразу в HTTP-обработчике; нет `source_event_id`, SHA и dedupe key. | Создание pipeline в транзакции с причиной запуска, неизменяемым commit SHA и уникальностью по событию-триггеру. |
+| Связь проекта с репозиторием | projects.repository_id ссылается на UUID каталога. Push policy явно выбирает одну CI-конфигурацию либо отключает запуск. Поиск по URL-tail и выбор первой конфигурации отсутствуют. | Сохранение явной связи и проверяемого решения при изменении конфигурации. |
+| Запуск pipeline | Для Git push сохраняется решение по репозиторию/ref/commit. Pipeline создаётся на точном SHA с исходным ключом идемпотентности; повтор возвращает прежний pipeline ID. | Причина запуска и транзакционные гарантии должны сохраняться при развитии ingress. |
 | Webhooks | Сохраняются `url`, `events`, `enabled`, optional secret; terminal pipeline events создают `domain_events`/`outbox_messages`, worker выполняет basic retry/backoff, HMAC signing и пишет bounded delivery attempts/history. | Подписки с HMAC, версиями секретов, full delivery history, ограниченными повторными попытками, replay и dead-letter состояниями. |
 | Уведомления | Сохраняются channel/target/enabled; `in_app`/`sse` каналы получают terminal pipeline events через local outbox history/API/SSE. | Правила, получатели, шаблоны, предпочтения, внешние адаптеры каналов, агрегация и история доставок. |
 | Фоновая обработка | Есть embedded runner, scheduler/outbox worker и polling loops для current MVP. Нет production lease-контура. | Независимые типы workers с lease в PostgreSQL, `FOR UPDATE SKIP LOCKED`, `LISTEN/NOTIFY` как ускорением и безопасным shutdown. |
@@ -1205,11 +1205,17 @@ Migration window, параллельный endpoint и fallback к старом�
 полей. Native callbacks и hooks используют один обработчик точного коммита;
 идемпотентность ранее завершённых операций сохраняет исходные ключи и pipeline ID.
 
-Перенос schedule/subscription/notification records должен явно отображать
-исходное поведение. Он не включает отправку сообщений на прежние targets
-или изменение секретов без поручения. Неизвестные исторические значения
-не выдумываются: например, отсутствие подтверждённого SHA у прежней pipeline
-остаётся фактом истории, а не основанием выполнять прежний протокол.
+Правила отображения при введении новых данных сохраняют исходное поведение.
+Расписания сейчас используют UTC: новое поле timezone получает UTC и явно
+отображается владельцу. При переносе webhooks в subscriptions сохраняются
+URL/events/enabled и факт отсутствующего секрета; отправка остаётся выключенной
+до явной настройки секрета. При переносе notification_configs назначения
+и rules не включаются автоматически на прежние targets. Эти правила не
+означают, что будущая схема уже установлена.
+
+Неизвестные исторические значения не выдумываются: отсутствие подтверждённого
+SHA у прежней pipeline остаётся фактом истории, а не основанием выполнять
+прежний протокол. Сохранённые ключи повторных операций не пересоздаются.
 
 Миграции проверяются на изолированных заполненных fixtures с доказательством
 сохранности IDs, истории и связей. Production snapshots и backup не создаются
