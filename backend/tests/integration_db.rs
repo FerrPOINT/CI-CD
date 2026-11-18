@@ -429,7 +429,22 @@ async fn metrics_count_recent_terminal_jobs_by_finished_at() {
     .await
     .expect("insert terminal metric jobs");
 
-    cicd::metrics::refresh_state_gauges(&pool).await;
+    for enabled in [false, true] {
+        let mut runtime = cicd::config::RuntimeConfig::test_default();
+        runtime.runner.embedded_enabled = enabled;
+        let git = runtime.git.to_git_config();
+        let router =
+            cicd::api::app_with_git_and_config(Some(pool.clone()), git, None, runtime).unwrap();
+        let response = router
+            .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let text = std::str::from_utf8(&body).unwrap();
+        let expected = format!("forge_runner_embedded_enabled {}", u8::from(enabled));
+        assert!(text.lines().any(|line| line == expected));
+    }
 
     assert_eq!(
         cicd::metrics::JOBS_FAILED_24H.load(std::sync::atomic::Ordering::Relaxed),
@@ -5217,7 +5232,14 @@ async fn embedded_runner_closes_lease_when_prepare_fails() {
     .await
     .expect("insert attempt");
 
-    cicd::runner::run_job(pool.clone(), job_id, cicd::runner::RunningJobs::default()).await;
+    let runtime = cicd::config::RuntimeConfig::test_default();
+    cicd::runner::run_job_with_config(
+        pool.clone(),
+        job_id,
+        cicd::runner::RunningJobs::default(),
+        cicd::runner::RuntimeRunnerConfig::from_config(&runtime),
+    )
+    .await;
 
     let (job_status, job_finished_at): (String, Option<chrono::DateTime<chrono::Utc>>) =
         sqlx::query_as("SELECT status, finished_at FROM jobs WHERE id = $1")
