@@ -232,6 +232,25 @@ async fn reviewer_http_git_migration_paging_comments_and_restart() {
                 .bind(pull).bind(repository).bind(tracker).bind(linked).bind(registry).bind(namespace).bind(&head).bind(user).execute(&pool).await.unwrap();
         }
     }
+    // The pre-117 task links above were written under the historical scope
+    // trigger. The upgrade also requires the verified current Space receipt.
+    let operation = Uuid::new_v4();
+    let space = json!({"registry_instance_id": registry, "space_id": namespace});
+    let command = json!({
+        "schema_version":2, "space":space, "participant_instance_id":forge,
+        "operation_id":operation, "revision":1, "desired_state":"active",
+        "metadata":{"slug":"review-space","name":"Review","description":"",
+                    "responsible_subject":"review-fixture"}
+    });
+    let receipt = json!({
+        "schema_version":2, "space":space, "participant_instance_id":forge,
+        "operation_id":operation, "revision":1, "state":"active", "drained":true,
+        "local_resource":{"kind":"git_group","instance_id":forge,"resource_id":group}
+    });
+    sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command) VALUES($1,$2,$3,1,'active',$4,$5)")
+        .bind(registry).bind(namespace).bind(group).bind(operation).bind(&command).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO forge_space_owner_operations(operation_id,registry_instance_id,space_id,revision,command,readback,owner_issuer,owner_subject) VALUES($1,$2,$3,1,$4,$5,'https://owner.fixture.invalid','review-fixture')")
+        .bind(operation).bind(registry).bind(namespace).bind(command).bind(receipt).execute(&pool).await.unwrap();
     catalog.run(&pool).await.unwrap();
     catalog.run(&pool).await.unwrap();
     let mappings: Vec<Option<Uuid>> =

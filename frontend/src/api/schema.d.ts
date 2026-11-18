@@ -1181,22 +1181,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/namespace-resources/git_group/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["forge_namespace_readback"];
-        put: operations["forge_namespace_apply"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/namespace-task-evidence/{tracker}/{task}": {
         parameters: {
             query?: never;
@@ -2623,6 +2607,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/spaces/{registry}/{space}/git-group": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["attach_space_git_group"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/spaces/{registry}/{space}/owner-state": {
         parameters: {
             query?: never;
@@ -3501,6 +3501,13 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        GitGroupAttachment: {
+            /** Format: int64 */
+            expected_space_revision: number;
+            /** Format: uuid */
+            group_id: string;
+            slug: string;
+        };
         GitPushEvent: {
             new_rev?: string | null;
             old_rev?: string | null;
@@ -3930,18 +3937,6 @@ export interface components {
             /** Format: int64 */
             total: number;
         };
-        OwnerCommand: {
-            create_spec?: unknown;
-            /** Format: int64 */
-            generation: number;
-            namespace: components["schemas"]["NamespaceRef"];
-            /** Format: uuid */
-            operation_id: string;
-            resource: components["schemas"]["ResourceRef"];
-            /** Format: int32 */
-            schema_version: number;
-            state: string;
-        };
         OwnerDeliverySelection: {
             action: components["schemas"]["OwnerDeliverySelectionAction"];
             artifact: components["schemas"]["CandidateArtifactEvidence"];
@@ -3953,18 +3948,6 @@ export interface components {
         };
         /** @enum {string} */
         OwnerDeliverySelectionAction: "deploy";
-        OwnerReadback: {
-            drained: boolean;
-            /** Format: int64 */
-            generation: number;
-            namespace: components["schemas"]["NamespaceRef"];
-            /** Format: uuid */
-            operation_id: string;
-            resource: components["schemas"]["ResourceRef"];
-            /** Format: int32 */
-            schema_version: number;
-            state: string;
-        };
         Pipeline: {
             /** Format: date-time */
             created_at: string;
@@ -7916,66 +7899,6 @@ export interface operations {
             };
         };
     };
-    forge_namespace_readback: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OwnerReadback"];
-                };
-            };
-            /** @description Binding not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    forge_namespace_apply: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["OwnerCommand"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OwnerReadback"];
-                };
-            };
-            /** @description Binding/fence conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
     forge_task_pull_evidence: {
         parameters: {
             query: {
@@ -11677,6 +11600,46 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["WorkspaceSummary"];
                 };
+            };
+        };
+    };
+    attach_space_git_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                registry: string;
+                space: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitGroupAttachment"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourceRef"];
+                };
+            };
+            /** @description Registered Forge owner required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Attachment or revision conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

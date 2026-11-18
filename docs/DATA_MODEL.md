@@ -276,9 +276,9 @@ Legacy foreign keys сохраняют CASCADE, но admission и database trigg
 удаление CI-конфигурации с execution/deployment history или managed binding.
 Это не операция каскадного удаления пользовательской истории.
 
-### Namespace и презентационная проекция (0090–0091)
+### Пространство и каталог репозиториев
 
-Admin Namespace связывается с `git_groups` через `forge_namespace_bindings`.
+`forge_space_catalog.group_id` связывает пространство Admin с `git_groups`.
 `repository_catalog.id` — публичная stable repository identity; hosted storage
 и flat aliases живут отдельно. PR использует `repository_id`, сохраняя прежние
 номера и legacy names. `projects.repository_id` связывает CI-конфигурацию ровно
@@ -289,6 +289,11 @@ Admin Namespace связывается с `git_groups` через `forge_namespa
 единственную Git-группу пространства, если она подключена. Tracker хранит
 отношения проектов и задач с пространствами. Записанный в рабочем окружении
 `tracker_project_id` сохраняет его выбранный проект.
+
+Миграция `0122` сверяет прежние привязки с подтверждённой проекцией и квитанцией
+владельца. Она сохраняет исходные записи как события `space.group_binding_retired`
+в `audit_log` и удаляет прежнюю таблицу привязок. Условия перехода описаны в
+[ADR 0049](adr/0049-current-space-git-group.md).
 
 `delivery_configuration_operations` хранит immutable payload/actor/readback
 атомарного create. `repository_push_configs` хранит nullable конфигурацию

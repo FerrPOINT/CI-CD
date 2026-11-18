@@ -259,7 +259,7 @@ pub(super) async fn verify(
     let tracker = Uuid::new_v4();
     let task = Uuid::new_v4();
     let inserted=sqlx::query(
-        "INSERT INTO pull_task_links(pull_request_id,repository_id,tracker_instance_id,task_id,registry_instance_id,namespace_id,source_commit_sha,created_by_user_id,task_key_snapshot) SELECT p.id,p.repository_id,$2,$3,b.registry_instance_id,b.namespace_id,$4,u.id,'TASK-42' FROM pull_requests p JOIN repository_catalog r ON r.id=p.repository_id JOIN forge_namespace_bindings b ON b.resource_id=r.group_id JOIN users u ON u.central_sub=$5 WHERE p.repository_id=$1 AND p.number=1",
+        "INSERT INTO pull_task_links(pull_request_id,repository_id,tracker_instance_id,task_id,registry_instance_id,namespace_id,source_commit_sha,created_by_user_id,task_key_snapshot) SELECT p.id,p.repository_id,$2,$3,b.registry_instance_id,b.space_id,$4,u.id,'TASK-42' FROM pull_requests p JOIN repository_catalog r ON r.id=p.repository_id JOIN forge_space_catalog b ON b.group_id=r.group_id JOIN users u ON u.central_sub=$5 WHERE p.repository_id=$1 AND p.number=1",
     ).bind(repository).bind(tracker).bind(task).bind(&base).bind(saved.subject.to_string()).execute(pool).await.unwrap();
     assert_eq!(inserted.rows_affected(), 1);
     for (path, expected) in [
@@ -328,7 +328,7 @@ pub(super) async fn verify(
     )
     .await;
     let inserted = sqlx::query(
-        "INSERT INTO pull_task_links(pull_request_id,repository_id,tracker_instance_id,task_id,registry_instance_id,namespace_id,source_commit_sha,created_by_user_id,task_key_snapshot) SELECT p.id,p.repository_id,$2,$3,b.registry_instance_id,b.namespace_id,$4,u.id,'HIDDEN-42' FROM pull_requests p JOIN repository_catalog r ON r.id=p.repository_id JOIN forge_namespace_bindings b ON b.resource_id=r.group_id JOIN users u ON u.central_sub=$5 WHERE p.repository_id=$1 AND p.number=1",
+        "INSERT INTO pull_task_links(pull_request_id,repository_id,tracker_instance_id,task_id,registry_instance_id,namespace_id,source_commit_sha,created_by_user_id,task_key_snapshot) SELECT p.id,p.repository_id,$2,$3,b.registry_instance_id,b.space_id,$4,u.id,'HIDDEN-42' FROM pull_requests p JOIN repository_catalog r ON r.id=p.repository_id JOIN forge_space_catalog b ON b.group_id=r.group_id JOIN users u ON u.central_sub=$5 WHERE p.repository_id=$1 AND p.number=1",
     ).bind(hidden_id).bind(tracker).bind(task).bind(&hidden_base).bind(saved.subject.to_string()).execute(pool).await.unwrap();
     assert_eq!(inserted.rows_affected(), 1);
     post(

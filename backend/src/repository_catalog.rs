@@ -70,9 +70,9 @@ pub async fn all(
     let groups = admission.as_ref().map(|scope| scope.groups.clone());
     let search = page.search.as_deref().unwrap_or("");
     let managed = page.managed.unwrap_or(false);
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM repository_catalog r JOIN repositories s ON s.id=r.id LEFT JOIN git_groups g ON g.id=r.group_id LEFT JOIN forge_namespace_bindings b ON b.resource_id=g.id LEFT JOIN forge_space_catalog c ON c.group_id=g.id WHERE ($5::uuid[] IS NULL OR r.group_id=ANY($5)) AND ($1::uuid IS NULL OR r.group_id=$1) AND position(lower($2) in lower(COALESCE(g.slug||'/'||r.slug,r.slug)))>0 AND (NOT $3 OR c.space_id IS NOT NULL OR b.resource_id IS NOT NULL) AND (NOT $4 OR (r.kind='hosted' AND r.ready AND COALESCE(c.state,b.state,'active')='active'))")
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM repository_catalog r JOIN repositories s ON s.id=r.id LEFT JOIN git_groups g ON g.id=r.group_id LEFT JOIN forge_space_catalog c ON c.group_id=g.id WHERE ($5::uuid[] IS NULL OR r.group_id=ANY($5)) AND ($1::uuid IS NULL OR r.group_id=$1) AND position(lower($2) in lower(COALESCE(g.slug||'/'||r.slug,r.slug)))>0 AND (NOT $3 OR c.space_id IS NOT NULL) AND (NOT $4 OR (r.kind='hosted' AND r.ready AND COALESCE(c.state,'active')='active'))")
         .bind(page.group_id).bind(search).bind(managed).bind(page.sync_available.unwrap_or(false)).bind(groups.clone()).fetch_one(pool).await.map_err(catalog_database_error)?;
-    let rows:Vec<serde_json::Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',r.id,'group_id',r.group_id,'slug',r.slug,'kind',r.kind,'ready',r.ready,'external_url',r.external_url,'provider_refs',r.provider_refs,'public_name',COALESCE(g.slug||'/'||r.slug,r.slug),'storage_name',r.storage_name,'visibility',s.visibility,'namespace',CASE WHEN c.space_id IS NOT NULL OR b.resource_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',COALESCE(c.registry_instance_id,b.registry_instance_id),'namespace_id',COALESCE(c.space_id,b.namespace_id)) ELSE NULL END,'state',COALESCE(c.state,b.state)) FROM repository_catalog r JOIN repositories s ON s.id=r.id LEFT JOIN git_groups g ON g.id=r.group_id LEFT JOIN forge_namespace_bindings b ON b.resource_id=g.id LEFT JOIN forge_space_catalog c ON c.group_id=g.id WHERE ($7::uuid[] IS NULL OR r.group_id=ANY($7)) AND ($3::uuid IS NULL OR r.group_id=$3) AND position(lower($4) in lower(COALESCE(g.slug||'/'||r.slug,r.slug)))>0 AND (NOT $5 OR c.space_id IS NOT NULL OR b.resource_id IS NOT NULL) AND (NOT $6 OR (r.kind='hosted' AND r.ready AND COALESCE(c.state,b.state,'active')='active')) ORDER BY g.slug NULLS LAST,r.slug,r.id LIMIT $1 OFFSET $2").bind(page.limit.unwrap_or(50).clamp(1,100)).bind(page.offset.unwrap_or(0).max(0)).bind(page.group_id).bind(search).bind(managed).bind(page.sync_available.unwrap_or(false)).bind(groups).fetch_all(pool).await.map_err(catalog_database_error)?;
+    let rows:Vec<serde_json::Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',r.id,'group_id',r.group_id,'slug',r.slug,'kind',r.kind,'ready',r.ready,'external_url',r.external_url,'provider_refs',r.provider_refs,'public_name',COALESCE(g.slug||'/'||r.slug,r.slug),'storage_name',r.storage_name,'visibility',s.visibility,'namespace',CASE WHEN c.space_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',c.registry_instance_id,'namespace_id',c.space_id) ELSE NULL END,'state',c.state) FROM repository_catalog r JOIN repositories s ON s.id=r.id LEFT JOIN git_groups g ON g.id=r.group_id LEFT JOIN forge_space_catalog c ON c.group_id=g.id WHERE ($7::uuid[] IS NULL OR r.group_id=ANY($7)) AND ($3::uuid IS NULL OR r.group_id=$3) AND position(lower($4) in lower(COALESCE(g.slug||'/'||r.slug,r.slug)))>0 AND (NOT $5 OR c.space_id IS NOT NULL) AND (NOT $6 OR (r.kind='hosted' AND r.ready AND COALESCE(c.state,'active')='active')) ORDER BY g.slug NULLS LAST,r.slug,r.id LIMIT $1 OFFSET $2").bind(page.limit.unwrap_or(50).clamp(1,100)).bind(page.offset.unwrap_or(0).max(0)).bind(page.group_id).bind(search).bind(managed).bind(page.sync_available.unwrap_or(false)).bind(groups).fetch_all(pool).await.map_err(catalog_database_error)?;
     let mut items = Vec::new();
     for value in rows {
         let mut repo: CatalogRepository = serde_json::from_value(value)
@@ -133,25 +133,31 @@ pub async fn verified_repositories(
     Query(query): Query<NamespaceQuery>,
 ) -> Result<Json<Vec<VerifiedRepository>>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let rows=sqlx::query("SELECT r.id,r.kind,g.slug||'/'||r.slug AS public_name,b.command FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id JOIN forge_namespace_bindings b ON b.resource_id=g.id WHERE b.registry_instance_id=$1 AND b.namespace_id=$2 AND r.ready ORDER BY r.slug,r.id LIMIT 50 OFFSET $3").bind(query.registry_instance_id).bind(query.namespace_id).bind(i64::from(query.offset.unwrap_or(0))).fetch_all(pool).await.map_err(catalog_database_error)?;
-    let mut result = Vec::new();
-    for row in rows {
-        let command: pdlc_shared::resource_context::OwnerCommand =
-            serde_json::from_value(row.get("command"))
-                .map_err(|_| ApiError::service_unavailable("invalid_namespace_projection"))?;
-        crate::namespace::validate_projection(&command)?;
-        if command.state != "active" {
+    let instance = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?;
+    let rows = sqlx::query(
+        "SELECT r.id,r.kind,g.slug||'/'||r.slug AS public_name,c.state,
+                c.command->>'participant_instance_id' AS participant_instance_id
+         FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id
+         JOIN forge_space_catalog c ON c.group_id=g.id
+         WHERE c.registry_instance_id=$1 AND c.space_id=$2 AND r.ready
+         ORDER BY r.slug,r.id LIMIT 50 OFFSET $3",
+    )
+    .bind(query.registry_instance_id)
+    .bind(query.namespace_id)
+    .bind(i64::from(query.offset.unwrap_or(0)))
+    .fetch_all(pool)
+    .await
+    .map_err(catalog_database_error)?;
+    rows.into_iter().map(|row| {
+        let namespace = crate::namespace::confirm_space_owner(
+            query.registry_instance_id, query.namespace_id, row.get("participant_instance_id"),
+        )?;
+        if row.get::<String, _>("state") != "active" {
             return Err(ApiError::forbidden());
         }
-        result.push(VerifiedRepository {
-            namespace: command.namespace,
-            forge_instance_id: command.resource.instance_id,
-            repository_id: row.get("id"),
-            public_name: row.get("public_name"),
-            kind: row.get("kind"),
-        });
-    }
-    Ok(Json(result))
+        Ok(VerifiedRepository { namespace, forge_instance_id: instance,
+            repository_id: row.get("id"), public_name: row.get("public_name"), kind: row.get("kind") })
+    }).collect::<Result<Vec<_>, _>>().map(Json)
 }
 #[utoipa::path(get,operation_id="forge_verify_repository_ref",path="/api/v1/namespace-repositories/{id}",tag="namespaces",params(("id"=Uuid,Path),NamespaceQuery),responses((status=200,body=VerifiedRepository),(status=403,description="Foreign namespace")))]
 pub async fn verified_repository(
@@ -160,25 +166,29 @@ pub async fn verified_repository(
     Query(query): Query<NamespaceQuery>,
 ) -> Result<Json<VerifiedRepository>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let row=sqlx::query("SELECT r.kind,g.slug||'/'||r.slug AS public_name,b.command FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id JOIN forge_namespace_bindings b ON b.resource_id=g.id WHERE r.id=$1 AND r.ready").bind(id).fetch_optional(pool).await.map_err(catalog_database_error)?.ok_or_else(ApiError::not_found)?;
-    let command: pdlc_shared::resource_context::OwnerCommand =
-        serde_json::from_value(row.get("command"))
-            .map_err(|_| ApiError::service_unavailable("invalid_namespace_projection"))?;
-    crate::namespace::validate_projection(&command)?;
-    if command.state != "active" {
-        return Err(ApiError::forbidden());
-    }
-    if command.namespace.registry_instance_id != query.registry_instance_id
-        || command.namespace.namespace_id != query.namespace_id
+    let row = sqlx::query(
+        "SELECT r.kind,g.slug||'/'||r.slug AS public_name,c.state,c.registry_instance_id,c.space_id,
+                c.command->>'participant_instance_id' AS participant_instance_id
+         FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id
+         JOIN forge_space_catalog c ON c.group_id=g.id WHERE r.id=$1 AND r.ready",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(catalog_database_error)?
+    .ok_or_else(ApiError::not_found)?;
+    let namespace = crate::namespace::confirm_space_owner(
+        row.get("registry_instance_id"), row.get("space_id"), row.get("participant_instance_id"),
+    )?;
+    if row.get::<String, _>("state") != "active"
+        || namespace.registry_instance_id != query.registry_instance_id
+        || namespace.namespace_id != query.namespace_id
     {
         return Err(ApiError::forbidden());
     }
     Ok(Json(VerifiedRepository {
-        namespace: command.namespace,
-        forge_instance_id: command.resource.instance_id,
-        repository_id: id,
-        public_name: row.get("public_name"),
-        kind: row.get("kind"),
+        namespace, forge_instance_id: crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?,
+        repository_id: id, public_name: row.get("public_name"), kind: row.get("kind"),
     }))
 }
 
@@ -302,37 +312,45 @@ pub(crate) async fn catalog_write_lease_on_pool(
     repository: Uuid,
 ) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, ApiError> {
     let mut tx = pool.begin().await.map_err(catalog_database_error)?;
+    lock_catalog_write(&mut tx, repository).await?;
+    Ok(tx)
+}
+
+pub(crate) async fn lock_catalog_write(
+    connection: &mut sqlx::PgConnection,
+    repository: Uuid,
+) -> Result<(), ApiError> {
     sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,3))")
         .bind(repository.to_string())
-        .execute(&mut *tx)
+        .execute(&mut *connection)
         .await
         .map_err(catalog_database_error)?;
     let group: Option<Uuid> =
         sqlx::query_scalar("SELECT group_id FROM repository_catalog WHERE id=$1")
             .bind(repository)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut *connection)
             .await
             .map_err(catalog_database_error)?
             .ok_or_else(ApiError::not_found)?;
     if let Some(group) = group {
         sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
             .bind(group.to_string())
-            .execute(&mut *tx)
+            .execute(&mut *connection)
             .await
             .map_err(catalog_database_error)?;
-        crate::namespace::binding_on(&mut *tx, group)
+        crate::namespace::binding_on(&mut *connection, group)
             .await?
             .ok_or_else(|| ApiError::service_unavailable("namespace_projection_missing"))?;
         let state: Option<String> = sqlx::query_scalar("SELECT forge_effective_group_state($1)")
             .bind(group)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut *connection)
             .await
             .map_err(catalog_database_error)?;
         if state.as_deref() != Some("active") {
             return Err(ApiError::conflict("namespace_resource_read_only"));
         }
     }
-    Ok(tx)
+    Ok(())
 }
 pub async fn require_project_writable(pool: &PgPool, project: Uuid) -> Result<(), ApiError> {
     let mut connection = pool.acquire().await.map_err(catalog_database_error)?;
@@ -460,7 +478,7 @@ pub async fn list(
         scope => scope,
     };
     crate::namespace::binding(pool, id).await?;
-    let items: Vec<serde_json::Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',r.id,'group_id',r.group_id,'slug',r.slug,'kind',r.kind,'ready',r.ready,'external_url',r.external_url,'provider_refs',r.provider_refs,'public_name',g.slug||'/'||r.slug,'storage_name',r.storage_name,'visibility',s.visibility,'namespace',CASE WHEN c.space_id IS NOT NULL OR b.resource_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',COALESCE(c.registry_instance_id,b.registry_instance_id),'namespace_id',COALESCE(c.space_id,b.namespace_id)) ELSE NULL END,'state',COALESCE(c.state,b.state)) FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id JOIN repositories s ON s.id=r.id LEFT JOIN forge_namespace_bindings b ON b.resource_id=g.id LEFT JOIN forge_space_catalog c ON c.group_id=g.id WHERE r.group_id=$1 AND position(lower($4) in lower(r.slug))>0 ORDER BY r.slug,r.id LIMIT $2 OFFSET $3")
+    let items: Vec<serde_json::Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',r.id,'group_id',r.group_id,'slug',r.slug,'kind',r.kind,'ready',r.ready,'external_url',r.external_url,'provider_refs',r.provider_refs,'public_name',g.slug||'/'||r.slug,'storage_name',r.storage_name,'visibility',s.visibility,'namespace',CASE WHEN c.space_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',c.registry_instance_id,'namespace_id',c.space_id) ELSE NULL END,'state',c.state) FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id JOIN repositories s ON s.id=r.id LEFT JOIN forge_space_catalog c ON c.group_id=g.id WHERE r.group_id=$1 AND position(lower($4) in lower(r.slug))>0 ORDER BY r.slug,r.id LIMIT $2 OFFSET $3")
         .bind(id).bind(page.limit.unwrap_or(50).clamp(1,100)).bind(page.offset.unwrap_or(0).max(0)).bind(page.search.as_deref().unwrap_or("")) .fetch_all(pool).await.map_err(catalog_database_error)?;
     let mut items = items
         .into_iter()
@@ -674,7 +692,7 @@ pub async fn create(
     crate::namespace::binding_on(&mut *lease, group)
         .await?
         .ok_or_else(|| ApiError::service_unavailable("namespace_projection_missing"))?;
-    let group_slug: Option<String> = sqlx::query_scalar("SELECT g.slug FROM git_groups g JOIN forge_namespace_bindings b ON b.resource_id=g.id WHERE g.id=$1 AND forge_effective_group_state(g.id)='active'").bind(group).fetch_optional(&mut *lease).await.map_err(catalog_database_error)?;
+    let group_slug: Option<String> = sqlx::query_scalar("SELECT g.slug FROM git_groups g JOIN forge_space_catalog c ON c.group_id=g.id WHERE g.id=$1 AND c.state='active'").bind(group).fetch_optional(&mut *lease).await.map_err(catalog_database_error)?;
     let group_slug =
         group_slug.ok_or_else(|| ApiError::conflict("namespace_resource_read_only"))?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,1))")
@@ -841,7 +859,7 @@ pub(crate) async fn get_core(
     groups: Option<Vec<Uuid>>,
 ) -> Result<Option<CatalogRepository>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let value: Option<serde_json::Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',r.id,'group_id',r.group_id,'slug',r.slug,'kind',r.kind,'ready',r.ready,'external_url',r.external_url,'provider_refs',r.provider_refs,'public_name',COALESCE(g.slug||'/'||r.slug,r.slug),'storage_name',r.storage_name,'visibility',s.visibility,'namespace',CASE WHEN c.space_id IS NOT NULL OR b.resource_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',COALESCE(c.registry_instance_id,b.registry_instance_id),'namespace_id',COALESCE(c.space_id,b.namespace_id)) ELSE NULL END,'state',COALESCE(c.state,b.state)) FROM repository_catalog r JOIN repositories s ON s.id=r.id LEFT JOIN git_groups g ON g.id=r.group_id LEFT JOIN forge_namespace_bindings b ON b.resource_id=r.group_id LEFT JOIN forge_space_catalog c ON c.group_id=r.group_id WHERE r.id=$1 AND ($2::uuid[] IS NULL OR r.group_id=ANY($2))").bind(id).bind(groups).fetch_optional(pool).await.map_err(catalog_database_error)?;
+    let value: Option<serde_json::Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',r.id,'group_id',r.group_id,'slug',r.slug,'kind',r.kind,'ready',r.ready,'external_url',r.external_url,'provider_refs',r.provider_refs,'public_name',COALESCE(g.slug||'/'||r.slug,r.slug),'storage_name',r.storage_name,'visibility',s.visibility,'namespace',CASE WHEN c.space_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',c.registry_instance_id,'namespace_id',c.space_id) ELSE NULL END,'state',c.state) FROM repository_catalog r JOIN repositories s ON s.id=r.id LEFT JOIN git_groups g ON g.id=r.group_id LEFT JOIN forge_space_catalog c ON c.group_id=r.group_id WHERE r.id=$1 AND ($2::uuid[] IS NULL OR r.group_id=ANY($2))").bind(id).bind(groups).fetch_optional(pool).await.map_err(catalog_database_error)?;
     let Some(value) = value else {
         return Ok(None);
     };

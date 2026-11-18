@@ -3318,53 +3318,6 @@ paths:
           description: ''
         '503':
           description: ''
-  /api/v1/namespace-resources/git_group/{id}:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_namespace_readback
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OwnerReadback'
-        '404':
-          description: Binding not found
-    put:
-      tags:
-      - namespaces
-      operationId: forge_namespace_apply
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/OwnerCommand'
-        required: true
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OwnerReadback'
-        '409':
-          description: Binding/fence conflict
   /api/v1/namespace-task-evidence/{tracker}/{task}:
     get:
       tags:
@@ -6958,6 +6911,41 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkspaceSummary'
+  /api/v2/spaces/{registry}/{space}/git-group:
+    put:
+      tags:
+      - spaces-v2
+      operationId: attach_space_git_group
+      parameters:
+      - name: registry
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: space
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GitGroupAttachment'
+        required: true
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResourceRef'
+        '403':
+          description: Registered Forge owner required
+        '409':
+          description: Attachment or revision conflict
   /api/v2/spaces/{registry}/{space}/owner-state:
     get:
       tags:
@@ -9101,6 +9089,22 @@ components:
           format: int32
           minimum: 0
       additionalProperties: false
+    GitGroupAttachment:
+      type: object
+      required:
+      - group_id
+      - slug
+      - expected_space_revision
+      properties:
+        expected_space_revision:
+          type: integer
+          format: int64
+        group_id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+      additionalProperties: false
     GitPushEvent:
       type: object
       required:
@@ -10187,34 +10191,6 @@ components:
         total:
           type: integer
           format: int64
-    OwnerCommand:
-      type: object
-      required:
-      - schema_version
-      - namespace
-      - resource
-      - operation_id
-      - generation
-      - state
-      properties:
-        create_spec: {}
-        generation:
-          type: integer
-          format: int64
-        namespace:
-          $ref: '#/components/schemas/NamespaceRef'
-        operation_id:
-          type: string
-          format: uuid
-        resource:
-          $ref: '#/components/schemas/ResourceRef'
-        schema_version:
-          type: integer
-          format: int32
-          minimum: 0
-        state:
-          type: string
-      additionalProperties: false
     OwnerDeliverySelection:
       type: object
       required:
@@ -10242,36 +10218,6 @@ components:
       type: string
       enum:
       - deploy
-    OwnerReadback:
-      type: object
-      required:
-      - schema_version
-      - namespace
-      - resource
-      - operation_id
-      - generation
-      - state
-      - drained
-      properties:
-        drained:
-          type: boolean
-        generation:
-          type: integer
-          format: int64
-        namespace:
-          $ref: '#/components/schemas/NamespaceRef'
-        operation_id:
-          type: string
-          format: uuid
-        resource:
-          $ref: '#/components/schemas/ResourceRef'
-        schema_version:
-          type: integer
-          format: int32
-          minimum: 0
-        state:
-          type: string
-      additionalProperties: false
     Pipeline:
       type: object
       required:

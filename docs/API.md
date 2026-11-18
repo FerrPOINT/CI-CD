@@ -103,7 +103,8 @@ Source candidate: [общий read admission Git-браузера и PR](adr/003
 в отчёте задачи. Это source candidate, не установленная политика и не готовность
 всего serving cohort.
 
-Source candidate общего Space lifecycle добавляет отдельный owner v2 GET/PUT, без изменения строгих v1 DTO: [протокол и ограничения](SPACE_LIFECYCLE_V2.md). Endpoint не означает готовность полного admission или установленного cohort.
+Forge принимает жизненный цикл общего пространства и явную привязку Git-группы
+через [owner API пространства](SPACE_LIFECYCLE_V2.md).
 
 Source candidate `/api/v1/runner/leases/{lease_id}/complete` принимает optional
 `terminationProof` {`clusterCaSha256`, `namespaceUid`, `workspaceClaimUid`, `podUid`}.
@@ -219,6 +220,7 @@ operation_outcome_unknown и требует exact operation/ref readback. HTTP g
 | Метод | Путь | Контракт |
 | --- | --- | --- |
 | GET, PUT | `/api/v2/spaces/{registry}/{space}/owner-state` | [Source candidate и ограничения lifecycle](SPACE_LIFECYCLE_V2.md) |
+| PUT | `/api/v2/spaces/{registry}/{space}/git-group` | Привязать Git-группу по UUID и slug к активному пространству с указанной ревизией |
 
 ## Typed Image Build In Task Pipeline
 

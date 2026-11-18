@@ -39,8 +39,8 @@ pub(crate) async fn verify_primary_task(
     )
     .await?
     .ok_or_else(|| ApiError::bad_request("managed_repository_required"))?;
-    let key = verify_task(&binding.namespace, task).await?;
-    Ok((repository, binding.namespace, key))
+    let key = verify_task(&binding, task).await?;
+    Ok((repository, binding, key))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -133,7 +133,7 @@ pub async fn link(
     let binding = crate::namespace::binding(pool, group)
         .await?
         .ok_or_else(|| ApiError::bad_request("managed_repository_required"))?;
-    let task_key = verify_task(&binding.namespace, &task).await?;
+    let task_key = verify_task(&binding, &task).await?;
     crate::space_admission::require_write(write.as_ref())?;
     let pull = sqlx::query(
         "SELECT id,source_branch FROM pull_requests WHERE repository_id=$1 AND number=$2 FOR UPDATE",
@@ -167,7 +167,7 @@ pub async fn link(
         return Err(ApiError::conflict("pull_source_commit_unavailable"));
     }
     crate::space_admission::require_write(write.as_ref())?;
-    sqlx::query("INSERT INTO pull_task_links(pull_request_id,repository_id,tracker_instance_id,task_id,registry_instance_id,namespace_id,source_commit_sha,created_by_user_id,task_key_snapshot) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(pull_request_id,tracker_instance_id,task_id) DO NOTHING").bind(pull.get::<Uuid,_>("id")).bind(repository).bind(task.tracker_instance_id).bind(task.task_id).bind(binding.namespace.registry_instance_id).bind(binding.namespace.namespace_id).bind(commit).bind(claims.sub).bind(task_key).execute(&mut *transaction).await.map_err(ApiError::internal)?;
+    sqlx::query("INSERT INTO pull_task_links(pull_request_id,repository_id,tracker_instance_id,task_id,registry_instance_id,namespace_id,source_commit_sha,created_by_user_id,task_key_snapshot) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(pull_request_id,tracker_instance_id,task_id) DO NOTHING").bind(pull.get::<Uuid,_>("id")).bind(repository).bind(task.tracker_instance_id).bind(task.task_id).bind(binding.registry_instance_id).bind(binding.namespace_id).bind(commit).bind(claims.sub).bind(task_key).execute(&mut *transaction).await.map_err(ApiError::internal)?;
     if input.primary {
         let changed=sqlx::query("UPDATE pull_requests SET primary_tracker_instance_id=$2,primary_task_id=$3 WHERE id=$1 AND (primary_task_id IS NULL OR (primary_task_id=$3 AND primary_tracker_instance_id=$2))")
             .bind(pull.get::<Uuid,_>("id")).bind(task.tracker_instance_id).bind(task.task_id)
@@ -228,7 +228,7 @@ pub async fn lookup(
         .and_then(|value| value.parse::<Uuid>().ok())
         .ok_or_else(|| ApiError::service_unavailable("tracker_reader_not_configured"))?;
     let (task_id, task_key) = crate::development_workspaces::tracker::read_namespace_task(
-        &binding.namespace,
+        &binding,
         tracker,
         &query.identifier,
     )
@@ -366,7 +366,7 @@ pub async fn list(
             registry_instance_id: row.get("registry_instance_id"),
             namespace_id: row.get("namespace_id"),
         };
-        if namespace != binding.namespace {
+        if namespace != binding {
             return Err(ApiError::service_unavailable(
                 "invalid_task_link_projection",
             ));
@@ -390,23 +390,28 @@ pub async fn evidence(
     Query(query): Query<EvidenceQuery>,
 ) -> Result<Json<Vec<TaskPullEvidence>>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let rows=sqlx::query("SELECT p.id,p.number,p.title,p.status,p.merge_commit_sha,l.source_commit_sha,l.repository_id,r.group_id,b.command FROM pull_task_links l JOIN pull_requests p ON p.id=l.pull_request_id JOIN repository_catalog r ON r.id=l.repository_id LEFT JOIN forge_namespace_bindings b ON b.resource_id=r.group_id WHERE l.tracker_instance_id=$1 AND l.task_id=$2 AND l.registry_instance_id=$3 AND l.namespace_id=$4 ORDER BY l.created_at DESC,p.id LIMIT 10 OFFSET $5").bind(tracker).bind(task).bind(query.registry_instance_id).bind(query.namespace_id).bind(i64::from(query.offset.unwrap_or(0))).fetch_all(pool).await.map_err(ApiError::internal)?;
+    let rows = sqlx::query(
+        "SELECT p.id,p.number,p.title,p.status,p.merge_commit_sha,l.source_commit_sha,l.repository_id,
+                c.registry_instance_id,c.space_id,c.command->>'participant_instance_id' AS participant_instance_id
+         FROM pull_task_links l JOIN pull_requests p ON p.id=l.pull_request_id
+         JOIN repository_catalog r ON r.id=l.repository_id
+         LEFT JOIN forge_space_catalog c ON c.group_id=r.group_id
+         WHERE l.tracker_instance_id=$1 AND l.task_id=$2 AND l.registry_instance_id=$3 AND l.namespace_id=$4
+         ORDER BY p.created_at DESC,p.id LIMIT 10 OFFSET $5",
+    )
+    .bind(tracker).bind(task).bind(query.registry_instance_id).bind(query.namespace_id)
+    .bind(i64::from(query.offset.unwrap_or(0))).fetch_all(pool).await.map_err(ApiError::internal)?;
+    let instance = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?;
     let mut items = Vec::new();
     for row in rows {
-        let command = row
-            .get::<Option<serde_json::Value>, _>("command")
-            .ok_or_else(|| ApiError::service_unavailable("namespace_projection_missing"))?;
-        let binding: OwnerCommand = serde_json::from_value(command)
-            .map_err(|_| ApiError::service_unavailable("invalid_namespace_projection"))?;
-        crate::namespace::validate_projection(&binding)?;
-        if binding.namespace.registry_instance_id != query.registry_instance_id
-            || binding.namespace.namespace_id != query.namespace_id
-            || row.get::<Option<Uuid>, _>("group_id") != Some(binding.resource.resource_id)
+        if row.get::<Option<Uuid>, _>("registry_instance_id") != Some(query.registry_instance_id)
+            || row.get::<Option<Uuid>, _>("space_id") != Some(query.namespace_id)
         {
-            return Err(ApiError::service_unavailable(
-                "invalid_task_link_projection",
-            ));
+            return Err(ApiError::service_unavailable("invalid_task_link_projection"));
         }
+        let namespace = crate::namespace::confirm_space_owner(
+            query.registry_instance_id, query.namespace_id, row.get("participant_instance_id"),
+        )?;
         let repository: Uuid = row.get("repository_id");
         let mut commits = vec![row.get::<String, _>("source_commit_sha")];
         if let Some(merge) = row.get::<Option<String>, _>("merge_commit_sha") {
@@ -416,9 +421,9 @@ pub async fn evidence(
         }
         let checks=sqlx::query("SELECT pl.id,pl.commit_sha,pl.status FROM pipelines pl JOIN projects p ON p.id=pl.project_id WHERE p.repository_id=$1 AND pl.commit_sha=ANY($2) ORDER BY pl.created_at DESC,pl.id LIMIT 5").bind(repository).bind(&commits).fetch_all(pool).await.map_err(ApiError::internal)?.into_iter().map(|row| RepositoryCheckRef {pipeline_id:row.get("id"),commit_sha:row.get("commit_sha"),status:row.get("status")}).collect();
         items.push(TaskPullEvidence {
-            namespace: binding.namespace,
+            namespace,
             repository: RepositoryRef {
-                forge_instance_id: binding.resource.instance_id,
+                forge_instance_id: instance,
                 repository_id: repository,
             },
             pull_request_id: row.get("id"),

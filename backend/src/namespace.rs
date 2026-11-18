@@ -1,12 +1,11 @@
 //! Forge owns Git groups and its confirmed resource projection.
 use crate::api::{ApiError, AppState};
 use axum::{
-    Json,
-    extract::{Path, Request, State},
+    extract::Request,
     middleware::Next,
     response::Response,
 };
-use pdlc_shared::resource_context::*;
+use pdlc_shared::resource_context::NamespaceRef;
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -26,13 +25,7 @@ pub fn registered_machine(subject: &str) -> bool {
             .any(|s| !s.is_empty() && s == subject)
     })
 }
-pub async fn owner_auth(req: Request, next: Next) -> Result<Response, ApiError> {
-    machine_auth(req, next, "CICD_NAMESPACE__OWNER_SUBJECTS").await
-}
 pub async fn reader_auth(req: Request, next: Next) -> Result<Response, ApiError> {
-    machine_auth(req, next, "CICD_NAMESPACE__READER_SUBJECTS").await
-}
-async fn machine_auth(req: Request, next: Next, key: &str) -> Result<Response, ApiError> {
     let token = req
         .headers()
         .get("authorization")
@@ -42,7 +35,7 @@ async fn machine_auth(req: Request, next: Next, key: &str) -> Result<Response, A
     let ctx = crate::central_auth::try_central(token)
         .await?
         .ok_or_else(ApiError::unauthorized)?;
-    let registered = std::env::var(key)
+    let registered = std::env::var("CICD_NAMESPACE__READER_SUBJECTS")
         .unwrap_or_default()
         .split(',')
         .map(str::trim)
@@ -56,149 +49,53 @@ async fn machine_auth(req: Request, next: Next, key: &str) -> Result<Response, A
     }
     Ok(next.run(req).await)
 }
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CreateSpec {
-    slug: String,
-    name: String,
-}
-pub fn validate_projection(command: &OwnerCommand) -> Result<(), ApiError> {
-    let instance = std::env::var("CICD_NAMESPACE__INSTANCE_ID")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .ok_or_else(|| ApiError::service_unavailable("namespace_owner_not_configured"))?;
-    let registry = std::env::var("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .ok_or_else(|| ApiError::service_unavailable("namespace_owner_not_configured"))?;
-    if !command.valid_for(ResourceKind::GitGroup, instance, registry) {
-        return Err(ApiError::service_unavailable(
-            "invalid_namespace_projection",
-        ));
-    }
-    Ok(())
-}
-pub async fn binding(pool: &PgPool, id: Uuid) -> Result<Option<OwnerCommand>, ApiError> {
+pub async fn binding(pool: &PgPool, id: Uuid) -> Result<Option<NamespaceRef>, ApiError> {
     binding_on(pool, id).await
 }
-pub async fn binding_on<'e, E>(executor: E, id: Uuid) -> Result<Option<OwnerCommand>, ApiError>
-where
-    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
-{
-    let Some(row)=sqlx::query("SELECT g.namespace_managed,b.command FROM git_groups g LEFT JOIN forge_namespace_bindings b ON b.resource_id=g.id WHERE g.id=$1").bind(id).fetch_optional(executor).await.map_err(ApiError::internal)? else {return Ok(None);};
-    let value: Option<serde_json::Value> = row.get("command");
-    if value.is_none() && row.get::<bool, _>("namespace_managed") {
-        return Err(ApiError::service_unavailable(
-            "namespace_projection_missing",
-        ));
+
+pub async fn binding_on<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    id: Uuid,
+) -> Result<Option<NamespaceRef>, ApiError> {
+    let row = sqlx::query(
+        "SELECT g.namespace_managed,c.registry_instance_id,c.space_id,
+                c.command->>'participant_instance_id' AS participant_instance_id
+         FROM git_groups g LEFT JOIN forge_space_catalog c ON c.group_id=g.id WHERE g.id=$1",
+    )
+    .bind(id)
+    .fetch_optional(executor)
+    .await
+    .map_err(ApiError::internal)?;
+    let Some(row) = row else { return Ok(None) };
+    let registry: Option<Uuid> = row.get("registry_instance_id");
+    let space: Option<Uuid> = row.get("space_id");
+    let managed: bool = row.get("namespace_managed");
+    match (registry, space, managed) {
+        (None, None, false) => Ok(None),
+        (Some(registry), Some(space), true) => {
+            confirm_space_owner(registry, space, row.get("participant_instance_id"))
+                .map(Some)
+        }
+        _ => Err(ApiError::service_unavailable("namespace_projection_missing")),
     }
-    value
-        .map(|v| {
-            let command: OwnerCommand = serde_json::from_value(v)
-                .map_err(|_| ApiError::service_unavailable("invalid_namespace_projection"))?;
-            validate_projection(&command)?;
-            Ok(command)
-        })
-        .transpose()
 }
-#[utoipa::path(put,operation_id="forge_namespace_apply",path="/api/v1/namespace-resources/git_group/{id}",tag="namespaces",params(("id"=Uuid,Path)),request_body=OwnerCommand,responses((status=200,body=OwnerReadback),(status=409,description="Binding/fence conflict")))]
-pub async fn apply(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<Uuid>,
-    Json(command): Json<OwnerCommand>,
-) -> Result<Json<OwnerReadback>, ApiError> {
-    let instance = std::env::var("CICD_NAMESPACE__INSTANCE_ID")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| ApiError::service_unavailable("namespace_owner_not_configured"))?;
-    let registry = std::env::var("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| ApiError::service_unavailable("namespace_owner_not_configured"))?;
-    if id != command.resource.resource_id
-        || !command.valid_for(ResourceKind::GitGroup, instance, registry)
+
+/// Validate the installation and space before returning a catalog identity.
+pub(crate) fn confirm_space_owner(
+    registry: Uuid,
+    space: Uuid,
+    participant: Option<String>,
+) -> Result<NamespaceRef, ApiError> {
+    let expected_registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
+    let instance = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?;
+    if registry != expected_registry || space.is_nil()
+        || participant.as_deref().and_then(|id| id.parse::<Uuid>().ok()) != Some(instance)
     {
-        return Err(ApiError::bad_request("invalid_namespace_owner_command"));
+        return Err(ApiError::service_unavailable("invalid_namespace_projection"));
     }
-    let mut tx = state
-        .namespace_admission_pool
-        .as_ref()
-        .ok_or_else(ApiError::unavailable)?
-        .begin()
-        .await
-        .map_err(ApiError::internal)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(format!(
-            "shared-space:{}:{}",
-            command.namespace.registry_instance_id, command.namespace.namespace_id
-        ))
-        .execute(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
-    if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM forge_space_catalog WHERE registry_instance_id=$1 AND space_id=$2)")
-        .bind(command.namespace.registry_instance_id).bind(command.namespace.namespace_id)
-        .fetch_one(&mut *tx).await.map_err(ApiError::internal)? {
-        return Err(ApiError::conflict("shared_space_requires_owner_v2"));
-    }
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(id.to_string())
-        .execute(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
-    if let Some(row) =
-        sqlx::query("SELECT command FROM forge_namespace_bindings WHERE resource_id=$1 FOR UPDATE")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(ApiError::internal)?
-    {
-        let old: OwnerCommand = serde_json::from_value(row.get("command"))
-            .map_err(|_| ApiError::service_unavailable("invalid_namespace_projection"))?;
-        if !command.follows(&old) {
-            return Err(ApiError::conflict("namespace_binding_conflict"));
-        }
-    } else {
-        if command.state != "active" {
-            return Err(ApiError::conflict("binding_required_before_lifecycle"));
-        }
-        let exists = sqlx::query("SELECT id FROM git_groups WHERE id=$1 FOR UPDATE")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(ApiError::internal)?
-            .is_some();
-        if exists && command.create_spec.is_some() {
-            return Err(ApiError::conflict("existing_resource_requires_attach"));
-        }
-        if !exists {
-            let spec: CreateSpec = serde_json::from_value(
-                command
-                    .create_spec
-                    .clone()
-                    .ok_or_else(ApiError::not_found)?,
-            )
-            .map_err(|_| ApiError::bad_request("invalid_group_create_spec"))?;
-            if !valid_slug(&spec.slug)
-                || spec.name.trim().is_empty()
-                || spec.name.chars().count() > 200
-            {
-                return Err(ApiError::bad_request("invalid_group_properties"));
-            }
-            sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,$3)")
-                .bind(id)
-                .bind(spec.slug)
-                .bind(spec.name)
-                .execute(&mut *tx)
-                .await
-                .map_err(ApiError::internal)?;
-        }
-    }
-    sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(resource_id) DO UPDATE SET generation=EXCLUDED.generation,state=EXCLUDED.state,command=EXCLUDED.command")
-        .bind(id).bind(command.namespace.registry_instance_id).bind(command.namespace.namespace_id).bind(command.generation).bind(&command.state).bind(serde_json::to_value(&command).map_err(|_| ApiError::bad_request("invalid_command"))?).execute(&mut *tx).await.map_err(ApiError::internal)?;
-    let drained = confirmed_group_drain_on(&mut *tx, id).await?;
-    tx.commit().await.map_err(ApiError::internal)?;
-    Ok(Json(command.readback(drained)))
+    Ok(NamespaceRef { registry_instance_id: registry, namespace_id: space })
 }
+
 /// Quiescence requires accepted execution receipts. Clock expiry and a terminal
 /// status written by reconciliation cannot acknowledge an executed attempt.
 pub async fn confirmed_group_drain_on<'e, E>(executor: E, group: Uuid) -> Result<bool, ApiError>
@@ -260,24 +157,8 @@ pub fn valid_slug(slug: &str) -> bool {
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
-#[utoipa::path(get,operation_id="forge_namespace_readback",path="/api/v1/namespace-resources/git_group/{id}",tag="namespaces",params(("id"=Uuid,Path)),responses((status=200,body=OwnerReadback),(status=404,description="Binding not found")))]
-pub async fn readback(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<Uuid>,
-) -> Result<Json<OwnerReadback>, ApiError> {
-    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let command = binding(pool, id).await?.ok_or_else(ApiError::not_found)?;
-    let drained = confirmed_group_drain_on(pool, id).await?;
-    Ok(Json(command.readback(drained)))
-}
 pub fn routes() -> axum::Router<Arc<AppState>> {
-    axum::Router::new()
-        .route(
-            "/api/v1/namespace-resources/git_group/{id}",
-            axum::routing::get(readback).put(apply),
-        )
-        .route_layer(axum::middleware::from_fn(owner_auth))
-        .merge(crate::space_owner::routes())
+    crate::space_owner::routes()
         .merge(
             axum::Router::new()
                 .route(

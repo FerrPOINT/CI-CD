@@ -1,6 +1,7 @@
 //! The real catalog query used by the new-connection hosted repository selector.
 use super::*;
-use pdlc_shared::resource_context::{NamespaceRef, OwnerCommand, ResourceKind, ResourceRef};
+use crate::space_group_fixture as space_fixture;
+use pdlc_shared::space_lifecycle::DesiredSpaceState;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 struct OwnedStorage(PathBuf);
@@ -10,44 +11,11 @@ impl Drop for OwnedStorage {
     }
 }
 
-async fn group(state: &Arc<cicd::api::AppState>, prefix: &str) -> OwnerCommand {
-    let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Available sync fixture')")
-        .bind(id)
-        .bind(format!("available-{prefix}-{}", id.simple()))
-        .execute(state.pool.as_ref().unwrap())
-        .await
-        .unwrap();
-    let command = OwnerCommand {
-        schema_version: 1,
-        namespace: NamespaceRef {
-            registry_instance_id: std::env::var("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")
-                .unwrap()
-                .parse()
-                .unwrap(),
-            namespace_id: Uuid::new_v4(),
-        },
-        resource: ResourceRef {
-            instance_id: std::env::var("CICD_NAMESPACE__INSTANCE_ID")
-                .unwrap()
-                .parse()
-                .unwrap(),
-            kind: ResourceKind::GitGroup,
-            resource_id: id,
-        },
-        operation_id: Uuid::new_v4(),
-        generation: 1,
-        state: "active".into(),
-        create_spec: None,
-    };
-    let _ = cicd::namespace::apply(
-        axum::extract::State(state.clone()),
-        axum::extract::Path(id),
-        axum::Json(command.clone()),
-    )
-    .await
-    .unwrap();
-    command
+async fn group(state: &Arc<cicd::api::AppState>, prefix: &str) -> (Uuid, pdlc_shared::space_lifecycle::SpaceOwnerCommandV2) {
+    let group = Uuid::new_v4();
+    let slug = format!("available-{prefix}-{}", group.simple());
+    let command = space_fixture::attach(state.clone(), Uuid::new_v4(), group, &slug, "Available sync fixture").await;
+    (group, command)
 }
 
 async fn repository(
@@ -123,12 +91,12 @@ async fn available_hosted_catalog_pages_filter_exclusions_and_save_by_exact_uuid
     for (position, (owner, count)) in [(&a, 23), (&b, 22)].into_iter().enumerate() {
         for index in 0..count {
             let slug = format!("same-{index:03}");
-            let id = repository(&state, owner.resource.resource_id, &slug, "hosted", true).await;
+            let id = repository(&state, owner.0, &slug, "hosted", true).await;
             expected.insert(
                 id,
                 (
-                    owner.resource.resource_id,
-                    owner.namespace.namespace_id,
+                    owner.0,
+                    owner.1.space.space_id,
                     slug,
                 ),
             );
@@ -139,7 +107,7 @@ async fn available_hosted_catalog_pages_filter_exclusions_and_save_by_exact_uuid
     }
     let connected = repository(
         &state,
-        a.resource.resource_id,
+        a.0,
         "omit-connected",
         "hosted",
         true,
@@ -147,7 +115,7 @@ async fn available_hosted_catalog_pages_filter_exclusions_and_save_by_exact_uuid
     .await;
     let external = repository(
         &state,
-        a.resource.resource_id,
+        a.0,
         "omit-external",
         "external",
         true,
@@ -155,7 +123,7 @@ async fn available_hosted_catalog_pages_filter_exclusions_and_save_by_exact_uuid
     .await;
     let pending = repository(
         &state,
-        a.resource.resource_id,
+        a.0,
         "omit-pending",
         "hosted",
         false,
@@ -163,22 +131,15 @@ async fn available_hosted_catalog_pages_filter_exclusions_and_save_by_exact_uuid
     .await;
     let archived_repo = repository(
         &state,
-        archived.resource.resource_id,
+        archived.0,
         "omit-archived",
         "hosted",
         true,
     )
     .await;
-    archived.generation += 1;
-    archived.operation_id = Uuid::new_v4();
-    archived.state = "archived".into();
-    let _ = cicd::namespace::apply(
-        axum::extract::State(state.clone()),
-        axum::extract::Path(archived.resource.resource_id),
-        axum::Json(archived),
-    )
-    .await
-    .unwrap();
+    space_fixture::next(&mut archived.1, DesiredSpaceState::Archived);
+    let receipt = space_fixture::apply(state.clone(), archived.1).await;
+    assert!(receipt.drained);
     let actor = Uuid::new_v4();
     app::save(
         &PgSyncStore {
@@ -264,8 +225,8 @@ async fn available_hosted_catalog_pages_filter_exclusions_and_save_by_exact_uuid
     expected.insert(
         connected,
         (
-            a.resource.resource_id,
-            a.namespace.namespace_id,
+            a.0,
+            a.1.space.space_id,
             "omit-connected".into(),
         ),
     );
@@ -279,7 +240,7 @@ async fn available_hosted_catalog_pages_filter_exclusions_and_save_by_exact_uuid
     for (owner, count) in [(&a, 24), (&b, 22)] {
         let result = page(
             &router,
-            &format!("group_id={}&limit=100", owner.resource.resource_id),
+            &format!("group_id={}&limit=100", owner.0),
         )
         .await;
         assert_eq!(result["total"], count);
@@ -288,7 +249,7 @@ async fn available_hosted_catalog_pages_filter_exclusions_and_save_by_exact_uuid
                 .as_array()
                 .unwrap()
                 .iter()
-                .all(|item| item["group_id"] == owner.resource.resource_id.to_string())
+                .all(|item| item["group_id"] == owner.0.to_string())
         );
     }
     let selected = duplicates[1];
@@ -306,7 +267,7 @@ async fn available_hosted_catalog_pages_filter_exclusions_and_save_by_exact_uuid
     assert_eq!(
         page(
             &router,
-            &format!("group_id={}&limit=100", b.resource.resource_id)
+            &format!("group_id={}&limit=100", b.0)
         )
         .await["total"],
         22

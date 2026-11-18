@@ -1563,21 +1563,11 @@ async fn namespace_archive_pauses_queued_and_blocks_commands_without_losing_hist
     let pool = test_pool().await;
     let repository = Uuid::new_v4();
     let group = Uuid::new_v4();
-    let registry = Uuid::new_v4();
-    let namespace = Uuid::new_v4();
-    sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Sync QA')")
-        .bind(group)
-        .bind(format!("g-{}", group.simple()))
-        .execute(&pool)
-        .await
-        .unwrap();
-    let binding = serde_json::json!({"schema_version":1,"operation_id":Uuid::new_v4(),"generation":1,"state":"active","namespace":{"registry_instance_id":registry,"namespace_id":namespace},"resource":{"resource_id":group,"instance_id":Uuid::new_v4(),"kind":"git_group"}});
-    sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'active',$4)").bind(group).bind(registry).bind(namespace).bind(binding).execute(&pool).await.unwrap();
-    sqlx::query("UPDATE git_groups SET namespace_managed=true WHERE id=$1")
-        .bind(group)
-        .execute(&pool)
-        .await
-        .unwrap();
+    use crate::space_group_fixture as space_fixture;
+    let state = space_fixture::state(&pool);
+    let mut owner = space_fixture::attach(
+        state.clone(), Uuid::new_v4(), group, &format!("g-{}", group.simple()), "Sync QA",
+    ).await;
     sqlx::query("INSERT INTO repositories(id,name) VALUES($1,$2)")
         .bind(repository)
         .bind(format!("sync-{}", repository.simple()))
@@ -1628,7 +1618,8 @@ async fn namespace_archive_pauses_queued_and_blocks_commands_without_losing_hist
     .await
     .unwrap();
     let run = store.enqueue(repository, "manual", None).await.unwrap();
-    sqlx::query("UPDATE forge_namespace_bindings SET state='archived',generation=2,command=command||'{\"state\":\"archived\",\"generation\":2}'::jsonb WHERE resource_id=$1").bind(group).execute(&pool).await.unwrap();
+    space_fixture::next(&mut owner, DesiredSpaceState::Archived);
+    assert!(space_fixture::apply(state.clone(), owner.clone()).await.drained);
     assert!(store.candidates().await.unwrap().is_empty());
     command.expected_version = 1;
     command.token = None;
@@ -1657,7 +1648,8 @@ async fn namespace_archive_pauses_queued_and_blocks_commands_without_losing_hist
             .as_deref(),
         Some("namespace_read_only")
     );
-    sqlx::query("UPDATE forge_namespace_bindings SET state='active',generation=3,command=command||'{\"state\":\"active\",\"generation\":3}'::jsonb WHERE resource_id=$1").bind(group).execute(&pool).await.unwrap();
+    space_fixture::next(&mut owner, DesiredSpaceState::Active);
+    assert!(space_fixture::apply(state.clone(), owner.clone()).await.drained);
     assert_eq!(store.candidates().await.unwrap().len(), 1);
     pool.close().await;
 }

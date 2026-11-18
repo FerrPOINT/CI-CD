@@ -44,10 +44,6 @@ def sql(statement):
     return subprocess.check_output(['docker','exec','-i',data['database_container'],'psql',
         '-X','-v','ON_ERROR_STOP=1','-U','forge_owner','-d','forge_test_bridge','-tAc',statement], text=True).strip()
 
-binding = canonical({'schema_version':1,'namespace':{'registry_instance_id':data['registry'],
-    'namespace_id':data['namespace']},'resource':{'kind':'git_group',
-    'instance_id':data['forge_instance'],'resource_id':data['group']},
-    'operation_id':data['binding_operation'],'generation':1,'state':'active','create_spec':None}).decode()
 space_operation = str(uuid.uuid4())
 space_command = canonical({'schema_version': 2,
     'space': {'registry_instance_id': data['registry'], 'space_id': data['namespace']},
@@ -63,8 +59,6 @@ INSERT INTO sessions(id,user_id,refresh_token_hash,expires_at,family_id) VALUES
 INSERT INTO repositories(id,name,visibility) VALUES ('{data['repository']}','bridge-source','private');
 INSERT INTO git_groups(id,slug,name) VALUES ('{data['group']}','bridge-fixture','Bridge fixture');
 UPDATE repository_catalog SET group_id='{data['group']}' WHERE id='{data['repository']}';
-INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command)
- VALUES ('{data['group']}','{data['registry']}','{data['namespace']}',1,'active','{binding}');
 INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command)
  VALUES ('{data['registry']}','{data['namespace']}','{data['group']}',1,'active','{space_operation}','{space_command}');
 INSERT INTO projects(id,name,repository_url,repository_id) VALUES ('{data['project']}','Bridge fixture',

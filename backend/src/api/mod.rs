@@ -107,9 +107,9 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::delivery_configs::create,
         crate::delivery_configs::push_get,
         crate::delivery_configs::push_put,
-        crate::namespace::apply,
         crate::space_owner::apply,
         crate::space_owner::readback,
+        crate::space_owner::attach_group,
         crate::task_links::link,
         crate::task_links::list,
         crate::task_links::evidence,
@@ -120,7 +120,6 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::pull_comments::review_context,
         crate::pull_comments::patch,
         crate::pull_comments::checks,
-        crate::namespace::readback,
         crate::repository_catalog::verified_repository,
         crate::repository_catalog::verified_repository_source,
         crate::registered_devops_evidence::readback,
@@ -645,6 +644,10 @@ mod tests {
             (
                 "/api/v1/namespace-available-resources",
                 "/api/v1/namespace-available-resources".to_string(),
+            ),
+            (
+                "/api/v1/namespace-resources/git_group/{id}",
+                format!("/api/v1/namespace-resources/git_group/{space}"),
             ),
             (
                 "/api/v1/namespace-contexts",

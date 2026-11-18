@@ -61,20 +61,40 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     }));
     let expected = profile.clone();
-    let router=Router::new().route("/oidc/jwks",get(||async{Json(serde_json::json!({"keys":[]}))}))
- .route("/auth/tokens/introspect",get(move|uri:axum::http::Uri,headers:axum::http::HeaderMap|{
-  let profile=expected.read().unwrap().clone();async move{
-   assert!(matches!(uri.query(), None | Some("include_lifetime=true")),"known legacy/v2 introspection contracts only");
-   assert_eq!(headers.get("authorization").unwrap(),"Bearer sdlc_pat_fixture_product_roles");
-   Json(serde_json::json!({"sub":profile.subject,"email":"fixture@example.test","subject_role":profile.role,"scopes":profile.scopes,"observed_at":chrono::Utc::now(),"expires_at":chrono::Utc::now()+chrono::Duration::seconds(profile.expires_in)}))
-  }
- }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
+    let issuer = origin.clone();
+    let router = Router::new()
+        .route("/oidc/jwks", get(|| async { Json(serde_json::json!({"keys": []})) }))
+        .route("/auth/tokens/introspect", get(move |headers: axum::http::HeaderMap| {
+            let profile = expected.read().unwrap().clone();
+            let issuer = issuer.clone();
+            async move {
+                assert_eq!(headers["authorization"], "Bearer sdlc_pat_fixture_product_roles");
+                let observed_at = chrono::Utc::now();
+                let access = (profile.role != "service_account").then(|| {
+                    serde_json::json!({
+                        "schema_version": 1, "issuer": issuer, "subject": profile.subject,
+                        "role": if profile.role == "admin" { "admin" } else { "user" },
+                        "applications": ["ci-cd"], "revision": 1, "enforced": true,
+                        "observed_at": observed_at,
+                        "expires_at": observed_at + chrono::Duration::seconds(60),
+                    })
+                });
+                Json(serde_json::json!({
+                    "sub": profile.subject, "email": "fixture@example.test",
+                    "subject_role": profile.role, "scopes": profile.scopes,
+                    "observed_at": observed_at,
+                    "expires_at": observed_at + chrono::Duration::seconds(profile.expires_in),
+                    "application_access": access,
+                }))
+            }
+        }));
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     unsafe {
         std::env::set_var("CICD_AUTH__CENTRAL_JWKS_URI", format!("{origin}/oidc/jwks"));
         std::env::set_var("CICD_AUTH__CENTRAL_ISSUER", &origin);
+        std::env::set_var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_REQUIRED", "true");
     }
     let actor = try_verified_central("sdlc_pat_fixture_product_roles")
         .await

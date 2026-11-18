@@ -89,7 +89,7 @@ pub async fn configuration_visible(
     id: Uuid,
     claims: &cicd_app::auth::AccessClaims,
 ) -> Result<bool, ApiError> {
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects p WHERE p.id=$1 AND ($2 OR EXISTS(SELECT 1 FROM project_memberships m WHERE m.project_id=p.id AND m.user_id=$3) OR EXISTS(SELECT 1 FROM tenant_memberships tm JOIN tenants t ON t.id=tm.tenant_id WHERE tm.tenant_id=p.tenant_id AND tm.user_id=$3 AND t.status='active') OR EXISTS(SELECT 1 FROM repository_catalog r JOIN forge_namespace_bindings b ON b.resource_id=r.group_id WHERE r.id=p.repository_id)))").bind(id).bind(claims.role=="admin").bind(claims.sub).fetch_one(pool).await.map_err(ApiError::internal)
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects p WHERE p.id=$1 AND ($2 OR EXISTS(SELECT 1 FROM project_memberships m WHERE m.project_id=p.id AND m.user_id=$3) OR EXISTS(SELECT 1 FROM tenant_memberships tm JOIN tenants t ON t.id=tm.tenant_id WHERE tm.tenant_id=p.tenant_id AND tm.user_id=$3 AND t.status='active') OR EXISTS(SELECT 1 FROM repository_catalog r JOIN forge_space_catalog c ON c.group_id=r.group_id WHERE r.id=p.repository_id)))").bind(id).bind(claims.role=="admin").bind(claims.sub).fetch_one(pool).await.map_err(ApiError::internal)
 }
 #[utoipa::path(get,operation_id="forge_delivery_get",path="/api/v1/delivery-configurations/{id}",tag="delivery-configurations",params(("id"=Uuid,Path)),responses((status=200,body=DeliveryConfig)))]
 pub async fn get(
@@ -225,18 +225,33 @@ pub(crate) async fn create(
     }
     let payload = serde_json::to_value(&input)
         .map_err(|_| ApiError::bad_request("invalid_delivery_configuration"))?;
-    let mut tx = crate::repository_catalog::catalog_write_lease(&state, id).await?;
+    let pool = state.namespace_admission_pool.as_ref().ok_or_else(ApiError::unavailable)?;
+    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,5))")
         .bind(input.operation_id.to_string())
         .execute(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
-    if let Some(row)=sqlx::query("SELECT repository_id,actor_id,payload,configuration_id,readback FROM delivery_configuration_operations WHERE operation_id=$1").bind(input.operation_id).fetch_optional(&mut *tx).await.map_err(ApiError::internal)?{
-  if row.get::<Uuid,_>("repository_id")!=id || row.get::<Uuid,_>("actor_id")!=claims.sub || row.get::<serde_json::Value,_>("payload")!=payload{return Err(ApiError::conflict("delivery_operation_payload_conflict"));}
-  crate::api::projects_routes::enroll_default_agents(&state,&mut tx,row.get("configuration_id"),id,identity.as_ref().map(|value|&value.0)).await?;
-  tx.commit().await.map_err(ApiError::internal)?;
-  return Ok(Json(serde_json::from_value(row.get("readback")).map_err(|_|ApiError::service_unavailable("invalid_delivery_readback"))?));
- }
+    if let Some(row) = sqlx::query(
+        "SELECT repository_id,actor_id,payload,readback FROM delivery_configuration_operations WHERE operation_id=$1",
+    )
+    .bind(input.operation_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?
+    {
+        if row.get::<Uuid, _>("repository_id") != id
+            || row.get::<Uuid, _>("actor_id") != claims.sub
+            || row.get::<serde_json::Value, _>("payload") != payload
+        {
+            return Err(ApiError::conflict("delivery_operation_payload_conflict"));
+        }
+        let readback = serde_json::from_value(row.get("readback"))
+            .map_err(|_| ApiError::service_unavailable("invalid_delivery_readback"))?;
+        tx.commit().await.map_err(ApiError::internal)?;
+        return Ok(Json(readback));
+    }
+    crate::repository_catalog::lock_catalog_write(&mut tx, id).await?;
     let row=sqlx::query("SELECT r.kind,r.external_url,r.slug,g.slug AS group_slug FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id WHERE r.id=$1 AND r.ready").bind(id).fetch_optional(&mut *tx).await.map_err(ApiError::internal)?.ok_or_else(||ApiError::conflict("repository_not_ready_or_attached"))?;
     let url = if row.get::<String, _>("kind") == "external" {
         row.get::<String, _>("external_url")

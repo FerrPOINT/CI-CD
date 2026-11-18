@@ -53,35 +53,6 @@ async fn attach(
         .execute(pool)
         .await
         .unwrap();
-    let old = OwnerCommand {
-        schema_version: 1,
-        namespace: NamespaceRef {
-            registry_instance_id: space.registry_instance_id,
-            namespace_id: space.space_id,
-        },
-        resource: ResourceRef {
-            kind: ResourceKind::GitGroup,
-            instance_id: instance,
-            resource_id: group,
-        },
-        operation_id: Uuid::new_v4(),
-        generation: 1,
-        state: "active".into(),
-        create_spec: None,
-    };
-    let response = http
-        .put(format!(
-            "{}/api/v1/namespace-resources/git_group/{group}",
-            owner.origin
-        ))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
-        .json(&old)
-        .send()
-        .await
-        .unwrap();
-    let status = response.status();
-    let text = response.text().await.unwrap();
-    assert_eq!(status, 200, "fixture real legacy owner: {text}");
     let command = SpaceOwnerCommandV2 {
         schema_version: 2,
         space: space.clone(),
@@ -111,6 +82,12 @@ async fn attach(
     assert_eq!(status, 200, "fixture real v2 owner: {text}");
     let receipt: SpaceOwnerReadbackV2 = serde_json::from_str(&text).unwrap();
     assert!(receipt.matches(&command) && receipt.drained);
+    assert!(receipt.local_resource.is_none());
+    let attached = super::space_owner::send_attachment(&http, owner.origin, &command, group, &slug).await;
+    assert_eq!(attached.status(), reqwest::StatusCode::OK);
+    let resource: ResourceRef = attached.json().await.unwrap();
+    assert_eq!(resource.resource_id, group);
+    assert_eq!(resource.instance_id, instance);
     *owner.profile.write().unwrap() = saved;
     slug
 }
@@ -230,7 +207,11 @@ async fn verify_repository_reads(
         sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,status) VALUES($1,$2,'main','success')")
             .bind(Uuid::new_v4()).bind(configuration).execute(pool).await.unwrap();
     }
-    let catalog = repository_read(http, origin, "/api/v1/delivery-configurations?managed=true", 200).await;
+    let path = "/api/v1/delivery-configurations?managed=true";
+    repository_read(http, origin, path, 403).await;
+    let human_role = std::mem::replace(&mut profile.write().unwrap().role, "admin".into());
+    let catalog = repository_read(http, origin, path, 200).await;
+    profile.write().unwrap().role = human_role;
     let names = catalog["items"].as_array().unwrap();
     assert!(names.iter().any(|entry| entry["name"] == "Visible execution"));
     assert!(!names.iter().any(|entry| entry["name"] == "Hidden execution"));
@@ -627,7 +608,8 @@ pub(super) async fn verify(
         .bearer_auth("sdlc_pat_fixture_product_roles")
         .send()
     };
-    // The old public behavior is distinct and remains available only while OFF.
+    // Application admission already requires an identity for public Git.
+    // Enabling Space admission below adds the resource-specific policy.
     assert_eq!(
         http.get(format!(
             "{origin}/git/{other_name}/info/refs?service=git-upload-pack"
@@ -636,7 +618,7 @@ pub(super) async fn verify(
         .await
         .unwrap()
         .status(),
-        200
+        401
     );
     sqlx::query("UPDATE forge_space_admission_state SET active=true")
         .execute(pool)

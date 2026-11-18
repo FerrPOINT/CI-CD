@@ -8,12 +8,7 @@ fn namespace_owner_and_reader_routes_never_grant_human_roles() {
     for (method, path, expected) in [
         (
             "PUT",
-            "/api/v1/namespace-resources/git_group/018f3c59-38f6-7c2a-bc55-081eb78cbf17",
-            RouteAccess::NamespaceOwner,
-        ),
-        (
-            "GET",
-            "/api/v1/namespace-resources/git_group/018f3c59-38f6-7c2a-bc55-081eb78cbf17",
+            "/api/v2/spaces/018f3c59-38f6-7c2a-bc55-081eb78cbf17/018f3c59-38f6-7c2a-bc55-081eb78cbf18/git-group",
             RouteAccess::NamespaceOwner,
         ),
         (

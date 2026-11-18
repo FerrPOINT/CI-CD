@@ -59,13 +59,8 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
     let task = Uuid::new_v4();
     let namespace = json!({"registry_instance_id":registry,"namespace_id":namespace});
     let group = Uuid::new_v4();
-    sqlx::query("INSERT INTO git_groups(id,slug,name,namespace_managed) VALUES($1,$2,'Workspace Developer fixture',true)")
+    sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Workspace Developer fixture')")
         .bind(group).bind(format!("workspace-{}",group.simple())).execute(&f.pool).await.unwrap();
-    let command = json!({"schema_version":1,"namespace":namespace,
-        "resource":{"kind":"git_group","instance_id":forge_instance,"resource_id":group},
-        "operation_id":Uuid::new_v4(),"generation":1,"state":"active"});
-    sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'active',$4)")
-        .bind(group).bind(registry).bind(namespace["namespace_id"].as_str().unwrap().parse::<Uuid>().unwrap()).bind(command).execute(&f.pool).await.unwrap();
     let space_operation = Uuid::new_v4();
     let space_command = json!({"schema_version":2,"space":{"registry_instance_id":registry,"space_id":namespace["namespace_id"]},
         "participant_instance_id":forge_instance,"operation_id":space_operation,"revision":1,"desired_state":"active",
@@ -934,22 +929,23 @@ async fn exercise_automatic_memberships(app: &Router, pool: &PgPool, data: &Valu
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM delivery_configuration_operations WHERE operation_id=$1")
         .bind(operation).fetch_one(pool).await.unwrap(), 0, "unconfirmed principal must roll back creation");
     unsafe { std::env::set_var("CICD_DEFAULT_AGENT_SUBJECTS_JSON", &raw); }
-    let (group, command): (Uuid, Value) = sqlx::query_as("SELECT b.resource_id,b.command FROM forge_namespace_bindings b JOIN repository_catalog r ON r.group_id=b.resource_id WHERE r.id=$1")
+    let (group, command): (Uuid, Value) = sqlx::query_as("SELECT c.group_id,c.command FROM forge_space_catalog c JOIN repository_catalog r ON r.group_id=c.group_id WHERE r.id=$1")
         .bind(repository).fetch_one(pool).await.unwrap();
     // Foreign custody must be internally consistent too; never corrupt the
     // original namespace projection to arrange an HTTP authorization negative.
     let foreign_group = Uuid::new_v4();
     let foreign_namespace = Uuid::new_v4();
     let foreign_repository = Uuid::new_v4();
+    let foreign_space_operation = Uuid::new_v4();
     let mut foreign = command.clone();
-    foreign["namespace"]["namespace_id"] = json!(foreign_namespace);
-    foreign["resource"]["resource_id"] = json!(foreign_group);
-    foreign["operation_id"] = json!(Uuid::new_v4());
-    sqlx::query("INSERT INTO git_groups(id,slug,name,namespace_managed) VALUES($1,$2,'Foreign enrollment fixture',true)")
+    foreign["space"]["space_id"] = json!(foreign_namespace);
+    foreign["operation_id"] = json!(foreign_space_operation);
+    sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Foreign enrollment fixture')")
         .bind(foreign_group).bind(format!("foreign-{}",foreign_group.simple())).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,$4,$5,$6)")
-        .bind(foreign_group).bind(id("registry")).bind(foreign_namespace)
-        .bind(foreign["generation"].as_i64().unwrap()).bind(foreign["state"].as_str().unwrap())
+    sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command)
+                 VALUES($1,$2,$3,$4,'active',$5,$6)")
+        .bind(id("registry")).bind(foreign_namespace).bind(foreign_group)
+        .bind(foreign["revision"].as_i64().unwrap()).bind(foreign_space_operation)
         .bind(&foreign).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO repositories(id,name,visibility) VALUES($1,$2,'private')")
         .bind(foreign_repository).bind(format!("foreign-{}",foreign_repository.simple())).execute(pool).await.unwrap();
@@ -969,7 +965,7 @@ async fn exercise_automatic_memberships(app: &Router, pool: &PgPool, data: &Valu
         .bind(foreign_operation).fetch_one(pool).await.unwrap(), 0);
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM projects WHERE repository_id=$1")
         .bind(foreign_repository).fetch_one(pool).await.unwrap(), 0);
-    assert_eq!(sqlx::query_scalar::<_,Value>("SELECT command FROM forge_namespace_bindings WHERE resource_id=$1")
+    assert_eq!(sqlx::query_scalar::<_,Value>("SELECT command FROM forge_space_catalog WHERE group_id=$1")
         .bind(group).fetch_one(pool).await.unwrap(), command);
     assert_eq!(sqlx::query_scalar::<_,Uuid>("SELECT repository_id FROM projects WHERE id=$1")
         .bind(project).fetch_one(pool).await.unwrap(), repository);

@@ -1301,15 +1301,9 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
             .execute(&pool)
             .await
             .unwrap();
-        let binding = json!({"schema_version":1,"operation_id":Uuid::new_v4(),
-            "generation":1,"state":"active",
-            "namespace":{"registry_instance_id":registry,"namespace_id":space.space_id},
-            "resource":{"resource_id":group,"instance_id":instance,"kind":"git_group"}});
-        sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'active',$4)")
-            .bind(group).bind(registry).bind(space.space_id).bind(binding).execute(&pool).await.unwrap();
         let operation = Uuid::new_v4();
         let command =
-            json!({"schema_version":2,"space":space,"operation_id":operation,"revision":1});
+            json!({"schema_version":2,"space":space,"operation_id":operation,"revision":1,"participant_instance_id":instance});
         sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command) VALUES($1,$2,$3,1,'active',$4,$5)")
             .bind(registry).bind(space.space_id).bind(group).bind(operation).bind(command).execute(&pool).await.unwrap();
     }
