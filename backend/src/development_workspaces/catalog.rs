@@ -1,6 +1,7 @@
 //! Published owner catalog. Public requests select UUIDs, never paths or commands.
 
 use crate::api::{ApiError, AppState};
+use cicd_domain::helm_deploy::HelmDeploySpec;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -361,7 +362,7 @@ pub(crate) fn delivery_environment(plan: &Value) -> Result<Option<Uuid>, ApiErro
     let mut selected = None;
     for job in jobs.values() {
         if let Some(value) = job.get("helm_deploy") {
-            let spec: crate::domain::helm_deploy::HelmDeploySpec =
+            let spec: HelmDeploySpec =
                 serde_json::from_value(value.clone()).map_err(|_| invalid())?;
             spec.validate().map_err(|_| invalid())?;
             if selected.replace(spec.environment_id).is_some() { return Err(invalid()); }
