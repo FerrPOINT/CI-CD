@@ -299,35 +299,3 @@ pub fn routes() -> axum::Router<Arc<AppState>> {
                 .route_layer(axum::middleware::from_fn(reader_auth)),
         )
 }
-
-#[derive(serde::Deserialize, utoipa::IntoParams)]
-pub struct Page {
-    pub limit: Option<i64>,
-    pub offset: Option<i64>,
-}
-#[utoipa::path(get,operation_id="forge_namespace_available_resources",path="/api/v1/namespace-available-resources",tag="namespaces",params(Page),responses((status=200,body=Vec<ResourceCatalogItem>)))]
-pub async fn available_resources(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Query(page): axum::extract::Query<Page>,
-) -> Result<Json<Vec<ResourceCatalogItem>>, ApiError> {
-    let instance = std::env::var("CICD_NAMESPACE__INSTANCE_ID")
-        .ok()
-        .and_then(|value| value.parse::<Uuid>().ok())
-        .filter(|id| !id.is_nil())
-        .ok_or_else(|| ApiError::service_unavailable("namespace_owner_not_configured"))?;
-    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let rows=sqlx::query("SELECT g.id,g.slug,g.name FROM git_groups g WHERE NOT EXISTS(SELECT 1 FROM forge_namespace_bindings b WHERE b.resource_id=g.id) ORDER BY g.slug,g.id LIMIT $1 OFFSET $2").bind(page.limit.unwrap_or(50).clamp(1,100)).bind(page.offset.unwrap_or(0).max(0)).fetch_all(pool).await.map_err(ApiError::internal)?;
-    Ok(Json(
-        rows.into_iter()
-            .map(|row| ResourceCatalogItem {
-                resource: ResourceRef {
-                    kind: ResourceKind::GitGroup,
-                    instance_id: instance,
-                    resource_id: row.get("id"),
-                },
-                label: row.get("name"),
-                resource_key: row.get("slug"),
-            })
-            .collect(),
-    ))
-}

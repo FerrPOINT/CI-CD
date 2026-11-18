@@ -3057,37 +3057,6 @@ paths:
                   $ref: '#/components/schemas/TestReport'
         '413':
           description: test report body exceeds 10 MiB
-  /api/v1/namespace-available-resources:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_namespace_available_resources
-      parameters:
-      - name: limit
-        in: query
-        required: false
-        schema:
-          type:
-          - integer
-          - 'null'
-          format: int64
-      - name: offset
-        in: query
-        required: false
-        schema:
-          type:
-          - integer
-          - 'null'
-          format: int64
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/ResourceCatalogItem'
   /api/v1/namespace-repositories:
     get:
       tags:
@@ -11259,19 +11228,6 @@ components:
         replay_of_id:
           type: string
           format: uuid
-    ResourceCatalogItem:
-      type: object
-      required:
-      - resource
-      - label
-      - resource_key
-      properties:
-        label:
-          type: string
-        resource:
-          $ref: '#/components/schemas/ResourceRef'
-        resource_key:
-          type: string
     ResourceKind:
       type: string
       enum:

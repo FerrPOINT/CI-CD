@@ -120,7 +120,6 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::pull_comments::review_context,
         crate::pull_comments::patch,
         crate::pull_comments::checks,
-        crate::namespace::available_resources,
         crate::namespace::readback,
         crate::repository_catalog::verified_repository,
         crate::repository_catalog::verified_repository_source,
@@ -643,6 +642,10 @@ mod tests {
         let document = ApiDoc::openapi();
         let space = Uuid::nil();
         for (schema_path, request_path) in [
+            (
+                "/api/v1/namespace-available-resources",
+                "/api/v1/namespace-available-resources".to_string(),
+            ),
             (
                 "/api/v1/namespace-contexts",
                 "/api/v1/namespace-contexts".to_string(),

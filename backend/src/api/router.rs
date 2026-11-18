@@ -221,10 +221,6 @@ pub(crate) fn build_router_with_cors(
             get(crate::repository_catalog::list).post(crate::repository_catalog::create),
         )
         .route(
-            "/api/v1/namespace-available-resources",
-            get(crate::namespace::available_resources),
-        )
-        .route(
             "/api/v1/catalog/repositories/{id}/delivery-configs/{project_id}",
             axum::routing::put(crate::repository_catalog::connect_delivery),
         )

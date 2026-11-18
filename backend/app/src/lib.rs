@@ -362,12 +362,6 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     },
     work(
         GET,
-        "/api/v1/namespace-available-resources",
-        Action::Read,
-        Role::Viewer,
-    ),
-    work(
-        GET,
         "/api/v1/catalog/available-repositories",
         Action::Read,
         Role::Viewer,
