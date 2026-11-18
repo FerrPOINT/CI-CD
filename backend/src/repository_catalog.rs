@@ -212,7 +212,12 @@ pub async fn verified_repository_source(
     Ok((headers, Json(observed)))
 }
 
-pub async fn resolve_storage(pool: &PgPool, raw: &str) -> Result<String, ApiError> {
+pub(crate) struct HostedRepository {
+    pub id: Uuid,
+    pub storage: String,
+}
+
+pub(crate) async fn resolve_hosted(pool: &PgPool, raw: &str) -> Result<HostedRepository, ApiError> {
     let name = raw.trim_end_matches(".git");
     if name.contains('/') {
         let parts: Vec<_> = name.split('/').collect();
@@ -225,7 +230,7 @@ pub async fn resolve_storage(pool: &PgPool, raw: &str) -> Result<String, ApiErro
     } else {
         crate::git_host::validate_repo_name(name).map_err(ApiError::bad_request)?;
     }
-    let row = sqlx::query("SELECT r.storage_name,r.kind,r.ready FROM repository_aliases a JOIN repository_catalog r ON r.id=a.repository_id WHERE a.alias=$1")
+    let row = sqlx::query("SELECT r.id,r.storage_name,r.kind,r.ready FROM repository_aliases a JOIN repository_catalog r ON r.id=a.repository_id WHERE a.alias=$1")
         .bind(name).fetch_optional(pool).await.map_err(catalog_database_error)?.ok_or_else(ApiError::not_found)?;
     if row.get::<String, _>("kind") != "hosted" {
         return Err(ApiError::bad_request(
@@ -237,7 +242,10 @@ pub async fn resolve_storage(pool: &PgPool, raw: &str) -> Result<String, ApiErro
             "repository_initialization_pending",
         ));
     }
-    row.try_get("storage_name").map_err(ApiError::internal)
+    Ok(HostedRepository {
+        id: row.try_get("id").map_err(ApiError::internal)?,
+        storage: row.try_get("storage_name").map_err(ApiError::internal)?,
+    })
 }
 
 /// Namespace membership is context, not a human ACL. Callers must already have
