@@ -84,7 +84,7 @@ const comparison = {
 
 const pullRequest = {
   id: "99999999-9999-4999-8999-999999999999",
-  repository_name: repoName,
+  repository_name: "private-storage-id",
   number: 7,
   title: "Add route smoke",
   description: "Exercise every dashboard route in CI.",
@@ -142,6 +142,12 @@ afterEach(() => {
 });
 
 describe("app router smoke", () => {
+  it("keeps PR diff navigation on the current public name, not stored history", async () => {
+    renderRoute(`/repositories/${repoName}/pulls/7`);
+    expect(await screen.findByRole("link", { name: "pulls.viewDiff" }))
+      .toHaveAttribute("href", `/repositories/${repoName}/pulls/7?view=diff`);
+  });
+
   it.each(routeCases)("renders $entry", async ({ entry, marker }) => {
     renderRoute(entry);
     await expectText(marker);
