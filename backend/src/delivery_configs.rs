@@ -214,18 +214,38 @@ pub(crate) async fn create(
     let payload = serde_json::to_value(&input)
         .map_err(|_| ApiError::bad_request("invalid_delivery_configuration"))?;
     state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let mut tx = crate::repository_catalog::catalog_write_lease(&state, id).await?;
+    let (mut tx, writable) = crate::repository_catalog::catalog_lease_on_pool(
+        state.namespace_admission_pool.as_ref().ok_or_else(ApiError::unavailable)?,
+        id,
+    )
+    .await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,5))")
         .bind(input.operation_id.to_string())
         .execute(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
-    if let Some(row)=sqlx::query("SELECT repository_id,actor_id,payload,configuration_id,readback FROM delivery_configuration_operations WHERE operation_id=$1").bind(input.operation_id).fetch_optional(&mut *tx).await.map_err(ApiError::internal)?{
-  if row.get::<Uuid,_>("repository_id")!=id || row.get::<Uuid,_>("actor_id")!=claims.sub || row.get::<serde_json::Value,_>("payload")!=payload{return Err(ApiError::conflict("delivery_operation_payload_conflict"));}
-  crate::api::projects_routes::enroll_default_agents(&state,&mut tx,row.get("configuration_id"),id,identity.as_ref().map(|value|&value.0)).await?;
-  tx.commit().await.map_err(ApiError::internal)?;
-  return Ok(Json(serde_json::from_value(row.get("readback")).map_err(|_|ApiError::service_unavailable("invalid_delivery_readback"))?));
- }
+    let original = sqlx::query(
+        "SELECT repository_id,actor_id,payload,readback FROM delivery_configuration_operations WHERE operation_id=$1",
+    )
+    .bind(input.operation_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
+    if let Some(row) = original {
+        if row.get::<Uuid, _>("repository_id") != id
+            || row.get::<Uuid, _>("actor_id") != claims.sub
+            || row.get::<serde_json::Value, _>("payload") != payload
+        {
+            return Err(ApiError::conflict("delivery_operation_payload_conflict"));
+        }
+        let result = serde_json::from_value(row.get("readback"))
+            .map_err(|_| ApiError::service_unavailable("invalid_delivery_readback"))?;
+        tx.commit().await.map_err(ApiError::internal)?;
+        return Ok(Json(result));
+    }
+    if !writable {
+        return Err(ApiError::conflict("namespace_resource_read_only"));
+    }
     let row=sqlx::query("SELECT r.kind,r.external_url,r.slug,g.slug AS group_slug FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id WHERE r.id=$1 AND r.ready").bind(id).fetch_optional(&mut *tx).await.map_err(ApiError::internal)?.ok_or_else(||ApiError::conflict("repository_not_ready_or_attached"))?;
     let url = if row.get::<String, _>("kind") == "external" {
         row.get::<String, _>("external_url")

@@ -309,6 +309,19 @@ pub(crate) async fn catalog_write_lease_on_pool(
     pool: &PgPool,
     repository: Uuid,
 ) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, ApiError> {
+    let (tx, writable) = catalog_lease_on_pool(pool, repository).await?;
+    if !writable {
+        return Err(ApiError::conflict("namespace_resource_read_only"));
+    }
+    Ok(tx)
+}
+
+/// Hold the repository and namespace projections stable while reading an operation
+/// receipt. New mutations must also require the returned writable state.
+pub(crate) async fn catalog_lease_on_pool(
+    pool: &PgPool,
+    repository: Uuid,
+) -> Result<(sqlx::Transaction<'_, sqlx::Postgres>, bool), ApiError> {
     let mut tx = pool.begin().await.map_err(catalog_database_error)?;
     sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,3))")
         .bind(repository.to_string())
@@ -322,6 +335,7 @@ pub(crate) async fn catalog_write_lease_on_pool(
             .await
             .map_err(catalog_database_error)?
             .ok_or_else(ApiError::not_found)?;
+    let mut writable = true;
     if let Some(group) = group {
         sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
             .bind(group.to_string())
@@ -336,11 +350,9 @@ pub(crate) async fn catalog_write_lease_on_pool(
             .fetch_one(&mut *tx)
             .await
             .map_err(catalog_database_error)?;
-        if state.as_deref() != Some("active") {
-            return Err(ApiError::conflict("namespace_resource_read_only"));
-        }
+        writable = state.as_deref() == Some("active");
     }
-    Ok(tx)
+    Ok((tx, writable))
 }
 pub async fn require_project_writable(pool: &PgPool, project: Uuid) -> Result<(), ApiError> {
     let mut connection = pool.acquire().await.map_err(catalog_database_error)?;
