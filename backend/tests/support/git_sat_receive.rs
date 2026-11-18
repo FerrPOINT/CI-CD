@@ -415,7 +415,7 @@ struct ReceiveRace {
     bare: std::path::PathBuf,
     entered: std::path::PathBuf,
     release: std::path::PathBuf,
-    name: String,
+    public_name: String,
     group: Uuid,
     command: pdlc_shared::resource_context::OwnerCommand,
     pool: sqlx::PgPool,
@@ -552,12 +552,12 @@ impl ReceiveRace {
         // route supplies a trusted synthetic owner; central-auth is not under test.
         let app = axum::Router::new()
             .route(
-                "/git/{repo}/info/refs",
-                axum::routing::get(cicd::git_host::git_info_refs),
+                "/git/{group}/{repo}/info/refs",
+                axum::routing::get(cicd::git_host::canonical_info_refs),
             )
             .route(
-                "/git/{repo}/git-receive-pack",
-                axum::routing::post(cicd::git_host::git_service_endpoint),
+                "/git/{group}/{repo}/git-receive-pack",
+                axum::routing::post(cicd::git_host::canonical_service),
             )
             .route("/archive/{id}", axum::routing::put(cicd::namespace::apply))
             .with_state(state);
@@ -567,7 +567,7 @@ impl ReceiveRace {
             bare,
             entered,
             release,
-            name,
+            public_name: format!("{slug}/receive-race"),
             group,
             command,
             pool,
@@ -654,7 +654,7 @@ async fn cancelled_http_receive_keeps_native_child_and_namespace_lease_until_exi
     let url = format!(
         "http://{}/git/{}.git",
         listener.local_addr().unwrap(),
-        fixture.name
+        fixture.public_name
     );
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
@@ -725,7 +725,7 @@ async fn concurrent_bootstrap_and_receive_finish_around_waiting_namespace_archiv
     let url = format!(
         "http://{}/git/{}.git",
         listener.local_addr().unwrap(),
-        fixture.name
+        fixture.public_name
     );
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
