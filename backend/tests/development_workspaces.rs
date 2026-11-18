@@ -130,7 +130,7 @@ async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_ne
         let plan=json!({"format":"v1-dag","version":1,"config_source":"development_workspace","resolved_commit_sha":commit,"jobs":[{"key":"deploy","command":"forge:helm-deploy","image":"forge:runner-helm-deploy","commands":[],"required_secrets":[],"allow_failure":false,"artifact_paths":["out/release.json"],"needs":[],"helm_deploy":recipe["jobs"]["deploy"]["helm_deploy"]}]});
         sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,commit_sha,status,variables) VALUES($1,$2,$3,$3,'success',$4)")
             .bind(pipeline).bind(f.project).bind(&commit).bind(json!({"development_workspace_id":workspace,"development_workspace_operation_id":operation})).execute(&f.pool).await.unwrap();
-        sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,'development_workspace','v1',$2,$2,$3,$4,$5,$6)")
+        sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,'development_workspace','forge-dsl/1.0.0',$2,$2,$3,$4,$5,$6)")
             .bind(pipeline).bind(&commit).bind(hash(raw.as_bytes())).bind(hash(&serde_json::to_vec(&plan).unwrap())).bind(raw).bind(plan).execute(&f.pool).await.unwrap();
         sqlx::query("INSERT INTO stages(id,pipeline_id,name,position,status) VALUES($1,$2,'deploy',0,'success')").bind(stage).bind(pipeline).execute(&f.pool).await.unwrap();
         sqlx::query("INSERT INTO jobs(id,stage_id,name,image,command,position,status) VALUES($1,$2,'deploy','forge:runner-helm-deploy','forge:helm-deploy',0,'success')").bind(job).bind(stage).execute(&f.pool).await.unwrap();
@@ -246,7 +246,7 @@ async fn typed_publication_claims_frozen_workspace_and_repository_plans_only() {
         let plan_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&plan).unwrap()));
         sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,commit_sha,status) VALUES($1,$2,'main',$3,'queued')")
             .bind(pipeline).bind(f.project).bind(&commit).execute(&f.pool).await.unwrap();
-        sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,$2,'v1','main',$3,$4,$5,$6,$7)")
+        sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,$2,'forge-dsl/1.0.0','main',$3,$4,$5,$6,$7)")
             .bind(pipeline).bind(stored_source).bind(&commit).bind(&config_hash).bind(&plan_hash).bind(raw_config).bind(&plan).execute(&f.pool).await.unwrap();
         sqlx::query("INSERT INTO stages(id,pipeline_id,name,position,status) VALUES($1,$2,'build',0,'queued')")
             .bind(stage).bind(pipeline).execute(&f.pool).await.unwrap();
@@ -569,7 +569,7 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
             };
             sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,commit_sha,status) VALUES($1,$2,$3,$3,$4)")
                 .bind(publication_id).bind(publication_project).bind(&publication_commit).bind(status).execute(&f.pool).await.unwrap();
-            sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,$2,'v1',$3,$3,$4,$5,$6,$7)")
+            sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,$2,'forge-dsl/1.0.0',$3,$3,$4,$5,$6,$7)")
                 .bind(publication_id).bind(source).bind(&publication_commit).bind(hash(raw.as_bytes())).bind(hash(&serde_json::to_vec(&publication_plan).unwrap())).bind(raw).bind(&publication_plan).execute(&f.pool).await.unwrap();
             sqlx::query("INSERT INTO stages(id,pipeline_id,name,position,status) VALUES($1,$2,'publication',0,$3)")
                 .bind(publication_stage).bind(publication_id).bind(status).execute(&f.pool).await.unwrap();
@@ -577,7 +577,7 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
             plan["jobs"][0]["needs"] = json!([]);
             plan["jobs"][0]["helm_deploy"]["source_pipeline_id"] = json!(publication_id);
         }
-        sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,$2,'v1',$3,$3,$4,$5,$6,$7)")
+        sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,$2,'forge-dsl/1.0.0',$3,$3,$4,$5,$6,$7)")
             .bind(pipeline).bind(source).bind(&commit).bind(hash(raw.as_bytes())).bind(hash(&serde_json::to_vec(&plan).unwrap())).bind(raw).bind(&plan).execute(&f.pool).await.unwrap();
         if case.pipeline_owner {
             sqlx::query(

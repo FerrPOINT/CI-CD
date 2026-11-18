@@ -507,7 +507,7 @@ async fn exercise_base_delivery(app:&Router,pool:&PgPool,workspace:Uuid,catalog:
     let hash=|bytes:&[u8]|format!("{:x}",Sha256::digest(bytes));
     sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,commit_sha,status) VALUES($1,$2,$3,$3,'success')")
         .bind(source).bind(current.project_id).bind(commit).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,'development_workspace','v1',$2,$2,$3,$4,$5,$6)")
+    sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,'development_workspace','forge-dsl/1.0.0',$2,$2,$3,$4,$5,$6)")
         .bind(source).bind(commit).bind(hash(raw.as_bytes())).bind(hash(&serde_json::to_vec(&plan).unwrap())).bind(&raw).bind(&plan).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO stages(id,pipeline_id,name,position,status) VALUES($1,$2,'publish',0,'success')")
         .bind(stage).bind(source).execute(pool).await.unwrap();
