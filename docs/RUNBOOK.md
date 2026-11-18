@@ -12,6 +12,13 @@
 | `CICD_ROLES=worker` | Outbox delivery + scheduler + retention |
 | `CICD_ROLES=runner` | Embedded runner (jobs) / maintenance |
 
+Неизвестная роль, непустой список без ролей и значение не в UTF-8
+останавливают процесс до регистрации участника, подключения к БД и запуска
+фоновых операций. Регистр, пробелы и повтор известных ролей нормализуются.
+Незаданная или пустая переменная сохраняет режим всех ролей.
+HTTP API запускается при любом наборе ролей; переменная выбирает фоновые
+workers и runner.
+
 Масштабирование: поднимай N `worker`-подов — lease-claim (`FOR UPDATE SKIP
 LOCKED` + окно 300 c) гарантирует exactly-once доставку между инстансами
 (см. тест `parallel_delivery_claims_message_exactly_once`).
