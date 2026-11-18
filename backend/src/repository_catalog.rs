@@ -1,4 +1,4 @@
-//! Public names resolve to immutable catalog/storage identities, including legacy aliases.
+//! One current public name resolves to the immutable catalog/storage identity.
 use crate::api::{ApiError, AppState};
 use axum::{
     Json,
@@ -218,7 +218,7 @@ pub(crate) struct HostedRepository {
 }
 
 pub(crate) async fn resolve_hosted(pool: &PgPool, raw: &str) -> Result<HostedRepository, ApiError> {
-    let name = raw.trim_end_matches(".git");
+    let name = raw.strip_suffix(".git").unwrap_or(raw);
     if name.contains('/') {
         let parts: Vec<_> = name.split('/').collect();
         if parts.len() != 2
@@ -230,7 +230,7 @@ pub(crate) async fn resolve_hosted(pool: &PgPool, raw: &str) -> Result<HostedRep
     } else {
         crate::git_host::validate_repo_name(name).map_err(ApiError::bad_request)?;
     }
-    let row = sqlx::query("SELECT r.id,r.storage_name,r.kind,r.ready FROM repository_aliases a JOIN repository_catalog r ON r.id=a.repository_id WHERE a.alias=$1")
+    let row = sqlx::query("SELECT id,storage_name,kind,ready FROM repository_catalog WHERE id=forge_repository_public_id($1)")
         .bind(name).fetch_optional(pool).await.map_err(catalog_database_error)?.ok_or_else(ApiError::not_found)?;
     if row.get::<String, _>("kind") != "hosted" {
         return Err(ApiError::bad_request(
@@ -578,11 +578,6 @@ pub async fn attach(
     {
         return Err(ApiError::conflict("namespace_resource_read_only"));
     }
-    let group_slug: String = sqlx::query_scalar("SELECT slug FROM git_groups WHERE id=$1")
-        .bind(input.group_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(catalog_database_error)?;
     let repo = sqlx::query(
         "SELECT group_id,kind,storage_name,ready FROM repository_catalog WHERE id=$1 FOR UPDATE",
     )
@@ -624,12 +619,6 @@ pub async fn attach(
         .bind(id)
         .bind(input.group_id)
         .bind(&input.slug)
-        .execute(&mut *tx)
-        .await
-        .map_err(catalog_database_error)?;
-    sqlx::query("INSERT INTO repository_aliases(alias,repository_id) VALUES($1,$2)")
-        .bind(format!("{group_slug}/{}", input.slug))
-        .bind(id)
         .execute(&mut *tx)
         .await
         .map_err(catalog_database_error)?;
@@ -734,15 +723,6 @@ pub async fn create(
             .map_err(catalog_database_error)?;
         sqlx::query("INSERT INTO repository_catalog(id,group_id,slug,kind,storage_name,external_url,provider_refs,create_command,ready) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO UPDATE SET group_id=EXCLUDED.group_id,slug=EXCLUDED.slug,kind=EXCLUDED.kind,storage_name=EXCLUDED.storage_name,external_url=EXCLUDED.external_url,provider_refs=EXCLUDED.provider_refs,create_command=EXCLUDED.create_command,ready=EXCLUDED.ready")
             .bind(input.id).bind(group).bind(&input.slug).bind(&input.kind).bind(if input.kind=="hosted" {Some(storage.as_str())}else{None}).bind(&input.external_url).bind(&input.provider_refs).bind(payload).bind(input.kind=="external").execute(&mut *tx).await.map_err(catalog_database_error)?;
-        sqlx::query("INSERT INTO repository_aliases(alias,repository_id) VALUES($1,$2)")
-            .bind(format!("{group_slug}/{}", input.slug))
-            .bind(input.id)
-            .execute(&mut *tx)
-            .await
-            .map_err(catalog_database_error)?;
-        if input.kind == "hosted" {
-            sqlx::query("INSERT INTO repository_aliases(alias,repository_id) VALUES($1,$2) ON CONFLICT(alias) DO NOTHING").bind(&storage).bind(input.id).execute(&mut *tx).await.map_err(catalog_database_error)?;
-        }
     }
     tx.commit().await.map_err(catalog_database_error)?;
     if input.kind == "hosted" {

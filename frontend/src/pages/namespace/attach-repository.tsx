@@ -99,7 +99,7 @@ export function AttachRepository({
           />
           <Prose asChild>
             <p>
-            История Git, номера PR и прежний clone URL сохраняются.
+            История Git и номера PR сохраняются. Clone URL изменится на адрес внутри проекта; обновите Git remote.
           </p>
           </Prose>
           {available.isError ? (

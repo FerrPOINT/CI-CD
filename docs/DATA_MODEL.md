@@ -280,7 +280,11 @@ Legacy foreign keys сохраняют CASCADE, но admission и database trigg
 
 Admin Namespace связывается с `git_groups` через `forge_namespace_bindings`.
 `repository_catalog.id` — публичная stable repository identity; hosted storage
-и flat aliases живут отдельно. PR использует `repository_id`, сохраняя прежние
+не зависит от публичного имени. Migration 0123 удаляет repository_aliases,
+переименовывает trigger создания каталога и вводит уникальность unbound slug.
+`forge_repository_public_id` разрешает единственное имя из group/slug либо
+unbound slug. Metadata admission и Git используют один lookup; storage и
+исторические связи не переименовываются. PR использует `repository_id`, сохраняя прежние
 номера и legacy names. `projects.repository_id` связывает CI-конфигурацию ровно
 с одним репозиторием; один репозиторий допускает несколько конфигураций.
 

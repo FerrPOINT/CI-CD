@@ -427,8 +427,13 @@ pub(crate) async fn repository_request_storage(
         params.iter().find(|(key, _)| *key == "repo")
     {
         sqlx::query_scalar::<_, Option<String>>(
-            "SELECT r.storage_name FROM repository_aliases a JOIN repository_catalog r ON r.id=a.repository_id WHERE a.alias=$1",
-        ).bind(repo.trim_end_matches(".git")).fetch_optional(pool).await.map_err(ApiError::internal)?.flatten()
+            "SELECT storage_name FROM repository_catalog WHERE id=forge_repository_public_id($1)",
+        )
+        .bind(repo.strip_suffix(".git").unwrap_or(repo))
+        .fetch_optional(pool)
+        .await
+        .map_err(ApiError::internal)?
+        .flatten()
     } else if let Some((_, project)) = params.iter().find(|(key, _)| *key == "project_id") {
         let project = uuid::Uuid::parse_str(project)
             .map_err(|_| ApiError::bad_request("invalid_configuration_id"))?;

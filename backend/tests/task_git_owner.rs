@@ -354,11 +354,6 @@ async fn current_owner_admits_native_child_without_borrowing_human_or_unrestrict
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO repository_aliases(alias,repository_id) VALUES('fixture/repo',$1)")
-        .bind(repo.id)
-        .execute(&pool)
-        .await
-        .unwrap();
     let command = json!({"schema_version":1,"namespace":context.source.namespace,"resource":{"instance_id":instance,"resource_id":group,"kind":"git_group"},"operation_id":Uuid::new_v4(),"generation":1,"state":"active"});
     sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'active',$4)").bind(group).bind(registry).bind(namespace).bind(command).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO forge_workspace_projects(registry_instance_id,namespace_id,tracker_instance_id,tracker_project_id,generation,name,project_key,state,observed_at) VALUES($1,$2,$3,$4,1,'Fixture','FIX','active',now())")

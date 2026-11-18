@@ -117,6 +117,9 @@ pub(super) async fn verify(
 ) {
     let (name, repository, canonical) = visible;
     let (hidden_name, hidden_id) = hidden;
+    let hidden_public: String = sqlx::query_scalar(
+        "SELECT g.slug||'/'||r.slug FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id WHERE r.id=$1",
+    ).bind(hidden_id).fetch_one(pool).await.unwrap();
     let saved = profile.read().unwrap().clone();
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(8))
@@ -160,7 +163,10 @@ pub(super) async fn verify(
         .unwrap();
     for path in [
         format!("/api/v1/catalog/repositories/{hidden_id}/pulls"),
-        format!("/api/v1/repos/{}/pulls", hidden_name.replace('-', "%2D")),
+        format!(
+            "/api/v1/repos/{}/pulls",
+            hidden_public.replace('/', "%2F").replace('-', "%2D")
+        ),
     ] {
         post(&http, origin, &path, &input, 403).await;
     }

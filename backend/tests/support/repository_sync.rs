@@ -835,11 +835,18 @@ async fn incoming_event_ci_uses_exact_sha_and_shared_push_receipt() {
         input.write_all(format!("{} {a} refs/heads/main\n", "0".repeat(40)).as_bytes()).await.unwrap();
     }
     assert!(hook.wait().await.unwrap().success());
-    let event: serde_json::Value = serde_json::from_slice(&std::fs::read(&capture).unwrap()).unwrap();
-    assert_eq!(event, serde_json::json!({"repository_id":repository,"ref_name":"refs/heads/main","new_rev":a}));
-    sqlx::query("DELETE FROM repository_aliases WHERE repository_id=$1")
-        .bind(repository).execute(&pool).await.unwrap();
-
+    let event: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&capture).unwrap()).unwrap();
+    assert_eq!(
+        event,
+        serde_json::json!({"repository_id":repository,"ref_name":"refs/heads/main","new_rev":a})
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT to_regclass('repository_aliases') IS NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    );
     for _ in 0..2 {
         let response = app
             .clone()

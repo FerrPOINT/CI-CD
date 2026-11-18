@@ -700,17 +700,13 @@ async fn task_git_sync_guard_case(f: &TaskPipeline) {
             .unwrap();
     let bare = f.config.git.root.join(format!("{storage}.git"));
     let refs_before = git(&f.temp, &["--git-dir", bare.to_str().unwrap(), "show-ref"]);
-    // The legacy repository INSERT creates only its storage alias. Grouping
-    // that row does not publish the canonical group/slug alias used by HTTP.
-    for mapped in [false, true] {
-        if mapped {
-            sqlx::query("INSERT INTO repository_aliases(alias,repository_id) VALUES($1,$2)")
-                .bind(&repository)
-                .bind(f.intent.repository_id)
-                .execute(&f.pool)
-                .await
-                .unwrap();
-        }
+    for ready in [false, true] {
+        sqlx::query("UPDATE repository_catalog SET ready=$1 WHERE id=$2")
+            .bind(ready)
+            .bind(f.intent.repository_id)
+            .execute(&f.pool)
+            .await
+            .unwrap();
         let response = f
             .http
             .get(format!(
@@ -726,17 +722,17 @@ async fn task_git_sync_guard_case(f: &TaskPipeline) {
         let reads = f.tracker.lock().await["git_reads"].as_u64().unwrap_or(0);
         assert_eq!(
             status,
-            if mapped {
+            if ready {
                 StatusCode::OK
             } else {
-                StatusCode::NOT_FOUND
+                StatusCode::FORBIDDEN
             },
-            "Task Git discovery HTTP {status}, canonical_alias={mapped}, source_reads={reads}"
+            "Task Git discovery HTTP {status}, catalog_ready={ready}, source_reads={reads}"
         );
         assert_eq!(
             reads,
-            if mapped { 2 } else { 1 },
-            "discovery must pass real source admission"
+            if ready { 1 } else { 0 },
+            "only a ready catalog repository reaches source admission"
         );
         assert_eq!(
             git(&f.temp, &["--git-dir", bare.to_str().unwrap(), "show-ref"]),
