@@ -1,12 +1,11 @@
 mod commands;
 mod dev_workspace;
-mod support;
 mod task_git;
 use pdlc_cli_core::command::ErrorFormat;
 use std::{path::PathBuf, time::Duration};
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
-use pdlc_cli_core::{ApiClient as CoreApiClient, CliError};
+use pdlc_cli_core::{ApiClient as CoreApiClient, CliError, response};
 use reqwest::{Method, RequestBuilder, Url, header};
 use serde_json::{Map, Value, json};
 
@@ -766,11 +765,11 @@ impl ApiClient {
     }
 
     async fn json(&self, request: RequestBuilder) -> anyhow::Result<Value> {
-        support::json_response(request, &self.secrets).await
+        response::json_response(request, &self.secrets).await
     }
 
     async fn download(&self, request: RequestBuilder) -> anyhow::Result<Vec<u8>> {
-        support::bytes_response(request, &self.secrets).await
+        response::bytes_response(request, &self.secrets).await
     }
 }
 
@@ -799,7 +798,7 @@ async fn main() -> std::process::ExitCode {
         }
     }
     if cli.timeout_seconds == 0 {
-        support::report(
+        response::report(
             &anyhow::anyhow!("--timeout-seconds must be greater than 0"),
             cli.error_format,
             &[],
@@ -818,12 +817,12 @@ async fn main() -> std::process::ExitCode {
         let value = match result {
             Ok(value) => value,
             Err(error) => {
-                support::report(&error, cli.error_format, &[]);
+                response::report(&error, cli.error_format, &[]);
                 return exit(classify_error(&error));
             }
         };
         if let Err(error) = print_output(&value, cli.output) {
-            support::report(&error, cli.error_format, &[]);
+            response::report(&error, cli.error_format, &[]);
             return exit(exit_code::USAGE);
         }
         return exit(exit_code::OK);
@@ -834,7 +833,7 @@ async fn main() -> std::process::ExitCode {
             command: RunnerCommand::Heartbeat { .. }
         }
     ) {
-        support::report(
+        response::report(
             &anyhow::anyhow!(LEGACY_HEARTBEAT_MESSAGE),
             cli.error_format,
             &[],
@@ -867,11 +866,11 @@ async fn main() -> std::process::ExitCode {
                 *value = Some(text);
             }
             Ok(None) => {
-                support::report(&anyhow::anyhow!("Secret обязателен"), error_format, &[]);
+                response::report(&anyhow::anyhow!("Secret обязателен"), error_format, &[]);
                 return exit(exit_code::USAGE);
             }
             Err(e) => {
-                support::report(&e.into(), error_format, &[]);
+                response::report(&e.into(), error_format, &[]);
                 return exit(exit_code::USAGE);
             }
         }
@@ -902,7 +901,7 @@ async fn main() -> std::process::ExitCode {
             Ok(Some(token)) => cli.token = Some(token),
             Ok(None) => {}
             Err(error) => {
-                support::report(&error, error_format, &[]);
+                response::report(&error, error_format, &[]);
                 return exit(exit_code::USAGE);
             }
         }
@@ -910,7 +909,7 @@ async fn main() -> std::process::ExitCode {
     let mut api = match ApiClient::new(cli.api_url, cli.token, timeout) {
         Ok(api) => api,
         Err(err) => {
-            support::report(&err, error_format, &sensitive);
+            response::report(&err, error_format, &sensitive);
             return exit(exit_code::USAGE);
         }
     };
@@ -918,12 +917,12 @@ async fn main() -> std::process::ExitCode {
     let value = match execute(&api, cli.command).await {
         Ok(value) => value,
         Err(err) => {
-            support::report(&err, error_format, &api.secrets);
+            response::report(&err, error_format, &api.secrets);
             return exit(classify_error(&err));
         }
     };
     if let Err(err) = print_output(&value, output) {
-        support::report(&err, error_format, &api.secrets);
+        response::report(&err, error_format, &api.secrets);
         return exit(exit_code::USAGE);
     }
     if is_wait
@@ -1092,7 +1091,7 @@ async fn private_git(command: &Command, origin: &str) -> Option<anyhow::Result<V
 
 /// K5: map error chains to stable exit codes (network/4xx/5xx).
 fn classify_error(err: &anyhow::Error) -> u8 {
-    if let Some(error) = err.downcast_ref::<support::ApiFailure>() {
+    if let Some(error) = err.downcast_ref::<response::ApiFailure>() {
         return match error.status {
             Some(401 | 403) => exit_code::UNAUTHORIZED,
             Some(404) => exit_code::NOT_FOUND,
