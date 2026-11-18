@@ -733,32 +733,31 @@ pub(crate) fn project_scope_ref(path: &str) -> Option<ProjectScopeRef> {
     }
 }
 
+/// Checks an already resolved storage identity; public names are resolved at ingress.
 pub(crate) async fn repository_scope_allows(
     pool: &PgPool,
-    repo: &str,
+    storage: &str,
     user_id: Uuid,
     global_role: crate::authz::Role,
     min_role: crate::authz::Role,
     token_project_id: Option<Uuid>,
 ) -> Result<bool, ApiError> {
-    let name = crate::repository_catalog::resolve_hosted(pool, repo)
-        .await?
-        .storage;
     if global_role >= min_role
-        && crate::repository_catalog::shared_human_repository(pool, &name, token_project_id).await?
+        && crate::repository_catalog::shared_human_repository(pool, storage, token_project_id)
+            .await?
     {
         return Ok(true);
     }
     if global_role == crate::authz::Role::Admin {
         return match token_project_id {
-            Some(project_id) => repository_linked_to_project(pool, &name, project_id).await,
+            Some(project_id) => repository_linked_to_project(pool, storage, project_id).await,
             None => Ok(true),
         };
     }
     let roles = sqlx::query_scalar::<_, String>(
         "SELECT m.role FROM projects p JOIN project_memberships m ON m.project_id=p.id JOIN repository_catalog r ON r.id=p.repository_id WHERE r.storage_name=$1 AND m.user_id=$2 AND ($3::uuid IS NULL OR p.id=$3)",
     )
-    .bind(&name)
+    .bind(storage)
     .bind(user_id)
     .bind(token_project_id)
     .fetch_all(pool)
