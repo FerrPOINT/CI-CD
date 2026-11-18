@@ -9,9 +9,6 @@ use pdlc_cli_core::{ApiClient as CoreApiClient, CliError, response};
 use reqwest::{Method, RequestBuilder, Url, header};
 use serde_json::{Map, Value, json};
 
-const LEGACY_HEARTBEAT_MESSAGE: &str =
-    "Legacy heartbeat is disabled; run forge-runner for credential-authenticated heartbeats";
-
 #[derive(Parser)]
 #[command(name = "cicd", about = "Forge CI/CD control-plane CLI")]
 struct Cli {
@@ -337,13 +334,6 @@ enum RunnerCommand {
         name: String,
         #[arg(long = "tag", value_delimiter = ',')]
         tags: Vec<String>,
-    },
-    #[command(about = LEGACY_HEARTBEAT_MESSAGE)]
-    Heartbeat {
-        #[arg(long)]
-        id: String,
-        #[arg(long)]
-        status: Option<String>,
     },
     Delete {
         #[arg(long)]
@@ -826,19 +816,6 @@ async fn main() -> std::process::ExitCode {
             return exit(exit_code::USAGE);
         }
         return exit(exit_code::OK);
-    }
-    if matches!(
-        &cli.command,
-        Command::Runner {
-            command: RunnerCommand::Heartbeat { .. }
-        }
-    ) {
-        response::report(
-            &anyhow::anyhow!(LEGACY_HEARTBEAT_MESSAGE),
-            cli.error_format,
-            &[],
-        );
-        return exit(exit_code::USAGE);
     }
     let error_format = cli.error_format;
     let is_wait = matches!(
@@ -1345,9 +1322,6 @@ async fn runner(api: &ApiClient, command: RunnerCommand) -> anyhow::Result<Value
                 "tags": clean_values(tags),
             })))
             .await
-        }
-        RunnerCommand::Heartbeat { .. } => {
-            anyhow::bail!(LEGACY_HEARTBEAT_MESSAGE)
         }
         RunnerCommand::Delete { id } => api.json(api.delete(&format!("/runners/{id}"))?).await,
     }
