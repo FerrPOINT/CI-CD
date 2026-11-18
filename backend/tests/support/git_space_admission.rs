@@ -775,6 +775,21 @@ pub(super) async fn verify(
         clone_url,
         format!("{origin}/git/{canonical}/repository.git")
     );
+    // Attach changes the clone URL: update the existing real consumer from catalog metadata.
+    let updated = tokio::process::Command::new("git")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .arg("-C")
+        .arg(root.join("client"))
+        .args(["remote", "set-url", "origin", &clone_url])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        updated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&updated.stderr)
+    );
     // The allowed side of RPC is exercised by a real clone while the local role is viewer.
     let cloned = tokio::process::Command::new("git")
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -937,7 +952,8 @@ pub(super) async fn verify(
     assert!(!missing_application_scope.status.success());
     assert!(
         String::from_utf8_lossy(&missing_application_scope.stderr).contains("403"),
-        "legacy git:write cannot replace central ci-cd:write"
+        "legacy git:write cannot replace central ci-cd:write: {}",
+        String::from_utf8_lossy(&missing_application_scope.stderr)
     );
     profile.write().unwrap().scopes = vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"];
     let pushed = tokio::process::Command::new("git")
