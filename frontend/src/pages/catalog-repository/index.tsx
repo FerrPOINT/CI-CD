@@ -212,7 +212,7 @@ export function CatalogRepositoryPage() {
         (repo.availability ? (
           <ErrorState message="Git-хранилище недоступно." />
         ) : (
-          <RepositoryBrowserPage repositoryName={repo.storage_name} embedded />
+          <RepositoryBrowserPage repositoryName={repo.public_name} embedded />
         ))}
       {tab === "pipelines" && (
         <ExecutionList

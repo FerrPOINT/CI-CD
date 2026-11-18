@@ -10,19 +10,25 @@ vi.mock('@/api/client', async importOriginal => ({ ...await importOriginal<objec
 const registry = '11111111-1111-4111-8111-111111111111'
 const namespace = '22222222-2222-4222-8222-222222222222'
 const repository = '33333333-3333-4333-8333-333333333333'
+let kind = 'external'
 
 beforeEach(() => {
+  kind = 'external'
   vi.mocked(api).mockImplementation(async (path) => {
     if (path === `/catalog/repositories/${repository}`)
       return {
         id: repository,
         namespace: { registry_instance_id: registry, namespace_id: namespace },
         public_name: 'project/api',
-        kind: 'external',
+        kind,
+        storage_name: 'private-storage-id',
         ready: true,
         state: 'active',
         external_url: 'https://example.test/api.git',
       }
+    if (path === `/catalog/repositories/${repository}/pulls`) return []
+    if (path.split('?')[0] === '/repos/project%2Fapi/refs') return [{ name: 'main', kind: 'branch', sha: 'a'.repeat(40) }]
+    if (path.split('?')[0] === '/repos/project%2Fapi/tree') return [{ name: 'main.rs', path: 'main.rs', kind: 'blob', sha: 'a'.repeat(40) }]
     if (path.startsWith('/workspace-projects/'))
       return { name: 'Same name', project_key: 'ONE', group_id: repository }
     if (path.startsWith('/namespace-contexts/')) return {}
@@ -87,4 +93,12 @@ it('drops deployment-only filters when navigating to repository pipelines', asyn
   fireEvent.click(screen.getByRole('link', { name: 'Пайплайны' }))
   await waitFor(() => expect(api).toHaveBeenCalledWith(`/catalog/repositories/${repository}/pipelines?limit=50&offset=0`, expect.objectContaining({ signal: expect.any(AbortSignal) })))
   expect(vi.mocked(api).mock.calls.filter(([path]) => path.includes('/pipelines?')).every(([path]) => !path.includes('environment_id') && !path.includes('approval_state'))).toBe(true)
+})
+
+it('reads hosted files using the current public name', async () => {
+  kind = 'hosted'
+  mount(namespace, 'files')
+  expect(await screen.findByText('main.rs')).toBeInTheDocument()
+  expect(vi.mocked(api).mock.calls.some(([path]) => path.startsWith('/repos/project%2Fapi/tree'))).toBe(true)
+  expect(vi.mocked(api).mock.calls.some(([path]) => path.includes('/repos/private-storage-id'))).toBe(false)
 })

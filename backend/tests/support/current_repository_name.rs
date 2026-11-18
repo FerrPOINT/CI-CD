@@ -7,6 +7,9 @@ const SNAPSHOT: &str = "SELECT jsonb_build_object(
     'projects',(SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM projects r),
     'pipelines',(SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM pipelines r),
     'pulls',(SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM pull_requests r),
+    'tasks',(SELECT jsonb_agg(to_jsonb(r) ORDER BY pull_request_id,task_id) FROM pull_task_links r),
+    'bindings',(SELECT jsonb_agg(to_jsonb(r) ORDER BY resource_id) FROM forge_namespace_bindings r),
+    'users',(SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM users r),
     'counters',(SELECT jsonb_agg(to_jsonb(r) ORDER BY repository_id) FROM repository_pr_counters r),
     'attach',(SELECT jsonb_agg(to_jsonb(r) ORDER BY operation_id) FROM repository_attach_operations r))";
 
@@ -59,10 +62,17 @@ async fn populated_catalog_retires_aliases_without_changing_identity_or_history(
     let pipeline = Uuid::new_v4();
     sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,status,commit_sha) VALUES($1,$2,'main','success',$3)")
         .bind(pipeline).bind(configuration).bind("a".repeat(40)).execute(&pool).await.unwrap();
-    let pr = Uuid::new_v4();
-    sqlx::query("INSERT INTO pull_requests(id,repository_name,repository_id,number,title,source_branch,target_branch,status) VALUES($1,'former-flat',$2,7,'Retained review','feature','main','merged')")
-        .bind(pr).bind(first).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO repository_pr_counters(repository_id,high_water_mark) VALUES($1,9)")
+    pull_fixture::insert(
+        &pool,
+        "former-flat",
+        7,
+        "Retained review",
+        ("feature", "main"),
+        "merged",
+        "fixture",
+    )
+    .await;
+    sqlx::query("INSERT INTO repository_pr_counters(repository_id,high_water_mark) VALUES($1,9) ON CONFLICT(repository_id) DO UPDATE SET high_water_mark=EXCLUDED.high_water_mark")
         .bind(first)
         .execute(&pool)
         .await
