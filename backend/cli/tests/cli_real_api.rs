@@ -161,7 +161,7 @@ fn cli_json_with_token(api_url: &str, token: &str, args: &[&str]) -> serde_json:
 
 fn cli_failure(api_url: &str, args: &[&str]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_cicd-cli"))
-        .env("SDLC_API_TOKEN", "fixture-token")
+        .env("PDLC_API_TOKEN", "fixture-token")
         .env("CICD_API_URL", api_url)
         .env("CICD_OUTPUT", "json")
         .env("CICD_TIMEOUT_SECONDS", "5")
