@@ -46,8 +46,8 @@ class DeliveryPinPreflightTests(unittest.TestCase):
     def test_namespace_pin_is_used_before_any_docker_operation(self):
         self.assertEqual(self.selected_pin(True), ".namespace-base-revision")
 
-    def test_legacy_checkout_keeps_its_base_pin(self):
-        self.assertEqual(self.selected_pin(False), ".base-revision")
+    def test_missing_namespace_pin_never_selects_legacy_pin(self):
+        self.assertEqual(self.selected_pin(False), ".namespace-base-revision")
 
     def test_delivery_source_hashes_cover_both_sdk_pin_files(self):
         script = (ROOT / "scripts/verify-task-delivery.ps1").read_text(encoding="utf-8")

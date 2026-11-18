@@ -29,7 +29,8 @@ class BuildPinTests(unittest.TestCase):
                         with self.assertRaises(subprocess.CalledProcessError):
                             runpy.run_path(str(script), run_name="__main__")
                         self.assertEqual(command.call_count, 1)
-                        return
+                        args = command.call_args.args[0]
+                        return Path(args[args.index("--revision") + 1]).name
                     runpy.run_path(str(script), run_name="__main__")
                     self.assertEqual(command.call_count, 2)
                     verifier, build = command.call_args_list
@@ -74,15 +75,6 @@ class BuildPinTests(unittest.TestCase):
             ".namespace-base-revision",
         )
 
-    def test_legacy_frontend_falls_back_to_namespace_pin(self):
-        self.assertEqual(
-            self.invoke(
-                ["frontend"],
-                {".namespace-base-revision": "2" * 40, ".base-revision": "3" * 40},
-            ),
-            ".namespace-base-revision",
-        )
-
     def test_ui_pin_does_not_require_namespace_pin(self):
         self.assertEqual(
             self.invoke(
@@ -93,17 +85,20 @@ class BuildPinTests(unittest.TestCase):
             ".base-ui-revision",
         )
 
-    def test_backend_without_namespace_keeps_legacy_pin(self):
+    def test_missing_backend_pin_never_uses_the_legacy_pin(self):
         self.assertEqual(
-            self.invoke(
-                ["backend"], {".base-ui-revision": "1" * 40, ".base-revision": "3" * 40}
-            ),
-            ".base-revision",
+            self.invoke(["backend"], {".base-revision": "3" * 40}, reject=True),
+            ".namespace-base-revision",
         )
 
-    def test_frontend_without_new_pins_keeps_legacy_pin(self):
+    def test_missing_frontend_pin_never_uses_a_backend_pin(self):
         self.assertEqual(
-            self.invoke(["frontend"], {".base-revision": "3" * 40}), ".base-revision"
+            self.invoke(
+                ["frontend"],
+                {".namespace-base-revision": "2" * 40, ".base-revision": "3" * 40},
+                reject=True,
+            ),
+            ".base-ui-revision",
         )
 
     def test_verification_failure_never_starts_docker_build(self):

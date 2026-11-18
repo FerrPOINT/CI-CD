@@ -121,9 +121,7 @@ SDK и skills pins независимы и этим обновлением не 
 `services-base`. Перед standalone build выполнить из корня продукта:
 
 ```sh
-pin=.base-revision
-if [ -f .namespace-base-revision ]; then pin=.namespace-base-revision; fi
-python3 ../services-base/scripts/verify_base_revision.py --base ../services-base --revision "$pin"
+python3 ../services-base/scripts/verify_base_revision.py --base ../services-base --revision .namespace-base-revision
 python3 scripts/build.py
 ```
 
@@ -160,7 +158,7 @@ login-тестами; локальные fixture-проверки не заме�
 
 ## Отдельный UI pin и размещение в Base
 
-`.base-ui-revision` закрепляет frontend Base; `.base-revision` остаётся SDK pin.
+`.base-ui-revision` закрепляет Base UI. Backend использует `.namespace-base-revision`.
 Frontend job CI проверяет UI checkout независимо от backend jobs. Для frontend
 сборки используйте `python scripts/build.py frontend` и соседний UI checkout
 на точном SHA. Совместную пересборку backend и UI с разными pins выполняйте

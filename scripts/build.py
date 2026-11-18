@@ -6,9 +6,7 @@ import sys
 
 root = Path(__file__).resolve().parents[1]
 base = root.parent / 'services-base'
-revision = '.namespace-base-revision' if (root / '.namespace-base-revision').exists() else '.base-revision'
-if sys.argv[1:] == ['frontend'] and (root / '.base-ui-revision').is_file():
-    revision = '.base-ui-revision'
+revision = '.base-ui-revision' if sys.argv[1:] == ['frontend'] else '.namespace-base-revision'
 subprocess.run([sys.executable, str(base / 'scripts/verify_base_revision.py'),
                 '--base', str(base), '--revision', str(root / revision)], check=True)
 compose = ['docker', 'compose']
