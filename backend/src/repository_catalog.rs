@@ -867,7 +867,13 @@ pub async fn pulls(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Vec<crate::pulls::PullRequest>>, ApiError> {
     let storage = storage_by_id(state.pool.as_ref().ok_or_else(ApiError::unavailable)?, id).await?;
-    crate::pulls::list_pull_requests(State(state), Path(storage)).await
+    Ok(Json(
+        crate::pulls::list_for_repository(
+            state.pool.as_ref().ok_or_else(ApiError::unavailable)?,
+            &storage,
+        )
+        .await?,
+    ))
 }
 #[utoipa::path(get,operation_id="forge_repository_catalog_pull",path="/api/v1/catalog/repositories/{id}/pulls/{number}",tag="pulls",params(("id"=Uuid,Path),("number"=i32,Path)),responses((status=200,body=crate::pulls::PullRequest)))]
 pub async fn pull(
@@ -875,7 +881,14 @@ pub async fn pull(
     Path((id, number)): Path<(Uuid, i32)>,
 ) -> Result<Json<crate::pulls::PullRequest>, ApiError> {
     let storage = storage_by_id(state.pool.as_ref().ok_or_else(ApiError::unavailable)?, id).await?;
-    crate::pulls::get_pull_request(State(state), Path((storage, number))).await
+    Ok(Json(
+        crate::pulls::get_for_repository(
+            state.pool.as_ref().ok_or_else(ApiError::unavailable)?,
+            &storage,
+            number,
+        )
+        .await?,
+    ))
 }
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -896,13 +909,12 @@ pub(crate) async fn create_pull(
     Json(input): Json<CreatePull>,
 ) -> Result<Json<crate::pulls::PullRequest>, ApiError> {
     let storage = storage_by_id(state.pool.as_ref().ok_or_else(ApiError::unavailable)?, id).await?;
-    crate::pulls::create_pull_request(
-        State(state),
-        Path(storage.clone()),
-        claims,
-        permit,
-        identity,
-        Json(crate::pulls::CreatePullRequest {
+    crate::pulls::create_in_repository(
+        state,
+        claims.map(|v| v.0),
+        permit.map(|v| v.0),
+        identity.map(|v| v.0),
+        crate::pulls::CreatePullRequest {
             primary_task: input.primary_task,
             repository_name: storage,
             title: input.title,
@@ -910,7 +922,7 @@ pub(crate) async fn create_pull(
             source_branch: input.source_branch,
             target_branch: input.target_branch,
             author: None,
-        }),
+        },
     )
     .await
 }
@@ -924,13 +936,14 @@ pub async fn pull_action(
     Json(input): Json<crate::pulls::PrAction>,
 ) -> Result<Json<crate::pulls::PullRequest>, ApiError> {
     let storage = storage_by_id(state.pool.as_ref().ok_or_else(ApiError::unavailable)?, id).await?;
-    crate::pulls::pr_action(
-        State(state),
-        Path((storage, number)),
-        permit,
-        authority,
-        claims,
-        Json(input),
+    crate::pulls::act_in_repository(
+        state,
+        storage,
+        number,
+        permit.map(|v| v.0),
+        authority.map(|v| v.0),
+        claims.map(|v| v.0),
+        input,
     )
     .await
 }

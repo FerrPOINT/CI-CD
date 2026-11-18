@@ -674,6 +674,13 @@ pub async fn list_pull_requests(
     let repo = crate::repository_catalog::resolve_hosted(pool, &repo)
         .await?
         .storage;
+    Ok(Json(list_for_repository(pool, &repo).await?))
+}
+
+pub(crate) async fn list_for_repository(
+    pool: &PgPool,
+    repo: &str,
+) -> Result<Vec<PullRequest>, ApiError> {
     let prs = sqlx::query_as::<_, PullRequest>(
         "SELECT id, repository_id, repository_name, number, title, description, source_branch, target_branch, status, created_by, created_at, updated_at, merged_at, merge_commit_sha, primary_tracker_instance_id, primary_task_id \
          FROM pull_requests WHERE repository_name = $1 ORDER BY number DESC",
@@ -682,7 +689,7 @@ pub async fn list_pull_requests(
     .fetch_all(pool)
     .await
     .map_err(ApiError::internal)?;
-    Ok(Json(prs))
+    Ok(prs)
 }
 
 #[utoipa::path(
@@ -757,6 +764,14 @@ pub async fn get_pull_request(
     let repo = crate::repository_catalog::resolve_hosted(pool, &repo)
         .await?
         .storage;
+    Ok(Json(get_for_repository(pool, &repo, number).await?))
+}
+
+pub(crate) async fn get_for_repository(
+    pool: &PgPool,
+    repo: &str,
+    number: i32,
+) -> Result<PullRequest, ApiError> {
     let pr = sqlx::query_as::<_, PullRequest>(
         "SELECT id, repository_id, repository_name, number, title, description, source_branch, target_branch, status, created_by, created_at, updated_at, merged_at, merge_commit_sha, primary_tracker_instance_id, primary_task_id \
          FROM pull_requests WHERE repository_name = $1 AND number = $2",
@@ -767,7 +782,7 @@ pub async fn get_pull_request(
     .await
     .map_err(ApiError::internal)?
     .ok_or_else(ApiError::not_found)?;
-    Ok(Json(pr))
+    Ok(pr)
 }
 
 #[utoipa::path(
@@ -797,18 +812,36 @@ pub(crate) async fn create_pull_request(
         return Err(ApiError::bad_request("repository_identity_mismatch"));
     }
     input.repository_name = repository;
+    create_in_repository(
+        state,
+        claims.map(|v| v.0),
+        permit.map(|v| v.0),
+        identity.map(|v| v.0),
+        input,
+    )
+    .await
+}
+
+pub(crate) async fn create_in_repository(
+    state: std::sync::Arc<AppState>,
+    claims: Option<crate::auth::AccessClaims>,
+    permit: Option<RepositoryWrite>,
+    identity: Option<crate::api::authz_mw::VerifiedRequestIdentity>,
+    mut input: CreatePullRequest,
+) -> Result<Json<PullRequest>, ApiError> {
+    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let _namespace_lease =
         crate::repository_catalog::write_lease(&state, &input.repository_name).await?;
     let native = identity
         .as_ref()
-        .filter(|i| crate::development_workspaces::machine::principal(&i.0));
+        .filter(|i| crate::development_workspaces::machine::principal(i));
     if claims.as_ref().is_some_and(|c| c.role == "service_account") && native.is_none() {
         return Err(ApiError::forbidden());
     }
     let write = if native.is_some() {
         None
     } else {
-        RepositoryWrite::for_repository(pool, &input.repository_name, permit.map(|p| p.0)).await?
+        RepositoryWrite::for_repository(pool, &input.repository_name, permit).await?
     };
     let mut transaction = pool.begin().await.map_err(ApiError::internal)?;
     let native_clock = if let Some(identity) = native {
@@ -816,7 +849,7 @@ pub(crate) async fn create_pull_request(
             crate::development_workspaces::machine::lock_repository(
                 &mut transaction,
                 &input.repository_name,
-                &identity.0,
+                identity,
                 true,
             )
             .await?,
@@ -845,7 +878,7 @@ pub(crate) async fn create_pull_request(
     }
     input.source_branch = source_name;
     input.target_branch = target_name;
-    let actor = claims.as_ref().ok_or_else(ApiError::forbidden)?.0.sub;
+    let actor = claims.as_ref().ok_or_else(ApiError::forbidden)?.sub;
     let (repository_id, namespace, task_key) =
         crate::task_links::verify_primary_task(pool, &input.repository_name, &input.primary_task)
             .await?;
@@ -866,7 +899,7 @@ pub(crate) async fn create_pull_request(
     .await
     .map_err(ApiError::internal)?;
     require_write(write.as_ref())?;
-    let author = match (confirmed_author, claims.as_ref().map(|c| &c.0)) {
+    let author = match (confirmed_author, claims.as_ref()) {
         (Some(username), _) => username,
         (None, Some(claims)) if claims.service_account_name.is_some() => {
             claims.service_account_name.clone().unwrap_or_default()
@@ -940,9 +973,34 @@ pub async fn pr_action(
     claims: Option<axum::Extension<crate::auth::AccessClaims>>,
     Json(input): Json<PrAction>,
 ) -> Result<Json<PullRequest>, ApiError> {
+    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
+    let storage = crate::repository_catalog::resolve_hosted(pool, &repo)
+        .await?
+        .storage;
+    act_in_repository(
+        state,
+        storage,
+        number,
+        permit.map(|v| v.0),
+        authority.map(|v| v.0),
+        claims.map(|v| v.0),
+        input,
+    )
+    .await
+}
+
+pub(crate) async fn act_in_repository(
+    state: std::sync::Arc<AppState>,
+    repo: String,
+    number: i32,
+    permit: Option<RepositoryWrite>,
+    authority: Option<pdlc_auth_core::http_authority::RequestAuthority>,
+    claims: Option<crate::auth::AccessClaims>,
+    input: PrAction,
+) -> Result<Json<PullRequest>, ApiError> {
     let application_clock = match (authority.as_ref(), claims.as_ref()) {
         (Some(authority), Some(claims)) => {
-            crate::git_host::GitDeadline::request(&authority.0, claims.exp)?
+            crate::git_host::GitDeadline::request(authority, claims.exp)?
         }
         _ => None,
     };
@@ -963,15 +1021,7 @@ pub async fn pr_action(
     let origin = crate::pipeline_authority::current()?;
     tokio::spawn(crate::pipeline_authority::with_origin(origin, async move {
         let _effect = effect;
-        pr_action_owned(
-            state,
-            repo,
-            number,
-            permit.map(|p| p.0),
-            application_clock,
-            input,
-        )
-        .await
+        pr_action_owned(state, repo, number, permit, application_clock, input).await
     }))
     .await
     .map_err(|_| {
@@ -990,11 +1040,9 @@ async fn pr_action_owned(
     input: PrAction,
 ) -> Result<Json<PullRequest>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let repo = crate::repository_catalog::resolve_hosted(pool, &repo)
-        .await?
-        .storage;
     let _namespace_lease = crate::repository_catalog::write_lease(&state, &repo).await?;
-    let path = resolve_repo_path(&state, &repo).await?;
+    let name = crate::git_host::validate_repo_name(&repo).map_err(ApiError::bad_request)?;
+    let path = state.git.root.join(format!("{name}.git"));
     let write = RepositoryWrite::for_repository(pool, &repo, permit).await?;
     // Merge owns the repository before taking SQL locks, including across the intent commit.
     let mutation_guard = if input.action == "merge" {
