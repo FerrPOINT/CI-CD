@@ -326,7 +326,7 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     },
     RoutePolicy {
         methods: GET,
-        path: "/api/v1/namespace-repositories",
+        path: "/api/v2/spaces/{registry}/{space}/repositories",
         access: RouteAccess::NamespaceReader,
         human_access: HumanAccess::Technical,
     },
@@ -350,7 +350,7 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     },
     RoutePolicy {
         methods: GET,
-        path: "/api/v1/namespace-task-evidence/{tracker}/{task}",
+        path: "/api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}",
         access: RouteAccess::NamespaceReader,
         human_access: HumanAccess::Technical,
     },

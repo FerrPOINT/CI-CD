@@ -129,6 +129,19 @@ routes зарегистрированы вне legacy user middleware. OpenAPI �
 Rust/PostgreSQL source gates проверены; установка и совместная live-приёмка
 учитываются отдельно: [контракт и квалификация](TASK_CREDENTIAL_RENEWAL.md).
 
+Зарегистрированный сервисный аккаунт с `ci-cd:read` и действующим PAT
+получает каталог через `GET /api/v2/spaces/{registry}/{space}/repositories`.
+Forge подтверждает тип субъекта и срок PAT через центральный Auth. Ответ содержит
+`SpaceRef` и до 50 записей Forge. `offset` применяется к одному
+пространству. Пустая страница подтверждает тот же активный scope.
+Неизвестное или архивированное пространство недоступно для каталога.
+
+Свидетельства задачи читаются через
+`GET /api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}`.
+Запрос требует зарегистрированного читателя и известное пространство.
+Каждая запись подтверждает тот же `SpaceRef` вместе с репозиторием,
+PR, коммитами и проверками. Смена адреса сохраняет архивные связи.
+
 Registered-reader `GET /api/v1/namespace-repositories/{id}/source` возвращает
 exact source readback и optional delivery configuration того же repository.
 Прежний GET без `/source` сохраняет catalog object с обязательным `kind`.

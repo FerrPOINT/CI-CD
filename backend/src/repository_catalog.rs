@@ -4,6 +4,10 @@ use axum::{
     Json,
     extract::{Path, Query, State},
 };
+use pdlc_shared::{
+    resource_context::{SpaceRepositoryItem, SpaceRepositoryPage},
+    space_access::SpaceRef,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
@@ -127,38 +131,65 @@ pub struct VerifiedRepository {
     pub public_name: String,
     pub kind: String,
 }
-#[utoipa::path(get,operation_id="forge_namespace_repository_catalog",path="/api/v1/namespace-repositories",tag="namespaces",params(NamespaceQuery),responses((status=200,body=Vec<VerifiedRepository>)))]
+#[derive(Deserialize, utoipa::IntoParams)]
+#[serde(deny_unknown_fields)]
+pub struct RegisteredReaderPage {
+    pub offset: Option<u32>,
+}
+
+#[utoipa::path(get,operation_id="forge_space_repository_catalog",path="/api/v2/spaces/{registry}/{space}/repositories",tag="spaces-v2",
+    params(("registry"=Uuid,Path),("space"=Uuid,Path),RegisteredReaderPage),
+    responses((status=200,body=SpaceRepositoryPage),(status=403,description="Space unavailable to the registered reader")))]
 pub async fn verified_repositories(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<NamespaceQuery>,
-) -> Result<Json<Vec<VerifiedRepository>>, ApiError> {
+    Path((registry_instance_id, space_id)): Path<(Uuid, Uuid)>,
+    Query(query): Query<RegisteredReaderPage>,
+) -> Result<Json<SpaceRepositoryPage>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let instance = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?;
+    let forge_instance_id = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?;
     let rows = sqlx::query(
-        "SELECT r.id,r.kind,g.slug||'/'||r.slug AS public_name,c.state,
-                c.command->>'participant_instance_id' AS participant_instance_id
-         FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id
-         JOIN forge_space_catalog c ON c.group_id=g.id
-         WHERE c.registry_instance_id=$1 AND c.space_id=$2 AND r.ready
-         ORDER BY r.slug,r.id LIMIT 50 OFFSET $3",
+        "SELECT c.state,c.command->>'participant_instance_id' AS participant_instance_id,
+                r.id,r.kind,r.public_name
+         FROM forge_space_catalog c
+         LEFT JOIN LATERAL (
+             SELECT r.id,r.kind,r.slug,g.slug||'/'||r.slug AS public_name
+             FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id
+             WHERE r.group_id=c.group_id AND r.ready
+             ORDER BY r.slug,r.id LIMIT 50 OFFSET $3
+         ) r ON true
+         WHERE c.registry_instance_id=$1 AND c.space_id=$2
+         ORDER BY r.slug,r.id",
     )
-    .bind(query.registry_instance_id)
-    .bind(query.namespace_id)
+    .bind(registry_instance_id)
+    .bind(space_id)
     .bind(i64::from(query.offset.unwrap_or(0)))
     .fetch_all(pool)
     .await
     .map_err(catalog_database_error)?;
-    rows.into_iter().map(|row| {
-        let namespace = crate::namespace::confirm_space_owner(
-            query.registry_instance_id, query.namespace_id, row.get("participant_instance_id"),
-        )?;
-        if row.get::<String, _>("state") != "active" {
-            return Err(ApiError::forbidden());
-        }
-        Ok(VerifiedRepository { namespace, forge_instance_id: instance,
-            repository_id: row.get("id"), public_name: row.get("public_name"), kind: row.get("kind") })
-    }).collect::<Result<Vec<_>, _>>().map(Json)
+    let owner = rows.first().ok_or_else(ApiError::forbidden)?;
+    crate::namespace::confirm_space_owner(
+        registry_instance_id,
+        space_id,
+        owner.get("participant_instance_id"),
+    )?;
+    if owner.get::<String, _>("state") != "active" {
+        return Err(ApiError::forbidden());
+    }
+    let repositories = rows.into_iter().filter_map(|row| {
+        row.get::<Option<Uuid>, _>("id").map(|repository_id| SpaceRepositoryItem {
+            forge_instance_id,
+            repository_id,
+            public_name: row.get("public_name"),
+            kind: row.get("kind"),
+        })
+    }).collect();
+
+    Ok(Json(SpaceRepositoryPage {
+        space: SpaceRef { registry_instance_id, space_id },
+        repositories,
+    }))
 }
+
 #[utoipa::path(get,operation_id="forge_verify_repository_ref",path="/api/v1/namespace-repositories/{id}",tag="namespaces",params(("id"=Uuid,Path),NamespaceQuery),responses((status=200,body=VerifiedRepository),(status=403,description="Foreign namespace")))]
 pub async fn verified_repository(
     State(state): State<Arc<AppState>>,

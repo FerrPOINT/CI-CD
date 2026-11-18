@@ -1117,22 +1117,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/namespace-repositories": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["forge_namespace_repository_catalog"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/namespace-repositories/{id}": {
         parameters: {
             query?: never;
@@ -1173,22 +1157,6 @@ export interface paths {
             cookie?: never;
         };
         get: operations["forge_namespace_repository_source"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/namespace-task-evidence/{tracker}/{task}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["forge_task_pull_evidence"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2632,6 +2600,38 @@ export interface paths {
         };
         get: operations["forge_space_owner_v2_readback"];
         put: operations["forge_space_owner_v2_apply"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/spaces/{registry}/{space}/repositories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["forge_space_repository_catalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["forge_task_pull_evidence"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -4698,6 +4698,19 @@ export interface components {
             /** Format: uuid */
             space_id: string;
         };
+        SpaceRepositoryItem: {
+            /** Format: uuid */
+            forge_instance_id: string;
+            kind: string;
+            public_name: string;
+            /** Format: uuid */
+            repository_id: string;
+        };
+        /** @description Forge lists repositories under a single confirmed space, including empty pages. */
+        SpaceRepositoryPage: {
+            repositories: components["schemas"]["SpaceRepositoryItem"][];
+            space: components["schemas"]["SpaceRef"];
+        };
         Stage: {
             /** Format: uuid */
             id: string;
@@ -4781,12 +4794,12 @@ export interface components {
         TaskPullEvidence: {
             checks: components["schemas"]["RepositoryCheckRef"][];
             commits: string[];
-            namespace: components["schemas"]["NamespaceRef"];
             /** Format: int32 */
             number: number;
             /** Format: uuid */
             pull_request_id: string;
             repository: components["schemas"]["RepositoryRef"];
+            space: components["schemas"]["SpaceRef"];
             status: string;
             title: string;
         };
@@ -7701,29 +7714,6 @@ export interface operations {
             };
         };
     };
-    forge_namespace_repository_catalog: {
-        parameters: {
-            query: {
-                registry_instance_id: string;
-                namespace_id: string;
-                offset?: number | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["VerifiedRepository"][];
-                };
-            };
-        };
-    };
     forge_verify_repository_ref: {
         parameters: {
             query: {
@@ -7896,32 +7886,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-        };
-    };
-    forge_task_pull_evidence: {
-        parameters: {
-            query: {
-                registry_instance_id: string;
-                namespace_id: string;
-                offset?: number | null;
-            };
-            header?: never;
-            path: {
-                tracker: string;
-                task: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TaskPullEvidence"][];
-                };
             };
         };
     };
@@ -11709,6 +11673,63 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    forge_space_repository_catalog: {
+        parameters: {
+            query?: {
+                offset?: number | null;
+            };
+            header?: never;
+            path: {
+                registry: string;
+                space: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceRepositoryPage"];
+                };
+            };
+            /** @description Space unavailable to the registered reader */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    forge_task_pull_evidence: {
+        parameters: {
+            query?: {
+                offset?: number | null;
+            };
+            header?: never;
+            path: {
+                registry: string;
+                space: string;
+                tracker: string;
+                task: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskPullEvidence"][];
+                };
             };
         };
     };

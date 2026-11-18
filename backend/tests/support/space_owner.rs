@@ -82,6 +82,46 @@ async fn catalog_projection(
         page.items.is_empty(),
         "lifecycle projection must not duplicate pagination rows"
     );
+    let protected_catalog = format!(
+        "{origin}/api/v2/spaces/{}/{}/repositories",
+        space.registry_instance_id, space.space_id
+    );
+    let response = http.get(&protected_catalog).bearer_auth(TOKEN).send().await.unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
+    let mut machine = owner.clone();
+    machine.role = "service_account".into();
+    machine.scopes = vec!["ci-cd:read"];
+    *profile.write().unwrap() = machine;
+    let response = http.get(&protected_catalog).bearer_auth(TOKEN).send().await.unwrap();
+    if state == "active" {
+        let status = response.status();
+        let body = response.text().await.unwrap();
+        assert_eq!(status, reqwest::StatusCode::OK, "{protected_catalog}: {body}");
+        let page: pdlc_shared::resource_context::SpaceRepositoryPage = serde_json::from_str(&body).unwrap();
+        assert_eq!(page.space, space);
+        assert_eq!(page.repositories.len(), 1);
+        assert_eq!(page.repositories[0].repository_id, repository);
+        let response = http.get(format!("{protected_catalog}?offset=50"))
+            .bearer_auth(TOKEN).send().await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let empty: pdlc_shared::resource_context::SpaceRepositoryPage = response.json().await.unwrap();
+        assert_eq!(empty.space, space);
+        assert!(empty.repositories.is_empty());
+        let response = http.get(format!(
+            "{origin}/api/v2/spaces/{}/{}/repositories",
+            space.registry_instance_id, Uuid::new_v4()
+        )).bearer_auth(TOKEN).send().await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
+        let response = http.get(format!(
+            "{origin}/api/v2/spaces/{}/{}/task-evidence/{}/{}",
+            space.registry_instance_id, space.space_id, Uuid::new_v4(), Uuid::new_v4()
+        )).bearer_auth(TOKEN).send().await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let empty: Vec<pdlc_shared::resource_context::TaskPullEvidence> = response.json().await.unwrap();
+        assert!(empty.is_empty());
+    } else {
+        assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
+    }
     *profile.write().unwrap() = owner;
 }
 
@@ -169,6 +209,7 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
         std::env::set_var("CICD_NAMESPACE__REGISTRY_INSTANCE_ID", registry.to_string());
         std::env::set_var("CICD_NAMESPACE__INSTANCE_ID", instance.to_string());
         std::env::set_var("CICD_NAMESPACE__OWNER_SUBJECTS", owner.to_string());
+        std::env::set_var("CICD_NAMESPACE__READER_SUBJECTS", owner.to_string());
     }
     *profile.write().unwrap() = Profile {
         subject: owner,
@@ -201,12 +242,17 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
         "allowlisted human is not a machine owner"
     );
     profile.write().unwrap().role = "service_account".into();
-    profile.write().unwrap().scopes = vec!["ci-cd:read"];
+    let owner_profile = profile.read().unwrap().clone();
+    *profile.write().unwrap() = Profile {
+        role: "service_account".into(),
+        scopes: vec!["ci-cd:read"],
+        ..owner_profile.clone()
+    };
     assert_eq!(
         send(&http, &origin, &empty).await.status(),
         reqwest::StatusCode::FORBIDDEN
     );
-    profile.write().unwrap().scopes = vec!["ci-cd:write"];
+    *profile.write().unwrap() = owner_profile;
     profile.write().unwrap().subject = Uuid::new_v4();
     assert_eq!(
         send(&http, &origin, &empty).await.status(),
@@ -341,6 +387,12 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
         ),
     )
     .await;
+    let pull = super::pull_fixture::insert(
+        pool, &restored_work.storage, 1, "Retained PR evidence", ("topic", "main"), "closed", "fixture",
+    ).await;
+    let (tracker, task): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT tracker_instance_id,task_id FROM pull_task_links WHERE pull_request_id=$1",
+    ).bind(pull).fetch_one(pool).await.unwrap();
     let mut rename_archived = next(&restored_space, DesiredSpaceState::Archived);
     rename_archived.metadata.name = "Архив знаний".into();
     assert!(
@@ -373,6 +425,19 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
         ),
     )
     .await;
+    profile.write().unwrap().scopes = vec!["ci-cd:read"];
+    let response = http.get(format!(
+        "{origin}/api/v2/spaces/{registry}/{}/task-evidence/{tracker}/{task}",
+        restored_space.space.space_id
+    )).bearer_auth(TOKEN).send().await.unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let evidence: Vec<pdlc_shared::resource_context::TaskPullEvidence> = response.json().await.unwrap();
+    assert_eq!(evidence.len(), 1);
+    assert_eq!(evidence[0].space, restored_space.space);
+    assert_eq!(evidence[0].pull_request_id, pull);
+    assert_eq!(evidence[0].repository.repository_id, restored_repo);
+    assert_eq!(evidence[0].commits, vec!["a".repeat(40)]);
+    profile.write().unwrap().scopes = vec!["ci-cd:write"];
 
     let poll = || {
         http.post(format!("{origin}/api/v1/runner/work:poll"))
@@ -535,7 +600,7 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
         .unwrap();
     assert_eq!(name, rename.metadata.name);
     assert_eq!(
-        users,
+        users + 1, // The retained PR fixture adds its author explicitly.
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM users")
             .fetch_one(pool)
             .await
@@ -677,6 +742,7 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
         std::env::remove_var("CICD_NAMESPACE__REGISTRY_INSTANCE_ID");
         std::env::remove_var("CICD_NAMESPACE__INSTANCE_ID");
         std::env::remove_var("CICD_NAMESPACE__OWNER_SUBJECTS");
+        std::env::remove_var("CICD_NAMESPACE__READER_SUBJECTS");
         if let Some(previous) = previous_origin {
             std::env::set_var("CICD_NAMESPACE__PUBLIC_GIT_ORIGIN", previous);
         } else {

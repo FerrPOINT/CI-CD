@@ -3057,42 +3057,6 @@ paths:
                   $ref: '#/components/schemas/TestReport'
         '413':
           description: test report body exceeds 10 MiB
-  /api/v1/namespace-repositories:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_namespace_repository_catalog
-      parameters:
-      - name: registry_instance_id
-        in: query
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: namespace_id
-        in: query
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: offset
-        in: query
-        required: false
-        schema:
-          type:
-          - integer
-          - 'null'
-          format: int32
-          minimum: 0
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/VerifiedRepository'
   /api/v1/namespace-repositories/{id}:
     get:
       tags:
@@ -3318,54 +3282,6 @@ paths:
           description: ''
         '503':
           description: ''
-  /api/v1/namespace-task-evidence/{tracker}/{task}:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_task_pull_evidence
-      parameters:
-      - name: tracker
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: task
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: registry_instance_id
-        in: query
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: namespace_id
-        in: query
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: offset
-        in: query
-        required: false
-        schema:
-          type:
-          - integer
-          - 'null'
-          format: int32
-          minimum: 0
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/TaskPullEvidence'
   /api/v1/openapi.json:
     get:
       tags:
@@ -7007,6 +6923,90 @@ paths:
           description: Registered service account and exact ci-cd write scope required
         '409':
           description: Original mapping, operation or revision conflict
+  /api/v2/spaces/{registry}/{space}/repositories:
+    get:
+      tags:
+      - spaces-v2
+      operationId: forge_space_repository_catalog
+      parameters:
+      - name: registry
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: space
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpaceRepositoryPage'
+        '403':
+          description: Space unavailable to the registered reader
+  /api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}:
+    get:
+      tags:
+      - spaces-v2
+      operationId: forge_task_pull_evidence
+      parameters:
+      - name: registry
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: space
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: tracker
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: task
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TaskPullEvidence'
   /git/{repo}/git-receive-pack:
     post:
       tags:
@@ -12044,6 +12044,39 @@ components:
           type: string
           format: uuid
       additionalProperties: false
+    SpaceRepositoryItem:
+      type: object
+      required:
+      - forge_instance_id
+      - repository_id
+      - public_name
+      - kind
+      properties:
+        forge_instance_id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+        public_name:
+          type: string
+        repository_id:
+          type: string
+          format: uuid
+      additionalProperties: false
+    SpaceRepositoryPage:
+      type: object
+      description: Forge lists repositories under a single confirmed space, including empty pages.
+      required:
+      - space
+      - repositories
+      properties:
+        repositories:
+          type: array
+          items:
+            $ref: '#/components/schemas/SpaceRepositoryItem'
+        space:
+          $ref: '#/components/schemas/SpaceRef'
+      additionalProperties: false
     Stage:
       type: object
       required:
@@ -12238,7 +12271,7 @@ components:
     TaskPullEvidence:
       type: object
       required:
-      - namespace
+      - space
       - repository
       - pull_request_id
       - number
@@ -12255,8 +12288,6 @@ components:
           type: array
           items:
             type: string
-        namespace:
-          $ref: '#/components/schemas/NamespaceRef'
         number:
           type: integer
           format: int32
@@ -12265,10 +12296,13 @@ components:
           format: uuid
         repository:
           $ref: '#/components/schemas/RepositoryRef'
+        space:
+          $ref: '#/components/schemas/SpaceRef'
         status:
           type: string
         title:
           type: string
+      additionalProperties: false
     TaskRef:
       type: object
       required:

@@ -32,22 +32,22 @@ pub async fn reader_auth(req: Request, next: Next) -> Result<Response, ApiError>
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .ok_or_else(ApiError::unauthorized)?;
-    let ctx = crate::central_auth::try_central(token)
+    let verified = crate::central_auth::try_verified_central(token)
         .await?
         .ok_or_else(ApiError::unauthorized)?;
-    let registered = std::env::var("CICD_NAMESPACE__READER_SUBJECTS")
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .any(|s| !s.is_empty() && s == ctx.user_id);
-    if ctx.session_id.is_some()
-        || crate::delegated_credentials::has_grant(&ctx)
-        || !registered
-        || !ctx.allows_service("ci-cd", req.method().as_str())
-    {
+    if crate::delegated_credentials::has_grant(&verified.context) {
         return Err(ApiError::forbidden());
     }
-    Ok(next.run(req).await)
+    let registered = std::env::var("CICD_NAMESPACE__READER_SUBJECTS").unwrap_or_default();
+    let reader = pdlc_auth_core::service_bridge::RegisteredSpaceReader::verified_machine(
+        verified, "ci-cd", &registered,
+    )
+    .map_err(|_| ApiError::forbidden())?;
+    let response = next.run(req).await;
+    if !reader.is_for("ci-cd") {
+        return Err(ApiError::forbidden());
+    }
+    Ok(response)
 }
 pub async fn binding(pool: &PgPool, id: Uuid) -> Result<Option<NamespaceRef>, ApiError> {
     binding_on(pool, id).await
@@ -170,11 +170,11 @@ pub fn routes() -> axum::Router<Arc<AppState>> {
                     axum::routing::get(crate::repository_catalog::verified_repository_source),
                 )
                 .route(
-                    "/api/v1/namespace-repositories",
+                    "/api/v2/spaces/{registry}/{space}/repositories",
                     axum::routing::get(crate::repository_catalog::verified_repositories),
                 )
                 .route(
-                    "/api/v1/namespace-task-evidence/{tracker}/{task}",
+                    "/api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}",
                     axum::routing::get(crate::task_links::evidence),
                 )
                 .route_layer(axum::middleware::from_fn(reader_auth)),

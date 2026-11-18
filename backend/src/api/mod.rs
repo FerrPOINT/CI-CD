@@ -661,6 +661,14 @@ mod tests {
                 "/api/v1/namespace-stats/{registry}/{namespace}",
                 format!("/api/v1/namespace-stats/{space}/{space}"),
             ),
+            (
+                "/api/v1/namespace-repositories",
+                "/api/v1/namespace-repositories".to_string(),
+            ),
+            (
+                "/api/v1/namespace-task-evidence/{tracker}/{task}",
+                format!("/api/v1/namespace-task-evidence/{space}/{space}"),
+            ),
         ] {
             assert!(!document.paths.paths.contains_key(schema_path));
             let response = app

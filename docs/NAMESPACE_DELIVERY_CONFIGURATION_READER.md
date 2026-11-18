@@ -16,9 +16,10 @@ GET /api/v1/namespace-repositories/{repository_id}/source?registry_instance_id={
 произвольный SQL или authority от агента. Duplicate query fields и неизвестные
 query keys по-прежнему не допускаются.
 
-Существующий `namespace::reader_auth` неизменен: fresh central identity,
-subject из `CICD_NAMESPACE__READER_SUBJECTS`, без human session/task grant,
-со scope `ci-cd:read`. Local SAT и human/admin fallback не добавляются.
+Общий `namespace::reader_auth` требует подтверждённый центральным Auth
+сервисный PAT со scope `ci-cd:read` и subject из
+`CICD_NAMESPACE__READER_SUBJECTS`. Токен должен действовать на момент
+ответа. Human session, local SAT и task grant не дают доступ.
 Регистрация subject и credentials остаются отдельными operator-owned inputs;
 этот source change их не выдаёт и не публикует. Delegated parent P отличен от
 owner O и scheduler S, и не используется вместо отдельного reader R.
