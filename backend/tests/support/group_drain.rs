@@ -98,7 +98,7 @@ pub(super) fn completion(w: &Work, credential: &str) -> Request<Body> {
         .unwrap()
 }
 
-pub async fn verify(pool: &PgPool) {
+pub async fn verify(pool: &PgPool, owner: Uuid) {
     let runner = Uuid::new_v4();
     let foreign = Uuid::new_v4();
     for (id, secret) in [
@@ -198,7 +198,7 @@ pub async fn verify(pool: &PgPool) {
             .unwrap(),
         "one missing attempt receipt still blocks"
     );
-    verify_embedded_completion(pool).await;
+    verify_embedded_completion(pool, owner).await;
     let empty = Uuid::new_v4();
     sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Empty knowledge space')")
         .bind(empty)
@@ -213,8 +213,10 @@ pub async fn verify(pool: &PgPool) {
     );
 }
 
-async fn verify_embedded_completion(pool: &PgPool) {
+async fn verify_embedded_completion(pool: &PgPool, owner: Uuid) {
     let w = work(pool, None).await;
+    sqlx::query("INSERT INTO pipeline_human_owners(pipeline_id,owner_subject,requires_admin) VALUES($1,$2,false)")
+        .bind(w.pipeline).bind(owner).execute(pool).await.unwrap();
     let root = std::env::temp_dir().join(format!("forge-drain-native-{}", w.pipeline));
     let source = root.join("source");
     let bare = root.join("bare");
