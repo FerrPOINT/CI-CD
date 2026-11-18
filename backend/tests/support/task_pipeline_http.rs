@@ -459,7 +459,6 @@ impl TaskPipeline {
             Some(pool.clone()),
             cicd::git_host::GitConfig {
                 root: git_root,
-                token: None,
                 internal_token: config.git.internal_token.clone(),
             },
             None,

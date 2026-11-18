@@ -121,7 +121,6 @@ async fn manual_mode_real_receive_and_merge_stay_idle_beyond_interval_then_manua
     assert_eq!(f.manual().await.state, "success");
     let git_config = cicd::git_host::GitConfig {
         root: f.root.clone(),
-        token: None,
         internal_token: None,
     };
     cicd::git_host::ensure_post_receive_hooks(&f.pool, &git_config).await;

@@ -140,7 +140,6 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     tokio::fs::create_dir_all(&root).await.unwrap();
     let config = cicd::git_host::GitConfig {
         root: root.join("repositories"),
-        token: None,
         internal_token: None,
     };
     let bare = config.root.join("fixture.git");
@@ -1279,7 +1278,6 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
         &pool,
         &cicd::git_host::GitConfig {
             root: root.join("repositories"),
-            token: None,
             internal_token: None,
         },
         "hidden",

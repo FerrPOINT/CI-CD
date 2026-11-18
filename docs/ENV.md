@@ -59,7 +59,6 @@ version/journals128KiB, health/acceptance64KiB. Origin принадлежит о
 | `CICD_MIGRATIONS_DIR` | `/app/migrations` в compose | Каталог committed SQLx migrations; прямой cargo-run по умолчанию использует `backend/migrations` |
 | `CICD_BIND` | `0.0.0.0:22801` | Адрес API + Git Smart HTTP |
 | `CICD_GIT_ROOT` | `/var/lib/forge/git` в backend/compose; `.env.example` задаёт `./.forge/git` для прямого local run | Корень bare-репозиториев при локальном запуске |
-| `CICD_GIT_TOKEN` | — | Legacy shared token для Git Smart HTTP; пусто отключает только этот token, а при непустом `CICD_AUTH_SECRET` private/read-write Git routes всё равно требуют JWT/PAT + project membership |
 | `CICD_GIT_INTERNAL_TOKEN` | — | `X-Internal-Token` для post-receive hook; пусто допустимо только для изолированного local development |
 | `CICD_AUTH_SECRET` | — | JWT/PAT auth boundary; пусто оставляет trusted-network режим |
 | `CICD_AUTH_COOKIE_SECURE` | `false` | `Secure` flag для refresh/CSRF cookies; включайте за TLS/reverse proxy |
@@ -130,7 +129,7 @@ version/journals128KiB, health/acceptance64KiB. Origin принадлежит о
 
 ```bash
 openssl rand -base64 32   # CICD_SECRETS_KEY
-openssl rand -hex 16      # CICD_GIT_TOKEN / CICD_GIT_INTERNAL_TOKEN
+openssl rand -hex 16      # CICD_GIT_INTERNAL_TOKEN
 openssl rand -hex 32      # CICD_RUNNER_REGISTRATION_TOKEN
 ```
 

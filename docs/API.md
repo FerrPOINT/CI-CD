@@ -2184,9 +2184,9 @@ attempt directory. Wire API не меняется, новый SDLC receipt endpo
 | POST | `/git/{repo}/git-upload-pack` | Smart HTTP fetch/clone service |
 | POST | `/git/{repo}/git-receive-pack` | Smart HTTP push service |
 
-Git Smart HTTP допускает unauthenticated read только для `repositories.visibility = public`. Private read и receive-pack требуют legacy `CICD_GIT_TOKEN` либо, при непустом `CICD_AUTH_SECRET`, JWT/PAT principal с применимым human ACL: `viewer+` для read, `developer+` для write. PAT требует `git:read`/`git:write` и соблюдает свой `project_id`. Service-account token использует те же Git scopes и точную связь CI-конфигурации с stable repository UUID, без human membership. Полный lifecycle — `docs/GIT_HOSTING.md`; PR merge semantics — `docs/PULL_REQUESTS.md`.
+Git Smart HTTP допускает unauthenticated read только для `repositories.visibility = public`. При непустом `CICD_AUTH_SECRET` private read и receive-pack требуют JWT/PAT principal с применимым human ACL: `viewer+` для read, `developer+` для write. PAT требует `git:read`/`git:write` и соблюдает свой `project_id`. Service-account token использует те же Git scopes и точную связь CI-конфигурации с stable repository UUID, без human membership. Полный lifecycle — `docs/GIT_HOSTING.md`; PR merge semantics — `docs/PULL_REQUESTS.md`.
 
-После связывания с CI-конфигурацией direct receive не обновляет и не удаляет её default/protected branches. Только admin либо существующий операторский `CICD_GIT_TOKEN` может впервые опубликовать один default ref в репозиторий без refs; custom hooks сохраняют право отказа. Service-account, developer, read-only и чужой project token не получают bootstrap. Все последующие изменения проходят прежний PR merge gate.
+После связывания с CI-конфигурацией direct receive не обновляет и не удаляет её default/protected branches. Только admin с проверенным JWT/PAT может впервые опубликовать один default ref в репозиторий без refs; custom hooks сохраняют право отказа. Service-account, developer, read-only и чужой project token не получают bootstrap. Все последующие изменения проходят прежний PR merge gate.
 
 `GET /repos/{repo}/pulls/page` использует `limit=20` и `offset=0` по умолчанию;
 `limit` должен находиться в диапазоне `1..100`. Пустые `status` и `search`

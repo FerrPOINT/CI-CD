@@ -87,7 +87,6 @@ fn app(pool: sqlx::PgPool, root: &Path) -> Router {
         Some(pool),
         cicd::git_host::GitConfig {
             root: root.into(),
-            token: None,
             internal_token: None,
         },
         None,

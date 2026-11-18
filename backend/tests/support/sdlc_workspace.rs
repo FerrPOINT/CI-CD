@@ -655,7 +655,6 @@ impl PhysicalFixture {
             Some(f.pool.clone()),
             cicd::git_host::GitConfig {
                 root: git_root,
-                token: None,
                 internal_token: None,
             },
             None,

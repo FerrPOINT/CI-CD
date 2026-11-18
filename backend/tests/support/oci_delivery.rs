@@ -779,7 +779,6 @@ async fn task_bound_oci_http_requires_current_authority_and_preserves_actual_rol
         Some(t.t.f.pool.clone()),
         cicd::git_host::GitConfig {
             root: t.t.git_root.clone(),
-            token: None,
             internal_token: None,
         },
         None,

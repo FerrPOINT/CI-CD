@@ -243,7 +243,6 @@ Composition root: чтение конфига, создание `PgPool`, реп
 | `CICD_MIGRATIONS_DIR` | каталог committed SQLx migrations (`/app/migrations` в compose image) |
 | `CICD_BIND` | адрес API (по умолчанию `0.0.0.0:22801`) |
 | `CICD_GIT_ROOT` | путь к bare-репозиториям |
-| `CICD_GIT_TOKEN` | legacy shared token Git Smart HTTP |
 | `CICD_GIT_INTERNAL_TOKEN` | токен post-receive → pipeline hook |
 | `CICD_CORS_ALLOWED_ORIGINS` | comma-separated allowlist browser origins для shared Dashboard/API; пусто = permissive isolated dev |
 | `CICD_AUTH_SECRET` | JWT/PAT auth boundary; пусто = trusted-network режим |
@@ -273,7 +272,7 @@ Composition root: чтение конфига, создание `PgPool`, реп
 
 ### 6.2 Git-хостинг
 
-Bare-репозитории в `CICD_GIT_ROOT`, Smart HTTP (`/git/<name>.git`), public read для public repo, legacy `CICD_GIT_TOKEN` и JWT/PAT project-membership auth при `CICD_AUTH_SECRET`, auto-generated `post-receive` hook → internal endpoint → pipeline по pushed ref. Новый hook передаёт `old_rev/new_rev`; повтор same `repository/ref/new_rev` дедуплицируется. `.forge-ci.yml` из репозитория читается best-effort по resolved commit SHA и задаёт legacy stages/jobs либо v1 `jobs.needs`; если файл недоступен, используется `legacy_template` build/test/deploy, а выбранный raw config фиксируется в `pipeline_plans`.
+Bare-репозитории в `CICD_GIT_ROOT`, Smart HTTP (`/git/<name>.git`), public read для public repo, JWT/PAT с проектными правами и Git scopes при `CICD_AUTH_SECRET`, auto-generated `post-receive` hook → internal endpoint → pipeline по pushed ref. Hook передаёт `repository_id/ref_name/new_rev`; повтор same `repository/ref/new_rev` дедуплицируется. `.forge-ci.yml` из репозитория читается best-effort по resolved commit SHA и задаёт legacy stages/jobs либо v1 `jobs.needs`; если файл недоступен, используется `legacy_template` build/test/deploy, а выбранный raw config фиксируется в `pipeline_plans`.
 
 ### 6.3 Embedded runner
 

@@ -35,7 +35,7 @@ unknown writer outcome сохраняет files, без нового recovery co
 Прямое update/delete configured default/protected branch запрещено
 для всех Smart HTTP writers; PR merge использует прежний gate. Первичная
 публикация default branch в репозиторий без любых refs разрешена только
-существующему admin или операторскому `CICD_GIT_TOKEN`, одним ref с нулевым
+существующему admin с проверенным JWT/PAT, одним ref с нулевым
 old OID. Git атомарно подтверждает отсутствие прежнего ref; следующий push
 снова проходит обычный запрет. Service account, developer, read-only либо
 foreign-project token не получают bootstrap. Custom hooks могут отказать
