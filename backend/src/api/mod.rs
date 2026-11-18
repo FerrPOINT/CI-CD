@@ -400,7 +400,7 @@ async fn metrics(State(state): State<std::sync::Arc<AppState>>) -> impl IntoResp
     // K6.1: refresh state gauges from the database before rendering so a
     // scrape reflects current pipeline/job/runner reality.
     if let Some(pool) = state.pool.as_ref() {
-        crate::metrics::refresh_state_gauges(pool).await;
+        crate::metrics::refresh_state_gauges(pool, state.config.runner.embedded_enabled).await;
     }
 
     (

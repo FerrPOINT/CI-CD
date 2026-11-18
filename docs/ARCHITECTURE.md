@@ -263,7 +263,7 @@ Composition root: чтение конфига, создание `PgPool`, реп
 | `CICD_RUNNER_WORK_DIR` | workspace root внешнего `forge-runner` |
 | `CICD_RUNNER_KEEP_WORKSPACE` | `false` по умолчанию; `true`/`1` сохраняет fresh attempt/lease/generation workspace после подтверждённого completion. Без terminal ACK/readback workspace сохраняется независимо от флага; неизвестное завершение требует owner/process reconciliation. Logs и declared artifacts остаются в managed stores. |
 
-Текущий server composition root читает `backend/src/config.rs::RuntimeConfig` один раз при старте и передаёт typed-группы Database/Http/Git/Artifacts/Runner/Auth/Secrets в HTTP state, Git-trigger config lookup, scheduler/outbox, artifact/secret handlers, runner protocol и embedded runner. Невалидные bool, runner mode, artifact TTL, queue timeout, legacy internal Git token и base64 secrets key падают в parser-е config; CORS wildcard/empty allowlist валидируется при router construction до binding API. `cicd-cli` и отдельный `forge-runner` остаются process-boundary tools на `clap`/env.
+Текущий server composition root читает `backend/src/config.rs::RuntimeConfig` один раз при старте и передаёт typed-группы Database/Http/Git/Artifacts/Runner/Auth/Secrets в HTTP state, Git-trigger config lookup, scheduler/outbox, artifact/secret handlers, runner protocol и embedded runner. Метрика embedded runner читает тот же проверенный Runner config. Невалидные bool, runner mode, artifact TTL, queue timeout, legacy internal Git token и base64 secrets key падают в parser-е config; CORS wildcard/empty allowlist валидируется при router construction до binding API. `cicd-cli` и отдельный `forge-runner` остаются process-boundary tools на `clap`/env.
 
 ## 6. Ключевые механизмы
 
