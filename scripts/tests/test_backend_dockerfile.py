@@ -97,16 +97,16 @@ class BackendDockerfileTests(unittest.TestCase):
                 )
 
     def test_missing_transitive_copy_or_wrong_destination_is_detected(self) -> None:
-        required = {"services-base/scripts/platform_namespace.py", "services-base/base-operator/src/pdlc_operator/backup/postgres.py"}
+        required = {"services-base/scripts/platform_backup.py", "services-base/base-operator/src/pdlc_operator/backup/postgres.py"}
         copies = "COPY services-base/scripts /services-base/scripts\nCOPY services-base/base-operator/src /services-base/base-operator/src\n"
         self.assertEqual(staged_paths(copies, required), required)
-        self.assertEqual(staged_paths(copies.splitlines()[0], required), {"services-base/scripts/platform_namespace.py"})
+        self.assertEqual(staged_paths(copies.splitlines()[0], required), {"services-base/scripts/platform_backup.py"})
         self.assertEqual(staged_paths(copies.replace(" /services-base/", " /wrong/"), required), set())
 
     def test_explicit_files_are_supported_without_accepting_a_sibling(self) -> None:
-        required = {"services-base/scripts/platform_namespace.py", "services-base/scripts/_platform_namespace_contract.py"}
-        copies = "COPY services-base/scripts/platform_namespace.py /services-base/scripts/\n"
-        self.assertEqual(staged_paths(copies, required), {"services-base/scripts/platform_namespace.py"})
+        required = {"services-base/scripts/platform_backup.py", "services-base/scripts/platform_postgres.py"}
+        copies = "COPY services-base/scripts/platform_backup.py /services-base/scripts/\n"
+        self.assertEqual(staged_paths(copies, required), {"services-base/scripts/platform_backup.py"})
 
     def test_runner_cli_pin_covers_the_critical_tls_fix(self) -> None:
         dockerfile = DOCKERFILE.read_text(encoding="utf-8")
