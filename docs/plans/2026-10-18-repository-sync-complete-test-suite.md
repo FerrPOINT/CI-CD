@@ -738,7 +738,7 @@ OpenAPI compatibility выполняется относительно свеже
 Репозиторные scripts/docs gates из корня:
 
 ```sh
-python -B -m unittest scripts.tests.test_verify_docs scripts.tests.test_base_stand_backup scripts.tests.test_ci_contract_checks scripts.tests.test_postgres_rejection scripts.tests.test_backend_dockerfile scripts.tests.test_postgres_import_boundary
+python -B -m unittest scripts.tests.test_verify_docs scripts.tests.test_ci_contract_checks scripts.tests.test_postgres_rejection scripts.tests.test_backend_dockerfile scripts.tests.test_postgres_import_boundary
 python -B scripts/verify_docs.py --all
 python -B scripts/generate_sbom.py --check
 ```

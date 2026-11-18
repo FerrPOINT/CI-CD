@@ -55,11 +55,9 @@ Compose manifest. Автоматического replay нет. Повтор т�
 Чужие labels, foreign volume users/network members или неправильный daemon
 блокируют stop/cleanup и dispatch до первой операции с ресурсами.
 
-Локальные shell helpers требуют явные `SDLC_WORKSPACE_DIR`,
-`SDLC_DOCKER_CONTEXT` и `SDLC_TASK`. Backup wrapper дополнительно требует
-`SDLC_PROJECT`, сохранённый `SDLC_SIGNING_KEY` и защищённый output archive;
-использует полный workspace profile и согласованную остановку писателей.
-Retention или удаление старых данных wrapper не выполняет.
+Проверка backend и Trivy требуют явные `PDLC_WORKSPACE_DIR`,
+`PDLC_DOCKER_CONTEXT` и `PDLC_TASK`. Для резервного копирования всего workspace
+используйте [инструкцию Base](https://github.com/FerrPOINT/services-base/blob/main/deploy/LOCAL_GROUPS.md#scoped-backup-и-restore).
 
 Backend gate и Trivy scanner используют отдельную временную сеть для загрузки
 Rust-компонентов, зависимостей и базы уязвимостей. Сеть принадлежит QA-проекту
