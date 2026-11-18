@@ -11,7 +11,10 @@ mod group_drain;
 mod pull_fixture;
 #[path = "support/space_owner.rs"]
 mod space_owner;
-use axum::{Json, Router, routing::get};
+use axum::{
+    Json, Router,
+    routing::{get, post},
+};
 use cicd::central_auth::{link_central_user, try_verified_central};
 use sqlx::PgPool;
 use std::sync::{Arc, RwLock};
@@ -22,6 +25,13 @@ struct Profile {
     role: String,
     expires_in: i64,
     scopes: Vec<&'static str>,
+}
+fn application_access(profile: &Profile, headers: &axum::http::HeaderMap) -> serde_json::Value {
+    let observed = chrono::Utc::now();
+    serde_json::json!({"schema_version":1,"issuer":format!("http://{}",headers["host"].to_str().unwrap()),
+        "subject":profile.subject,"role":if profile.role=="admin" {"admin"}else{"user"},
+        "applications":["ci-cd"],"revision":1,"enforced":true,"observed_at":observed,
+        "expires_at":observed+chrono::Duration::seconds(profile.expires_in.min(30))})
 }
 #[tokio::test]
 #[ignore = "requires owned forge_space_test PostgreSQL and isolated test process"]
@@ -61,6 +71,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     }));
     let expected = profile.clone();
+    let owners = profile.clone();
     let router=Router::new().route("/oidc/jwks",get(||async{Json(serde_json::json!({"keys":[]}))}))
  .route("/auth/tokens/introspect",get(move|uri:axum::http::Uri,headers:axum::http::HeaderMap|{
   let profile=expected.read().unwrap().clone();async move{
@@ -70,13 +81,23 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
    let expires=observed+chrono::Duration::seconds(profile.expires_in);
    let mut payload=serde_json::json!({"sub":profile.subject,"email":"fixture@example.test","subject_role":profile.role,"role":profile.role,"scopes":profile.scopes,"observed_at":observed,"expires_at":expires});
    if profile.role!="service_account" {
-    payload["application_access"]=serde_json::json!({"schema_version":1,"issuer":format!("http://{}",headers["host"].to_str().unwrap()),
-      "subject":profile.subject,"role":if profile.role=="admin" {"admin"}else{"user"},
-      "applications":["ci-cd"],"revision":1,"enforced":true,"observed_at":observed,"expires_at":observed+chrono::Duration::seconds(profile.expires_in.min(30))});
+    payload["application_access"]=application_access(&profile,&headers);
    }
    Json(payload)
   }
- }));
+ }))
+  .route("/auth/access/decisions",post(move |headers:axum::http::HeaderMap,Json(request):Json<serde_json::Value>| {
+    let profile=owners.read().unwrap().clone();
+    async move {
+      assert_eq!(headers["authorization"],"Bearer fixture-owner-reader");
+      assert_eq!(request["schema_version"],1);
+      let decisions=request["subjects"].as_array().unwrap().iter().map(|subject| {
+        assert_eq!(*subject,serde_json::json!(profile.subject));
+        application_access(&profile,&headers)
+      }).collect::<Vec<_>>();
+      Json(serde_json::json!({"schema_version":1,"decisions":decisions}))
+    }
+  }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -84,6 +105,10 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
         std::env::set_var("CICD_AUTH__CENTRAL_JWKS_URI", format!("{origin}/oidc/jwks"));
         std::env::set_var("CICD_AUTH__CENTRAL_ISSUER", &origin);
         std::env::set_var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_REQUIRED", "true");
+        std::env::set_var(
+            "CICD_AUTH__CENTRAL_APPLICATION_ACCESS_READER_TOKEN",
+            "fixture-owner-reader",
+        );
     }
     let actor = try_verified_central("sdlc_pat_fixture_product_roles")
         .await
@@ -287,7 +312,8 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     );
     git_scope::verify(&pool, profile.clone()).await;
     space_owner::verify(&pool, profile.clone()).await;
-    group_drain::verify(&pool).await;
+    let owner = profile.read().unwrap().subject;
+    group_drain::verify(&pool, owner).await;
     server.abort();
     pool.close().await;
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
