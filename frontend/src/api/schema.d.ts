@@ -4729,6 +4729,7 @@ export interface components {
             tracker_instance_id: string;
         };
         SourceRepository: {
+            checkout_path?: string | null;
             clone_url: string;
             key: string;
             /** Format: uuid */

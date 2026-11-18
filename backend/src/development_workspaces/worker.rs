@@ -360,11 +360,24 @@ async fn execute(
                 if local.profile_hash!=workspace.profile_hash {return Err(ApiError::conflict("workspace_local_profile_mismatch"));}
                 let expected_tools=workspace.profile["tools"].as_array().ok_or_else(||ApiError::conflict("workspace_profile_tools_missing"))?.iter().filter(|tool|tool["location"]!="forge").collect::<Vec<_>>();
                 if expected_tools.len()!=local.tools.len() || expected_tools.iter().any(|expected|local.tools.iter().filter(|actual|expected["name"]==actual.name && expected["version"]==actual.requirement).count()!=1) {return Err(ApiError::conflict("workspace_local_tool_report_incomplete"));}
-                let bindings=work.execution_plan["repositories"].as_array().ok_or_else(||ApiError::conflict("workspace_source_bindings_missing"))?;
-                if bindings.len()!=sources.len() || sources.iter().any(|source|!bindings.iter().any(|item|item["key"]==source.key && item["repository_id"]==source.repository_id.to_string())) {return Err(ApiError::conflict("workspace_source_bindings_mismatch"));}
+                let bindings: Vec<super::catalog::SourceRepository> =
+                    serde_json::from_value(work.execution_plan["repositories"].clone())
+                        .map_err(|_| ApiError::conflict("workspace_source_bindings_missing"))?;
+                super::catalog::require_source_bindings(&bindings, sources)?;
                 for source in sources {
-                    let repository:String=sqlx::query_scalar("SELECT storage_name FROM repository_catalog WHERE id=$1").bind(source.repository_id).fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
-                    if !crate::api::authz_mw::repository_scope_allows(pool,&repository,actor,global,Role::Developer,None).await? {return Err(ApiError::forbidden());}
+                    let repository: String = sqlx::query_scalar(
+                        "SELECT storage_name FROM repository_catalog WHERE id=$1
+                         AND ($2::uuid IS NULL OR (group_id=$2 AND kind='hosted' AND ready)) FOR SHARE",
+                    )
+                    .bind(source.repository_id)
+                    .bind(machine.as_ref().map(|proof| proof.source_group))
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(ApiError::internal)?
+                    .ok_or_else(ApiError::forbidden)?;
+                    if machine.is_none() && !crate::api::authz_mw::repository_scope_allows(pool,&repository,actor,global,Role::Developer,None).await? {
+                        return Err(ApiError::forbidden());
+                    }
                     confirm_commit(&state.git.root,&repository,&source.commit,None).await?;
                 }
                 sqlx::query("UPDATE development_workspaces SET sources=$2,local_preparation=$3,preparation='unprepared' WHERE id=$1")

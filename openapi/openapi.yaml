@@ -12098,6 +12098,10 @@ components:
       - repository_id
       - clone_url
       properties:
+        checkout_path:
+          type:
+          - string
+          - 'null'
         clone_url:
           type: string
         key:

@@ -107,15 +107,6 @@ pub(crate) async fn admit(
         .await
         .map_err(super::error)?;
     let storage = crate::repository_catalog::resolve_storage(pool, repo).await?;
-    let repository: Uuid =
-        sqlx::query_scalar("SELECT id FROM repository_catalog WHERE storage_name=$1")
-            .bind(storage)
-            .fetch_one(pool)
-            .await
-            .map_err(ApiError::internal)?;
-    if repository != workspace.repository_id {
-        return Err(ApiError::forbidden());
-    }
     let session = store::session(pool, workspace_id)
         .await
         .map_err(super::error)?
@@ -141,6 +132,20 @@ pub(crate) async fn admit(
         },
     )
     .await?;
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM repository_catalog
+         WHERE storage_name=$1 AND group_id=$2 AND kind='hosted' AND ready AND (NOT $3 OR id=$4))",
+    )
+    .bind(storage)
+    .bind(proof.source_group)
+    .bind(write)
+    .bind(workspace.repository_id)
+    .fetch_one(pool)
+    .await
+    .map_err(ApiError::internal)?;
+    if !allowed {
+        return Err(ApiError::forbidden());
+    }
     let sealed = if write {
         let ticket = Ticket {
             purpose: PURPOSE.into(),

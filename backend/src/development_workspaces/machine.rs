@@ -1,7 +1,7 @@
 //! Native agent access through project membership and assignment-scoped workspace operations.
 use super::{
     assignment::{AssignmentAccess, WorkspaceAssignment, machine_action},
-    tracker,
+    catalog, tracker,
 };
 use crate::{
     api::{ApiError, AppState, authz_mw::VerifiedRequestIdentity},
@@ -11,7 +11,6 @@ use crate::{
 use cicd_domain::development_workspace::WorkspaceAction;
 use cicd_infra::development_workspace::{self as store, Workspace};
 use pdlc_auth_core::service_bridge::VerifiedCentralToken;
-use pdlc_shared::resource_context::NamespaceRef;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgExecutor, PgPool};
@@ -303,32 +302,6 @@ pub(crate) async fn authenticate(
     })
 }
 
-async fn namespace(
-    connection: &mut PgConnection,
-    workspace: &Workspace,
-) -> Result<NamespaceRef, ApiError> {
-    let row:Option<(Uuid,Uuid)>=sqlx::query_as("SELECT registry_instance_id,namespace_id FROM forge_workspace_projects WHERE tracker_instance_id=$1 AND tracker_project_id=$2 AND state='active'")
-        .bind(workspace.tracker_instance_id).bind(workspace.tracker_project_id).fetch_optional(&mut *connection).await.map_err(ApiError::internal)?;
-    let (registry_instance_id, namespace_id) = row.ok_or_else(ApiError::forbidden)?;
-    let namespace = NamespaceRef {
-        registry_instance_id,
-        namespace_id,
-    };
-    let row:Option<(Uuid,Value)>=sqlx::query_as("SELECT r.group_id,b.command FROM repository_catalog r JOIN forge_namespace_bindings b ON b.resource_id=r.group_id WHERE r.id=$1 AND r.kind='hosted' AND r.ready AND b.state='active'")
-        .bind(workspace.repository_id).fetch_optional(&mut *connection).await.map_err(ApiError::internal)?;
-    let (group, command) = row.ok_or_else(ApiError::forbidden)?;
-    let command: pdlc_shared::resource_context::OwnerCommand =
-        serde_json::from_value(command).map_err(|_| ApiError::forbidden())?;
-    crate::namespace::validate_projection(&command)?;
-    if command.namespace != namespace
-        || command.resource.resource_id != group
-        || command.state != "active"
-    {
-        return Err(ApiError::forbidden());
-    }
-    Ok(namespace)
-}
-
 async fn repository_access(
     pool: &PgPool,
     actor: Uuid,
@@ -413,11 +386,13 @@ pub(super) async fn seal(
     let subject = require_token(verified, true)?;
     let pool = super::pool(state)?;
     project_access(pool, identity.claims.sub, workspace.project_id, true).await?;
-    let namespace = namespace(
+    let group = catalog::project_source_group(
         &mut *pool.acquire().await.map_err(ApiError::internal)?,
-        workspace,
+        workspace.repository_id,
     )
     .await?;
+    group.require_tracker_project(workspace)?;
+    let namespace = group.namespace;
     let task = if let WorkspaceAction::BeginSession { task } = action {
         tracker::read_task(
             &namespace,
@@ -478,6 +453,7 @@ pub(super) async fn seal(
 pub(super) struct Confirmed {
     pub assignment: WorkspaceAssignment,
     pub clock: GitDeadline,
+    pub(super) source_group: Uuid,
     pub(super) preparation: Option<super::assignment::WorkspacePreparation>,
 }
 
@@ -538,15 +514,23 @@ fn checkpoint_source<'a>(
     preparation: &super::assignment::WorkspacePreparation,
     action: &'a WorkspaceAction,
 ) -> Result<Option<&'a cicd_domain::development_workspace::SelectedSource>, ApiError> {
-    let WorkspaceAction::Prepare { sources, local } = action else { return Ok(None); };
-    let [source] = sources.as_slice() else { return Err(ApiError::forbidden()); };
-    if source.commit == preparation.commit { return Ok(None); }
+    let WorkspaceAction::Prepare { sources, local } = action else {
+        return Ok(None);
+    };
+    let mut primary = sources
+        .iter()
+        .filter(|source| assignment.source["repository_id"] == source.repository_id.to_string());
+    let source = primary
+        .next()
+        .filter(|_| primary.next().is_none())
+        .ok_or_else(ApiError::forbidden)?;
+    if source.commit == preparation.commit {
+        return Ok(None);
+    }
     if !assignment.is_developer()
-        || assignment.source["repository_id"] != source.repository_id.to_string()
-        || local.repositories.len() != 1
-        || local.repositories[0].key != source.key
-        || local.repositories[0].commit != source.commit
-        || local.repositories[0].dirty
+        || !local.repositories.iter().any(|repo| {
+            repo.key == source.key && repo.commit == source.commit && !repo.dirty
+        })
     {
         return Err(ApiError::forbidden());
     }
@@ -670,15 +654,17 @@ pub(super) async fn confirm_identity(
         return Err(ApiError::forbidden());
     }
     project_access(&mut *connection, actor, workspace.project_id, write).await?;
-    let namespace = namespace(&mut *connection, workspace).await?;
+    let group = catalog::project_source_group(&mut *connection, workspace.repository_id).await?;
+    group.require_tracker_project(workspace)?;
     let (assignment, preparation) =
-        tracker::read_assignment(&namespace, workspace, saved.task_id, subject, access).await?;
+        tracker::read_assignment(&group.namespace, workspace, saved.task_id, subject, access).await?;
     assignment.require_same(saved)?;
     let clock = GitDeadline::identity(&verified);
     clock.require()?;
     Ok(Confirmed {
         assignment,
         clock,
+        source_group: group.id,
         preparation,
     })
 }
