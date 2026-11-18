@@ -23,7 +23,7 @@ cargo +1.88.0 build --locked --release -p cicd-cli
 | Переменная | Default | Назначение |
 |---|---|---|
 | `CICD_API_URL` | `http://127.0.0.1:7711` | Базовый URL API локального стенда |
-| `CICD_API_TOKEN` / `SDLC_API_TOKEN` | - | Личный токен Central Auth; эквивалентно `--token` |
+| `CICD_API_TOKEN` / `PDLC_API_TOKEN` | - | Личный токен Central Auth; эквивалентно `--token` |
 | `CICD_PR_API_TOKEN` | - | Отдельный токен только для группы `pr` |
 | `CICD_TIMEOUT_SECONDS` | `60` | Общий timeout HTTP-запроса; эквивалентно `--timeout-seconds` |
 | `CICD_OUTPUT` | `json` | Формат вывода: `json`, `ndjson` или `table`; эквивалентно `--output` |
@@ -355,7 +355,7 @@ cicd-cli artifact download --id <artifact-id> --output result.zip --overwrite
 
 `--variable KEY=VALUE` повторяется; первое `=` разделяет имя и значение, пустое значение разрешено. При повторе имени используется последнее значение. PR description поддерживает прежний inline `--description` или `--from-file`. Secret input поддерживает прежний `--value` или `--from-file`, включая stdin; значение не выводится в ошибках.
 
-Приоритет конфигурации: явный флаг → продуктовая env → профиль → default; токен также использует существующий fallback `SDLC_API_TOKEN`. `--profile` → `CICD_PROFILE` → `default_profile`. URL default остаётся `http://127.0.0.1:7711`. Числовые exit codes: 0 success, 2 usage/прочие rejection, 3 network/server/wait failure, 4 not found, 5 unauthorized/forbidden, 6 validation. Для HTTP-различий используйте JSON `error.status`.
+Приоритет конфигурации: явный флаг → продуктовая env → профиль → default; для общего токена используйте `PDLC_API_TOKEN`. `--profile` → `CICD_PROFILE` → `default_profile`. URL default остаётся `http://127.0.0.1:7711`. Числовые exit codes: 0 success, 2 usage/прочие rejection, 3 network/server/wait failure, 4 not found, 5 unauthorized/forbidden, 6 validation. Для HTTP-различий используйте JSON `error.status`.
 
 ### Реестр сценариев и проверок
 
