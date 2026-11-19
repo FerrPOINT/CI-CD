@@ -16,6 +16,7 @@ use axum::{
     routing::{get, post},
 };
 pub use catalog::{SourceRepository, TargetChoice};
+pub(crate) use catalog::delivery_environment;
 use cicd_domain::development_workspace::WorkspaceAction;
 use cicd_infra::development_workspace::{self as store, Operation, Session, Workspace};
 use serde::{Deserialize, Serialize};
@@ -185,18 +186,34 @@ async fn enqueue(
             return Err(ApiError::conflict("workspace_original_runtime_identity_unconfirmed"));
         }
     }
+    if machine_authority.is_some()
+        && let WorkspaceAction::Prepare { sources, .. } = action
+    {
+        let configured: Vec<catalog::SourceRepository> = serde_json::from_value(plan["repositories"].take())
+            .map_err(|_| ApiError::conflict("workspace_profile_invalid"))?;
+        let group = catalog::project_source_group(&mut **tx, workspace.repository_id).await?;
+        group.require_tracker_project(workspace)?;
+        let bindings = catalog::project_sources(&mut **tx, &group, &workspace.profile, &configured).await?;
+        catalog::require_source_bindings(&bindings, sources)?;
+        plan["repositories"] = serde_json::to_value(bindings)
+            .map_err(|_| ApiError::conflict("workspace_profile_invalid"))?;
+    }
     if machine_authority.is_some() {
         machine::require_pipeline(action, &plan, &workspace.profile)?;
     }
     if !plan.as_object().is_some_and(|value| value.is_empty()) {
-        let environment =
+        let source_environment =
             catalog::execution_target(&mut **tx, workspace.environment_id, workspace.project_id)
                 .await?;
-        if store::request_hash(&environment).map_err(error)? != workspace.environment_hash {
+        if store::request_hash(&source_environment).map_err(error)? != workspace.environment_hash {
             return Err(ApiError::conflict("workspace_environment_target_drift"));
         }
+        let selected = catalog::delivery_environment(&plan)?.unwrap_or(workspace.environment_id);
+        let environment = if selected == workspace.environment_id { source_environment } else {
+            catalog::execution_target(&mut **tx, selected, workspace.project_id).await?
+        };
+        plan["environmentHash"] = serde_json::json!(store::request_hash(&environment).map_err(error)?);
         plan["environment"] = environment;
-        plan["environmentHash"] = serde_json::json!(workspace.environment_hash);
     }
     if let Some(authority) = machine_authority {
         // Keep the stored protocol key so original operation replay remains readable.
@@ -276,20 +293,14 @@ pub(crate) async fn profiles(
     principal_access(&identity, false)?;
     let can_register =
         !machine::principal(&identity) && can_maintain(pool(&state)?, &identity, project).await?;
-    let mut items = catalog::choices(
-        &state,
-        configuration_repository(&state, project).await?,
-        project,
-    )?;
-    if machine::principal(&identity) {
-        // A machine uses Forge's registered Git endpoint, not the upstream
-        // account/SSH key that an existing human checkout may use.
+    let repository = configuration_repository(&state, project).await?;
+    let mut items = catalog::choices(&state, repository, project)?;
+    if machine::principal(&identity) && !items.is_empty() {
+        let pool = pool(&state)?;
+        let group = catalog::project_source_group(pool, repository).await?;
         for item in &mut items {
-            for repository in &mut item.repositories {
-                let (group,slug):(String,String)=sqlx::query_as("SELECT g.slug,r.slug FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id WHERE r.id=$1 AND r.kind='hosted'")
-                    .bind(repository.repository_id).fetch_optional(pool(&state)?).await.map_err(ApiError::internal)?.ok_or_else(ApiError::forbidden)?;
-                repository.clone_url = crate::repository_catalog::public_git_url(&group, &slug)?;
-            }
+            item.repositories =
+                catalog::project_sources(pool, &group, &item.profile, &item.repositories).await?;
         }
     }
     Ok(Json(DevelopmentWorkspaceTargets {
@@ -300,13 +311,28 @@ pub(crate) async fn profiles(
     }))
 }
 
-#[utoipa::path(get,path="/api/v1/development-workspaces/{workspace_id}",params(("workspace_id"=Uuid,Path)),responses((status=200,body=DevelopmentWorkspaceDetail)),tag="development-workspaces")]
+#[derive(Deserialize, utoipa::IntoParams)]
+pub(crate) struct WorkspaceRead {
+    wait_for_session: Option<Uuid>,
+}
+
+#[utoipa::path(get,path="/api/v1/development-workspaces/{workspace_id}",params(("workspace_id"=Uuid,Path),WorkspaceRead),responses((status=200,body=DevelopmentWorkspaceDetail)),tag="development-workspaces")]
 pub(crate) async fn detail(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
+    Query(query): Query<WorkspaceRead>,
     Extension(identity): Extension<VerifiedRequestIdentity>,
 ) -> Result<Json<DevelopmentWorkspaceDetail>, ApiError> {
     principal_access(&identity, false)?;
+    if let Some(session_id) = query.wait_for_session {
+        let mut changes = crate::dispatch_signal::subscribe_workspace_operations();
+        while store::session(pool(&state)?, id).await.map_err(error)?
+            .is_some_and(|session| session.id == session_id)
+        {
+            crate::dispatch_signal::workspace_changed(&mut changes, id, None).await?;
+        }
+        identity.original_deadline()?;
+    }
     let latest_operation = sqlx::query_as("SELECT * FROM development_workspace_operations WHERE workspace_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1")
         .bind(id).fetch_optional(pool(&state)?).await.map_err(ApiError::internal)?;
     let workspace = store::workspace(pool(&state)?, id).await.map_err(error)?;
@@ -614,17 +640,30 @@ pub(crate) async fn submit(
     Ok(Json(operation))
 }
 
-#[utoipa::path(get,path="/api/v1/development-workspaces/{workspace_id}/operations/{operation_id}",params(("workspace_id"=Uuid,Path),("operation_id"=Uuid,Path)),responses((status=200,body=Operation)),tag="development-workspaces")]
+#[derive(Deserialize, utoipa::IntoParams)]
+pub(crate) struct OperationRead {
+    #[serde(default)]
+    wait_for_terminal: bool,
+}
+
+#[utoipa::path(get,path="/api/v1/development-workspaces/{workspace_id}/operations/{operation_id}",params(("workspace_id"=Uuid,Path),("operation_id"=Uuid,Path),OperationRead),responses((status=200,body=Operation)),tag="development-workspaces")]
 pub(crate) async fn operation(
     State(state): State<Arc<AppState>>,
     Path((id, operation)): Path<(Uuid, Uuid)>,
+    Query(query): Query<OperationRead>,
     Extension(identity): Extension<VerifiedRequestIdentity>,
 ) -> Result<Json<Operation>, ApiError> {
     principal_access(&identity, false)?;
-    store::operation(pool(&state)?, id, operation)
-        .await
-        .map(Json)
-        .map_err(error)
+    let pool = pool(&state)?;
+    let mut changes = query.wait_for_terminal.then(crate::dispatch_signal::subscribe_workspace_operations);
+    loop {
+        let saved = store::operation(pool, id, operation).await.map_err(error)?;
+        let Some(changes) = changes.as_mut().filter(|_| matches!(saved.state.as_str(), "queued" | "running")) else {
+            identity.original_deadline()?;
+            return Ok(Json(saved));
+        };
+        crate::dispatch_signal::workspace_changed(changes, id, Some(operation)).await?;
+    }
 }
 
 #[utoipa::path(get,path="/api/v1/development-workspaces/{workspace_id}/operations",params(("workspace_id"=Uuid,Path),Page),responses((status=200,body=Vec<Operation>)),tag="development-workspaces")]

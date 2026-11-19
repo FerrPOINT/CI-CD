@@ -92,7 +92,6 @@ fn url(repository: Uuid, query: &EvidenceQuery) -> String {
             ),
             ("namespace_id", query.namespace_id.to_string()),
             ("base_ref", query.base_ref.clone()),
-            ("base_commit", query.base_commit.clone()),
             (
                 "delivery_configuration_name",
                 query.delivery_configuration_name.clone(),
@@ -187,7 +186,6 @@ async fn exercise(pool: sqlx::PgPool, negative: bool) {
     receipt.request.source_commit = commit.clone();
     receipt.request_hash = sha(&serde_json::to_vec(&receipt.request).unwrap());
     query.source_commit = commit.clone();
-    query.base_commit = commit.clone();
     query.request_hash = receipt.request_hash.clone();
     query.registry_instance_id = Uuid::parse_str(REGISTRY).unwrap();
     let repository = receipt.request.repository_id;
