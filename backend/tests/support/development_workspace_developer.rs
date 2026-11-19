@@ -793,18 +793,18 @@ async fn child(data: serde_json::Value) {
     );
     let end = Uuid::new_v4();
     let end_request = json!({"operation_id":end,"expected_version":version,"command":{"action":"end_session","session_id":begin}});
-    assert_eq!(
-        http(
-            &app,
-            "POST",
-            &format!("{path}/operations"),
-            Some(TOKEN),
-            end_request.clone()
-        )
-        .await
-        .0,
-        StatusCode::FORBIDDEN
-    );
+    let (status, closed) = http(
+        &app,
+        "POST",
+        &format!("{path}/operations"),
+        Some(TOKEN),
+        end_request.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{closed}");
+    assert_eq!(closed["id"], end.to_string());
+    assert_eq!(wait(end).await.state, "succeeded");
+    assert!(store::session(&pool, workspace).await.unwrap().is_none());
     // A lost response can read the original receipt even after its assignment ends.
     let (status, replay) = http(
         &app,
@@ -866,7 +866,8 @@ async fn child(data: serde_json::Value) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{result}");
-    assert_eq!(wait(end).await.state, "succeeded");
+    assert_eq!(result["id"], end.to_string());
+    assert_eq!(result["state"], "succeeded");
     assert!(store::session(&pool, workspace).await.unwrap().is_none());
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
