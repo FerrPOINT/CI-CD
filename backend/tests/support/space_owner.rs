@@ -6,7 +6,7 @@ use std::sync::{Arc, RwLock};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-const TOKEN: &str = "sdlc_pat_fixture_product_roles";
+const TOKEN: &str = "pdlc_pat_fixture_product_roles";
 
 // Reuse an existing human profile; owner calls must never JIT a new human.
 async fn catalog_projection(

@@ -51,7 +51,7 @@ async fn delegated_task_credential_variant_preserves_sat_fks_and_immutable_custo
         ("subject", json!(Uuid::nil())),
         ("fingerprint", json!("invalid")),
         ("context", json!({})),
-        ("encrypted_child", json!("sdlc_pat_raw")),
+        ("encrypted_child", json!("pdlc_pat_raw")),
     ] {
         let mut invalid = credential.clone();
         invalid[field] = value;

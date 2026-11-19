@@ -72,7 +72,7 @@ async fn attach(
             "{}/api/v2/spaces/{}/{}/owner-state",
             owner.origin, space.registry_instance_id, space.space_id
         ))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .json(&command)
         .send()
         .await
@@ -99,7 +99,7 @@ async fn catalog(
 ) -> cicd::repository_catalog::CatalogPage {
     let response = http
         .get(format!("{origin}/api/v1/catalog/repositories{query}"))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .send()
         .await
         .unwrap();
@@ -119,7 +119,7 @@ async fn detail(
 ) -> Option<cicd::repository_catalog::CatalogRepository> {
     let request = http
         .get(format!("{origin}/api/v1/catalog/repositories/{id}"))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .build()
         .unwrap();
     if id.contains('%') {
@@ -151,7 +151,7 @@ async fn group_page(
         .get(format!(
             "{origin}/api/v1/git-groups/{group}/repositories{query}"
         ))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .send()
         .await
         .unwrap();
@@ -172,7 +172,7 @@ async fn repository_read(
 ) -> serde_json::Value {
     let response = http
         .get(format!("{origin}{path}"))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .send()
         .await
         .unwrap();
@@ -605,7 +605,7 @@ pub(super) async fn verify(
         http.get(format!(
             "{origin}/git/{repository}/info/refs?service=git-upload-pack"
         ))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .send()
     };
     // Application admission already requires an identity for public Git.
@@ -645,7 +645,7 @@ pub(super) async fn verify(
         http.get(format!(
             "{origin}/git/{name}/info/refs?service=git-receive-pack"
         ))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .send()
         .await
         .unwrap()
@@ -701,7 +701,7 @@ pub(super) async fn verify(
     );
     assert_eq!(
         http.post(format!("{origin}/git/{other_name}/git-upload-pack"))
-            .bearer_auth("sdlc_pat_fixture_product_roles")
+            .bearer_auth("pdlc_pat_fixture_product_roles")
             .header("content-type", "application/x-git-upload-pack-request")
             .body("0000")
             .send()
@@ -715,7 +715,7 @@ pub(super) async fn verify(
         http.get(format!(
             "{origin}/git/{name}/info/refs?service=git-upload-pack"
         ))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .header("x-forge-task-git-context", "{}")
         .send()
         .await
@@ -836,7 +836,7 @@ pub(super) async fn verify(
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")
         .arg("-c")
-        .arg("http.extraHeader=Authorization: Bearer sdlc_pat_fixture_product_roles")
+        .arg("http.extraHeader=Authorization: Bearer pdlc_pat_fixture_product_roles")
         .args(["clone", &clone_url])
         .arg(root.join("common-reader"))
         .output()
@@ -974,7 +974,7 @@ pub(super) async fn verify(
             .arg("-C")
             .arg(root.join("client"))
             .arg("-c")
-            .arg("http.extraHeader=Authorization: Bearer sdlc_pat_fixture_product_roles")
+            .arg("http.extraHeader=Authorization: Bearer pdlc_pat_fixture_product_roles")
             .args(["push", "origin", "HEAD:refs/heads/task/common-space"])
             .output()
             .await
@@ -994,7 +994,7 @@ pub(super) async fn verify(
         .arg("-C")
         .arg(root.join("client"))
         .arg("-c")
-        .arg("http.extraHeader=Authorization: Bearer sdlc_pat_fixture_product_roles")
+        .arg("http.extraHeader=Authorization: Bearer pdlc_pat_fixture_product_roles")
         .args(["push", "origin", "HEAD:refs/heads/task/common-space"])
         .output()
         .await
@@ -1035,7 +1035,7 @@ pub(super) async fn verify(
             "{origin}/api/v2/spaces/{}/{}/owner-state",
             space.registry_instance_id, space.space_id
         ))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .json(&command)
         .send()
         .await
@@ -1058,7 +1058,7 @@ pub(super) async fn verify(
         http.get(format!(
             "{origin}/git/{name}/info/refs?service=git-receive-pack"
         ))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .send()
         .await
         .unwrap()
@@ -1069,7 +1069,7 @@ pub(super) async fn verify(
     let saved = profile.read().unwrap().clone();
     profile.write().unwrap().scopes = vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"];
     let archived_write=http.post(format!("{origin}/api/v1/catalog/repositories/{repository}/pulls"))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .json(&serde_json::json!({"primary_task":{"tracker_instance_id":Uuid::new_v4(),"task_id":Uuid::new_v4()},"title":"archived denied","source_branch":"task/current","target_branch":"main"}))
         .send().await.unwrap();
     assert!(
@@ -1111,7 +1111,7 @@ pub(super) async fn verify(
     let delayed = tokio::spawn(async move {
         client
             .get(url)
-            .bearer_auth("sdlc_pat_fixture_product_roles")
+            .bearer_auth("pdlc_pat_fixture_product_roles")
             .send()
             .await
     });
@@ -1157,7 +1157,7 @@ pub(super) async fn verify(
     let delayed = tokio::spawn(async move {
         delayed_http
             .get(delayed_url)
-            .bearer_auth("sdlc_pat_fixture_product_roles")
+            .bearer_auth("pdlc_pat_fixture_product_roles")
             .send()
             .await
     });

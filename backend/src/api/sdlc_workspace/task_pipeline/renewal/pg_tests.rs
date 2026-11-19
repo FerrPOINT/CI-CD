@@ -20,7 +20,7 @@ const CHILD: &str = "FORGE_RENEWAL_HTTP_PG_CHILD";
 const SELECTOR: &str = "api::sdlc_workspace::task_pipeline::renewal::pg_tests::renewal_pg_http_handoff_racing_keys_and_lost_ack";
 
 fn token(letter: char) -> String {
-    format!("sdlc_pat_{}", letter.to_string().repeat(43))
+    format!("pdlc_pat_{}", letter.to_string().repeat(43))
 }
 
 fn body(original: &StoredCredential, key: &str, letter: char) -> Value {

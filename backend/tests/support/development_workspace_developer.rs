@@ -8,13 +8,13 @@ use axum::{
 };
 use std::sync::{Arc, RwLock};
 
-const TOKEN: &str = "sdlc_pat_workspace_developer_fixture";
-const DEVOPS_TOKEN: &str = "sdlc_pat_workspace_devops_fixture";
-const REVIEWER_TOKEN: &str = "sdlc_pat_workspace_reviewer_fixture";
-const SOURCE_READER: &str = "sdlc_pat_workspace_source_reader_fixture";
-const PROJECT_OWNER: &str = "sdlc_pat_workspace_project_owner_fixture";
+const TOKEN: &str = "pdlc_pat_workspace_developer_fixture";
+const DEVOPS_TOKEN: &str = "pdlc_pat_workspace_devops_fixture";
+const REVIEWER_TOKEN: &str = "pdlc_pat_workspace_reviewer_fixture";
+const SOURCE_READER: &str = "pdlc_pat_workspace_source_reader_fixture";
+const PROJECT_OWNER: &str = "pdlc_pat_workspace_project_owner_fixture";
 const OWNER_READER: &str = "workspace-current-owner-reader-fixture";
-const OTHER_HUMAN: &str = "sdlc_pat_workspace_other_human_fixture";
+const OTHER_HUMAN: &str = "pdlc_pat_workspace_other_human_fixture";
 const CHILD: &str = "FORGE_WORKSPACE_DEVELOPER_TEST";
 const SELECTOR: &str =
     "developer::configured_developer_is_fenced_by_assignment_and_keeps_humans_separate";

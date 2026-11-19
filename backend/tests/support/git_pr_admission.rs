@@ -40,7 +40,7 @@ async fn post(
 ) -> Value {
     let response = http
         .post(format!("{origin}{path}"))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .json(input)
         .send()
         .await
@@ -90,7 +90,7 @@ async fn delayed_post(
     tokio::spawn(async move {
         client
             .post(url)
-            .bearer_auth("sdlc_pat_fixture_product_roles")
+            .bearer_auth("pdlc_pat_fixture_product_roles")
             .json(&input)
             .send()
             .await
@@ -274,7 +274,7 @@ pub(super) async fn verify(
     ] {
         let response = http
             .get(format!("{origin}{path}"))
-            .bearer_auth("sdlc_pat_fixture_product_roles")
+            .bearer_auth("pdlc_pat_fixture_product_roles")
             .send()
             .await
             .unwrap();

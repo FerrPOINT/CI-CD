@@ -395,7 +395,7 @@ mod child_expiry_tests {
         const CHILD_PROCESS: &str = "FORGE_CHILD_INTROSPECTION_TEST_PROCESS";
         const SUBJECT: &str = "00000000-0000-0000-0000-000000000001";
         if std::env::var_os(CHILD_PROCESS).is_some() {
-            let token = "sdlc_pat_fixture_valid";
+            let token = "pdlc_pat_fixture_valid";
             let legacy = try_central(token).await.unwrap().unwrap();
             assert_eq!(legacy.user_id, SUBJECT);
             assert_eq!(legacy.email.as_deref(), Some("fixture@example.invalid"));
@@ -416,13 +416,13 @@ mod child_expiry_tests {
                 "malformed",
             ] {
                 assert!(
-                    try_central_child(&format!("sdlc_pat_fixture_{case}"))
+                    try_central_child(&format!("pdlc_pat_fixture_{case}"))
                         .await
                         .is_err(),
                     "{case}"
                 );
             }
-            let root = try_verified_central("sdlc_pat_fixture_persistent")
+            let root = try_verified_central("pdlc_pat_fixture_persistent")
                 .await
                 .unwrap()
                 .unwrap();
@@ -447,12 +447,12 @@ mod child_expiry_tests {
             );
             assert_eq!(root.lifetime.local_valid_until(), None);
             assert!(
-                try_central_child("sdlc_pat_fixture_persistent")
+                try_central_child("pdlc_pat_fixture_persistent")
                     .await
                     .is_err(),
                 "Auth delegated child remains finite",
             );
-            let dated = try_verified_central("sdlc_pat_fixture_dated_root")
+            let dated = try_verified_central("pdlc_pat_fixture_dated_root")
                 .await
                 .unwrap()
                 .unwrap();
@@ -465,7 +465,7 @@ mod child_expiry_tests {
             );
             for case in ["human_no_bound", "root_missing_bound", "revoked_root"] {
                 assert!(
-                    try_verified_central(&format!("sdlc_pat_fixture_{case}"))
+                    try_verified_central(&format!("pdlc_pat_fixture_{case}"))
                         .await
                         .is_err(),
                     "{case}"
@@ -498,44 +498,44 @@ mod child_expiry_tests {
                         wire["observed_at"] = json!(observed);
                         wire["expires_at"] = json!(observed + chrono::Duration::seconds(30));
                         match headers.get("authorization").unwrap().to_str().unwrap() {
-                            "Bearer sdlc_pat_fixture_missing" => {
+                            "Bearer pdlc_pat_fixture_missing" => {
                                 wire.as_object_mut().unwrap().remove("expires_at");
                                 wire.as_object_mut().unwrap().remove("observed_at");
                             }
-                            "Bearer sdlc_pat_fixture_no_expiry" => {
+                            "Bearer pdlc_pat_fixture_no_expiry" => {
                                 wire.as_object_mut().unwrap().remove("expires_at");
                             }
-                            "Bearer sdlc_pat_fixture_no_observed" => {
+                            "Bearer pdlc_pat_fixture_no_observed" => {
                                 wire.as_object_mut().unwrap().remove("observed_at");
                             }
-                            "Bearer sdlc_pat_fixture_expired" => {
+                            "Bearer pdlc_pat_fixture_expired" => {
                                 wire["expires_at"] = json!(observed)
                             }
-                            "Bearer sdlc_pat_fixture_null" => {
+                            "Bearer pdlc_pat_fixture_null" => {
                                 wire["observed_at"] = serde_json::Value::Null
                             }
-                            "Bearer sdlc_pat_fixture_malformed" => {
+                            "Bearer pdlc_pat_fixture_malformed" => {
                                 wire["expires_at"] = json!("not-a-clock")
                             }
-                            "Bearer sdlc_pat_fixture_persistent" => {
+                            "Bearer pdlc_pat_fixture_persistent" => {
                                 wire["subject_role"] = json!("service_account");
                                 wire["expires_at"] = serde_json::Value::Null;
                             }
-                            "Bearer sdlc_pat_fixture_dated_root" => {
+                            "Bearer pdlc_pat_fixture_dated_root" => {
                                 wire["subject_role"] = json!("service_account");
                             }
-                            "Bearer sdlc_pat_fixture_human_no_bound" => {
+                            "Bearer pdlc_pat_fixture_human_no_bound" => {
                                 wire["subject_role"] = json!("user");
                                 wire["expires_at"] = serde_json::Value::Null;
                             }
-                            "Bearer sdlc_pat_fixture_root_missing_bound" => {
+                            "Bearer pdlc_pat_fixture_root_missing_bound" => {
                                 wire["subject_role"] = json!("service_account");
                                 wire.as_object_mut().unwrap().remove("expires_at");
                             }
-                            "Bearer sdlc_pat_fixture_revoked_root" => {
+                            "Bearer pdlc_pat_fixture_revoked_root" => {
                                 return axum::http::StatusCode::UNAUTHORIZED.into_response();
                             }
-                            "Bearer sdlc_pat_fixture_valid" => (),
+                            "Bearer pdlc_pat_fixture_valid" => (),
                             _ => panic!("unexpected fixture bearer"),
                         }
                         Json(wire).into_response()
@@ -579,26 +579,25 @@ mod personal_scope_tests {
     use super::*;
     #[test]
     fn synthetic_central_pat_claims_do_not_turn_missing_local_token_id_into_git_write() {
-        for token in ["sdlc_pat_synthetic", "pdlc_pat_synthetic"] {
-            assert!(personal_scope_allows(token, &["ci-cd:read".into()], "GET"));
-            assert!(!personal_scope_allows(
-                token,
-                &["ci-cd:read".into()],
-                "POST"
-            ));
-            assert!(personal_scope_allows(
-                token,
-                &["ci-cd:write".into()],
-                "POST"
-            ));
-            assert!(!personal_scope_allows(
-                token,
-                &["ci-cd:write".into()],
-                "GET"
-            ));
-            assert!(!personal_scope_allows(token, &[], "POST"));
-            assert!(!personal_scope_allows(token, &["api:write".into()], "POST"));
-        }
+        let token = "pdlc_pat_synthetic";
+        assert!(personal_scope_allows(token, &["ci-cd:read".into()], "GET"));
+        assert!(!personal_scope_allows(
+            token,
+            &["ci-cd:read".into()],
+            "POST"
+        ));
+        assert!(personal_scope_allows(
+            token,
+            &["ci-cd:write".into()],
+            "POST"
+        ));
+        assert!(!personal_scope_allows(
+            token,
+            &["ci-cd:write".into()],
+            "GET"
+        ));
+        assert!(!personal_scope_allows(token, &[], "POST"));
+        assert!(!personal_scope_allows(token, &["api:write".into()], "POST"));
         assert!(personal_scope_allows("browser-session", &[], "POST"));
     }
 }

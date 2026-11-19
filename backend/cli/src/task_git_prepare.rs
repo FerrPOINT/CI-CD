@@ -3,6 +3,15 @@ use super::*;
 use reqwest::Method;
 use std::time::Duration;
 
+fn read_child_pat(path: &Path) -> anyhow::Result<String> {
+    let token = read_private(path, 128)?;
+    ensure!(
+        pdlc_auth_core::is_personal_token(&token) && token.bytes().all(|b| b.is_ascii_graphic()),
+        "Нужен делегированный PAT текущего формата"
+    );
+    Ok(token)
+}
+
 fn origin_url(origin: &str) -> anyhow::Result<reqwest::Url> {
     let url = reqwest::Url::parse(origin).context("Некорректный Fleet origin")?;
     ensure!(
@@ -117,14 +126,7 @@ async fn prepare(access_file: &Path, request: &Value) -> anyhow::Result<(Value, 
         uuid_field(&access, "runId")? == run,
         "Access child другого run"
     );
-    let token = read_private(&access_token, 128)?;
-    ensure!(
-        ["sdlc_pat_", "pdlc_pat_"]
-            .iter()
-            .any(|prefix| token.starts_with(*prefix))
-            && token.bytes().all(|b| b.is_ascii_graphic()),
-        "Нужен Fleet request child"
-    );
+    let token = read_child_pat(&access_token)?;
     // Existing Base CLI transport enforces trusted HTTP origins and disables redirects.
     // Explicit nonempty child prevents platform-token/operator fallback.
     let client = pdlc_cli_core::ApiClient::new(
@@ -359,14 +361,7 @@ async fn checkout_inner(
     );
     let git_dir = checkout.join(".git");
     private_file(&git_dir.join("forge-checkout-attempt"), &source)?;
-    let token = read_private(&token_file, 128)?;
-    ensure!(
-        ["sdlc_pat_", "pdlc_pat_"]
-            .iter()
-            .any(|prefix| token.starts_with(*prefix))
-            && token.bytes().all(|b| b.is_ascii_graphic()),
-        "Нужен Git child"
-    );
+    let token = read_child_pat(&token_file)?;
     let compact = serde_json::to_string(&context)?;
     ensure!(compact.is_ascii(), "Git context header должен быть ASCII");
     let temporary = tempfile::tempdir()?;
@@ -460,7 +455,7 @@ mod tests {
         ) -> ([(String, String); 1], Json<Value>) {
             assert_eq!(
                 headers["authorization"],
-                "Bearer sdlc_pat_request_fixture_1234567890123456789012345"
+                "Bearer pdlc_pat_request_fixture_1234567890123456789012345"
             );
             assert_eq!(body, json!({"operation":"checkout"}));
             state.calls.fetch_add(1, Ordering::SeqCst);
@@ -488,7 +483,7 @@ mod tests {
         .unwrap();
         private_file(
             &access_slot.join("child.token"),
-            b"sdlc_pat_request_fixture_1234567890123456789012345",
+            b"pdlc_pat_request_fixture_1234567890123456789012345",
         )
         .unwrap();
         private_file(
@@ -498,7 +493,7 @@ mod tests {
         .unwrap();
         private_file(
             &git_slot.join("child.token"),
-            b"sdlc_pat_git_fixture_12345678901234567890123456789",
+            b"pdlc_pat_git_fixture_12345678901234567890123456789",
         )
         .unwrap();
         let material = json!({"contextFile":git_slot.join("context.json"),"tokenFile":git_slot.join("child.token")});
@@ -529,6 +524,18 @@ mod tests {
         private_file(
             &git_slot.join("context.json"),
             serde_json::to_string(&foreign).unwrap().as_bytes(),
+        )
+        .unwrap();
+        assert!(
+            prepare(&access_file, &json!({"operation":"checkout"}))
+                .await
+                .is_err()
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        fs::remove_file(access_slot.join("child.token")).unwrap();
+        private_file(
+            &access_slot.join("child.token"),
+            b"sdlc_pat_retired_fixture_1234567890123456789012345",
         )
         .unwrap();
         assert!(

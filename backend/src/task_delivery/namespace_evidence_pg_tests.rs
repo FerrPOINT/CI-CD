@@ -361,18 +361,18 @@ async fn exercise(pool: sqlx::PgPool, negative: bool) {
     let uri = url(repository, &query);
     assert_eq!(get(&app, &uri, None).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(
-        get(&app, &uri, Some("sdlc_pat_foreign")).await.0,
+        get(&app, &uri, Some("pdlc_pat_foreign")).await.0,
         StatusCode::FORBIDDEN
     );
     if negative {
         let mut mismatch = query.clone();
         mismatch.project_id = foreign_project;
-        let (status, body) = get(&app, &url(repository, &mismatch), Some("sdlc_pat_reader")).await;
+        let (status, body) = get(&app, &url(repository, &mismatch), Some("pdlc_pat_reader")).await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(body.to_string().contains("devops_project_mapping_mismatch"));
         let mut mismatch = query.clone();
         mismatch.assignment_id = Uuid::new_v4();
-        let (status, body) = get(&app, &url(repository, &mismatch), Some("sdlc_pat_reader")).await;
+        let (status, body) = get(&app, &url(repository, &mismatch), Some("pdlc_pat_reader")).await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(
             body.to_string()
@@ -380,7 +380,7 @@ async fn exercise(pool: sqlx::PgPool, negative: bool) {
         );
     }
     for _ in 0..2 {
-        let (status, body) = get(&app, &uri, Some("sdlc_pat_reader")).await;
+        let (status, body) = get(&app, &uri, Some("pdlc_pat_reader")).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["schema"], "forge/namespace-devops-evidence/v1");
         assert_eq!(body["source"]["repository_id"], repository.to_string());
@@ -429,7 +429,7 @@ async fn exercise(pool: sqlx::PgPool, negative: bool) {
         let text = body.to_string();
         for private in [
             "encrypted_child",
-            "sdlc_pat_",
+            "pdlc_pat_",
             "fixture-private-ciphertext",
             "historical-private-child-must-not-be-opened",
             root.0.to_str().unwrap(),
@@ -521,8 +521,8 @@ async fn isolated(selector: &str, negative: bool) {
             "x":"XWEILsoYXdKJKnoeOa43PCI4APkASpJhoE2lp5xsq6s","y":"SZrHPij6p6aveE0oBNfd4Vlg3eQyFSCV_2joRUzRLxk"}]})) }))
         .route("/auth/tokens/introspect", get_handler(|headers: HeaderMap| async move {
         let subject = match headers.get("authorization").and_then(|h| h.to_str().ok()) {
-            Some("Bearer sdlc_pat_reader") => READER,
-            Some("Bearer sdlc_pat_foreign") => "00000000-0000-0000-0000-000000000008",
+            Some("Bearer pdlc_pat_reader") => READER,
+            Some("Bearer pdlc_pat_foreign") => "00000000-0000-0000-0000-000000000008",
             _ => return (StatusCode::UNAUTHORIZED, Json(json!({}))),
         };
         (StatusCode::OK, Json(json!({"sub":subject,"email":"fixture@example.invalid","scopes":["ci-cd:read"],"display_name":"Fixture"})))

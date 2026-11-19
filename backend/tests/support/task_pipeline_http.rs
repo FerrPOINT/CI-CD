@@ -571,7 +571,7 @@ async fn task_git_receive_waits_for_busy_repository_sync_guard_without_pipeline_
                     let digest = headers["authorization"]
                         .to_str()
                         .unwrap()
-                        .strip_prefix("Bearer sdlc_pat_")
+                        .strip_prefix("Bearer pdlc_pat_")
                         .unwrap();
                     assert_eq!(digest.len(), 64);
                     assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -687,7 +687,7 @@ async fn task_git_sync_guard_case(f: &TaskPipeline) {
     };
     let grant = context.grant().unwrap();
     let token = format!(
-        "sdlc_pat_{}",
+        "pdlc_pat_{}",
         grant.strip_prefix("ci-cd:sdlc:git:v1:").unwrap()
     );
     let context_header = serde_json::to_string(&context).unwrap();

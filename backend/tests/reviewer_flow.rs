@@ -661,7 +661,7 @@ async fn reviewer_http_git_migration_paging_comments_and_restart() {
 async fn reviewer_native_commands_reuse_project_membership_with_active_space_policy() {
     const CHILD: &str = "REVIEWER_NATIVE_TEST_CHILD";
     const SUBJECT: &str = "00000000-0000-4000-8000-000000000094";
-    const TOKEN: &str = "sdlc_pat_reviewer_native_fixture_12345678901234567890";
+    const TOKEN: &str = "pdlc_pat_reviewer_native_fixture_12345678901234567890";
     if std::env::var_os(CHILD).is_none() {
         let auth = Router::new()
             .route("/oidc/jwks", get(|| async { Json(json!({"keys":[]})) }))

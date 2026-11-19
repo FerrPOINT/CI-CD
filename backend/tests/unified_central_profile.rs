@@ -92,7 +92,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
             let profile = expected.read().unwrap().clone();
             let issuer = issuer.clone();
             async move {
-                assert_eq!(headers["authorization"], "Bearer sdlc_pat_fixture_product_roles");
+                assert_eq!(headers["authorization"], "Bearer pdlc_pat_fixture_product_roles");
                 let observed_at = chrono::Utc::now();
                 let access = (profile.role != "service_account").then(|| {
                     let role = if profile.role == "admin" { HumanRole::Admin } else { HumanRole::User };
@@ -129,7 +129,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
         std::env::set_var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_REQUIRED", "true");
         std::env::set_var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_READER_TOKEN", OWNER_READER_TOKEN);
     }
-    let actor = try_verified_central("sdlc_pat_fixture_product_roles")
+    let actor = try_verified_central("pdlc_pat_fixture_product_roles")
         .await
         .unwrap()
         .unwrap();
@@ -222,7 +222,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
         .execute(&pool)
         .await
         .unwrap();
-    let platform_admin = try_verified_central("sdlc_pat_fixture_product_roles")
+    let platform_admin = try_verified_central("pdlc_pat_fixture_product_roles")
         .await
         .unwrap()
         .unwrap();
@@ -249,7 +249,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
         expires_in: 300,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     };
-    let machine = try_verified_central("sdlc_pat_fixture_product_roles")
+    let machine = try_verified_central("pdlc_pat_fixture_product_roles")
         .await
         .unwrap()
         .unwrap();
@@ -267,7 +267,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
         expires_in: 300,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     };
-    let fresh = try_verified_central("sdlc_pat_fixture_product_roles")
+    let fresh = try_verified_central("pdlc_pat_fixture_product_roles")
         .await
         .unwrap()
         .unwrap();
@@ -283,7 +283,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
         expires_in: 2,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     };
-    let expired = try_verified_central("sdlc_pat_fixture_product_roles")
+    let expired = try_verified_central("pdlc_pat_fixture_product_roles")
         .await
         .unwrap()
         .unwrap();
@@ -302,7 +302,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
         expires_in: 2,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     };
-    let waiting_proof = try_verified_central("sdlc_pat_fixture_product_roles")
+    let waiting_proof = try_verified_central("pdlc_pat_fixture_product_roles")
         .await
         .unwrap()
         .unwrap();

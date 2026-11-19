@@ -141,7 +141,7 @@ fn fixture() -> (GitContext, Value, AuthContext, SdlcWorkspaceConfig) {
         email: None,
         role: None,
         session_id: None,
-        token: "sdlc_pat_fixture_child".into(),
+        token: "pdlc_pat_fixture_child".into(),
         scopes: [
             "ci-cd:read".into(),
             "ci-cd:write".into(),
@@ -169,7 +169,7 @@ struct Peer {
 }
 fn child_token(context: &GitContext) -> String {
     format!(
-        "sdlc_pat_{}",
+        "pdlc_pat_{}",
         context
             .grant()
             .unwrap()

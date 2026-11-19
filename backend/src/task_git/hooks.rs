@@ -219,7 +219,7 @@ mod tests {
                     hooks,
                     authorization: Authorization {
                         context,
-                        token: "sdlc_pat_fixture_child".into(),
+                        token: "pdlc_pat_fixture_child".into(),
                         deadline: crate::git_host::GitDeadline::native(
                             std::time::Instant::now() + std::time::Duration::from_secs(30),
                         )

@@ -67,7 +67,7 @@ async fn http(
 async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_neighbor_pipeline() {
     use sha2::{Digest, Sha256};
     const CHILD: &str = "FORGE_WORKSPACE_OBSERVATION_READER_TEST";
-    const READER: &str = "sdlc_pat_workspace_observation_reader_fixture";
+    const READER: &str = "pdlc_pat_workspace_observation_reader_fixture";
     // Like the configured Developer fixture, isolate the process-global Central
     // bridge and authenticate the real HTTP GET; no anonymous/local-auth bypass.
     let subject = if let Ok(subject) = std::env::var(CHILD) {
