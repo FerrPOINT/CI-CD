@@ -153,9 +153,7 @@ impl GitDeadline {
     pub(crate) fn current(self) -> bool {
         match (self.instant, self.until) {
             (None, None) => true,
-            (Some(instant), Some(until)) => {
-                Instant::now() < instant && Utc::now().timestamp() < until
-            }
+            (Some(instant), Some(until)) => Instant::now() < instant && Utc::now().timestamp() < until,
             _ => false,
         }
     }
@@ -192,7 +190,9 @@ impl GitDeadline {
             return Err(ApiError::service_unavailable("Git fixed clock unavailable"));
         }
         self.require()?;
-        let remaining = instant.saturating_duration_since(Instant::now()).as_secs();
+        let remaining = instant
+            .saturating_duration_since(Instant::now())
+            .as_secs();
         let cap = u64::try_from(clock.tv_sec)
             .ok()
             .and_then(|seconds| seconds.checked_add(remaining))
@@ -386,10 +386,7 @@ mod tests {
 
     #[test]
     fn persistent_transport_preserves_an_independent_finite_owner() {
-        let root = GitDeadline {
-            instant: None,
-            until: None,
-        };
+        let root = GitDeadline { instant: None, until: None };
         assert!(root.current());
         assert_eq!(root.valid_until().unwrap(), None);
         assert_eq!(root.hook_bounds().unwrap(), None);
