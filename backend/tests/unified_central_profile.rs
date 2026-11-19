@@ -108,7 +108,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     cicd::migrations().await.unwrap().run(&pool).await.unwrap();
     let profile = Arc::new(RwLock::new(Profile {
         subject: Uuid::new_v4(),
-        role: "member".into(),
+        role: "user".into(),
         expires_in: 300,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     }));
@@ -134,6 +134,12 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
         std::env::set_var("CICD_AUTH__CENTRAL_JWKS_URI", format!("{origin}/oidc/jwks"));
         std::env::set_var("CICD_AUTH__CENTRAL_ISSUER", &origin);
     }
+    profile.write().unwrap().role = "member".into();
+    assert!(
+        try_verified_central("sdlc_pat_fixture_product_roles").await.is_err(),
+        "retired owner role must not authenticate as a current human"
+    );
+    profile.write().unwrap().role = "user".into();
     let actor = try_verified_central("sdlc_pat_fixture_product_roles")
         .await
         .unwrap()
@@ -289,7 +295,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     let fresh = Uuid::new_v4();
     *profile.write().unwrap() = Profile {
         subject: fresh,
-        role: "member".into(),
+        role: "user".into(),
         expires_in: 300,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     };
@@ -305,7 +311,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     let expired = Uuid::new_v4();
     *profile.write().unwrap() = Profile {
         subject: expired,
-        role: "member".into(),
+        role: "user".into(),
         expires_in: 2,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     };
@@ -324,7 +330,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     let waiting_subject = Uuid::new_v4();
     *profile.write().unwrap() = Profile {
         subject: waiting_subject,
-        role: "member".into(),
+        role: "user".into(),
         expires_in: 2,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     };

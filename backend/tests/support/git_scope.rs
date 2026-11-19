@@ -6,7 +6,7 @@ use uuid::Uuid;
 pub(super) async fn verify(pool: &sqlx::PgPool, profile: Arc<RwLock<Profile>>) {
     *profile.write().unwrap() = Profile {
         subject: Uuid::new_v4(),
-        role: "member".into(),
+        role: "user".into(),
         expires_in: 300,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     };
