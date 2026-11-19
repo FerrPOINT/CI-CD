@@ -128,7 +128,7 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
         "routing_snapshot_id":Uuid::new_v4(),"namespace":namespace,
         "forge_instance_id":forge_instance,
         "repository_id":workspace.repository_id,"base_ref":"refs/heads/main",
-        "base_commit":base,"candidate_ref":format!("refs/heads/sdlc/{task}"),
+        "candidate_ref":format!("refs/heads/sdlc/{task}"),
         "source_revision":1,"policy_hash":"c".repeat(64),"source_hash":"d".repeat(64),
         "owner_subject":Uuid::new_v4(),"created_at":chrono::Utc::now()});
     let owner = Arc::new(RwLock::new(Owner {
@@ -480,7 +480,6 @@ async fn child(data: serde_json::Value) {
         .append_pair("registry_instance_id", data["registry"].as_str().unwrap())
         .append_pair("namespace_id", data["namespace"].as_str().unwrap())
         .append_pair("base_ref", "refs/heads/main")
-        .append_pair("base_commit", data["base_commit"].as_str().unwrap())
         .append_pair("development_workspace_id", &workspace.to_string());
     let endpoint = format!("{}?{}", observation.path(), observation.query().unwrap());
     let (status, proof) = http(&app, "GET", &endpoint, Some(SOURCE_READER), json!(null)).await;
@@ -691,6 +690,50 @@ async fn child(data: serde_json::Value) {
     )
     .await;
     assert!(!denied.status.success(), "foreign branch was accepted");
+    let auxiliary = Uuid::new_v4();
+    let storage = format!("workspace-infra-{}", auxiliary.simple());
+    let (group, group_slug): (Uuid, String) = sqlx::query_as(
+        "SELECT g.id,g.slug FROM git_groups g JOIN repository_catalog r ON r.group_id=g.id WHERE r.id=$1",
+    )
+    .bind(id("repository_id"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO repositories(id,name) VALUES($1,$2)")
+        .bind(auxiliary).bind(&storage).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE repository_catalog SET group_id=$2,slug='infra',ready=true WHERE id=$1")
+        .bind(auxiliary).bind(group).execute(&pool).await.unwrap();
+    let alias = format!("{group_slug}/infra");
+    sqlx::query("INSERT INTO repository_aliases(alias,repository_id) VALUES($1,$2)")
+        .bind(&alias).bind(auxiliary).execute(&pool).await.unwrap();
+    let bare = std::path::Path::new(data["git_root"].as_str().unwrap()).join(format!("{storage}.git"));
+    git(checkout, None, &["clone", "--bare", ".", bare.to_str().unwrap()]).await;
+    let auxiliary_commit = data["base_commit"].as_str().unwrap();
+    git(checkout, None, &["--git-dir", bare.to_str().unwrap(), "update-ref", "HEAD", auxiliary_commit]).await;
+    let auxiliary_url = git_url.replace(
+        &format!("/git/{}.git", data["repository"].as_str().unwrap()),
+        &format!("/git/{alias}.git"),
+    );
+    let (status, profiles) = http(
+        &app, "GET", &format!("/api/v1/projects/{project}/development-workspace-profiles"),
+        Some(TOKEN), json!(null),
+    ).await;
+    assert_eq!(status, StatusCode::OK, "{profiles}");
+    let target = store::workspace(&pool, workspace).await.unwrap().catalog_target_id;
+    let selected = profiles["items"].as_array().unwrap().iter()
+        .find(|profile| profile["id"] == target.to_string()).unwrap();
+    let sources = selected["repositories"].as_array().unwrap();
+    assert_eq!(sources.len(), 2);
+    assert!(sources.iter().any(|source| source["repository_id"] == data["repository_id"]
+        && source["key"] == "source" && source["checkout_path"] == "source"));
+    let binding = sources.iter().find(|source| source["repository_id"] == auxiliary.to_string()).unwrap();
+    assert_eq!(binding["checkout_path"], format!("repositories/{group_slug}/infra"));
+    assert_eq!(binding["clone_url"], auxiliary_url);
+    let auxiliary_head = git(checkout, Some(workspace), &["ls-remote", &auxiliary_url, "HEAD"]).await;
+    assert_eq!(auxiliary_head, format!("{auxiliary_commit}\tHEAD"));
+    let push = git_output(checkout, Some(workspace), &["push", &auxiliary_url, &format!("HEAD:{candidate}")]).await;
+    assert!(!push.status.success(), "workspace credentials allowed a push to the additional repository");
+    assert!(git(checkout, Some(workspace), &["ls-remote", &auxiliary_url, &candidate]).await.is_empty());
     let pulls = format!("/api/v1/catalog/repositories/{}/pulls", id("repository_id"));
     let (status, pull) = http(
         &app,
@@ -727,7 +770,25 @@ async fn child(data: serde_json::Value) {
         pipelines, 0,
         "Developer Git must not invoke ordinary delivery"
     );
-    checks::exercise(&app, &pool, workspace, &data,"unit").await;
+    let foreign_group = Uuid::new_v4();
+    let foreign_repo = Uuid::new_v4();
+    let foreign_storage = format!("workspace-foreign-{}", foreign_repo.simple());
+    let foreign_slug = format!("foreign-{}", foreign_group.simple());
+    sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Foreign workspace fixture')")
+        .bind(foreign_group).bind(&foreign_slug).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO repositories(id,name) VALUES($1,$2)")
+        .bind(foreign_repo).bind(&foreign_storage).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE repository_catalog SET group_id=$2,slug='infra',ready=true WHERE id=$1")
+        .bind(foreign_repo).bind(foreign_group).execute(&pool).await.unwrap();
+    let foreign_alias = format!("{foreign_slug}/infra");
+    sqlx::query("INSERT INTO repository_aliases(alias,repository_id) VALUES($1,$2)")
+        .bind(&foreign_alias).bind(foreign_repo).execute(&pool).await.unwrap();
+    let foreign_path = bare.with_file_name(format!("{foreign_storage}.git"));
+    git(checkout, None, &["clone", "--bare", bare.to_str().unwrap(), foreign_path.to_str().unwrap()]).await;
+    let foreign_url = auxiliary_url.replace(&alias, &foreign_alias);
+    let foreign = git_output(checkout, Some(workspace), &["ls-remote", &foreign_url, "HEAD"]).await;
+    assert!(!foreign.status.success(), "workspace credentials read a repository from another group");
+    checks::exercise(&app, &pool, workspace, &data, binding, "unit").await;
     checks::exercise_publication(&app, &pool, workspace, &data, catalog.path()).await;
     let version: i64 = sqlx::query_scalar("SELECT version FROM development_workspaces WHERE id=$1")
         .bind(workspace)
@@ -839,7 +900,7 @@ async fn child(data: serde_json::Value) {
         .unwrap(),
         1
     );
-    checks::exercise_profile_adoption(&app,&pool,workspace,&data,catalog.path(),begin).await;
+    checks::exercise_profile_adoption(&app,&pool,workspace,&data,catalog.path(),begin,binding).await;
     checks::exercise_devops(&app,&pool,workspace,&data,catalog.path(),artifacts.path(),begin).await;
     exercise_automatic_memberships(&app, &pool, &data, &pull).await;
     assert_eq!(http(&app,"DELETE",&format!("{memberships}/{actor}"),Some(TOKEN),json!(null)).await.0,StatusCode::FORBIDDEN);

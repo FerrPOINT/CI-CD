@@ -9479,18 +9479,21 @@ async fn migration_catalog_accepts_historical_data_and_rejects_missing_versions(
         .cloned()
         .collect();
     assert_eq!(serde_json::json!(preserved_history), history);
-    let preserved: (Uuid, String, String, String) = sqlx::query_as(
-        "SELECT d.request_key, pp.config_source, pp.config_sha256, pp.plan_sha256 FROM deployments d JOIN pipeline_plans pp ON pp.pipeline_id = d.pipeline_id WHERE d.id = $1",
-    ).bind(deployment).fetch_one(&pool).await.unwrap();
-    assert_eq!(
-        preserved,
-        (
-            request_key,
-            "deployment".into(),
-            config_hash.clone(),
-            plan_hash.clone()
-        )
-    );
+    let preserved: (Uuid, bool, serde_json::Value) = sqlx::query_as(
+        "SELECT d.request_key, EXISTS(SELECT 1 FROM pipeline_plans pp WHERE pp.pipeline_id=d.pipeline_id),
+                a.evidence->'planning_snapshot'
+         FROM deployments d JOIN audit_log a ON a.resource_id=d.pipeline_id
+         WHERE d.id=$1 AND a.action='pipeline.plan_retired'",
+    )
+    .bind(deployment)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(preserved.0, request_key);
+    assert!(!preserved.1);
+    assert_eq!(preserved.2["config_source"], "deployment");
+    assert_eq!(preserved.2["config_sha256"], config_hash);
+    assert_eq!(preserved.2["plan_sha256"], plan_hash);
     let app = authenticated_app(pool.clone()).await;
     let plan = app
         .clone()
@@ -9503,9 +9506,7 @@ async fn migration_catalog_accepts_historical_data_and_rejects_missing_versions(
         .unwrap();
     assert_eq!(plan.status(), StatusCode::OK);
     let plan = response_json(plan).await;
-    assert_eq!(plan["plan"]["config_source"], "deployment");
-    assert_eq!(plan["plan"]["config_sha256"], config_hash);
-    assert_eq!(plan["plan"]["plan_sha256"], plan_hash);
+    assert!(plan["plan"].is_null());
     let deployments = app
         .oneshot(
             Request::get(format!("/api/v1/environments/{environment}/deployments"))

@@ -4621,7 +4621,6 @@ export interface components {
             name: string;
         };
         SourceBinding: {
-            base_commit: string;
             base_ref: string;
             candidate_ref: string;
             /** Format: uuid */
@@ -4654,6 +4653,7 @@ export interface components {
             tracker_instance_id: string;
         };
         SourceRepository: {
+            checkout_path?: string | null;
             clone_url: string;
             key: string;
             /** Format: uuid */
@@ -4937,7 +4937,6 @@ export interface components {
             repository_id: string;
         };
         VerifiedSource: {
-            base_commit: string;
             base_ref: string;
             default_ref: string;
             delivery_configuration?: null | components["schemas"]["DeliveryConfigurationReadback"];
@@ -7752,7 +7751,6 @@ export interface operations {
                 registry_instance_id: string;
                 namespace_id: string;
                 base_ref: string;
-                base_commit: string;
                 delivery_configuration_name: string;
                 project_id: string;
                 source_pipeline_id: string;
@@ -7832,7 +7830,6 @@ export interface operations {
                 registry_instance_id: string;
                 namespace_id: string;
                 base_ref: string;
-                base_commit: string;
                 delivery_configuration_name?: string | null;
             };
             header?: never;
