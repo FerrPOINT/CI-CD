@@ -190,6 +190,7 @@ async fn exercise(pool: sqlx::PgPool, negative: bool) {
     query.base_commit = commit.clone();
     query.request_hash = receipt.request_hash.clone();
     query.registry_instance_id = Uuid::parse_str(REGISTRY).unwrap();
+    query.namespace_id = Uuid::new_v4();
     let repository = receipt.request.repository_id;
     let pipeline = query.source_pipeline_id;
     // Owner identity is immutable after insertion; provision the real fixture
@@ -198,13 +199,13 @@ async fn exercise(pool: sqlx::PgPool, negative: bool) {
         &pool,
         &stored,
         pipeline,
-        query.registry_instance_id,
+        &pdlc_shared::space_access::SpaceRef {
+            registry_instance_id: query.registry_instance_id,
+            space_id: query.namespace_id,
+        },
         Uuid::parse_str(INSTANCE).unwrap(),
     )
     .await;
-    let namespace: Uuid = sqlx::query_scalar("SELECT b.namespace_id FROM repository_catalog r JOIN forge_namespace_bindings b ON b.resource_id=r.group_id WHERE r.id=$1 AND b.registry_instance_id=$2")
-        .bind(repository).bind(query.registry_instance_id).fetch_one(&pool).await.unwrap();
-    query.namespace_id = namespace;
     sqlx::query("UPDATE projects SET name=$2 WHERE id=$1")
         .bind(query.project_id)
         .bind(&query.delivery_configuration_name)
@@ -540,6 +541,9 @@ async fn isolated(selector: &str, negative: bool) {
         .env("CICD_NAMESPACE__OWNER_SUBJECTS", "")
         .env("CICD_NAMESPACE__INSTANCE_ID", INSTANCE)
         .env("CICD_NAMESPACE__REGISTRY_INSTANCE_ID", REGISTRY)
+        .env_remove("CICD_NAMESPACE__TRACKER_URL")
+        .env_remove("CICD_NAMESPACE__TRACKER_INSTANCE_ID")
+        .env_remove("CICD_NAMESPACE__TRACKER_TOKEN_FILE")
         .env("NO_PROXY", "127.0.0.1,localhost")
         .env("no_proxy", "127.0.0.1,localhost")
         .kill_on_drop(true);

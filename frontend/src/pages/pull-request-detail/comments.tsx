@@ -92,8 +92,9 @@ function ActorPullComments({ repositoryId, number, repo, namespace, actor }: Pul
     if ((!context.data && !pending) || saving) return;
     setSaving(true); setError(undefined);
     let posting = false;
+    let input: CommentInput | null = null;
     try {
-      const input = pending ?? journal.capture({
+      input = pending ?? journal.capture({
         operation_id: crypto.randomUUID(), base_sha: context.data!.base_sha,
         head_sha: context.data!.head_sha, body, severity,
         anchor: path ? { path, side: side as Anchor["side"], line: Number(line) } : null,
@@ -106,12 +107,12 @@ function ActorPullComments({ repositoryId, number, repo, namespace, actor }: Pul
       } else if (observed.length !== 1 || !matchesCommand(observed[0], input)) {
         throw new Error("Ответ сверки не соответствует исходному замечанию. Исходная операция сохранена.");
       }
-      journal.clear(); setBody(""); setPath(""); setLine("");
+      journal.clear(input); setBody(""); setPath(""); setLine("");
       await cache.invalidateQueries({ queryKey });
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Не удалось сохранить замечание");
-      if (posting && failure instanceof ApiError && failure.kind === "api" && !isUnknownWriteOutcome(failure)) {
-        journal.clear();
+      if (posting && input && failure instanceof ApiError && failure.kind === "api" && !isUnknownWriteOutcome(failure)) {
+        journal.clear(input);
         await context.refetch();
       }
     } finally { setSaving(false); }

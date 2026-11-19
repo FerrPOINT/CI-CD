@@ -221,6 +221,24 @@ async fn verify_repository_reads(
 ) {
     let (name, canonical, repository) = visible;
     let (hidden_name, hidden_id) = hidden;
+    for (repository, name) in [(repository, "Visible execution"), (hidden_id, "Hidden execution")] {
+        let configuration = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,name,repository_id,repository_url) VALUES($1,$2,$3,$4)")
+            .bind(configuration).bind(name).bind(repository)
+            .bind(format!("https://example.invalid/{repository}.git"))
+            .execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,status) VALUES($1,$2,'main','success')")
+            .bind(Uuid::new_v4()).bind(configuration).execute(pool).await.unwrap();
+    }
+    let catalog = repository_read(http, origin, "/api/v1/delivery-configurations?managed=true", 200).await;
+    let names = catalog["items"].as_array().unwrap();
+    assert!(names.iter().any(|entry| entry["name"] == "Visible execution"));
+    assert!(!names.iter().any(|entry| entry["name"] == "Hidden execution"));
+    let runs = repository_read(http, origin, "/api/v1/workspace-pipelines", 200).await;
+    let items = runs["items"].as_array().unwrap();
+    assert!(items.iter().any(|entry| entry["configuration_name"] == "Visible execution"));
+    assert!(!items.iter().any(|entry| entry["configuration_name"] == "Hidden execution"));
+    assert_eq!(repository_read(http, origin, "/api/v1/workspace-summary", 200).await["spaces"], 1);
     for (storage, id, title) in [
         (name, repository, "Allowed review"),
         (hidden_name, hidden_id, "Hidden review"),
@@ -405,6 +423,72 @@ async fn verify_repository_reads(
     println!(
         "REST repository refs/tree/blob/tags/commits/compare/PR, aliases and encoded owner admission: PASS"
     );
+}
+
+async fn verify_workspace_pages(
+    pool: &PgPool,
+    http: &reqwest::Client,
+    origin: &str,
+    space: &SpaceRef,
+    foreign: &SpaceRef,
+    repository: Uuid,
+    foreign_repository: Uuid,
+) {
+    let list = repository_read(http, origin, "/api/v1/workspace-spaces?limit=1", 200).await;
+    assert_eq!(list["total"], 1);
+    assert_eq!(list["items"][0]["space_id"], space.space_id.to_string());
+    let next = repository_read(http, origin, "/api/v1/workspace-spaces?limit=1&offset=1", 200).await;
+    assert_eq!(next["total"], 1);
+    assert!(next["items"].as_array().unwrap().is_empty());
+    let base = format!("/api/v1/workspace-spaces/{}/{}", space.registry_instance_id, space.space_id);
+    let detail = repository_read(http, origin, &base, 200).await;
+    assert_eq!(detail["name"], "Space fixture");
+    assert_eq!(detail["registry_instance_id"], space.registry_instance_id.to_string());
+    repository_read(http, origin, &format!("/api/v1/workspace-spaces/{}/{}", foreign.registry_instance_id, foreign.space_id), 404).await;
+
+    let configuration = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,name,repository_id,repository_url) VALUES($1,'Space pagination',$2,'https://example.invalid/pagination.git')")
+        .bind(configuration).bind(repository).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,status) SELECT gen_random_uuid(),$1,'release',CASE WHEN n%2=0 THEN 'failed' ELSE 'success' END FROM generate_series(1,55) n")
+        .bind(configuration).execute(pool).await.unwrap();
+    let page = repository_read(http, origin, &format!("{base}/pipelines?git_ref=release&limit=50&offset=50"), 200).await;
+    assert_eq!(page["total"], 55);
+    let rows = page["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    assert!(rows.iter().all(|row| row["configuration_id"] == configuration.to_string()));
+    let success = repository_read(http, origin, &format!("{base}/pipelines?status=success&git_ref=release"), 200).await;
+    assert_eq!(success["total"], 28);
+    let summary = repository_read(http, origin, &format!("{base}/summary"), 200).await;
+    assert_eq!(summary["failed"], 27);
+    assert_eq!(summary["repositories"], 1);
+    for path in [
+        format!("{base}/pipelines?repository_id={foreign_repository}"),
+        format!("/api/v1/catalog/repositories/{repository}/pipelines?repository_id={foreign_repository}"),
+    ] {
+        repository_read(http, origin, &path, 409).await;
+    }
+    let environment = Uuid::new_v4();
+    sqlx::query("INSERT INTO environments(id,project_id,name,protected,required_approvals) VALUES($1,$2,'Production',true,2)")
+        .bind(environment).bind(configuration).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO deployments(id,environment_id,git_ref,status) SELECT gen_random_uuid(),$1,'release','success' FROM generate_series(1,55)")
+        .bind(environment).execute(pool).await.unwrap();
+    let approved = Uuid::new_v4();
+    sqlx::query("INSERT INTO deployments(id,environment_id,git_ref,status) VALUES($1,$2,'release','success')")
+        .bind(approved).bind(environment).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO deployment_approvals(id,deployment_id,decision,actor) SELECT gen_random_uuid(),$1,'approved','reviewer-'||n FROM generate_series(1,2) n")
+        .bind(approved).execute(pool).await.unwrap();
+    let filter = format!("environment_id={environment}&status=success&git_ref=release");
+    let pending = repository_read(http, origin, &format!("{base}/deployments?{filter}&approval_state=pending&limit=50&offset=50"), 200).await;
+    assert_eq!(pending["total"], 55);
+    let rows = pending["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    assert!(rows.iter().all(|row| row["environment_id"] == environment.to_string() && row["approval_state"] == "pending"));
+    for url in [format!("{base}/deployments"), format!("/api/v1/catalog/repositories/{repository}/deployments")] {
+        let page = repository_read(http, origin, &format!("{url}?{filter}&approval_state=approved"), 200).await;
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["items"][0]["id"], approved.to_string());
+        assert_eq!(page["items"][0]["approval_state"], "approved");
+    }
 }
 
 pub(super) async fn verify(
@@ -751,6 +835,7 @@ pub(super) async fn verify(
         &profile,
     )
     .await;
+    verify_workspace_pages(pool, &http, origin, &space, &other, repository, other_repo.id).await;
     repository_read(
         &http,
         origin,

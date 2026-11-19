@@ -175,7 +175,7 @@ async fn saved_connections_group_filter_preserves_uuid_namespace_and_combined_pa
             named.insert((index, slug), id);
         }
     }
-    let claims = cicd::auth::AccessClaims {
+    let claims = cicd_app::auth::AccessClaims {
         sub: actor,
         service_account_name: None,
         sid: None,

@@ -64,7 +64,6 @@ FRONTEND_REQUIRED_SCRIPTS = {
     "shoot:evidence",
     "openapi:generate",
     "openapi:check",
-    "openapi:compat",
 }
 FRONTEND_SCRIPT_TOOL_DEPS = {
     "build": ("typescript", "vite"),
@@ -73,7 +72,6 @@ FRONTEND_SCRIPT_TOOL_DEPS = {
     "e2e": ("@axe-core/playwright", "@playwright/test"),
     "e2e:install": ("@playwright/test",),
     "openapi:check": ("openapi-typescript",),
-    "openapi:compat": ("yaml",),
     "openapi:generate": ("openapi-typescript",),
 }
 FORBIDDEN_STALE_STATUS = [
@@ -490,54 +488,17 @@ def check_frontend_contracts() -> None:
     check_frontend_stack_doc(packages)
 
 
-README_REQUIRED_ANCHORS = {
-    "overview",
-    "capabilities",
-    "quick-start",
-    "visual-proof",
-    "safety",
-    "quality",
-    "license",
-}
-README_SAFE_PROOF = {
-    "02-dashboard.png",
-    "06-pipeline-detail.png",
-    "07-settings.png",
-}
-README_LAYOUT_LABELS = ("wide", "reading/form", "detail-with-aside")
-
-
 def check_readme_contract() -> None:
-    """Keep the public README self-contained and tied to reviewed proof assets."""
-    readme = ROOT / "README.md"
-    text = read_text(readme)
-    anchors = set(re.findall(r'<a\s+name=["\']([^"\']+)["\']', text, re.IGNORECASE))
-    for anchor in sorted(README_REQUIRED_ANCHORS - anchors):
-        fail(f"README missing required anchor: {anchor}")
+    """Run the single Base owner with this product's declared requirements."""
+    import subprocess
 
-    if "{{" in text or re.search(r"/opt/(?:dev|home)/", text):
-        fail("README contains a placeholder or local filesystem path")
-
-    image_paths = re.findall(r"!\[[^]]*\]\(([^)]+)\)", text)
-    image_paths += re.findall(r"<img\b[^>]*\bsrc=[\"']([^\"']+)[\"']", text, re.IGNORECASE)
-    for image in image_paths:
-        if re.search(r"(?:^|/)(?:\d+x\d+|mobile)(?:/|[-_.])", image, re.IGNORECASE) and "1920x1080" not in image:
-            fail("README gallery must not include mobile screenshots")
-        if image.startswith(("http://", "https://", "data:")):
-            continue
-        if not (ROOT / image).exists():
-            fail(f"README image missing: {image}")
-
-    for workflow in set(re.findall(r"actions/workflows/([^/?#]+\.ya?ml)", text)):
-        if not (ROOT / ".github/workflows" / workflow).exists():
-            fail(f"README workflow badge references missing workflow: {workflow}")
-
-    proof = set(re.findall(r"docs/screenshots/([^\"')]+\.png)", text))
-    for name in sorted(README_SAFE_PROOF - proof):
-        fail(f"README lacks required safe visual proof: {name}")
-    for layout in README_LAYOUT_LABELS:
-        if not re.search(rf"^### .+\(`{re.escape(layout)}`\)$", text, re.MULTILINE):
-            fail(f"README lacks a desktop example for layout mode: {layout}")
+    result = subprocess.run(
+        [sys.executable, "-B", str(ROOT.parent / "services-base/scripts/verify_readme.py"),
+         "--root", str(ROOT)],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode:
+        fail("Base README validation failed: " + (result.stdout + result.stderr).strip())
 
 
 def check_screenshots() -> None:

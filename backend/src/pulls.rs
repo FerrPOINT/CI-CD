@@ -775,7 +775,7 @@ pub async fn get_pull_request(
 pub(crate) async fn create_pull_request(
     State(state): State<std::sync::Arc<AppState>>,
     AxumPath(repo): AxumPath<String>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     permit: Option<axum::Extension<RepositoryWrite>>,
     identity: Option<axum::Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
     Json(mut input): Json<CreatePullRequest>,
@@ -928,7 +928,7 @@ pub async fn pr_action(
     AxumPath((repo, number)): AxumPath<(String, i32)>,
     permit: Option<axum::Extension<RepositoryWrite>>,
     authority: Option<axum::Extension<pdlc_auth_core::http_authority::RequestAuthority>>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     Json(input): Json<PrAction>,
 ) -> Result<Json<PullRequest>, ApiError> {
     let application_clock = match (authority.as_ref(), claims.as_ref()) {

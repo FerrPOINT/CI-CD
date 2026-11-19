@@ -161,7 +161,7 @@ fn cli_json_with_token(api_url: &str, token: &str, args: &[&str]) -> serde_json:
 
 fn cli_failure(api_url: &str, args: &[&str]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_cicd-cli"))
-        .env("SDLC_API_TOKEN", "fixture-token")
+        .env("PDLC_API_TOKEN", "fixture-token")
         .env("CICD_API_URL", api_url)
         .env("CICD_OUTPUT", "json")
         .env("CICD_TIMEOUT_SECONDS", "5")
@@ -219,7 +219,7 @@ async fn insert_login_user(
         .execute(pool)
         .await
         .expect("insert test user");
-    let password_hash = cicd::auth::hash_password(password).expect("hash test password");
+    let password_hash = cicd_app::auth::hash_password(password).expect("hash test password");
     sqlx::query("INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)")
         .bind(user_id)
         .bind(password_hash)

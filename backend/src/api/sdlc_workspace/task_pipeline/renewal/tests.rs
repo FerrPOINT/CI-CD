@@ -1,6 +1,6 @@
 use super::*;
-use crate::domain::sdlc_workspace::WorkspaceRole;
 use axum::http::StatusCode;
+use cicd_domain::sdlc_workspace::WorkspaceRole;
 
 pub(super) fn fixture() -> (
     StoredCredential,

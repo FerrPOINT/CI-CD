@@ -5,13 +5,12 @@ use super::{
 };
 use crate::{
     api::{ApiError, AppState, authz_mw::VerifiedRequestIdentity},
-    auth::AccessClaims,
     git_host::GitDeadline,
 };
+use cicd_app::auth::AccessClaims;
 use cicd_domain::development_workspace::WorkspaceAction;
 use cicd_infra::development_workspace::{self as store, Workspace};
 use pdlc_auth_core::service_bridge::VerifiedCentralToken;
-use pdlc_shared::resource_context::NamespaceRef;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgExecutor, PgPool};
@@ -122,8 +121,11 @@ fn target(method: &str, path: &str) -> Option<Target> {
                 || (method == "POST" && *operation == "comments")) =>
         {
             let repository = canonical(repository)?;
-            Some(if method == "POST" { Target::RepositoryComment(repository) }
-                else { Target::Repository(repository) })
+            Some(if method == "POST" {
+                Target::RepositoryComment(repository)
+            } else {
+                Target::Repository(repository)
+            })
         }
         ["repos", _storage, operation]
             if (method == "GET"
@@ -303,32 +305,6 @@ pub(crate) async fn authenticate(
     })
 }
 
-async fn namespace(
-    connection: &mut PgConnection,
-    workspace: &Workspace,
-) -> Result<NamespaceRef, ApiError> {
-    let row:Option<(Uuid,Uuid)>=sqlx::query_as("SELECT registry_instance_id,namespace_id FROM forge_workspace_projects WHERE tracker_instance_id=$1 AND tracker_project_id=$2 AND state='active'")
-        .bind(workspace.tracker_instance_id).bind(workspace.tracker_project_id).fetch_optional(&mut *connection).await.map_err(ApiError::internal)?;
-    let (registry_instance_id, namespace_id) = row.ok_or_else(ApiError::forbidden)?;
-    let namespace = NamespaceRef {
-        registry_instance_id,
-        namespace_id,
-    };
-    let row:Option<(Uuid,Value)>=sqlx::query_as("SELECT r.group_id,b.command FROM repository_catalog r JOIN forge_namespace_bindings b ON b.resource_id=r.group_id WHERE r.id=$1 AND r.kind='hosted' AND r.ready AND b.state='active'")
-        .bind(workspace.repository_id).fetch_optional(&mut *connection).await.map_err(ApiError::internal)?;
-    let (group, command) = row.ok_or_else(ApiError::forbidden)?;
-    let command: pdlc_shared::resource_context::OwnerCommand =
-        serde_json::from_value(command).map_err(|_| ApiError::forbidden())?;
-    crate::namespace::validate_projection(&command)?;
-    if command.namespace != namespace
-        || command.resource.resource_id != group
-        || command.state != "active"
-    {
-        return Err(ApiError::forbidden());
-    }
-    Ok(namespace)
-}
-
 async fn repository_access(
     pool: &PgPool,
     actor: Uuid,
@@ -365,24 +341,49 @@ pub(crate) async fn lock_repository(
 }
 
 /// Current machines use only their explicitly published Check executor.
-pub(super) fn require_pipeline(action: &WorkspaceAction, plan: &Value, profile: &Value) -> Result<(), ApiError> {
+pub(super) fn require_pipeline(
+    action: &WorkspaceAction,
+    plan: &Value,
+    profile: &Value,
+) -> Result<(), ApiError> {
     if plan.get("baseResourceTarget").is_some() {
         return super::base_delivery::require_action(action, plan, profile);
     }
-    if let WorkspaceAction::Check { recipe, source_pipeline_id: None, .. } = action
-        && let Some(check) = profile["checks"].as_array().and_then(|checks|
-            checks.iter().find(|check| check["key"] == *recipe && check["executor"] == "forge-build"))
+    if let WorkspaceAction::Check {
+        recipe,
+        source_pipeline_id: None,
+        ..
+    } = action
+        && let Some(check) = profile["checks"].as_array().and_then(|checks| {
+            checks
+                .iter()
+                .find(|check| check["key"] == *recipe && check["executor"] == "forge-build")
+        })
     {
         return super::catalog::validate_publication_recipe(check, &plan["pipeline"]);
     }
-    let Some(jobs) = plan["pipeline"]["jobs"].as_object() else { return Ok(()); };
-    let typed = jobs.values().any(|job| job.get("image_publish").is_some() || job.get("helm_deploy").is_some());
-    if !typed { return Ok(()); }
-    if let WorkspaceAction::Check { source_pipeline_id: Some(source), .. } = action
-        && !source.is_nil() && jobs.len() == 1
-        && jobs.values().all(|job| job.get("image_publish").is_none()
-            && job["helm_deploy"]["source_pipeline_id"] == source.to_string())
-    { return Ok(()); }
+    let Some(jobs) = plan["pipeline"]["jobs"].as_object() else {
+        return Ok(());
+    };
+    let typed = jobs
+        .values()
+        .any(|job| job.get("image_publish").is_some() || job.get("helm_deploy").is_some());
+    if !typed {
+        return Ok(());
+    }
+    if let WorkspaceAction::Check {
+        source_pipeline_id: Some(source),
+        ..
+    } = action
+        && !source.is_nil()
+        && jobs.len() == 1
+        && jobs.values().all(|job| {
+            job.get("image_publish").is_none()
+                && job["helm_deploy"]["source_pipeline_id"] == source.to_string()
+        })
+    {
+        return Ok(());
+    }
     Err(ApiError::forbidden())
 }
 
@@ -413,14 +414,11 @@ pub(super) async fn seal(
     let subject = require_token(verified, true)?;
     let pool = super::pool(state)?;
     project_access(pool, identity.claims.sub, workspace.project_id, true).await?;
-    let namespace = namespace(
-        &mut *pool.acquire().await.map_err(ApiError::internal)?,
-        workspace,
-    )
-    .await?;
+    let space = super::workspace_space(pool, workspace.repository_id).await?;
     let task = if let WorkspaceAction::BeginSession { task } = action {
         tracker::read_task(
-            &namespace,
+            &state.config.sdlc_workspace.tracker_owner,
+            &space,
             workspace.tracker_instance_id,
             workspace.tracker_project_id,
             task,
@@ -436,7 +434,7 @@ pub(super) async fn seal(
             .task_id
     };
     let (assignment, preparation) = tracker::read_assignment(
-        &namespace,
+        &space,
         workspace,
         task,
         subject,
@@ -508,7 +506,9 @@ pub(super) async fn verify(
     {
         return Err(ApiError::forbidden());
     }
-    credential.assignment.require_action(action, &workspace.profile)?;
+    credential
+        .assignment
+        .require_action(action, &workspace.profile)?;
     let verified = crate::central_auth::try_verified_central(&credential.token)
         .await?
         .ok_or_else(ApiError::forbidden)?;
@@ -551,9 +551,9 @@ pub(super) async fn confirm_identity(
         return Err(ApiError::forbidden());
     }
     project_access(&mut *connection, actor, workspace.project_id, write).await?;
-    let namespace = namespace(&mut *connection, workspace).await?;
+    let space = super::workspace_space(&mut *connection, workspace.repository_id).await?;
     let (assignment, preparation) =
-        tracker::read_assignment(&namespace, workspace, saved.task_id, subject, access).await?;
+        tracker::read_assignment(&space, workspace, saved.task_id, subject, access).await?;
     assignment.require_same(saved)?;
     let clock = GitDeadline::identity(&verified);
     clock.require()?;
@@ -601,35 +601,62 @@ mod tests {
     use super::*;
     #[test]
     fn machine_pipeline_rejects_publication_and_only_admits_frozen_deploy_only_check() {
-        let source=Uuid::new_v4();
-        let check=WorkspaceAction::Check{recipe:"release".into(),source_commit:"a".repeat(40),source_pipeline_id:Some(source)};
-        let plan=json!({"pipeline":{"jobs":{"release":{"helm_deploy":{"source_pipeline_id":source}}}}});
-        assert!(require_pipeline(&check,&plan,&json!({})).is_ok());
-        let developer=WorkspaceAction::Check{recipe:"release".into(),source_commit:"a".repeat(40),source_pipeline_id:None};
-        assert!(require_pipeline(&developer,&plan,&json!({})).is_err());
-        for jobs in [json!({"publish":{"image_publish":{}}}),
+        let source = Uuid::new_v4();
+        let check = WorkspaceAction::Check {
+            recipe: "release".into(),
+            source_commit: "a".repeat(40),
+            source_pipeline_id: Some(source),
+        };
+        let plan =
+            json!({"pipeline":{"jobs":{"release":{"helm_deploy":{"source_pipeline_id":source}}}}});
+        assert!(require_pipeline(&check, &plan, &json!({})).is_ok());
+        let developer = WorkspaceAction::Check {
+            recipe: "release".into(),
+            source_commit: "a".repeat(40),
+            source_pipeline_id: None,
+        };
+        assert!(require_pipeline(&developer, &plan, &json!({})).is_err());
+        for jobs in [
+            json!({"publish":{"image_publish":{}}}),
             json!({"release":{"helm_deploy":{"source_pipeline_id":Uuid::new_v4()}}}),
-            json!({"release":{"helm_deploy":{"source_pipeline_id":source}},"commands":{"commands":["false"]}})] {
-            assert!(require_pipeline(&check,&json!({"pipeline":{"jobs":jobs}}),&json!({})).is_err());
+            json!({"release":{"helm_deploy":{"source_pipeline_id":source}},"commands":{"commands":["false"]}}),
+        ] {
+            assert!(
+                require_pipeline(&check, &json!({"pipeline":{"jobs":jobs}}), &json!({})).is_err()
+            );
         }
-        assert!(require_pipeline(&developer,&json!({"pipeline":{"jobs":{"unit":{"commands":["test"]}}}}),&json!({})).is_ok());
+        assert!(
+            require_pipeline(
+                &developer,
+                &json!({"pipeline":{"jobs":{"unit":{"commands":["test"]}}}}),
+                &json!({})
+            )
+            .is_ok()
+        );
     }
 
     #[test]
     fn developer_publication_requires_the_selected_explicit_profile_and_frozen_shape() {
-        let action = WorkspaceAction::Check {recipe:"publish".into(),source_commit:"a".repeat(40),source_pipeline_id:None};
+        let action = WorkspaceAction::Check {
+            recipe: "publish".into(),
+            source_commit: "a".repeat(40),
+            source_pipeline_id: None,
+        };
         let profile = json!({"checks":[{"key":"publish","kind":"build","executor":"forge-build","requiresRuntime":false}]});
         let plan = json!({"pipeline":{"version":1,"jobs":{"publish":{"image_publish":{
             "context":".","dockerfile":"Dockerfile","repository":"registry.example.test/team/application",
             "descriptor_artifact":"out/build.json","published_artifact":"out/image.json"}}}}});
-        assert!(require_pipeline(&action,&plan,&profile).is_ok());
-        assert!(require_pipeline(&action,&plan,&json!({})).is_err());
-        let mut ordinary = profile.clone(); ordinary["checks"][0]["executor"] = json!("forge");
-        assert!(require_pipeline(&action,&plan,&ordinary).is_err());
-        let mut shell = plan.clone(); shell["pipeline"]["jobs"]["publish"] = json!({"commands":["false"]});
-        assert!(require_pipeline(&action,&shell,&profile).is_err());
-        let mut mixed = plan.clone(); mixed["pipeline"]["jobs"]["deploy"] = json!({"helm_deploy":{}});
-        assert!(require_pipeline(&action,&mixed,&profile).is_err());
+        assert!(require_pipeline(&action, &plan, &profile).is_ok());
+        assert!(require_pipeline(&action, &plan, &json!({})).is_err());
+        let mut ordinary = profile.clone();
+        ordinary["checks"][0]["executor"] = json!("forge");
+        assert!(require_pipeline(&action, &plan, &ordinary).is_err());
+        let mut shell = plan.clone();
+        shell["pipeline"]["jobs"]["publish"] = json!({"commands":["false"]});
+        assert!(require_pipeline(&action, &shell, &profile).is_err());
+        let mut mixed = plan.clone();
+        mixed["pipeline"]["jobs"]["deploy"] = json!({"helm_deploy":{}});
+        assert!(require_pipeline(&action, &mixed, &profile).is_err());
     }
 
     #[test]
@@ -648,7 +675,10 @@ mod tests {
         }
         assert!(handles("GET", "/api/v1/task-pulls"));
         assert!(handles("POST", &format!("{root}/1/comments")));
-        assert!(matches!(target("POST", &format!("{root}/1/comments")), Some(Target::RepositoryComment(_))));
+        assert!(matches!(
+            target("POST", &format!("{root}/1/comments")),
+            Some(Target::RepositoryComment(_))
+        ));
         assert!(matches!(target("POST", &root), Some(Target::Repository(_))));
         for suffix in ["action", "merge", "tasks"] {
             assert!(!handles("POST", &format!("{root}/1/{suffix}")));

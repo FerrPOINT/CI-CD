@@ -11,6 +11,7 @@ import { api } from '@/api/client'
 import {
   useWorkspaceCatalog,
   workspaceKey,
+  workspaceLocation,
   workspacePath,
 } from '@/api/workspaces'
 export type ResourceContext = components['schemas']['ResourceContextSummary']
@@ -52,9 +53,9 @@ export function NamespaceShellContext() {
       loading={catalog.isPending}
       unavailable={catalog.isError}
       options={(catalog.data ?? []).map((item) => ({
-        value: workspaceKey(item),
-        label: `${item.name} · ${item.project_key}`,
-        projectKey: item.project_key,
+        value: workspaceKey(workspaceLocation(item)),
+        label: `${item.name} · ${item.slug}`,
+        projectKey: item.slug,
       }))}
       onChange={(next) => {
         const [registry_instance_id = '', namespace_id = ''] = next.split('/')
@@ -67,7 +68,7 @@ export function NamespaceShellContext() {
                   namespace_id,
                 },
               )
-            : '/projects?project_scope=all',
+            : '/spaces?project_scope=all',
         )
       }}
     />

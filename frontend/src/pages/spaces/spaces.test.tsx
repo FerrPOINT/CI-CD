@@ -18,7 +18,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { PlatformServicesProvider } from "@pdlc/ui/lib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ProjectsPage } from "./index";
+import { SpacesPage } from "./index";
 import { api } from "@/api/client";
 vi.mock("@/api/client", () => ({ api: vi.fn() }));
 const registry = "11111111-1111-4111-8111-111111111111";
@@ -29,13 +29,10 @@ const namespaces = [
 function project(index: number) {
   return {
     registry_instance_id: registry,
-    namespace_id: namespaces[index],
-    tracker_instance_id: registry,
-    tracker_project_id: namespaces[index],
+    space_id: namespaces[index],
     name: "Same name",
-    project_key: index ? "TWO" : "ONE",
+    slug: index ? "TWO" : "ONE",
     state: "active",
-    stale: false,
     group_id: index ? null : registry,
     group_slug: "git-group",
     repositories: 3,
@@ -51,8 +48,8 @@ function mount() {
           JSON.stringify({
             services: [
               {
-                key: "admin-panel",
-                label: "Own Admin",
+                key: "task-tracker",
+                label: "Own Tracker",
                 url: "http://localhost:8771",
                 ui_url: "http://localhost:8772",
                 health: "unknown",
@@ -70,8 +67,8 @@ function mount() {
       }
     >
       <PlatformServicesProvider catalogUrl="https://admin.own.test/api/v1/runtime/services">
-        <MemoryRouter initialEntries={["/projects?project_scope=all"]}>
-          <ProjectsPage />
+        <MemoryRouter initialEntries={["/spaces?project_scope=all"]}>
+          <SpacesPage />
         </MemoryRouter>
       </PlatformServicesProvider>
     </QueryClientProvider>,
@@ -80,6 +77,7 @@ function mount() {
 beforeEach(() => {
   vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "true");
   accessActor.role = "user";
+  accessActor.applications = ["ci-cd"];
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -88,8 +86,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe("shared workspace catalog", () => {
-  it("uses Tracker keys and stable Namespace routes for equally named projects", async () => {
+  it("uses slugs and stable SpaceRef routes for equally named spaces", async () => {
     accessActor.role = "admin";
+    accessActor.applications = ["ci-cd", "task-tracker"];
     vi.mocked(api).mockResolvedValue({
       items: [project(0), project(1)],
       total: 2,
@@ -109,7 +108,7 @@ describe("shared workspace catalog", () => {
       ).not.toBeNull();
       expect(
         screen.getByRole("link", {
-          name: `Стенды и workspace проекта ${index ? "TWO" : "ONE"}`,
+          name: `Стенды и workspace пространства ${index ? "TWO" : "ONE"}`,
         }),
       ).toHaveAttribute(
         "href",
@@ -122,10 +121,10 @@ describe("shared workspace catalog", () => {
       screen.queryByRole("button", { name: /Удалить|Создать/ }),
     ).toBeNull();
     expect(
-      await screen.findByRole("link", { name: "Создать проект" }),
+      await screen.findByRole("link", { name: "Проекты Tracker" }),
     ).toHaveAttribute(
       "href",
-      "http://localhost:8772/namespaces?project_scope=all",
+      "http://localhost:8772/projects",
     );
   });
   it("searches and paginates on the server beyond the first page", async () => {
@@ -140,7 +139,7 @@ describe("shared workspace catalog", () => {
     expect(
       vi.mocked(api).mock.calls.some(([path]) => path.includes("offset=50")),
     ).toBe(true);
-    fireEvent.change(screen.getByRole("textbox", { name: "Поиск проектов" }), {
+    fireEvent.change(screen.getByRole("textbox", { name: "Поиск пространств" }), {
       target: { value: "ONE" },
     });
     await waitFor(() =>
@@ -153,20 +152,20 @@ describe("shared workspace catalog", () => {
   });
   it("distinguishes an unavailable source from a successful empty catalog", async () => {
     vi.mocked(api)
-      .mockRejectedValueOnce(new Error("Tracker unavailable"))
+      .mockRejectedValueOnce(new Error("Space owner unavailable"))
       .mockResolvedValueOnce({ items: [project(0)], total: 1 });
     mount();
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Каталог проектов недоступен",
+      "Каталог пространств недоступен",
     );
-    expect(screen.queryByText(/Подключённых проектов пока нет/)).toBeNull();
+    expect(screen.queryByText(/В каталоге Forge пока нет пространств/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Повторить/ }));
     expect(
-      await screen.findByRole("link", { name: "Стенды и workspace проекта ONE" }),
+      await screen.findByRole("link", { name: "Стенды и workspace пространства ONE" }),
     ).toBeInTheDocument();
   });
 
-  it("keeps shared work visible without offering structure creation to a current user", async () => {
+  it("keeps the Forge catalog visible without exposing a disallowed Tracker action", async () => {
     vi.mocked(api).mockResolvedValue({
       items: [project(0), project(1)],
       total: 2,
@@ -175,7 +174,7 @@ describe("shared workspace catalog", () => {
     await screen.findByText("Git не подключён");
     expect(screen.getAllByText("Same name")).toHaveLength(2);
     expect(
-      screen.queryByRole("link", { name: "Создать проект" }),
+      screen.queryByRole("link", { name: "Проекты Tracker" }),
     ).not.toBeInTheDocument();
   });
 });

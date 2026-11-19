@@ -46,7 +46,7 @@ async fn profile_default_and_explicit_configuration_precedence() {
             .env_remove("CICD_API_URL")
             .env_remove("CICD_API_TOKEN")
             .env_remove("CICD_OUTPUT")
-            .env_remove("SDLC_API_TOKEN")
+            .env_remove("PDLC_API_TOKEN")
             .args(["--output", "json", "repository", "list"])
             .output()
             .unwrap()
@@ -150,7 +150,7 @@ impl Server {
             let mut child = Command::new(env!("CARGO_BIN_EXE_cicd-cli"))
                 .args(["--api-url", &url, "--token", "fixture-token"])
                 .args(args)
-                .env_remove("SDLC_API_TOKEN")
+                .env_remove("PDLC_API_TOKEN")
                 .env_remove("CICD_PROFILE")
                 .env_remove("WIKI_TOKEN")
                 .env_remove("TASKTRACKER_TOKEN")
@@ -602,7 +602,7 @@ async fn effective_transport_token_is_redacted() {
                     "project",
                     "list",
                 ])
-                .env("SDLC_API_TOKEN", "shared-fixture-token")
+                .env("PDLC_API_TOKEN", "shared-fixture-token")
                 .env_remove("CICD_PROFILE")
                 .env_remove("CICD_API_TOKEN")
                 .env_remove("TASKTRACKER_TOKEN")

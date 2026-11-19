@@ -277,6 +277,7 @@ async fn claim_embedded_job_lease(
             JOIN execution_attempts a ON a.id = q.attempt_id
             JOIN stages s ON s.id = j.stage_id
             JOIN pipelines p ON p.id = s.pipeline_id
+            JOIN pipeline_plans pp ON pp.pipeline_id = p.id
             JOIN projects pr ON pr.id = p.project_id
             WHERE j.id = $1
               AND ($3::uuid IS NULL OR q.attempt_id=$3)
@@ -975,7 +976,7 @@ struct ImageBuildPlan {
 fn planned_image_build(
     job: &JobRow,
     snapshot: &ImageBuildPlan,
-) -> Result<Option<crate::domain::image_build::ImageBuildSpec>, ApiError> {
+) -> Result<Option<cicd_domain::image_build::ImageBuildSpec>, ApiError> {
     use sha2::{Digest, Sha256};
     let entry = snapshot.plan["jobs"].as_array().and_then(|jobs| {
         jobs.iter().find(|entry| {
@@ -991,7 +992,7 @@ fn planned_image_build(
         }
         return Ok(None);
     };
-    let spec: crate::domain::image_build::ImageBuildSpec = serde_json::from_value(spec.clone())
+    let spec: cicd_domain::image_build::ImageBuildSpec = serde_json::from_value(spec.clone())
         .map_err(|_| ApiError::conflict("Invalid image build plan"))?;
     spec.validate().map_err(ApiError::conflict)?;
     let entry = entry.expect("typed entry was found");
@@ -1005,7 +1006,7 @@ fn planned_image_build(
         || job
             .commit_sha
             .as_deref()
-            .is_none_or(|sha| !crate::domain::image_build::valid_commit(sha))
+            .is_none_or(|sha| !cicd_domain::image_build::valid_commit(sha))
         || snapshot.resolved_commit_sha != job.commit_sha
         || snapshot.plan["resolved_commit_sha"].as_str() != job.commit_sha.as_deref()
         || format!("{:x}", Sha256::digest(&bytes)) != snapshot.plan_sha256
@@ -1037,7 +1038,7 @@ async fn image_build_input(
     config: &RuntimeRunnerConfig,
 ) -> Result<
     Option<(
-        crate::domain::image_build::ImageBuildSpec,
+        cicd_domain::image_build::ImageBuildSpec,
         crate::runner_workspace::preparation::PreparationSource,
     )>,
     ApiError,
@@ -1864,7 +1865,8 @@ async fn run_job_inner(
         }
         publication_guard = Some(guard);
         if let Some(until) = until {
-            publication_until = Some(publication_until.map_or(until, |previous| previous.min(until)));
+            publication_until =
+                Some(publication_until.map_or(until, |previous| previous.min(until)));
         }
     }
     let artifact_root = if let Some(build) = &completed_build {
@@ -2184,7 +2186,7 @@ async fn collect_declared_artifacts(
     if artifact_paths.is_empty() {
         return Ok(());
     }
-    let names = crate::domain::artifact_names::declared_artifact_names(artifact_paths)
+    let names = cicd_domain::artifact_names::declared_artifact_names(artifact_paths)
         .map_err(ApiError::bad_request)?;
     let workspace = tokio::fs::canonicalize(workspace)
         .await

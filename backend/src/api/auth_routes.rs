@@ -11,15 +11,15 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use std::sync::Arc;
 use uuid::Uuid;
 
-#[utoipa::path(post, path="/api/v1/auth/login", tag="auth", request_body=crate::auth::LoginRequest, responses((status=200, body=crate::auth::TokenPair), (status=401)))]
+#[utoipa::path(post, path="/api/v1/auth/login", tag="auth", request_body=cicd_app::auth::LoginRequest, responses((status=200, body=cicd_app::auth::TokenPair), (status=401)))]
 pub(crate) async fn auth_login(
     State(state): State<Arc<AppState>>,
-    Json(input): Json<crate::auth::LoginRequest>,
-) -> Result<(HeaderMap, Json<crate::auth::TokenPair>), ApiError> {
+    Json(input): Json<cicd_app::auth::LoginRequest>,
+) -> Result<(HeaderMap, Json<cicd_app::auth::TokenPair>), ApiError> {
     if std::env::var_os("CICD_AUTH__CENTRAL_JWKS_URI").is_some() {
         return Err(ApiError::forbidden());
     }
-    use crate::auth::*;
+    use cicd_app::auth::*;
     crate::metrics::LOGIN_ATTEMPTS_TOTAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let pool = pool(&state)?;
     // This bridge remains available only in legacy deployments where central
@@ -108,16 +108,16 @@ pub(crate) async fn auth_login(
     Ok((auth_cookie_headers(&state, &refresh, &csrf), Json(pair)))
 }
 
-#[utoipa::path(post, path="/api/v1/auth/refresh", tag="auth", request_body=crate::auth::RefreshRequest, responses((status=200, body=crate::auth::TokenPair), (status=401)))]
+#[utoipa::path(post, path="/api/v1/auth/refresh", tag="auth", request_body=cicd_app::auth::RefreshRequest, responses((status=200, body=cicd_app::auth::TokenPair), (status=401)))]
 pub(crate) async fn auth_refresh(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(input): Json<crate::auth::RefreshRequest>,
-) -> Result<(HeaderMap, Json<crate::auth::TokenPair>), ApiError> {
+    Json(input): Json<cicd_app::auth::RefreshRequest>,
+) -> Result<(HeaderMap, Json<cicd_app::auth::TokenPair>), ApiError> {
     if std::env::var_os("CICD_AUTH__CENTRAL_JWKS_URI").is_some() {
         return Err(ApiError::unauthorized());
     }
-    use crate::auth::*;
+    use cicd_app::auth::*;
     let pool = pool(&state)?;
     let credential = refresh_credential(&headers, &input.refresh_token)?;
     let csrf_hash = credential
@@ -146,13 +146,13 @@ pub(crate) async fn auth_refresh(
     ))
 }
 
-#[utoipa::path(post, path="/api/v1/auth/logout", tag="auth", request_body=crate::auth::LogoutRequest, responses((status=200, body=crate::auth::LogoutResponse)))]
+#[utoipa::path(post, path="/api/v1/auth/logout", tag="auth", request_body=cicd_app::auth::LogoutRequest, responses((status=200, body=cicd_app::auth::LogoutResponse)))]
 pub(crate) async fn auth_logout(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(input): Json<crate::auth::LogoutRequest>,
-) -> Result<(HeaderMap, Json<crate::auth::LogoutResponse>), ApiError> {
-    use crate::auth::*;
+    Json(input): Json<cicd_app::auth::LogoutRequest>,
+) -> Result<(HeaderMap, Json<cicd_app::auth::LogoutResponse>), ApiError> {
+    use cicd_app::auth::*;
     let Some(credential) = logout_credential(&headers, &input.refresh_token)? else {
         return Ok((
             clear_auth_cookie_headers(&state),
@@ -258,7 +258,7 @@ fn auth_cookie_headers(state: &AppState, refresh_token: &str, csrf_token: &str) 
             refresh_token,
             "/api/v1/auth",
             true,
-            crate::auth::REFRESH_TTL_DAYS * 24 * 60 * 60,
+            cicd_app::auth::REFRESH_TTL_DAYS * 24 * 60 * 60,
             state.config.http.auth_cookie_secure,
         ))
         .expect("refresh cookie contains only safe ASCII"),
@@ -270,7 +270,7 @@ fn auth_cookie_headers(state: &AppState, refresh_token: &str, csrf_token: &str) 
             csrf_token,
             "/",
             false,
-            crate::auth::REFRESH_TTL_DAYS * 24 * 60 * 60,
+            cicd_app::auth::REFRESH_TTL_DAYS * 24 * 60 * 60,
             state.config.http.auth_cookie_secure,
         ))
         .expect("csrf cookie contains only safe ASCII"),

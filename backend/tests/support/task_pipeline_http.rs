@@ -1,9 +1,12 @@
 //! Actual Forge HTTP/PG/embedded runner path. Only Tracker authority is a controlled HTTP peer.
 use super::*;
-use cicd::domain::sdlc_workspace::{
+use cicd_domain::sdlc_workspace::{
     TaskWorkspaceIntent, WorkspaceOperationReceipt, WorkspaceRole, WorkspaceTaskBinding,
 };
-use pdlc_shared::resource_context::{NamespaceRef, OwnerCommand, ResourceKind, ResourceRef};
+use pdlc_shared::{
+    resource_context::{NamespaceRef, OwnerCommand, ResourceKind, ResourceRef},
+    space_access::SpaceRef,
+};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -17,6 +20,9 @@ mod image_build_native;
 
 #[path = "task_pipeline_workspace_deploy.rs"]
 mod workspace_deploy;
+
+#[path = "tracker_owner_peer.rs"]
+mod tracker_owner_peer;
 
 struct TaskPipeline {
     pool: sqlx::PgPool,
@@ -138,7 +144,7 @@ impl TaskPipeline {
             "SELECT preparation_request FROM task_pipeline_intents WHERE project_id=$1 AND operation_key=$2",
         ).bind(self.project).bind(&self.intent.operation_key).fetch_optional(&self.pool).await?;
         if let Some(Some(request)) = request {
-            let request: cicd::domain::sdlc_workspace::WorkspaceOperationRequest =
+            let request: cicd_domain::sdlc_workspace::WorkspaceOperationRequest =
                 serde_json::from_value(request)?;
             request.validate().map_err(anyhow::Error::msg)?;
             anyhow::ensure!(
@@ -228,7 +234,7 @@ impl TaskPipeline {
         std::fs::write(source.join(".forge-ci.yml"), &yaml).unwrap();
         for (name, bytes) in files {
             assert!(
-                cicd::domain::image_build::valid_relative_path(name, false),
+                cicd_domain::image_build::valid_relative_path(name, false),
                 "fixture source path must be relative"
             );
             let path = source.join(name);
@@ -297,7 +303,7 @@ impl TaskPipeline {
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("UPDATE repository_catalog SET group_id=$2 WHERE id=$1")
+        sqlx::query("UPDATE repository_catalog SET group_id=$2,ready=true WHERE id=$1")
             .bind(repository)
             .bind(group)
             .execute(&pool)
@@ -316,9 +322,15 @@ impl TaskPipeline {
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO forge_workspace_projects(registry_instance_id,namespace_id,tracker_instance_id,tracker_project_id,generation,name,project_key,state,observed_at) VALUES($1,$2,$3,$4,1,'Task QA','QA','active',now())")
-            .bind(registry).bind(namespace).bind(tracker_instance).bind(tracker_project).execute(&pool).await.unwrap();
         let subject = Uuid::new_v4();
+        let space = SpaceRef { registry_instance_id: registry, space_id: namespace };
+        let operation = Uuid::new_v4();
+        let projection = serde_json::json!({"schema_version":2,"space":space,
+            "participant_instance_id":instance,"operation_id":operation,"revision":1,"desired_state":"active",
+            "metadata":{"slug":"task-qa","name":"Task QA","description":"","responsible_subject":subject}});
+        sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command) VALUES($1,$2,$3,1,'active',$4,$5)")
+            .bind(registry).bind(namespace).bind(group).bind(operation).bind(projection)
+            .execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO service_accounts(id,name) VALUES($1,$2)")
             .bind(subject)
             .bind(format!("task-{subject}"))
@@ -327,7 +339,7 @@ impl TaskPipeline {
             .unwrap();
         let token = format!("forge_sat_{}", Uuid::new_v4().simple());
         sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,project_id,scopes,principal_type,service_account_id) VALUES($1,'task-http',$2,'qa-only',$3,ARRAY['api:read','api:write'],'service_account',$4)")
-            .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(&token)).bind(project).bind(subject).execute(&pool).await.unwrap();
+            .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(&token)).bind(project).bind(subject).execute(&pool).await.unwrap();
         let task = Uuid::new_v4();
         let mut intent = TaskWorkspaceIntent {
             operation_key: format!("task:{}", Uuid::new_v4()),
@@ -370,6 +382,9 @@ impl TaskPipeline {
         let data = tracker.clone();
         let refresh_lease = configure.is_some();
         let peer_app = axum::Router::new().route(
+            "/api/v2/project-contexts/readback",
+            tracker_owner_peer::readback("qa-tracker-reader", space, tracker_instance, tracker_project, task),
+        ).route(
             &format!("/api/v1/issues/{task}/sdlc/lifecycle"),
             axum::routing::get(move |headers: HeaderMap| {
                 let data = data.clone();
@@ -445,6 +460,14 @@ impl TaskPipeline {
         config.runner.keep_workspace = false;
         config.artifacts.root = temp.join("artifacts");
         config.sdlc_workspace.operation_subject = Some(subject);
+        let tracker_token_file = temp.join("tracker-reader");
+        std::fs::write(&tracker_token_file, "qa-tracker-reader").unwrap();
+        config.sdlc_workspace.tracker_owner = cicd::config::TrackerOwnerConfig {
+            registry_instance_id: Some(registry),
+            tracker_instance_id: Some(tracker_instance),
+            origin: Some(origin.clone()),
+            token_file: Some(tracker_token_file),
+        };
         config.sdlc_workspace.tracker_read_url = Some(origin);
         config.sdlc_workspace.tracker_read_token = Some("qa-tracker-reader".into());
         if let Some(configure) = configure {

@@ -146,7 +146,7 @@ async fn git_sat_project_scope_and_native_receive_protect_refs_without_bypassing
             Uuid::new_v4().simple()
         );
         sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,principal_type,service_account_id,project_id,scopes,expires_at) VALUES($1,'git-fixture',$2,'synthetic-only','service_account',$3,$4,$5,now()+interval '1 day')")
-            .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(&token)).bind(account).bind(bound).bind(scopes).execute(&pool).await.unwrap();
+            .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(&token)).bind(account).bind(bound).bind(scopes).execute(&pool).await.unwrap();
         tokens.push(token);
     }
     let app = cicd::api::app_with_git_and_auth_secret(
@@ -228,7 +228,7 @@ async fn git_sat_project_scope_and_native_receive_protect_refs_without_bypassing
         Uuid::new_v4().simple()
     );
     sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,principal_type,service_account_id,project_id,scopes) VALUES($1,'empty-sat',$2,'synthetic-only','service_account',$3,$4,ARRAY['git:read','git:write'])")
-        .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(&empty_sat)).bind(account).bind(empty_project).execute(&pool).await.unwrap();
+        .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(&empty_sat)).bind(account).bind(empty_project).execute(&pool).await.unwrap();
     let mut human_tokens = Vec::new();
     for (role, bound, scopes) in [
         ("admin", empty_project, vec!["git:read", "git:write"]),
@@ -254,7 +254,7 @@ async fn git_sat_project_scope_and_native_receive_protect_refs_without_bypassing
             Uuid::new_v4().simple()
         );
         sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,user_id,project_id,scopes) VALUES($1,'empty-human',$2,'synthetic-only',$3,$4,$5)")
-            .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(&token)).bind(user).bind(bound).bind(scopes).execute(&pool).await.unwrap();
+            .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(&token)).bind(user).bind(bound).bind(scopes).execute(&pool).await.unwrap();
         human_tokens.push(token);
     }
     let original = git(&source, &["--git-dir", bare.to_str().unwrap(), "show-ref"]).stdout;
@@ -480,7 +480,7 @@ impl ReceiveRace {
             Uuid::new_v4().simple()
         );
         sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,principal_type,service_account_id,project_id,scopes) VALUES($1,'receive-race',$2,'synthetic-only','service_account',$3,$4,ARRAY['git:read','git:write'])")
-            .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(&sat)).bind(account).bind(project).execute(&pool).await.unwrap();
+            .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(&sat)).bind(account).bind(project).execute(&pool).await.unwrap();
         let user = Uuid::new_v4();
         sqlx::query("INSERT INTO users(id,username,role) VALUES($1,$2,'admin')")
             .bind(user)
@@ -494,7 +494,7 @@ impl ReceiveRace {
             Uuid::new_v4().simple()
         );
         sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,user_id,project_id,scopes) VALUES($1,'receive-bootstrap',$2,'synthetic-only',$3,$4,ARRAY['git:read','git:write'])")
-            .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(&admin)).bind(user).bind(project).execute(&pool).await.unwrap();
+            .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(&admin)).bind(user).bind(project).execute(&pool).await.unwrap();
         let bare = root.join(format!("{name}.git"));
         assert!(
             git(

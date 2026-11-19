@@ -374,6 +374,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "cicd-app",
  "cicd-server",
  "clap",
  "clap_complete",
@@ -1730,9 +1731,11 @@ dependencies = [
 name = "pdlc-cli-core"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "pdlc-shared",
  "reqwest 0.12.28",
  "serde_json",
+ "tempfile",
  "thiserror",
  "url",
 ]

@@ -133,10 +133,10 @@ async fn prepare(access_file: &Path, request: &Value) -> anyhow::Result<(Value, 
         Duration::from_secs(60),
     )?;
     let response = client
-        .request_builder(
+        .request(
             Method::POST,
             &format!("/pm-drafts/{operation}/delivery/runs/{run}/repository/prepare"),
-        )
+        )?
         .json(request)
         .send()
         .await

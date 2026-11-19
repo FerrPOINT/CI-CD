@@ -21,19 +21,19 @@ afterEach(() => {
   vi.resetAllMocks()
 })
 describe('workspace dashboard', () => {
-  it('separately counts projects, repositories and configurations without per-config requests', async () => {
+  it('separately counts spaces, repositories and configurations without per-config requests', async () => {
     vi.mocked(api).mockImplementation(async (path) =>
       path === '/runners'
         ? []
         : path === '/workspace-summary'
-          ? { projects: 2, repositories: 3, configurations: 4, queued: 5, running: 6, failed: 7 }
+          ? { spaces: 2, repositories: 3, configurations: 4, queued: 5, running: 6, failed: 7 }
           : path.startsWith('/catalog')
             ? { items: [] }
             : { items: [], total: 0 },
     )
     mount()
     await screen.findByText('CI-конфигурации')
-    expect(screen.getByText('Проекты').parentElement).toHaveTextContent('2')
+    expect(screen.getByText('Пространства').parentElement).toHaveTextContent('2')
     expect(screen.getByText('Репозитории').parentElement).toHaveTextContent('3')
     expect(screen.getByText('CI-конфигурации').parentElement).toHaveTextContent('4')
     expect(vi.mocked(api).mock.calls.some(([path]) => path.startsWith('/projects'))).toBe(false)
@@ -64,6 +64,6 @@ describe('workspace dashboard', () => {
     mount()
     expect(await screen.findByRole('alert')).toHaveTextContent('Сводка недоступна')
     expect(await screen.findByText('group/api')).toBeInTheDocument()
-    expect(screen.queryByText('Проекты')).toBeNull()
+    expect(screen.queryByText('Пространства')).toBeNull()
   })
 })

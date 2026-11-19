@@ -40,7 +40,7 @@ fn runtime_image_facts(
 ) -> io::Result<RuntimeImageFacts> {
     let platform =
         architecture(platform).ok_or_else(|| invalid("unsupported dependency platform"))?;
-    if !crate::domain::image_build::valid_image_id(image)
+    if !cicd_domain::image_build::valid_image_id(image)
         || value["image_id"] != image
         || value["os"] != "linux"
         || value["architecture"].as_str().and_then(architecture) != Some(platform)
@@ -129,7 +129,7 @@ pub(crate) struct Client {
 }
 
 pub(crate) struct ImageBuildCommand<'a> {
-    pub spec: &'a crate::domain::image_build::ImageBuildSpec,
+    pub spec: &'a cicd_domain::image_build::ImageBuildSpec,
     pub context: &'a Path,
     pub dockerfile: &'a Path,
     pub iid_file: &'a Path,
@@ -380,7 +380,7 @@ impl Client {
     /// An immutable selector is not proof: resolve through the existing owner inventory,
     /// then inspect actual Config on the same verified daemon. Never pull dependencies.
     pub(crate) async fn runtime_image(&self, image: &str) -> io::Result<RuntimeImageFacts> {
-        if !crate::domain::image_build::valid_image_id(image) {
+        if !cicd_domain::image_build::valid_image_id(image) {
             return Err(invalid("runtime dependency requires an immutable image ID"));
         }
         let format =
@@ -471,7 +471,7 @@ impl Client {
     }
 
     pub(crate) fn image_build_command(&self, build: ImageBuildCommand<'_>) -> io::Result<Command> {
-        use crate::domain::image_build::{ImageBuildSpec, valid_commit};
+        use cicd_domain::image_build::{ImageBuildSpec, valid_commit};
         let ImageBuildSpec { target, .. } = build.spec;
         if build.spec.validate().is_err()
             || !valid_commit(build.source_commit)
@@ -537,7 +537,7 @@ impl Client {
         attempt: Uuid,
         request_sha256: &str,
     ) -> io::Result<()> {
-        if !crate::domain::image_build::valid_image_id(image) {
+        if !cicd_domain::image_build::valid_image_id(image) {
             return Err(invalid("build did not return an immutable image ID"));
         }
         self.verify_image_build_daemon(docker_config).await?;
@@ -970,7 +970,7 @@ fn merge_deployment(
             || service["container_name"] != format!("{project}-{name}")
             || !service["image"]
                 .as_str()
-                .is_some_and(crate::domain::image_build::valid_image_id)
+                .is_some_and(cicd_domain::image_build::valid_image_id)
             || service.get("x-forge-image-build").is_some()
         {
             return Err(invalid("unsealed deployment service"));
@@ -2611,7 +2611,7 @@ mod tests {
 
     #[test]
     fn image_build_command_is_fixed_load_without_job_env_or_arbitrary_options() {
-        use crate::domain::image_build::ImageBuildSpec;
+        use cicd_domain::image_build::ImageBuildSpec;
         let client = Client {
             host: "tcp://runner-daemon:2376".into(),
             cert_path: "/backend-only/tls".into(),

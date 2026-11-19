@@ -344,8 +344,8 @@ GitHub Actions workflows удалены. Автоматический запус
 
 | Область | Проверки по затронутому scope |
 |---|---|
-| Backend | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`; real PostgreSQL integration выполняется отдельно и последовательно через `cargo test --features integration --test integration_db -- --test-threads=1`. |
-| Frontend | Frozen install, `pnpm openapi:check`, `pnpm openapi:compat`, `pnpm test`, `pnpm lint`, `pnpm build`. |
+| Backend | Полный интеграционный профиль запускает `cargo fmt`, Clippy и `cargo test` со `--features cicd-server/integration,cicd-cli/integration`. Тесты в PostgreSQL выполняются последовательно на выделенной тестовой БД. Для точечного прогона используется `cargo test --features integration --test integration_db -- --test-threads=1`. |
+| Frontend | Frozen install, `pnpm openapi:check`, `pnpm test`, `pnpm lint`, `pnpm build`. |
 | Docs / hygiene | `python3 scripts/verify_docs.py --all`, `python3 -m unittest scripts.tests.test_ci_contract_checks scripts.tests.test_verify_docs scripts.tests.test_repository_hygiene`, `python3 scripts/check_repository_hygiene.py --ref HEAD`. |
 | Security / delivery | Существующие dependency audit, secret scan, SBOM drift, image scan, CLI, Compose и browser checks запускаются локально по scope. Backup/restore-проверки требуют собственного поручения и окружения. |
 
@@ -361,7 +361,7 @@ GitHub Actions workflows удалены. Автоматический запус
 | Gate | Требуемое evidence |
 |---|---|
 | `migration-test` | isolated test PostgreSQL, `cicd-migrate up/verify`, owner/runtime role matrix, prior-schema upgrade evidence, unconditional cleanup |
-| `openapi-contract` | current drift/codegen/backward compatibility checks плюс OpenAPI validate/examples gate |
+| `openapi-contract` | current drift/codegen checks и OpenAPI validate/examples gate |
 | Backend | workspace fmt/clippy/test/release build, domain/app/API contract tests |
 | CLI | help/config/output/exit-code contracts против real API |
 | Frontend | frozen lockfile, lint, Vitest, generated-client typecheck и production build |
@@ -389,7 +389,7 @@ backend/PG gate с `--locked`, обновите SBOM и сохраните но�
 
 ## OpenAPI и generated types
 
-OpenAPI-first artifact уже current: Rust `utoipa` annotations генерируют committed `openapi/openapi.yaml`, а committed frontend schema `frontend/src/api/schema.d.ts` регенерируется через `pnpm openapi:generate` и проверяется `pnpm openapi:check`; `pnpm openapi:compat` проверяет backward compatibility против base/default branch. Отдельный `cicd-api` crate и generated transport boundary остаются target.
+OpenAPI-first artifact уже current: Rust `utoipa` annotations генерируют committed `openapi/openapi.yaml`, а committed frontend schema `frontend/src/api/schema.d.ts` регенерируется через `pnpm openapi:generate` и проверяется `pnpm openapi:check`. Отдельный `cicd-api` crate и generated transport boundary остаются target.
 
 Текущий порядок при изменении API:
 

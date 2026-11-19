@@ -1,7 +1,7 @@
 //! Read-only owner facts. This module neither enrolls a target nor grants delivery authority.
 use super::*;
 use crate::api::ApiError;
-use crate::domain::sdlc_workspace::WorkspaceTaskBinding;
+use cicd_domain::sdlc_workspace::WorkspaceTaskBinding;
 
 #[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]

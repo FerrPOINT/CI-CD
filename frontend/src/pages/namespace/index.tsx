@@ -101,7 +101,7 @@ export function NamespacePage({ embedded = false }: { embedded?: boolean }) {
           body: JSON.stringify(command),
         },
       );
-      journal.clear();
+      journal.clear(command);
       form.reset();
       setAdding(false);
       await cache.invalidateQueries({

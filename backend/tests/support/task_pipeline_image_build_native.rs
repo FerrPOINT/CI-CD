@@ -15,7 +15,7 @@
 //! TRANSPORT_IMAGE must equal NATIVE_CANDIDATE_IMAGE and already exist remotely;
 //! the fixture never imports images, starts helpers, or changes the predecessor.
 use super::*;
-use cicd::domain::{
+use cicd_domain::{
     image_build::OciCandidateDescriptor,
     sdlc_workspace::WorkspaceOperationLookup,
     task_delivery::{DeliveryAction, DeliveryCommand, TaskDeliveryFence},
@@ -201,18 +201,18 @@ impl NativeInputs {
             "invalid pinned base name"
         );
         assert!(
-            cicd::domain::task_delivery::digest(digest),
+            cicd_domain::task_delivery::digest(digest),
             "full base digest required"
         );
         let candidate_image = required("CICD_TEST_NATIVE_CANDIDATE_IMAGE");
-        assert!(cicd::domain::image_build::valid_image_id(&candidate_image));
+        assert!(cicd_domain::image_build::valid_image_id(&candidate_image));
         let transport_image = required("CICD_TEST_OCI_TRANSPORT_IMAGE");
         assert_eq!(
             transport_image, candidate_image,
             "only MAIN's qualified backend image, pre-imported by Base QA, is a transport input"
         );
         let binary_sha256 = required("CICD_TEST_NATIVE_BINARY_SHA256");
-        assert!(cicd::domain::task_delivery::digest(&binary_sha256));
+        assert!(cicd_domain::task_delivery::digest(&binary_sha256));
         let executable = std::env::current_exe().unwrap();
         anchored(&executable);
         let mut binary = std::fs::File::open(executable).unwrap();
@@ -225,7 +225,7 @@ impl NativeInputs {
         assert!(metadata.is_file() && metadata.len() <= 65536);
         assert_eq!(metadata.permissions().mode() & 0o222, 0);
         let evidence_hash = required("CICD_TEST_NATIVE_BACKEND_EVIDENCE_SHA256");
-        assert!(cicd::domain::task_delivery::digest(&evidence_hash));
+        assert!(cicd_domain::task_delivery::digest(&evidence_hash));
         let bytes = std::fs::read(&evidence_file).unwrap();
         assert!(bytes.len() <= 65536);
         assert_eq!(sha(&bytes), evidence_hash);
@@ -293,7 +293,7 @@ impl NativeInputs {
                     .all(|b| b.is_ascii_alphanumeric() || b"/-_.".contains(&b))
         );
         let reachability_sha256 = required("CICD_TEST_NATIVE_REACHABILITY_SHA256");
-        assert!(cicd::domain::task_delivery::digest(&reachability_sha256));
+        assert!(cicd_domain::task_delivery::digest(&reachability_sha256));
         Self {
             docker,
             compose,
@@ -375,7 +375,7 @@ impl NativeInputs {
         );
         // No Desktop socket/credentials are granted to this process for self-inspection.
         let backend = &self.backend_evidence.container;
-        assert!(cicd::domain::task_delivery::digest(&self.backend));
+        assert!(cicd_domain::task_delivery::digest(&self.backend));
         assert_eq!(
             backend["Id"], self.backend,
             "MAIN must supply the full Desktop backend ID"
@@ -673,7 +673,7 @@ impl NativeInputs {
         assert_eq!(ready["manifest_sha256"], receipt["manifestSha256"]);
         assert_eq!(ready["data_sha256"], receipt["dataSha256"]);
         let helper = ready["container_id"].as_str().unwrap();
-        assert!(cicd::domain::task_delivery::digest(helper));
+        assert!(cicd_domain::task_delivery::digest(helper));
         assert_eq!(read("transport-down/removed.json"), helper);
         for action in ["stop", "remove"] {
             assert_eq!(
@@ -1217,7 +1217,7 @@ async fn deliver(f: &TaskPipeline, inputs: &NativeInputs, built: &Built, predece
     );
     assert_eq!(delivered["reconciliationNeeded"], false);
     let manifest_hash = delivered["confirmedManifestSha256"].as_str().unwrap();
-    assert!(cicd::domain::task_delivery::digest(manifest_hash));
+    assert!(cicd_domain::task_delivery::digest(manifest_hash));
     let manifest_file = root.join("manifests").join(format!("{manifest_hash}.json"));
     let manifest_bytes = std::fs::read(&manifest_file).unwrap();
     assert_eq!(sha(&manifest_bytes), manifest_hash);

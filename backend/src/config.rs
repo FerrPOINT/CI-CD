@@ -242,6 +242,30 @@ pub struct SdlcWorkspaceConfig {
     pub local_delivery_kind: LocalDeliveryKind,
     pub tracker_read_url: Option<String>,
     pub tracker_read_token: Option<String>,
+    pub tracker_owner: TrackerOwnerConfig,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrackerOwnerConfig {
+    pub registry_instance_id: Option<uuid::Uuid>,
+    pub tracker_instance_id: Option<uuid::Uuid>,
+    pub origin: Option<String>,
+    pub token_file: Option<PathBuf>,
+}
+
+impl TrackerOwnerConfig {
+    pub(crate) fn from_source(mut get: impl FnMut(&str) -> Option<String>) -> Self {
+        let parse_id = |value: Option<String>| {
+            value.and_then(|value| value.parse::<uuid::Uuid>().ok())
+                .filter(|id| !id.is_nil())
+        };
+        Self {
+            registry_instance_id: parse_id(get("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")),
+            tracker_instance_id: parse_id(get("CICD_NAMESPACE__TRACKER_INSTANCE_ID")),
+            origin: get("CICD_NAMESPACE__TRACKER_URL"),
+            token_file: get("CICD_NAMESPACE__TRACKER_TOKEN_FILE").map(PathBuf::from),
+        }
+    }
 }
 
 impl std::fmt::Debug for SdlcWorkspaceConfig {
@@ -527,6 +551,7 @@ impl RuntimeConfig {
                 local_delivery_kind: LocalDeliveryKind::from_env(get("CICD_LOCAL_DELIVERY_KIND"))?,
                 tracker_read_url: optional_trimmed(get("CICD_TASK_TRACKER_URL")),
                 tracker_read_token: optional_secret_value(get("CICD_TASK_TRACKER_READ_TOKEN")),
+                tracker_owner: TrackerOwnerConfig::from_source(&mut get),
                 local_delivery_root: optional_trimmed(get("CICD_LOCAL_DELIVERY_ROOT"))
                     .map(PathBuf::from),
                 local_delivery_policy: optional_trimmed(get("CICD_LOCAL_DELIVERY_POLICY"))

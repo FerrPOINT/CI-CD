@@ -1,4 +1,4 @@
-use cicd::domain::{JobStatus, TransitionError};
+use cicd_domain::{JobStatus, TransitionError};
 
 #[test]
 fn queued_job_can_start_and_finish_successfully() {

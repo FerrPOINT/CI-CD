@@ -184,7 +184,7 @@ async fn reviewer_http_git_migration_paging_comments_and_restart() {
         .unwrap();
     sqlx::query("INSERT INTO user_credentials(user_id,password_hash) VALUES($1,$2)")
         .bind(user)
-        .bind(cicd::auth::hash_password("ReviewFixture1!").unwrap())
+        .bind(cicd_app::auth::hash_password("ReviewFixture1!").unwrap())
         .execute(&pool)
         .await
         .unwrap();
@@ -243,16 +243,22 @@ async fn reviewer_http_git_migration_paging_comments_and_restart() {
     assert!(sqlx::query("INSERT INTO pull_requests(id,repository_name,number,title,source_branch,target_branch) VALUES($1,'review',4,'Missing Task','task','main')")
         .bind(Uuid::new_v4()).execute(&pool).await.is_err());
 
-    let readback = json!({"schema_version":1,"namespace":ns,"tracker_instance_id":tracker,
-        "task_id":task,"task_key":"RV-1","state":"active","project_id":Uuid::new_v4()});
+    let now = chrono::Utc::now().timestamp();
+    let readback = json!({
+        "space":{"registry_instance_id":registry,"space_id":ns["namespace_id"]},
+        "project":{"tracker_instance_id":tracker,"project_id":Uuid::new_v4()},
+        "task":{"tracker_instance_id":tracker,"task_id":task},"task_key":"RV-1",
+        "links_revision":1,"lifecycle_revision":1,"archived":false,
+        "validity":{"observed_at":now,"valid_until":now+60}
+    });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(
         axum::serve(
             listener,
             Router::new().route(
-                "/api/v1/namespace-tasks/{id}",
-                get(move || {
+                "/api/v2/project-contexts/readback",
+                axum::routing::post(move || {
                     let readback = readback.clone();
                     async move { Json(readback) }
                 }),

@@ -589,7 +589,9 @@ pub(super) async fn exercise_profile_adoption(app:&Router,pool:&PgPool,workspace
     assert_eq!(denied.1["error"]["message"],"workspace_original_runtime_identity_unconfirmed");
     std::fs::write(&instance,&original_runtime).unwrap();
     // Existing environment ownership is a conflict, never a second row or a 500.
-    let registration=json!({"id":Uuid::new_v4(),"operation_id":Uuid::new_v4(),"catalog_target_id":next,"name":"Duplicate environment","create":false});
+    let registration=json!({"id":Uuid::new_v4(),"operation_id":Uuid::new_v4(),"catalog_target_id":next,
+        "tracker_project":{"tracker_instance_id":before.tracker_instance_id,"project_id":before.tracker_project_id},
+        "name":"Duplicate environment","create":false});
     let duplicate=http(app,"POST",&format!("/api/v1/projects/{}/development-workspaces",before.project_id),Some(PROJECT_OWNER),registration).await;
     assert_eq!(duplicate.0,StatusCode::CONFLICT,"{duplicate:?}");
     assert_eq!(duplicate.1["error"]["message"],"workspace_environment_already_owned");

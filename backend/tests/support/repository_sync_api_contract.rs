@@ -107,7 +107,7 @@ impl HttpFixture {
         ] {
             let token = format!("forge_sat_fixture_contract_{}", Uuid::new_v4().simple());
             sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,principal_type,service_account_id,project_id,scopes) VALUES($1,'Contract fixture',$2,'fictional','service_account',$3,$4,ARRAY['api:read','api:write','git:write'])")
-                .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(&token)).bind(actor).bind(project).execute(&pool).await.unwrap();
+                .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(&token)).bind(actor).bind(project).execute(&pool).await.unwrap();
             tokens.push(token);
         }
         let mut config = cicd::config::RuntimeConfig::from_env_source(|_| None, false)

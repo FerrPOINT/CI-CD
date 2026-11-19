@@ -12,6 +12,26 @@ use std::{path::Path as FsPath, time::Instant};
 pub(crate) mod read_detail;
 pub(crate) mod renewal;
 
+pub(crate) async fn task_project_matches(
+    conn: &mut sqlx::PgConnection,
+    config: &SdlcWorkspaceConfig,
+    project: Uuid,
+    intent: &TaskWorkspaceIntent,
+) -> Result<bool, ApiError> {
+    let repository: Option<Uuid> = sqlx::query_scalar(
+        "SELECT repository_id FROM projects WHERE id=$1 AND repository_id=$2 FOR SHARE",
+    ).bind(project).bind(intent.repository_id).fetch_optional(&mut *conn)
+        .await.map_err(ApiError::internal)?;
+    let Some(repository) = repository else { return Ok(false); };
+    let space = crate::development_workspaces::workspace_space(conn, repository).await?;
+    let binding = &intent.binding;
+    let tracker = Uuid::parse_str(&binding.tracker_instance_id).map_err(|_| ApiError::forbidden())?;
+    let (task, _) = crate::development_workspaces::tracker::read_task(
+        &config.tracker_owner, &space, tracker, binding.tracker_project_id, &binding.task_id.to_string(),
+    ).await?;
+    Ok(task == binding.task_id)
+}
+
 pub(crate) struct Submission {
     pub subject: Uuid,
     pub token: Option<Uuid>,
@@ -213,9 +233,7 @@ async fn authorize_child(
     stored: &StoredCredential,
 ) -> Result<Option<Instant>, ApiError> {
     let child_until = stored.verify(config, secrets, project, intent).await?;
-    if !ledger::task_project_matches(conn, project, intent)
-        .await
-        .map_err(ApiError::internal)?
+    if !task_project_matches(conn, config, project, intent).await?
     {
         return Err(ApiError::conflict(
             "Task project/repository mapping changed",
@@ -295,9 +313,7 @@ async fn authorize_keys(
     if valid.is_none() {
         return Err(ApiError::forbidden());
     }
-    if !ledger::task_project_matches(conn, project, intent)
-        .await
-        .map_err(ApiError::internal)?
+    if !task_project_matches(conn, config, project, intent).await?
     {
         return Err(ApiError::conflict(
             "Task project/repository mapping изменён",
@@ -320,9 +336,7 @@ pub(crate) async fn admit(
     }
     let mut tx = pool(state)?.begin().await.map_err(ApiError::internal)?;
     authorize(&mut tx, state, claims, project, "api:write").await?;
-    if !ledger::task_project_matches(&mut tx, project, &intent)
-        .await
-        .map_err(ApiError::internal)?
+    if !task_project_matches(&mut tx, &state.config.sdlc_workspace, project, &intent).await?
     {
         return Err(ApiError::conflict(
             "Task project/repository mapping не совпадает",
