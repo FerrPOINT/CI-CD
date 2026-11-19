@@ -22,8 +22,8 @@ Root authentication повторяется после DB/network ожидани�
 predecessor является только данными, никогда auth credential этой операции.
 
 Replacement обязан иметь того же subject и ровно прежние три scopes, включая
-canonical context grant. Existing issuer introspection с постоянным
-`include_lifetime=true` проверяет identity и clocks в одном ответе. Отсутствие
+canonical context grant. Единственный ответ issuer introspection
+`GET /auth/tokens/introspect` проверяет identity и clocks вместе. Отсутствие
 clocks закрывает эффект. Permit ограничен issuer и текущим Auth owner proof.
 Текущее техническое назначение Tracker не истекает по времени: поле
 `lease.expires_at` nullable, прежние timestamps остаются историей. Проверяются
