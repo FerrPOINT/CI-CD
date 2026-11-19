@@ -230,7 +230,7 @@ async fn namespace_delivery_reader_middleware_preserves_machine_and_human_bounda
             &header,
             &pdlc_auth_core::Claims {
                 sub: READER.into(),
-                aud: "sdlc".into(),
+                aud: pdlc_auth_core::PDLC_AUDIENCE.into(),
                 iss: "http://namespace-fixture.test".into(),
                 exp: Utc::now().timestamp() + 300,
                 iat: Utc::now().timestamp(),

@@ -129,7 +129,7 @@ async fn coordinator_only_private_transport_and_no_store_rejections() {
             subject: Uuid::new_v4().to_string(),
         },
     };
-    let jwt=jsonwebtoken::encode(&jsonwebtoken::Header::default(),&json!({"iss":request.identity.issuer,"aud":"sdlc","sub":coordinator,"role":"service_account","scope":["ci-cd:identity-lifecycle"],"iat":chrono::Utc::now().timestamp(),"exp":chrono::Utc::now().timestamp()+60}),&jsonwebtoken::EncodingKey::from_secret(b"fixture-unaccepted-jwt-key")).unwrap();
+    let jwt=jsonwebtoken::encode(&jsonwebtoken::Header::default(),&json!({"iss":request.identity.issuer,"aud":"pdlc","sub":coordinator,"role":"service_account","scope":["ci-cd:identity-lifecycle"],"iat":chrono::Utc::now().timestamp(),"exp":chrono::Utc::now().timestamp()+60}),&jsonwebtoken::EncodingKey::from_secret(b"fixture-unaccepted-jwt-key")).unwrap();
     let body = serde_json::to_value(&request).unwrap();
     let path = format!(
         "/api/internal/v1/user-deletions/{}/check",
