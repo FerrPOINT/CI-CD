@@ -39,12 +39,6 @@ struct SourceObservation {
     source: Source,
     content_read: bool,
 }
-#[derive(Serialize)]
-#[cfg_attr(test, derive(Deserialize))]
-struct SourceRead {
-    observation: SourceObservation,
-    credential_valid_until: Option<i64>,
-}
 #[derive(Deserialize)]
 struct Grant {
     repository: Uuid,
@@ -136,14 +130,10 @@ impl FleetReader {
         run: Uuid,
         source: &Source,
         content: Option<&str>,
-        credential_valid_until: Option<i64>,
     ) -> Result<(), ApiError> {
-        let read = SourceRead {
-            observation: SourceObservation {
-                source: source.clone(),
-                content_read: content.is_some_and(|text| !text.is_empty()),
-            },
-            credential_valid_until,
+        let read = SourceObservation {
+            source: source.clone(),
+            content_read: content.is_some_and(|text| !text.is_empty()),
         };
         let url = self
             .root
@@ -186,14 +176,10 @@ async fn credential(headers: &HeaderMap) -> Result<VerifiedCentralToken, ApiErro
     {
         return Err(ApiError::forbidden());
     }
-    current(&credential)?;
-    Ok(credential)
-}
-fn current(credential: &VerifiedCentralToken) -> Result<(), ApiError> {
     if !credential.lifetime.is_current() {
         return Err(ApiError::unauthorized());
     }
-    Ok(())
+    Ok(credential)
 }
 fn grant<'a>(
     admission: &'a Admission,
@@ -374,10 +360,7 @@ pub async fn tree(
         None
     };
     lease.commit().await.map_err(ApiError::internal)?;
-    current(&credential)?;
-    reader
-        .record(run, &source, None, credential.lifetime.local_valid_until())
-        .await?;
+    reader.record(run, &source, None).await?;
     Ok(Json(
         json!({"source":source,"items":items,"next_offset":next_offset}),
     ))
@@ -406,15 +389,7 @@ pub async fn blob(
     let source = source(&path, &admission, grant).await?;
     let result = crate::pulls::read_blob_content(&path, &source.sha, query.path).await?;
     lease.commit().await.map_err(ApiError::internal)?;
-    current(&credential)?;
-    reader
-        .record(
-            run,
-            &source,
-            Some(&result.content),
-            credential.lifetime.local_valid_until(),
-        )
-        .await?;
+    reader.record(run, &source, Some(&result.content)).await?;
     Ok(Json(json!({"source":source,"blob":result})))
 }
 
@@ -423,13 +398,13 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn source_observation_carries_requested_content_and_fixed_deadline() {
+    async fn source_observation_carries_only_the_pinned_source_and_content_flag() {
         use axum::http::StatusCode;
         use axum::routing::post;
         let (received, mut observations) = tokio::sync::mpsc::channel(3);
         let router = Router::new().route(
             "/internal/background/v1/runs/{run}/sources",
-            post(move |Path(run): Path<Uuid>, Json(read): Json<SourceRead>| {
+            post(move |Path(run): Path<Uuid>, Json(read): Json<SourceObservation>| {
                 let received = received.clone();
                 async move {
                     received.send((run, read)).await.unwrap();
@@ -456,20 +431,12 @@ mod tests {
             branch: "refs/heads/main".into(),
             sha: "a".repeat(40),
         };
-        for (content, expected, credential_valid_until) in [
-            (None, false, None),
-            (Some(""), false, Some(2_000_000_000)),
-            (Some("source bytes"), true, Some(2_000_000_000)),
-        ] {
-            reader
-                .record(run_id, &source, content, credential_valid_until)
-                .await
-                .unwrap();
+        for (content, expected) in [(None, false), (Some(""), false), (Some("source bytes"), true)] {
+            reader.record(run_id, &source, content).await.unwrap();
             let (run, read) = observations.recv().await.unwrap();
             assert_eq!(run, run_id);
-            assert!(read.observation.source == source);
-            assert_eq!(read.observation.content_read, expected);
-            assert_eq!(read.credential_valid_until, credential_valid_until);
+            assert!(read.source == source);
+            assert_eq!(read.content_read, expected);
         }
         server.abort();
     }
