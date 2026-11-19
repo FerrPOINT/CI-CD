@@ -53,7 +53,7 @@ function setup() {
             path="/delivery-configs/:projectId/pipelines"
             element={
               <>
-                <Link to="/projects/project-2/pipelines">Switch project</Link>
+                <Link to="/delivery-configs/project-2/pipelines">Switch project</Link>
                 <PipelinesPage />
               </>
             }
