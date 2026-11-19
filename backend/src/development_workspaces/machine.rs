@@ -137,6 +137,16 @@ fn target(method: &str, path: &str) -> Option<Target> {
         {
             Some(Target::Storage)
         }
+        ["repos", _storage, "pulls", number, "action"]
+            if method == "POST" && number.parse::<u32>().is_ok_and(|n| n > 0) =>
+        {
+            Some(Target::Storage)
+        }
+        ["catalog", "repositories", repository, "pulls", number, "action"]
+            if method == "POST" && number.parse::<u32>().is_ok_and(|n| n > 0) =>
+        {
+            Some(Target::Repository(canonical(repository)?))
+        }
         [
             "projects",
             id,
@@ -340,6 +350,73 @@ pub(crate) async fn lock_repository(
     Ok(clock)
 }
 
+pub(crate) async fn authorize_merge(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pr: &crate::pulls::PullRequest,
+    identity: &VerifiedRequestIdentity,
+) -> Result<(GitDeadline, String), ApiError> {
+    let verified = identity.central.as_ref().ok_or_else(ApiError::forbidden)?;
+    let subject = require_token(verified, true)?;
+    let (Some(repository), Some(task), Some(tracker)) =
+        (pr.repository_id, pr.primary_task_id, pr.primary_tracker_instance_id)
+    else {
+        return Err(ApiError::forbidden());
+    };
+    let id: Uuid = sqlx::query_scalar(
+        "SELECT w.id FROM development_workspaces w
+         JOIN development_workspace_sessions s ON s.workspace_id=w.id
+         JOIN projects p ON p.id=w.project_id AND p.repository_id=w.repository_id
+         JOIN project_memberships m ON m.project_id=p.id AND m.user_id=s.actor_id
+         JOIN users u ON u.id=s.actor_id
+         WHERE w.repository_id=$1 AND w.tracker_instance_id=$2 AND s.task_id=$3
+           AND s.actor_id=$4 AND s.owner_subject=$5 AND s.ended_at IS NULL
+           AND w.retired_at IS NULL AND m.role IN ('developer','maintainer')
+           AND u.enabled AND u.role='service_account' AND u.central_sub=$6
+         FOR SHARE OF w,s,p,m,u",
+    )
+    .bind(repository)
+    .bind(tracker)
+    .bind(task)
+    .bind(identity.claims.sub)
+    .bind(subject)
+    .bind(subject.to_string())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(ApiError::forbidden)?;
+    let workspace = store::workspace(&mut **tx, id).await.map_err(super::error)?;
+    let saved =
+        owned_session_assignment(tx, &workspace, identity.claims.sub, subject, None).await?;
+    let (source, target) = (branch_ref(&pr.source_branch), branch_ref(&pr.target_branch));
+    if saved.stage != "Deployment"
+        || saved.source["candidate_ref"].as_str() != Some(source.as_str())
+        || saved.source["base_ref"].as_str() != Some(target.as_str())
+    {
+        return Err(ApiError::forbidden());
+    }
+    let group = catalog::project_source_group(&mut **tx, repository).await?;
+    let (assignment, _, candidate) = tracker::read_assignment(
+        &group.space,
+        &workspace,
+        task,
+        subject,
+        AssignmentAccess::Active,
+    )
+    .await?;
+    assignment.require_same(&saved)?;
+    let candidate = candidate.ok_or_else(ApiError::forbidden)?;
+    let clock = GitDeadline::identity(verified);
+    clock.bind_commit_clock(tx).await?;
+    Ok((clock, candidate))
+}
+
+fn branch_ref(branch: &str) -> String {
+    format!(
+        "refs/heads/{}",
+        branch.strip_prefix("refs/heads/").unwrap_or(branch)
+    )
+}
+
 /// Current machines use only their explicitly published Check executor.
 pub(super) fn require_pipeline(
     action: &WorkspaceAction,
@@ -438,7 +515,7 @@ pub(super) async fn seal(
         } else {
             saved.as_ref().ok_or_else(ApiError::forbidden)?.task_id
         };
-        let (assignment, preparation) =
+        let (assignment, preparation, _) =
             tracker::read_assignment(&space, workspace, task, subject, access).await?;
         if let Some(saved) = saved {
             assignment.require_same(&saved)?;
@@ -733,7 +810,9 @@ pub(super) async fn confirm_identity(
     let (assignment, preparation) = if let AssignmentAccess::OwnedSession(session) = access {
         (owned_session_assignment(connection, workspace, actor, subject, Some(session)).await?, None)
     } else {
-        tracker::read_assignment(&group.space, workspace, saved.task_id, subject, access).await?
+        let (assignment, preparation, _) =
+            tracker::read_assignment(&group.space, workspace, saved.task_id, subject, access).await?;
+        (assignment, preparation)
     };
     assignment.require_same(saved)?;
     let clock = GitDeadline::identity(&verified);
@@ -985,7 +1064,7 @@ mod tests {
     }
 
     #[test]
-    fn pr_routes_allow_review_reads_and_metadata_writes_without_execution_actions() {
+    fn pr_routes_select_native_identity_for_review_and_assigned_merge() {
         let repository = Uuid::new_v4();
         assert!(handles(
             "GET",
@@ -1005,10 +1084,12 @@ mod tests {
             Some(Target::RepositoryComment(_))
         ));
         assert!(matches!(target("POST", &root), Some(Target::Repository(_))));
-        for suffix in ["action", "merge", "tasks"] {
+        assert!(handles("POST", &format!("{root}/1/action")));
+        assert!(handles("POST", "/api/v1/repos/own/pulls/1/action"));
+        for suffix in ["merge", "tasks"] {
             assert!(!handles("POST", &format!("{root}/1/{suffix}")));
         }
-        for path in ["/api/v1/pipelines", "/api/v1/repos/own/pulls/1/action"] {
+        for path in ["/api/v1/pipelines", "/api/v1/repos/own/pulls/0/action"] {
             assert!(!handles("POST", path));
         }
     }
