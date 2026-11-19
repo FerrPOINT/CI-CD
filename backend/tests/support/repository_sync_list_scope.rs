@@ -53,10 +53,8 @@ async fn page(router: &axum::Router, query: &str) -> serde_json::Value {
         )
         .await
         .unwrap();
-    let status = response.status();
-    let body = response_json(response).await;
-    assert_eq!(status, StatusCode::OK, "saved repository page: {body}");
-    body
+    assert_eq!(response.status(), StatusCode::OK);
+    response_json(response).await
 }
 
 fn identities(page: &serde_json::Value) -> BTreeMap<Uuid, (Uuid, String)> {

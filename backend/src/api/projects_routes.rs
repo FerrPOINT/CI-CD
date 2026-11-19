@@ -153,9 +153,13 @@ pub(crate) async fn delete_project_membership(
     let db = pool(&state)?;
     ensure_project_exists(db, project_id).await?;
     let mut tx = db.begin().await.map_err(ApiError::internal)?;
-    let owner =
-        central_machine_membership_owner(&mut tx, identity.as_ref().map(|v| &v.0), user_id, false)
-            .await?;
+    let owner = central_machine_membership_owner(
+        &mut tx,
+        identity.as_ref().map(|v| &v.0),
+        user_id,
+        false,
+    )
+    .await?;
     let Some(role) = sqlx::query_scalar::<_, String>(
         "SELECT role FROM project_memberships WHERE project_id = $1 AND user_id = $2",
     )
@@ -257,9 +261,7 @@ async fn central_machine_membership_owner(
         return Err(ApiError::forbidden());
     }
     let clock = crate::git_host::GitDeadline::native(
-        identity
-            .original_deadline()?
-            .ok_or_else(ApiError::forbidden)?,
+        identity.original_deadline()?.ok_or_else(ApiError::forbidden)?,
     )?;
     Ok(Some((identity.claims.sub, clock)))
 }
@@ -333,47 +335,29 @@ fn default_agent_subjects(
         fn visit_map<A: MapAccess<'de>>(self, mut input: A) -> Result<Self::Value, A::Error> {
             let mut result = Self::Value::new();
             while let Some((subject, role)) = input.next_entry::<String, String>()? {
-                let id = subject
-                    .parse::<Uuid>()
-                    .ok()
-                    .filter(|id| !id.is_nil() && id.to_string() == subject);
-                let valid_role = role.len() >= 2
-                    && role.len() <= 32
+                let id = subject.parse::<Uuid>().ok().filter(|id| !id.is_nil() && id.to_string() == subject);
+                let valid_role = role.len() >= 2 && role.len() <= 32
                     && role.as_bytes()[0].is_ascii_lowercase()
-                    && role
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-                let id = id.filter(|_| valid_role).ok_or_else(|| {
-                    <A::Error as serde::de::Error>::custom("invalid catalog subject or profession")
-                })?;
+                    && role.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+                let id = id.filter(|_| valid_role)
+                    .ok_or_else(|| <A::Error as serde::de::Error>::custom("invalid catalog subject or profession"))?;
                 if result.insert(id, role).is_some() {
-                    return Err(<A::Error as serde::de::Error>::custom(
-                        "duplicate catalog subject",
-                    ));
+                    return Err(<A::Error as serde::de::Error>::custom("duplicate catalog subject"));
                 }
             }
             Ok(result)
         }
     }
     let Some(raw) = raw else {
-        return if required {
-            Err(ApiError::service_unavailable(
-                "default_agent_projection_required",
-            ))
-        } else {
-            Ok(std::collections::BTreeMap::new())
-        };
+        return if required { Err(ApiError::service_unavailable("default_agent_projection_required")) }
+            else { Ok(std::collections::BTreeMap::new()) };
     };
     let mut input = serde_json::Deserializer::from_str(raw);
     let result = serde::Deserializer::deserialize_map(&mut input, Subjects)
         .map_err(|_| ApiError::service_unavailable("invalid_default_agent_projection"))?;
-    input
-        .end()
-        .map_err(|_| ApiError::service_unavailable("invalid_default_agent_projection"))?;
+    input.end().map_err(|_| ApiError::service_unavailable("invalid_default_agent_projection"))?;
     if result.is_empty() {
-        return Err(ApiError::service_unavailable(
-            "default_agent_projection_required",
-        ));
+        return Err(ApiError::service_unavailable("default_agent_projection_required"));
     }
     Ok(result)
 }
@@ -395,21 +379,14 @@ pub(crate) async fn enroll_default_agents(
     identity: Option<&super::authz_mw::VerifiedRequestIdentity>,
 ) -> Result<(), ApiError> {
     let raw = std::env::var("CICD_DEFAULT_AGENT_SUBJECTS_JSON")
-        .map(Some)
-        .or_else(|error| match error {
+        .map(Some).or_else(|error| match error {
             std::env::VarError::NotPresent => Ok(None),
-            _ => Err(ApiError::service_unavailable(
-                "invalid_default_agent_projection",
-            )),
+            _ => Err(ApiError::service_unavailable("invalid_default_agent_projection")),
         })?;
-    let subjects = default_agent_subjects(
-        raw.as_deref(),
+    let subjects = default_agent_subjects(raw.as_deref(),
         state.config.sdlc_workspace.tracker_read_url.is_some()
-            || state.config.sdlc_workspace.operation_subject.is_some(),
-    )?;
-    if subjects.is_empty() {
-        return Ok(());
-    }
+            || state.config.sdlc_workspace.operation_subject.is_some())?;
+    if subjects.is_empty() { return Ok(()); }
     let identity = identity.ok_or_else(ApiError::forbidden)?;
     if identity.claims.role == "service_account" || identity.claims.service_account_name.is_some() {
         return Err(ApiError::forbidden());
@@ -418,55 +395,36 @@ pub(crate) async fn enroll_default_agents(
     let human: Option<(bool, String, String)> = sqlx::query_as("SELECT u.enabled,u.role,coalesce((SELECT m.role FROM project_memberships m WHERE m.project_id=$2 AND m.user_id=u.id FOR SHARE),'') FROM users u WHERE u.id=$1 FOR SHARE OF u")
         .bind(identity.claims.sub).bind(project)
         .fetch_optional(&mut **tx).await.map_err(ApiError::internal)?;
-    if !human.is_some_and(|(enabled, kind, role)| {
-        enabled
-            && kind != "service_account"
-            && (role == "maintainer"
-                || matches!(identity.claims.role.as_str(), "admin" | "maintainer"))
-    }) {
+    if !human.is_some_and(|(enabled, kind, role)| enabled && kind != "service_account"
+        && (role == "maintainer" || matches!(identity.claims.role.as_str(), "admin" | "maintainer"))) {
         return Err(ApiError::forbidden());
     }
     let binding: Option<(Uuid, Uuid, Uuid)> = sqlx::query_as("SELECT r.group_id,b.registry_instance_id,b.namespace_id FROM projects p JOIN repository_catalog r ON r.id=p.repository_id JOIN forge_namespace_bindings b ON b.resource_id=r.group_id JOIN forge_workspace_projects w ON w.registry_instance_id=b.registry_instance_id AND w.namespace_id=b.namespace_id WHERE p.id=$1 AND r.id=$2 AND r.ready AND b.state='active' AND w.state='active' FOR UPDATE OF p FOR SHARE OF r,b,w")
         .bind(project).bind(repository).fetch_optional(&mut **tx).await.map_err(ApiError::internal)?;
-    let (group, registry, namespace) =
-        binding.ok_or_else(|| ApiError::conflict("default_agent_project_binding_required"))?;
-    let command = crate::namespace::binding_on(&mut **tx, group)
-        .await?
+    let (group, registry, namespace) = binding
         .ok_or_else(|| ApiError::conflict("default_agent_project_binding_required"))?;
-    if command.state != "active"
-        || command.resource.resource_id != group
-        || command.namespace.registry_instance_id != registry
-        || command.namespace.namespace_id != namespace
-    {
+    let command = crate::namespace::binding_on(&mut **tx, group).await?
+        .ok_or_else(|| ApiError::conflict("default_agent_project_binding_required"))?;
+    if command.state != "active" || command.resource.resource_id != group
+        || command.namespace.registry_instance_id != registry || command.namespace.namespace_id != namespace {
         return Err(ApiError::conflict("default_agent_project_binding_changed"));
     }
     for (subject, profession) in subjects {
         let user: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE central_sub=$1 AND role='service_account' AND enabled FOR SHARE")
             .bind(subject.to_string()).fetch_optional(&mut **tx).await.map_err(ApiError::internal)?;
-        let user = user
-            .ok_or_else(|| ApiError::service_unavailable("default_agent_principal_unconfirmed"))?;
+        let user = user.ok_or_else(|| ApiError::service_unavailable("default_agent_principal_unconfirmed"))?;
         let role = default_agent_project_role(&profession);
         let changed = sqlx::query("INSERT INTO project_memberships(project_id,user_id,role) VALUES($1,$2,$3) ON CONFLICT(project_id,user_id) DO UPDATE SET role=EXCLUDED.role,updated_at=now() WHERE project_memberships.role='viewer' AND EXCLUDED.role='developer'")
             .bind(project).bind(user).bind(role).execute(&mut **tx).await.map_err(ApiError::internal)?;
         if changed.rows_affected() != 0 {
-            crate::platform::audit_with_refs(
-                &mut **tx,
-                "project_membership.upserted",
-                "project",
-                project,
+            crate::platform::audit_with_refs(&mut **tx, "project_membership.upserted", "project", project,
                 Some(&format!("{}:{user}:{role}", identity.claims.sub)),
-                Some(serde_json::json!([{"kind":"local_user_id","alias":user}])),
-            )
-            .await?;
+                Some(serde_json::json!([{"kind":"local_user_id","alias":user}]))) .await?;
         }
     }
     let clock = match identity.central.as_ref() {
         Some(central) => crate::git_host::GitDeadline::identity(central),
-        None => crate::git_host::GitDeadline::native(
-            identity
-                .original_deadline()?
-                .ok_or_else(ApiError::forbidden)?,
-        )?,
+        None => crate::git_host::GitDeadline::native(identity.original_deadline()?.ok_or_else(ApiError::forbidden)?)?,
     };
     clock.bind_commit_clock(tx).await
 }
@@ -595,39 +553,24 @@ mod tests {
         assert!(default_agent_subjects(None, false).unwrap().is_empty());
         assert!(default_agent_subjects(None, true).is_err());
         let subject = Uuid::new_v4();
-        for raw in [
-            "{}".to_owned(),
-            "[]".to_owned(),
+        for raw in ["{}".to_owned(), "[]".to_owned(),
             format!(r#"{{"{subject}":"reviewer","{subject}":"developer"}}"#),
             format!(r#"{{"{}":"reviewer"}}"#, Uuid::nil()),
             format!(r#"{{"{}":"reviewer"}}"#, subject.simple()),
             format!(r#"{{"{subject}":"Reviewer"}}"#),
             format!(r#"{{"{subject}":""}}"#),
-        ] {
-            assert!(default_agent_subjects(Some(&raw), true).is_err(), "{raw}");
-        }
+        ] { assert!(default_agent_subjects(Some(&raw), true).is_err(), "{raw}"); }
     }
 
     #[test]
     fn default_agent_projection_uses_stage_write_policy_without_fixed_catalog_size() {
         let subject = Uuid::new_v4();
-        let map =
-            default_agent_subjects(Some(&format!(r#"{{"{subject}":"release_auditor"}}"#)), true)
-                .unwrap();
+        let map = default_agent_subjects(Some(&format!(r#"{{"{subject}":"release_auditor"}}"#)), true).unwrap();
         assert_eq!(map.get(&subject).unwrap(), "release_auditor");
-        for role in [
-            "project_manager",
-            "analyst",
-            "architect",
-            "reviewer",
-            "tester",
-            "release_auditor",
-        ] {
+        for role in ["project_manager", "analyst", "architect", "reviewer", "tester", "release_auditor"] {
             assert_eq!(default_agent_project_role(role), "viewer");
         }
-        for role in ["developer", "devops"] {
-            assert_eq!(default_agent_project_role(role), "developer");
-        }
+        for role in ["developer", "devops"] { assert_eq!(default_agent_project_role(role), "developer"); }
     }
 
     fn project_router() -> Router {

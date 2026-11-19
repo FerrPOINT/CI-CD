@@ -430,9 +430,13 @@ pub(crate) async fn require_auth(
         }
     });
     if let Some(verified) = central_authority {
-        return pdlc_auth_core::human_request::with_human_request(local_user, &verified, dispatch)
-            .await
-            .map_err(|_| ApiError::forbidden())?;
+        return pdlc_auth_core::human_request::with_human_request(
+            local_user,
+            &verified,
+            dispatch,
+        )
+        .await
+        .map_err(|_| ApiError::forbidden())?;
     }
     if let Some(source) = product_authority {
         let context = source.context();

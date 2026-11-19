@@ -91,9 +91,8 @@ fn validate_repository_proof(
 ) -> Result<(), ApiError> {
     let admission = proof.admission().map_err(owner_error)?;
     let now = chrono::Utc::now().timestamp();
-    let expires_at = expires_at.map_or(proof.valid_until(), |expiry| {
-        expiry.min(proof.valid_until())
-    });
+    let expires_at =
+        expires_at.map_or(proof.valid_until(), |expiry| expiry.min(proof.valid_until()));
     if !admission.can_read_space(identity, space, now, expires_at) {
         return Err(ApiError::forbidden());
     }
@@ -543,12 +542,9 @@ pub async fn human_window(
                 &subject,
                 s,
                 chrono::Utc::now().timestamp(),
-                identity
-                    .claims
-                    .exp
-                    .map_or(scope.proof.valid_until(), |expiry| {
-                        expiry.min(scope.proof.valid_until())
-                    }),
+                identity.claims.exp.map_or(scope.proof.valid_until(), |expiry| {
+                    expiry.min(scope.proof.valid_until())
+                }),
             )
         })
         .collect();
