@@ -82,7 +82,10 @@ fn cli_exposes_pagination_on_list_commands() {
 #[test]
 fn cli_exposes_platform_resource_mutations() {
     let runner_commands = cli_help(&["runner", "--help"]);
-    assert_contains(&runner_commands, "heartbeat");
+    for command in ["list", "register", "delete"] {
+        assert_contains(&runner_commands, command);
+    }
+    assert!(!runner_commands.contains("heartbeat"));
     let runner = cli_help(&["runner", "register", "--help"]);
     assert_contains(&runner, "--tag");
 
@@ -112,7 +115,7 @@ fn cli_exposes_platform_resource_mutations() {
 }
 
 #[test]
-fn legacy_runner_heartbeat_fails_before_any_api_call() {
+fn retired_runner_heartbeat_is_not_a_recognized_command() {
     let output = Command::new(env!("CARGO_BIN_EXE_cicd-cli"))
         .args([
             "--api-url",
@@ -126,10 +129,10 @@ fn legacy_runner_heartbeat_fails_before_any_api_call() {
         ])
         .output()
         .unwrap();
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(2));
     assert_contains(
         &String::from_utf8(output.stderr).unwrap(),
-        "Legacy heartbeat is disabled",
+        "unrecognized subcommand 'heartbeat'",
     );
 }
 
