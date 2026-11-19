@@ -18,7 +18,7 @@ write-only token, delegated task child и legacy SAT не получают до�
 | Поле | Назначение |
 | --- | --- |
 | `registry_instance_id`, `namespace_id` | Точная текущая namespace projection |
-| `base_ref`, `base_commit` | Полный branch ref и текущий lowercase owner source SHA из 40 символов |
+| `base_ref` | Полная ссылка на основную ветку репозитория |
 | `delivery_configuration_name`, `project_id` | Имя и UUID конфигурации того же repository |
 | `source_pipeline_id`, `operation_key` | Locator исходного retained Developer task pipeline |
 | `source_commit` | Точный Developer candidate SHA, не обязательно project base SHA |

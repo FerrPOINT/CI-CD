@@ -7,7 +7,7 @@ Rust/PG execution, установка и live credential publication не зая
 ## Exact request
 
 ```text
-GET /api/v1/namespace-repositories/{repository_id}/source?registry_instance_id={registry_id}&namespace_id={namespace_id}&base_ref={encoded_full_branch}&base_commit={exact_sha1}&delivery_configuration_name={encoded_exact_name}
+GET /api/v1/namespace-repositories/{repository_id}/source?registry_instance_id={registry_id}&namespace_id={namespace_id}&base_ref={encoded_full_branch}&delivery_configuration_name={encoded_exact_name}
 ```
 
 `delivery_configuration_name` optional. Если указан, требуется непустое имя,

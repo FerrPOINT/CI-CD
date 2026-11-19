@@ -15,7 +15,6 @@ pub struct RepositoryQuery {
     pub registry_instance_id: Uuid,
     pub namespace_id: Uuid,
     pub base_ref: String,
-    pub base_commit: String,
     pub delivery_configuration_name: Option<String>,
 }
 
@@ -34,17 +33,15 @@ impl RepositoryQuery {
             return Err(ApiError::bad_request("invalid_delivery_configuration_name"));
         }
         if full_branch(&self.base_ref)
-            && sha1(&self.base_commit)
             && !self.development_workspace_id.is_some_and(|id| id.is_nil())
         {
             Ok(ExpectedSource {
                 workspace: self.development_workspace_id,
                 reference: self.base_ref.clone(),
-                commit: self.base_commit.clone(),
             })
         } else {
             Err(ApiError::bad_request(
-                "Нужны полная ветка base_ref и точный base_commit SHA1",
+                "Нужна полная ветка base_ref",
             ))
         }
     }
@@ -59,7 +56,6 @@ impl RepositoryQuery {
 pub struct ExpectedSource {
     workspace: Option<Uuid>,
     reference: String,
-    commit: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, utoipa::ToSchema)]
@@ -72,7 +68,6 @@ pub struct VerifiedSource {
     pub repository_id: Uuid,
     pub public_name: String,
     pub base_ref: String,
-    pub base_commit: String,
     pub default_ref: String,
     pub protected_refs: Vec<String>,
     pub observed_at: DateTime<Utc>,
@@ -227,8 +222,8 @@ async fn git_line(path: &Path, args: &[&str]) -> Result<String, ApiError> {
 async fn native_source(
     path: &Path,
     expected: &ExpectedSource,
-) -> Result<(String, String), ApiError> {
-    if !full_branch(&expected.reference) || !sha1(&expected.commit) {
+) -> Result<String, ApiError> {
+    if !full_branch(&expected.reference) {
         return Err(ApiError::bad_request("Недопустимый источник Git"));
     }
     if git_line(path, &["rev-parse", "--is-bare-repository"]).await? != "true" {
@@ -239,9 +234,6 @@ async fn native_source(
     if snapshot.reference != expected.reference || !sha1(&snapshot.oid) {
         return Err(unavailable());
     }
-    if snapshot.oid != expected.commit {
-        return Err(ApiError::conflict("SHA выбранной ветки изменился"));
-    }
     if git_line(path, &["cat-file", "-t", &snapshot.oid]).await? != "commit" {
         return Err(unavailable());
     }
@@ -249,7 +241,7 @@ async fn native_source(
     if !full_branch(&default) {
         return Err(unavailable());
     }
-    Ok((snapshot.oid, default))
+    Ok(default)
 }
 
 pub async fn observe(
@@ -322,7 +314,7 @@ pub(crate) async fn observe_on(
     let policies = sqlx::query_as::<_,(String,Vec<String>)>(
         "SELECT default_branch,protected_branches FROM projects WHERE repository_id=$1 ORDER BY id LIMIT 257")
         .bind(repository).fetch_all(&mut *connection).await.map_err(ApiError::internal)?;
-    let (commit, default) = native_source(&path, &expected).await?;
+    let default = native_source(&path, &expected).await?;
     let protected_refs = protected_refs(&default, policies)?;
     if let Some(workspace) = expected.workspace {
         let matches:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM development_workspaces w JOIN forge_workspace_projects p ON p.tracker_instance_id=w.tracker_instance_id AND p.tracker_project_id=w.tracker_project_id WHERE w.id=$1 AND w.repository_id=$2 AND p.registry_instance_id=$3 AND p.namespace_id=$4 AND p.state='active')")
@@ -358,7 +350,6 @@ pub(crate) async fn observe_on(
         repository_id: repository,
         public_name,
         base_ref: expected.reference,
-        base_commit: commit,
         default_ref: default,
         protected_refs,
         observed_at: Utc::now(),
