@@ -102,6 +102,7 @@ pub(super) async fn read_assignment(
     (
         super::assignment::WorkspaceAssignment,
         Option<super::assignment::WorkspacePreparation>,
+        Option<String>,
     ),
     ApiError,
 > {
@@ -125,7 +126,7 @@ pub(super) async fn read_assignment(
     if context["execution"]["source_binding"]["forge_instance_id"] != forge.to_string() {
         return Err(ApiError::forbidden());
     }
-    super::assignment::WorkspaceAssignment::read(
+    let (assignment, preparation) = super::assignment::WorkspaceAssignment::read(
         &context,
         namespace,
         workspace.tracker_instance_id,
@@ -135,7 +136,11 @@ pub(super) async fn read_assignment(
         workspace.repository_id,
         workspace.id,
         access,
-    )
+    )?;
+    let tested_commit = context["execution"]["tested_candidate_commit"]
+        .as_str()
+        .map(str::to_owned);
+    Ok((assignment, preparation, tested_commit))
 }
 
 async fn get(client: &Client, url: Url, token: &str) -> Result<Value, ApiError> {
