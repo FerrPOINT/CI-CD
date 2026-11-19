@@ -1,8 +1,11 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { formatBytes } from "@pdlc/ui/lib";
 import { useParams } from "react-router";
 import { Copy, Download, Package } from "lucide-react";
-import { ResourceListTitle, ResourceListDescription,
+import {
+  ResourceListTitle,
+  ResourceListDescription,
   PageNavigation,
   PageHeader,
   CopyButton,
@@ -27,7 +30,7 @@ type ArtifactStatus = "available" | "expired" | "purged";
 type StatusFilter = "all" | ArtifactStatus;
 
 export function ArtifactsPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { jobId } = useParams();
   const {
     data: artifacts = [],
@@ -152,17 +155,24 @@ export function ArtifactsPage() {
                               aria-hidden
                             />
                             <div className="min-w-0 flex-1">
-                              <ResourceListTitle asChild className="break-all"><p >
-                                {artifact.name}
-                              </p></ResourceListTitle>
-                              <ResourceListDescription asChild className="break-all"><p >
-                                {formatBytes(artifact.size_bytes)} /{" "}
-                                {artifact.content_type}
-                              </p></ResourceListDescription>
+                              <ResourceListTitle asChild className="break-all">
+                                <p>{artifact.name}</p>
+                              </ResourceListTitle>
+                              <ResourceListDescription
+                                asChild
+                                className="break-all"
+                              >
+                                <p>
+                                  {formatBytes(artifact.size_bytes, {
+                                    locale: i18n.language,
+                                  })}{" "}
+                                  / {artifact.content_type}
+                                </p>
+                              </ResourceListDescription>
                               {state !== "available" && (
-                                <ResourceListDescription asChild><p >
-                                  {t("artifacts." + state)}
-                                </p></ResourceListDescription>
+                                <ResourceListDescription asChild>
+                                  <p>{t("artifacts." + state)}</p>
+                                </ResourceListDescription>
                               )}
                             </div>
                             {artifact.sha256 && (
@@ -245,15 +255,20 @@ export function ArtifactsPage() {
                             </time>
                           </div>
                           {artifact.sha256 && (
-                            <ResourceListDescription asChild className="ml-6 min-w-0"><p >
-                              SHA-256:{" "}
-                              <code
-                                title={artifact.sha256}
-                                className="font-mono"
-                              >
-                                {artifact.sha256.slice(0, 12)}...
-                              </code>
-                            </p></ResourceListDescription>
+                            <ResourceListDescription
+                              asChild
+                              className="ml-6 min-w-0"
+                            >
+                              <p>
+                                SHA-256:{" "}
+                                <code
+                                  title={artifact.sha256}
+                                  className="font-mono"
+                                >
+                                  {artifact.sha256.slice(0, 12)}...
+                                </code>
+                              </p>
+                            </ResourceListDescription>
                           )}
                           {actionError?.id === artifact.id && (
                             <Notice
@@ -287,12 +302,6 @@ export function ArtifactsPage() {
       </QueryState>
     </div>
   );
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return bytes + " B";
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KiB";
-  return (bytes / (1024 * 1024)).toFixed(1) + " MiB";
 }
 
 function formatDate(value: string): string {

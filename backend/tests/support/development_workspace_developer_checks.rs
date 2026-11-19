@@ -364,15 +364,14 @@ pub(super) async fn exercise_devops(app:&Router,pool:&PgPool,workspace:Uuid,data
     let client=reqwest::Client::new();
     let current=store::workspace(pool,workspace).await.unwrap();
     let target=json!({"schema":"forge/kubernetes-environment/v1","cluster":"fixture","namespace":"product","release":"product","chart":"chart","health_url":"https://product.example.test/health"});
-    assert_eq!(current.profile["services"],json!([]));
-    assert_eq!(current.runtime,"stopped");
-    let environment=Uuid::new_v4();
-    sqlx::query("INSERT INTO environments(id,project_id,name,kubernetes_target) VALUES($1,$2,$3,$4)")
-        .bind(environment).bind(current.project_id).bind(environment.to_string()).bind(&target).execute(pool).await.unwrap();
-    let recipes_path=catalog.join("targets").join(current.catalog_target_id.to_string()).join("recipes.json");
-    let mut recipes:Value=serde_json::from_slice(&std::fs::read(&recipes_path).unwrap()).unwrap();
-    recipes["recipes"]["release"]["jobs"]["deploy"]["helm_deploy"]["environment_id"]=json!(environment);
-    std::fs::write(&recipes_path,serde_json::to_vec(&recipes).unwrap()).unwrap();
+    sqlx::query("UPDATE environments SET kubernetes_target=$2 WHERE id=$1").bind(current.environment_id).bind(&target).execute(pool).await.unwrap();
+    let environment_hash=store::request_hash(&target).unwrap();
+    sqlx::query("UPDATE development_workspaces SET environment_hash=$2,runtime='running',desired_runtime='running' WHERE id=$1").bind(workspace).bind(&environment_hash).execute(pool).await.unwrap();
+    let public_path=catalog.join("targets").join(current.catalog_target_id.to_string()).join("public.json");
+    let mut public:Value=serde_json::from_slice(&std::fs::read(&public_path).unwrap()).unwrap();
+    public["environment_hash"]=json!(environment_hash);
+    std::fs::write(public_path,serde_json::to_vec(&public).unwrap()).unwrap();
+    sqlx::query("UPDATE development_workspaces SET catalog_hash=$2 WHERE id=$1").bind(workspace).bind(store::request_hash(&public).unwrap()).execute(pool).await.unwrap();
     let (status,principal)=http(app,"GET","/api/v1/auth/principal",Some(DEVOPS_TOKEN),json!(null)).await;
     assert_eq!(status,StatusCode::OK,"{principal}");
     let developer_actor:Uuid=sqlx::query_scalar("SELECT id FROM users WHERE central_sub=$1").bind(data["subject"].as_str().unwrap()).fetch_one(pool).await.unwrap();
@@ -402,23 +401,6 @@ pub(super) async fn exercise_devops(app:&Router,pool:&PgPool,workspace:Uuid,data
     let release=json!({"action":"check","recipe":"release","source_commit":commit,"source_pipeline_id":publication});
     assert_eq!(http(app,"POST",&path,Some(DEVOPS_TOKEN),json!({"operation_id":Uuid::new_v4(),"expected_version":version,"command":release})).await.0,StatusCode::FORBIDDEN);
     client.post(&endpoint).json("deployment_running").send().await.unwrap().error_for_status().unwrap();
-    // The source binding stays immutable even when delivery uses another target.
-    sqlx::query("UPDATE environments SET url='https://changed.example.invalid' WHERE id=$1")
-        .bind(current.environment_id).execute(pool).await.unwrap();
-    let (status,blocked)=http(app,"POST",&path,Some(DEVOPS_TOKEN),json!({"operation_id":Uuid::new_v4(),"expected_version":version,"command":release})).await;
-    assert_eq!(status,StatusCode::CONFLICT,"{blocked}");
-    assert_eq!(blocked["error"]["message"],"workspace_environment_target_drift");
-    sqlx::query("UPDATE environments SET url=NULL WHERE id=$1").bind(current.environment_id).execute(pool).await.unwrap();
-    let foreign_project=Uuid::new_v4();let foreign_environment=Uuid::new_v4();
-    sqlx::query("INSERT INTO projects(id,name,repository_url) VALUES($1,'Foreign target','https://fixture.invalid/foreign.git')")
-        .bind(foreign_project).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO environments(id,project_id,name,kubernetes_target) VALUES($1,$2,'Foreign target',$3)")
-        .bind(foreign_environment).bind(foreign_project).bind(&target).execute(pool).await.unwrap();
-    recipes["recipes"]["release"]["jobs"]["deploy"]["helm_deploy"]["environment_id"]=json!(foreign_environment);
-    std::fs::write(&recipes_path,serde_json::to_vec(&recipes).unwrap()).unwrap();
-    assert_eq!(http(app,"POST",&path,Some(DEVOPS_TOKEN),json!({"operation_id":Uuid::new_v4(),"expected_version":version,"command":release})).await.0,StatusCode::NOT_FOUND);
-    recipes["recipes"]["release"]["jobs"]["deploy"]["helm_deploy"]["environment_id"]=json!(environment);
-    std::fs::write(&recipes_path,serde_json::to_vec(&recipes).unwrap()).unwrap();
     for command in [json!({"action":"check","recipe":"unit","source_commit":commit}),
         json!({"action":"check","recipe":"release","source_commit":commit}),
         json!({"action":"prepare","sources":[],"local":{"machine_id":Uuid::new_v4(),"profile_hash":current.profile_hash,"repositories":[],"tools":[]}})] {
@@ -457,25 +439,8 @@ pub(super) async fn exercise_devops(app:&Router,pool:&PgPool,workspace:Uuid,data
     let (status,proof)=http(app,"GET",&format!("/api/v1/pipelines/{pipeline}"),Some(DEVOPS_TOKEN),json!(null)).await;
     assert_eq!(status,StatusCode::OK,"{proof}");
     assert_eq!(proof["plan"]["plan"]["jobs"][0]["helm_deploy"]["source_pipeline_id"],publication.to_string());
-    assert_eq!(proof["plan"]["plan"]["jobs"][0]["helm_deploy"]["environment_id"],environment.to_string());
-    let saved:Value=sqlx::query_scalar("SELECT execution_plan FROM development_workspace_operations WHERE id=$1")
-        .bind(operation).fetch_one(pool).await.unwrap();
-    assert_eq!(saved["environment"],target);
-    assert_eq!(saved["environmentHash"],store::request_hash(&target).unwrap());
-    let unchanged=store::workspace(pool,workspace).await.unwrap();
-    assert_eq!(unchanged.environment_id,current.environment_id);
-    assert_eq!(unchanged.environment_hash,current.environment_hash);
-    assert_eq!(unchanged.runtime,"stopped");
-    // Original-key replay retains the accepted selection after recipe changes.
-    recipes["recipes"]["release"]["jobs"]["deploy"]["helm_deploy"]["environment_id"]=json!(foreign_environment);
-    std::fs::write(&recipes_path,serde_json::to_vec(&recipes).unwrap()).unwrap();
-    let (status,replayed)=http(app,"POST",&path,Some(DEVOPS_TOKEN),json!({"operation_id":operation,"expected_version":version,"command":release})).await;
-    assert_eq!(status,StatusCode::OK,"{replayed}");
-    let retained:Value=sqlx::query_scalar("SELECT execution_plan FROM development_workspace_operations WHERE id=$1")
-        .bind(operation).fetch_one(pool).await.unwrap();
-    assert_eq!(retained,saved);
     client.post(&endpoint).json("stale").send().await.unwrap().error_for_status().unwrap();
-    let capabilities=json!({"executorKinds":["kubernetes"],"jobKinds":["helm-deploy-v1"],"helmTargets":[environment],"pipelineVariables":true});
+    let capabilities=json!({"executorKinds":["kubernetes"],"jobKinds":["helm-deploy-v1"],"helmTargets":[current.environment_id],"pipelineVariables":true});
     let (status,registered)=http(app,"POST","/api/v1/runner/register",None,json!({"protocolVersion":1,"registrationToken":"workspace-runner-fixture","name":"devops-fence","capabilities":capabilities})).await;
     assert_eq!(status,StatusCode::CREATED,"{registered}");
     let token=registered["credential"].as_str().unwrap();

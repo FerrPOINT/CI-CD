@@ -1,4 +1,8 @@
-import { downloadBlob } from "@pdlc/ui/lib";
+import {
+  createApiError,
+  downloadBlob,
+  type ApiErrorDetail as SharedApiErrorDetail,
+} from "@pdlc/ui/lib";
 import { currentSession } from "./auth";
 import {
   getPlatformProduct,
@@ -10,8 +14,7 @@ const BASE = `${import.meta.env.BASE_URL}api/v1`;
 
 export type ApiErrorKind = "api" | "network" | "cancelled";
 
-export interface ApiErrorDetail {
-  field?: string;
+export interface ApiErrorDetail extends SharedApiErrorDetail {
   code: string;
   message: string;
 }
@@ -23,6 +26,7 @@ export class ApiError extends Error {
   readonly requestId?: string;
   readonly details?: ApiErrorDetail[];
   readonly retryAfterSeconds?: number;
+  readonly body?: unknown;
 
   constructor(input: {
     kind: ApiErrorKind;
@@ -32,6 +36,7 @@ export class ApiError extends Error {
     requestId?: string;
     details?: ApiErrorDetail[];
     retryAfterSeconds?: number;
+    body?: unknown;
   }) {
     const status = input.status ?? 0;
     const message = input.message;
@@ -43,6 +48,7 @@ export class ApiError extends Error {
     this.requestId = input.requestId;
     this.details = input.details;
     this.retryAfterSeconds = input.retryAfterSeconds;
+    this.body = input.body;
   }
 }
 
@@ -89,23 +95,37 @@ export type DownloadedArtifact = {
 export async function downloadArtifact(
   artifactId: string,
 ): Promise<DownloadedArtifact> {
-  return download(`/artifacts/${encodeURIComponent(artifactId)}/download`, "artifact", "application/octet-stream");
+  return download(
+    `/artifacts/${encodeURIComponent(artifactId)}/download`,
+    "artifact",
+    "application/octet-stream",
+  );
 }
 
-export async function downloadPullPatch(repositoryId: string, number: number, baseSha: string, headSha: string): Promise<DownloadedArtifact> {
+export async function downloadPullPatch(
+  repositoryId: string,
+  number: number,
+  baseSha: string,
+  headSha: string,
+): Promise<DownloadedArtifact> {
   const query = new URLSearchParams({ base_sha: baseSha, head_sha: headSha });
-  return download(`/catalog/repositories/${encodeURIComponent(repositoryId)}/pulls/${number}/patch?${query}`, `pr-${number}-${headSha}.patch`, "text/plain");
+  return download(
+    `/catalog/repositories/${encodeURIComponent(repositoryId)}/pulls/${number}/patch?${query}`,
+    `pr-${number}-${headSha}.patch`,
+    "text/plain",
+  );
 }
 
-async function download(path: string, fallbackFilename: string, accept: string): Promise<DownloadedArtifact> {
+async function download(
+  path: string,
+  fallbackFilename: string,
+  accept: string,
+): Promise<DownloadedArtifact> {
   const owner = currentSession();
   const privateState = capturePlatformPrivateState();
-  const response = await authenticatedFetch(
-    path,
-    {
-      headers: { Accept: accept },
-    },
-  );
+  const response = await authenticatedFetch(path, {
+    headers: { Accept: accept },
+  });
   if (!response.ok) {
     const error = await apiErrorFromResponse(response);
     requireAuthority(owner, privateState);
@@ -180,21 +200,27 @@ export function apiRetry(failureCount: number, error: unknown): boolean {
 }
 
 async function apiErrorFromResponse(response: Response): Promise<ApiError> {
-  const retryAfterSeconds = parseRetryAfter(
-    response.headers.get("Retry-After"),
-  );
-  const requestId = response.headers.get("x-request-id") ?? undefined;
   const body = await response.json().catch(() => null);
-  const envelope = parseErrorEnvelope(body);
+  const decoded = createApiError(
+    response,
+    body,
+    body === null
+      ? response.statusText || `HTTP ${response.status}`
+      : undefined,
+  );
+  const details = decoded.details?.filter(
+    (detail): detail is ApiErrorDetail =>
+      typeof detail.code === "string" && typeof detail.message === "string",
+  );
   return new ApiError({
     kind: "api",
-    status: response.status,
-    code: envelope?.code,
-    message:
-      envelope?.message ?? (response.statusText || `HTTP ${response.status}`),
-    requestId: envelope?.requestId ?? requestId,
-    details: envelope?.details,
-    retryAfterSeconds,
+    status: decoded.status,
+    code: decoded.code,
+    message: decoded.message,
+    requestId: decoded.requestId,
+    details: details?.length ? details : undefined,
+    retryAfterSeconds: decoded.retryAfterSeconds,
+    body: decoded.body,
   });
 }
 
@@ -217,57 +243,4 @@ function filenameFromDisposition(value: string | null): string | undefined {
   if (encoded) return decodeURIComponent(encoded);
   const quoted = value.match(/filename="([^"]+)"/i)?.[1];
   return quoted ?? value.match(/filename=([^;\s]+)/i)?.[1];
-}
-
-function parseRetryAfter(value: string | null): number | undefined {
-  if (!value) return undefined;
-  const seconds = Number(value);
-  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds);
-  const date = Date.parse(value);
-  if (Number.isNaN(date)) return undefined;
-  return Math.max(0, Math.ceil((date - Date.now()) / 1000));
-}
-
-function parseErrorEnvelope(body: unknown):
-  | {
-      code?: string;
-      message?: string;
-      requestId?: string;
-      details?: ApiErrorDetail[];
-    }
-  | undefined {
-  if (!isRecord(body) || !isRecord(body.error)) return undefined;
-  const error = body.error;
-  return {
-    code: typeof error.code === "string" ? error.code : undefined,
-    message: typeof error.message === "string" ? error.message : undefined,
-    requestId:
-      typeof error.request_id === "string" ? error.request_id : undefined,
-    details: parseDetails(error.details),
-  };
-}
-
-function parseDetails(value: unknown): ApiErrorDetail[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const details = value.flatMap((item): ApiErrorDetail[] => {
-    if (
-      !isRecord(item) ||
-      typeof item.code !== "string" ||
-      typeof item.message !== "string"
-    ) {
-      return [];
-    }
-    return [
-      {
-        code: item.code,
-        message: item.message,
-        field: typeof item.field === "string" ? item.field : undefined,
-      },
-    ];
-  });
-  return details.length > 0 ? details : undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }

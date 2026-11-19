@@ -7,12 +7,6 @@ workspace через `command:{action:"adopt_profile",catalog_target_id}` в о�
 identity; новые агенты/окружения не создаются, старые операции не переписываются.
 Подробности и отказы описаны в [контракте workspace](DEVELOPMENT_WORKSPACES.md#принятие-новой-редакции-профиля).
 
-После принятия профиля configured Developer повторно использует существующий
-`Prepare { sources, local }`. Для checkpoint sources и локальный отчёт содержат
-его реальный SHA. Forge сверяет закрытую сессию этой же задачи, текущее назначение,
-точный опубликованный candidate HEAD и Git ancestry от неизменяемого начального
-commit Tracker. Нового действия или альтернативного протокола подготовки нет.
-
 Для явно опубликованного Base-native delivery recipe исходный workspace Check
 возвращает `result.baseOperationObservation` (`forge/base-operation-observation/v1`):
 workspace operation/workspace IDs, `sourcePipelineId`, `sourceCommit`, bounded
@@ -37,12 +31,6 @@ workspace/pipeline IDs и исторические GET сохраняются. �
 receipt возвращается как `result.state:"unknown"` с
 `reason:"workspace_deployment_receipt_unconfirmed"` и
 `requiresReconciliation:true`. [Поля и границы](DEVELOPMENT_WORKSPACES.md).
-
-Опубликованный Helm delivery Check с `requiresRuntime:false` может выбирать
-другое существующее окружение того же Forge-проекта через имеющееся
-`helm_deploy.environment_id`. Source workspace и её environment/hash сохраняются;
-выбранная цель и hash фиксируются в исходном плане, сверяются перед Helm и
-используются при чтении точной квитанции. Новых полей запроса нет.
 
 Отдельное семейство `/development-workspaces`: реестр, сессии, именованные
 проверки и original-key async lifecycle. [Контракт и recovery](DEVELOPMENT_WORKSPACES.md).
@@ -2494,6 +2482,10 @@ SHA и дату. Одинаковая операция PR/автора возв�
 с тем же ключом — 409. Новая запись/patch/checks с изменившейся версией — 409.
 Неизвестное сохранение проверять GET по operation_id, затем повторять исходное
 тело с тем же ключом. Старые записи сохраняются после изменения SHA/restart.
+UI сохраняет исходный intent в session journal Base по actor/repository/PR до
+отправки. HTTP 408 не очищает ключ. Отказ readback не отменяет неизвестную запись;
+очистка допускается после точного подтверждения результата или определённого
+отказа самого POST, без повторной выдачи нового ключа при неизвестном исходе.
 
 Read endpoints используют обычный Repository/Space/Project admission. Запись
 замечания использует существующее право Developer/RepositoryWrite, включая

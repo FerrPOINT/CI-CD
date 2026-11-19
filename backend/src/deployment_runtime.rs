@@ -30,23 +30,6 @@ pub(crate) async fn prepare(
 ) -> Result<Option<DeploymentOffer>, ApiError> {
     use crate::domain::helm_deploy::{DeploymentObservation, ReleaseMetadata, RollbackRelease};
     spec.validate().map_err(ApiError::conflict)?;
-    let source_delivery: Option<(Uuid, Uuid, Value)> = if plan["config_source"] == "development_workspace" {
-        // The trigger and operation variables commit with pipeline creation.
-        // Human creation may precede the worker's pipeline_id projection.
-        Some(sqlx::query_as(
-            "SELECT o.id,w.id,o.execution_plan FROM development_workspace_operations o
-             JOIN development_workspaces w ON w.id=o.workspace_id
-             JOIN pipelines p ON p.id=$1 AND p.project_id=w.project_id
-             JOIN pipeline_triggers t ON t.pipeline_id=p.id AND t.project_id=p.project_id
-                AND t.source='development-workspace' AND t.idempotency_key=o.id::text
-             WHERE o.id::text=p.variables->>'development_workspace_operation_id'
-             AND w.id::text=p.variables->>'development_workspace_id'
-             AND w.retired_at IS NULL
-             AND (o.pipeline_id IS NULL OR o.pipeline_id=p.id)
-             FOR UPDATE OF w",
-        ).bind(pipeline_id).fetch_optional(&mut **tx).await.map_err(ApiError::internal)?
-            .ok_or_else(|| ApiError::conflict("workspace_delivery_requires_session_owner"))?)
-    } else { None };
     // The instance row is the common delivery/lifecycle fence. Admission is
     // checked before Helm can apply replicas from an ordinary manifest.
     let workspace: Option<(Uuid,String,String,String)> = sqlx::query_as(
@@ -58,19 +41,10 @@ pub(crate) async fn prepare(
         if desired != "running" || observed != "running" {
             return Err(ApiError::conflict("workspace_must_be_running_for_delivery"));
         }
-        if source_delivery.as_ref().is_some_and(|(_, source, _)| *source != workspace) {
-            return Err(ApiError::conflict("workspace_delivery_requires_session_owner"));
-        }
-    }
-    // Source authority belongs to the original workspace even when the app is
-    // delivered into an independent project environment with no runtime owner.
-    if let Some(workspace) = source_delivery.as_ref().map(|(_, workspace, _)| *workspace).or(workspace_id) {
         let blocked: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM development_workspace_operations WHERE workspace_id=$1
-             AND state IN ('queued','running','unknown') AND (pipeline_id IS NULL OR pipeline_id<>$2)
-             AND id IS DISTINCT FROM $3)",
-        ).bind(workspace).bind(pipeline_id).bind(source_delivery.as_ref().map(|(operation, _, _)| *operation))
-            .fetch_one(&mut **tx).await.map_err(ApiError::internal)?;
+             AND state IN ('queued','running','unknown') AND (pipeline_id IS NULL OR pipeline_id<>$2))",
+        ).bind(workspace).bind(pipeline_id).fetch_one(&mut **tx).await.map_err(ApiError::internal)?;
         if blocked {
             return Err(ApiError::conflict("workspace_operation_blocks_delivery"));
         }
@@ -87,10 +61,10 @@ pub(crate) async fn prepare(
                     AND o.expected_version>started.expected_version
                  JOIN execution_attempts a ON a.id=$3
                  JOIN jobs j ON j.id=a.job_id
-                 JOIN stages stage ON stage.id=j.stage_id AND stage.pipeline_id=$2
+                 JOIN stages stage ON stage.id=j.stage_id AND stage.pipeline_id=o.pipeline_id
                  LEFT JOIN execution_attempt_human_owners retry ON retry.attempt_id=a.id
                  JOIN users u ON u.id=o.actor_id
-                 WHERE s.workspace_id=$1 AND s.ended_at IS NULL AND o.id=$6
+                 WHERE s.workspace_id=$1 AND s.ended_at IS NULL AND o.pipeline_id=$2
                     AND o.state IN ('running','failed') AND u.enabled
                     AND o.request->>'source_commit'=$4
                     AND ((s.machine_assignment IS NULL AND u.role<>'service_account'
@@ -103,10 +77,7 @@ pub(crate) async fn prepare(
                         AND o.request->>'action'='check'
                         AND o.request->>'source_pipeline_id'=$5
                         AND a.attempt_no=1 AND o.state='running')))",
-            ).bind(workspace).bind(pipeline_id).bind(attempt_id).bind(commit)
-                .bind(spec.source_pipeline_id.map(|id| id.to_string()))
-                .bind(source_delivery.as_ref().map(|(operation, _, _)| *operation))
-                .fetch_one(&mut **tx).await.map_err(ApiError::internal)?,
+            ).bind(workspace).bind(pipeline_id).bind(attempt_id).bind(commit).bind(spec.source_pipeline_id.map(|id| id.to_string())).fetch_one(&mut **tx).await.map_err(ApiError::internal)?,
             Some("repository") => sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM development_workspace_sessions s JOIN pipeline_human_owners p
                  ON p.owner_subject=s.owner_subject WHERE s.workspace_id=$1 AND s.ended_at IS NULL AND p.pipeline_id=$2)",
@@ -168,17 +139,6 @@ pub(crate) async fn prepare(
     }
     let target_config =
         target.ok_or_else(|| ApiError::conflict("Environment has no Kubernetes target"))?;
-    if let Some((_, _, saved)) = source_delivery {
-        // Recheck the original owner-selected target immediately before granting
-        // the Helm effect; a delayed job must not adopt an edited environment.
-        if crate::development_workspaces::delivery_environment(&saved)? != Some(spec.environment_id)
-            || saved["environment"] != target_config
-            || saved["environmentHash"] != cicd_infra::development_workspace::request_hash(&target_config)
-                .map_err(crate::development_workspaces::error)?
-        {
-            return Err(ApiError::conflict("workspace_environment_target_drift"));
-        }
-    }
     let target: KubernetesTarget = serde_json::from_value(target_config.clone())
         .map_err(|_| ApiError::conflict("Invalid Kubernetes environment"))?;
     target.validate().map_err(ApiError::conflict)?;
@@ -610,7 +570,7 @@ pub(crate) async fn workspace_observation(
          JOIN pipeline_plans pp ON pp.pipeline_id=p.id
          JOIN stages s ON s.pipeline_id=p.id JOIN jobs j ON j.stage_id=s.id
          JOIN execution_attempts a ON a.job_id=j.id
-         JOIN deployments d ON d.pipeline_id=p.id AND d.execution_attempt_id=a.id AND d.environment_id=$8
+         JOIN deployments d ON d.pipeline_id=p.id AND d.execution_attempt_id=a.id AND d.environment_id=w.environment_id
          WHERE o.id=$1 AND o.workspace_id=$2 AND o.pipeline_id=$3
          AND p.commit_sha=$4 AND pp.resolved_commit_sha=$4
          AND pp.config_source='development_workspace' AND pp.raw_config=$5 AND pp.config_sha256=$6
@@ -619,7 +579,7 @@ pub(crate) async fn workspace_observation(
          AND j.name=$7 AND j.command='forge:helm-deploy' AND a.status=j.status
          AND a.attempt_no=(SELECT max(current.attempt_no) FROM execution_attempts current WHERE current.job_id=j.id)
          AND d.runtime_phase='finished' AND d.runtime_input IS NOT NULL AND d.runtime_receipt IS NOT NULL"
-    ).bind(operation).bind(workspace).bind(pipeline).bind(commit).bind(&raw).bind(&hash).bind(key).bind(spec.environment_id)
+    ).bind(operation).bind(workspace).bind(pipeline).bind(commit).bind(&raw).bind(&hash).bind(key)
         .fetch_all(&mut **tx).await.map_err(ApiError::internal)?;
     if rows.len() != 1 { return Err(unavailable()); }
     let (id, environment, attempt, job_id, input, observed, plan, plan_hash) = &rows[0];

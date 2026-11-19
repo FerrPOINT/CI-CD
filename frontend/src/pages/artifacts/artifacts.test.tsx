@@ -10,7 +10,7 @@ const clientMocks = vi.hoisted(() => ({
 }))
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string, options?: { name?: string }) => options?.name ? key + ' ' + options.name : key }),
+  useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, options?: { name?: string }) => options?.name ? key + ' ' + options.name : key }),
 }))
 vi.mock('@/api/hooks', () => ({
   useArtifacts: () => ({
