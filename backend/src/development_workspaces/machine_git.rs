@@ -149,9 +149,9 @@ pub(crate) async fn admit(
     .await?;
     let allowed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM repository_catalog
-         WHERE storage_name=$1 AND group_id=$2 AND kind='hosted' AND ready AND (NOT $3 OR id=$4))",
+         WHERE id=$1 AND group_id=$2 AND kind='hosted' AND ready AND (NOT $3 OR id=$4))",
     )
-    .bind(storage)
+    .bind(repository.id)
     .bind(proof.source_group)
     .bind(write)
     .bind(workspace.repository_id)
