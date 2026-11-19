@@ -1,8 +1,12 @@
 //! Published owner catalog. Public requests select UUIDs, never paths or commands.
 
 use crate::api::{ApiError, AppState};
+use cicd_domain::development_workspace::SelectedSource;
+use pdlc_shared::space_access::SpaceRef;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sqlx::PgExecutor;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -12,6 +16,8 @@ pub struct SourceRepository {
     pub key: String,
     pub repository_id: Uuid,
     pub clone_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_path: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -127,6 +133,9 @@ pub(crate) fn target(state: &AppState, id: Uuid) -> Result<TargetChoice, ApiErro
         }
     }
     for repository in &choice.repositories {
+        if repository.checkout_path.is_some() {
+            return Err(ApiError::conflict("workspace_catalog_checkout_path_reserved"));
+        }
         let url = reqwest::Url::parse(&repository.clone_url)
             .map_err(|_| ApiError::conflict("workspace_clone_url_invalid"))?;
         if repository.repository_id.is_nil()
@@ -140,6 +149,148 @@ pub(crate) fn target(state: &AppState, id: Uuid) -> Result<TargetChoice, ApiErro
         }
     }
     Ok(choice)
+}
+
+pub(super) struct ProjectSourceGroup {
+    pub(super) id: Uuid,
+    pub(super) space: SpaceRef,
+    slug: String,
+}
+
+pub(super) async fn project_source_group(
+    db: impl PgExecutor<'_>,
+    primary: Uuid,
+) -> Result<ProjectSourceGroup, ApiError> {
+    let (id, slug, registry_instance_id, space_id) = sqlx::query_as(
+        "SELECT g.id,g.slug,c.registry_instance_id,c.space_id
+         FROM repository_catalog r
+         JOIN git_groups g ON g.id=r.group_id
+         JOIN forge_space_catalog c ON c.group_id=r.group_id
+         WHERE r.id=$1 AND r.kind='hosted' AND r.ready AND c.state='active'
+         FOR SHARE OF c",
+    )
+    .bind(primary)
+    .fetch_optional(db)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(ApiError::forbidden)?;
+    Ok(ProjectSourceGroup {
+        id,
+        space: SpaceRef {
+            registry_instance_id,
+            space_id,
+        },
+        slug,
+    })
+}
+
+type AttachedSource = (Uuid, String, String, bool);
+
+/// The group owns source membership, the published profile owns explicit paths.
+pub(super) async fn project_sources(
+    db: impl PgExecutor<'_>,
+    group: &ProjectSourceGroup,
+    profile: &Value,
+    configured: &[SourceRepository],
+) -> Result<Vec<SourceRepository>, ApiError> {
+    let attached = sqlx::query_as::<_, AttachedSource>(
+        "SELECT id,slug,kind,ready FROM repository_catalog WHERE group_id=$1
+         ORDER BY slug,id LIMIT 17",
+    )
+    .bind(group.id)
+    .fetch_all(db)
+    .await
+    .map_err(ApiError::internal)?;
+    checkout_sources(
+        &group.slug,
+        profile,
+        configured,
+        attached,
+        crate::repository_catalog::public_git_url,
+    )
+}
+
+fn checkout_sources(
+    group: &str,
+    profile: &Value,
+    configured: &[SourceRepository],
+    attached: Vec<AttachedSource>,
+    clone_url: impl Fn(&str, &str) -> Result<String, ApiError>,
+) -> Result<Vec<SourceRepository>, ApiError> {
+    let invalid = || ApiError::conflict("workspace_project_repository_bindings_invalid");
+    if attached.len() > 16 {
+        return Err(ApiError::conflict("workspace_project_source_limit_exceeded"));
+    }
+    let paths = profile["repositories"].as_array().ok_or_else(invalid)?;
+    let mut remaining = configured
+        .iter()
+        .map(|repo| repo.repository_id)
+        .collect::<BTreeSet<_>>();
+    if remaining.len() != configured.len() {
+        return Err(invalid());
+    }
+    let mut keys = BTreeSet::new();
+    let mut directories = BTreeSet::<String>::new();
+    let mut sources = Vec::new();
+    for (id, slug, kind, ready) in attached {
+        if !ready || kind != "hosted" {
+            return Err(ApiError::conflict(
+                "workspace_project_repository_not_hosted_or_ready",
+            ));
+        }
+        let (key, path) = match configured.iter().find(|repo| repo.repository_id == id) {
+            Some(configured) => {
+                remaining.remove(&id);
+                let path = paths
+                    .iter()
+                    .find(|repo| repo["key"] == configured.key)
+                    .and_then(|repo| repo["path"].as_str())
+                    .ok_or_else(invalid)?;
+                (configured.key.clone(), path.to_owned())
+            }
+            None => (
+                format!("repo-{}", id.simple()),
+                format!("repositories/{group}/{slug}"),
+            ),
+        };
+        let directory = path.to_ascii_lowercase();
+        if !keys.insert(key.clone())
+            || directories.iter().any(|existing| {
+                let existing = Path::new(existing);
+                let next = Path::new(&directory);
+                existing.starts_with(next) || next.starts_with(existing)
+            })
+        {
+            return Err(invalid());
+        }
+        directories.insert(directory);
+        sources.push(SourceRepository {
+            key,
+            repository_id: id,
+            clone_url: clone_url(group, &slug)?,
+            checkout_path: Some(path),
+        });
+    }
+    if !remaining.is_empty() || sources.is_empty() {
+        return Err(invalid());
+    }
+    Ok(sources)
+}
+
+pub(super) fn require_source_bindings(
+    bindings: &[SourceRepository],
+    sources: &[SelectedSource],
+) -> Result<(), ApiError> {
+    if bindings.len() != sources.len()
+        || sources.iter().any(|source| {
+            !bindings.iter().any(|binding| {
+                binding.key == source.key && binding.repository_id == source.repository_id
+            })
+        })
+    {
+        return Err(ApiError::conflict("workspace_source_bindings_mismatch"));
+    }
+    Ok(())
 }
 
 pub(crate) fn choices(
@@ -299,9 +450,6 @@ pub(crate) fn operation_plan(
     let mut delivery_job = None;
     for (name, job) in jobs.iter() {
         if let Some(deployment) = job.get("helm_deploy") {
-            if deployment["environment_id"] != workspace.environment_id.to_string() {
-                return Err(ApiError::conflict("workspace_recipe_environment_mismatch"));
-            }
             if deployment.get("source_pipeline_id").is_some()
                 || (delivery_job.is_some() && source_pipeline_id.is_some())
             {
@@ -346,7 +494,31 @@ pub(crate) fn operation_plan(
         cicd_infra::development_workspace::request_hash(&pipeline).map_err(super::error)?
     );
     plan["pipeline"] = pipeline;
+    if delivery_environment(&plan)?.is_some_and(|id| id != workspace.environment_id)
+        && !(matches!(action, WorkspaceAction::Check { .. })
+            && check.is_some_and(|item| item["executor"] == "forge-delivery" && item["requiresRuntime"] == false))
+    {
+        return Err(ApiError::conflict("workspace_recipe_environment_mismatch"));
+    }
     Ok(plan)
+}
+
+/// The published final pipeline owns delivery selection, independently of the
+/// source workspace's immutable environment. Never select a current recipe here.
+pub(crate) fn delivery_environment(plan: &Value) -> Result<Option<Uuid>, ApiError> {
+    let Some(pipeline) = plan.get("pipeline") else { return Ok(None); };
+    let invalid = || ApiError::conflict("workspace_published_pipeline_invalid");
+    let jobs = pipeline["jobs"].as_object().ok_or_else(invalid)?;
+    let mut selected = None;
+    for job in jobs.values() {
+        if let Some(value) = job.get("helm_deploy") {
+            let spec: crate::domain::helm_deploy::HelmDeploySpec =
+                serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+            spec.validate().map_err(|_| invalid())?;
+            if selected.replace(spec.environment_id).is_some() { return Err(invalid()); }
+        }
+    }
+    Ok(selected)
 }
 
 pub(super) fn runtime_path(root: &Path, target: Uuid, catalog: Uuid) -> PathBuf {
@@ -510,10 +682,59 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{runtime_path, validate_adoption, validate_developer_checks, validate_recipe, SourceRepository, TargetChoice};
+    use super::{checkout_sources, delivery_environment, runtime_path, validate_adoption, validate_developer_checks, validate_recipe, SourceRepository, TargetChoice};
     use serde_json::{json, Value};
     use std::path::Path;
     use uuid::Uuid;
+
+    #[test]
+    fn delivery_target_is_one_valid_published_environment_independent_of_source() {
+        let source = Uuid::new_v4();
+        let selected = Uuid::new_v4();
+        let spec = json!({"environment_id":selected,"images":{"image":{"job":"publish","artifact":"out/image.json"}},"receipt_artifact":"out/release.json"});
+        let plan = json!({"pipeline":{"version":1,"jobs":{"deploy":{"helm_deploy":spec}}}});
+        assert_ne!(selected, source);
+        assert_eq!(delivery_environment(&plan).unwrap(), Some(selected));
+        let mut same = plan.clone();
+        same["pipeline"]["jobs"]["deploy"]["helm_deploy"]["environment_id"] = json!(source);
+        assert_eq!(delivery_environment(&same).unwrap(), Some(source));
+        for invalid in [json!(Uuid::nil()), json!("foreign"), Value::Null] {
+            let mut changed = plan.clone();
+            changed["pipeline"]["jobs"]["deploy"]["helm_deploy"]["environment_id"] = invalid;
+            assert!(delivery_environment(&changed).is_err());
+        }
+        let mut multiple = plan.clone();
+        multiple["pipeline"]["jobs"]["other"] = json!({"helm_deploy":spec});
+        assert!(delivery_environment(&multiple).is_err());
+        multiple["pipeline"]["jobs"]["other"]["helm_deploy"]["environment_id"] = json!(source);
+        assert!(delivery_environment(&multiple).is_err());
+        assert_eq!(delivery_environment(&json!({"pipeline":{"jobs":{"prepare":{"commands":["check"]}}}})).unwrap(), None);
+        assert_eq!(delivery_environment(&json!({"baseResourceTarget":{}})).unwrap(), None);
+    }
+
+    #[test]
+    fn attached_sources_keep_profile_paths_and_include_new_repositories() {
+        let (_, mut profile, _, _) = adoption_fixture();
+        let primary = profile.repository_id;
+        profile.profile["repositories"][0]["path"] = serde_json::json!("sources/app");
+        let infra = Uuid::new_v4();
+        let row = |id, slug: &str| (id, slug.into(), "hosted".into(), true);
+        let url = |group: &str, slug: &str| Ok(format!("https://fixture.invalid/git/{group}/{slug}.git"));
+        let sources = checkout_sources(
+            "project", &profile.profile, &profile.repositories,
+            vec![row(infra, "infra"), row(primary, "app")],
+            url,
+        ).unwrap();
+        assert_eq!(sources[0].repository_id, infra);
+        assert_eq!(sources[0].checkout_path.as_deref(), Some("repositories/project/infra"));
+        assert_eq!(sources[1].repository_id, primary);
+        assert_eq!(sources[1].checkout_path.as_deref(), Some("sources/app"));
+        assert!(checkout_sources("project", &profile.profile, &profile.repositories, vec![row(infra, "infra")], url).is_err());
+        profile.profile["repositories"][0]["path"] = serde_json::json!("repositories/project/infra/nested");
+        assert!(checkout_sources(
+            "project", &profile.profile, &profile.repositories, vec![row(infra, "infra"), row(primary, "app")], url,
+        ).is_err());
+    }
 
     fn adoption_fixture()->(cicd_infra::development_workspace::Workspace,TargetChoice,TargetChoice,Value) {
         let (project,repository,environment,target)=(Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4());
@@ -521,7 +742,7 @@ mod tests {
         let previous=TargetChoice {id:target,repository_id:repository,configuration_id:Some(project),
             profile_id:Uuid::new_v4(),environment_id:environment,environment_hash:"a".repeat(64),name:"Current".into(),kind:"existing".into(),
             public_origin:None,profile_hash:cicd_infra::development_workspace::request_hash(&profile).unwrap(),profile,
-            repositories:vec![SourceRepository{key:"source".into(),repository_id:repository,clone_url:"https://fixture.invalid/repo.git".into()}]};
+            repositories:vec![SourceRepository{key:"source".into(),repository_id:repository,clone_url:"https://fixture.invalid/repo.git".into(),checkout_path:None}]};
         let workspace=serde_json::from_value(serde_json::json!({"id":Uuid::new_v4(),"project_id":project,"repository_id":repository,
             "tracker_instance_id":Uuid::new_v4(),"tracker_project_id":Uuid::new_v4(),"environment_id":environment,"environment_hash":previous.environment_hash,
             "name":"Current","profile_id":previous.profile_id,"target_id":target,"catalog_target_id":target,

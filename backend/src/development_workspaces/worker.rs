@@ -148,6 +148,16 @@ async fn execute(
         if store::request_hash(&environment).map_err(super::error)? != workspace.environment_hash {
             return Err(ApiError::conflict("workspace_environment_target_drift"));
         }
+        let selected = super::catalog::delivery_environment(&work.execution_plan)?
+            .unwrap_or(workspace.environment_id);
+        let environment = if selected == workspace.environment_id { environment } else {
+            super::catalog::execution_target(pool, selected, workspace.project_id).await?
+        };
+        if work.execution_plan["environment"] != environment
+            || work.execution_plan["environmentHash"] != store::request_hash(&environment).map_err(super::error)?
+        {
+            return Err(ApiError::conflict("workspace_environment_target_drift"));
+        }
     }
     let action: WorkspaceAction = serde_json::from_value(work.request.clone())
         .map_err(|_| ApiError::conflict("workspace_saved_command_invalid"))?;
@@ -259,7 +269,7 @@ async fn execute(
                 return Err(ApiError::forbidden());
             };
             let candidate = original.assignment.source["candidate_ref"].as_str().ok_or_else(ApiError::forbidden)?;
-            confirm_commit(state, &storage, source_commit, Some(candidate)).await?;
+            confirm_commit(&state.git.root, &storage, source_commit, Some(candidate)).await?;
             let observation = super::base_delivery::observation(state, &mut tx, &workspace,
                 work.id, &work.execution_plan, &action).await?;
             original.clock.bind_commit_clock(&mut tx).await?;
@@ -345,15 +355,34 @@ async fn execute(
                 result
             }
             WorkspaceAction::Prepare{sources,local} => {
+                if let Some(proof)=machine.as_ref() {
+                    if let Some(preparation)=&proof.preparation {
+                        super::machine::require_preparation_checkout(&state.git.root,&mut tx,&workspace,
+                            &proof.assignment,preparation,work.id,&action).await?;
+                    }
+                }
                 if local.profile_hash!=workspace.profile_hash {return Err(ApiError::conflict("workspace_local_profile_mismatch"));}
                 let expected_tools=workspace.profile["tools"].as_array().ok_or_else(||ApiError::conflict("workspace_profile_tools_missing"))?.iter().filter(|tool|tool["location"]!="forge").collect::<Vec<_>>();
                 if expected_tools.len()!=local.tools.len() || expected_tools.iter().any(|expected|local.tools.iter().filter(|actual|expected["name"]==actual.name && expected["version"]==actual.requirement).count()!=1) {return Err(ApiError::conflict("workspace_local_tool_report_incomplete"));}
-                let bindings=work.execution_plan["repositories"].as_array().ok_or_else(||ApiError::conflict("workspace_source_bindings_missing"))?;
-                if bindings.len()!=sources.len() || sources.iter().any(|source|!bindings.iter().any(|item|item["key"]==source.key && item["repository_id"]==source.repository_id.to_string())) {return Err(ApiError::conflict("workspace_source_bindings_mismatch"));}
+                let bindings: Vec<super::catalog::SourceRepository> =
+                    serde_json::from_value(work.execution_plan["repositories"].clone())
+                        .map_err(|_| ApiError::conflict("workspace_source_bindings_missing"))?;
+                super::catalog::require_source_bindings(&bindings, sources)?;
                 for source in sources {
-                    let repository:String=sqlx::query_scalar("SELECT storage_name FROM repository_catalog WHERE id=$1").bind(source.repository_id).fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
-                    if !crate::api::authz_mw::repository_scope_allows(pool,&repository,actor,global,Role::Developer,None).await? {return Err(ApiError::forbidden());}
-                    confirm_commit(state,&repository,&source.commit,None).await?;
+                    let repository: String = sqlx::query_scalar(
+                        "SELECT storage_name FROM repository_catalog WHERE id=$1
+                         AND ($2::uuid IS NULL OR (group_id=$2 AND kind='hosted' AND ready)) FOR SHARE",
+                    )
+                    .bind(source.repository_id)
+                    .bind(machine.as_ref().map(|proof| proof.source_group))
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(ApiError::internal)?
+                    .ok_or_else(ApiError::forbidden)?;
+                    if machine.is_none() && !crate::api::authz_mw::repository_scope_allows(pool,&repository,actor,global,Role::Developer,None).await? {
+                        return Err(ApiError::forbidden());
+                    }
+                    confirm_commit(&state.git.root,&repository,&source.commit,None).await?;
                 }
                 sqlx::query("UPDATE development_workspaces SET sources=$2,local_preparation=$3,preparation='unprepared' WHERE id=$1")
                     .bind(workspace.id).bind(serde_json::to_value(sources).unwrap()).bind(serde_json::to_value(local).unwrap()).execute(&mut *tx).await.map_err(ApiError::internal)?;
@@ -370,7 +399,7 @@ async fn execute(
                         && check["executor"] == "forge-build"));
                 if let Some(proof) = machine.as_ref().filter(|proof| !proof.assignment.is_developer() || publication) {
                     let candidate = proof.assignment.source["candidate_ref"].as_str().ok_or_else(ApiError::forbidden)?;
-                    confirm_commit(state,&storage,source_commit,Some(candidate)).await?;
+                    confirm_commit(&state.git.root,&storage,source_commit,Some(candidate)).await?;
                 }
                 tx.commit().await.map_err(ApiError::internal)?;
                 return launch_pipeline(state,work,&workspace,source_commit).await;
@@ -388,14 +417,14 @@ async fn execute(
     }).await
 }
 
-async fn confirm_commit(state: &AppState, storage: &str, commit: &str, candidate: Option<&str>) -> Result<(), ApiError> {
+pub(super) async fn confirm_commit(root: &std::path::Path, storage: &str, commit: &str, candidate: Option<&str>) -> Result<(), ApiError> {
     let name = crate::git_host::validate_repo_name(storage)
         .map_err(|_| ApiError::conflict("workspace_repository_identity_invalid"))?;
     let mut command = tokio::process::Command::new("git");
     command
         .arg(format!(
             "--git-dir={}",
-            state.git.root.join(format!("{name}.git")).display()
+            root.join(format!("{name}.git")).display()
         ))
         .args([
             "rev-parse",
@@ -528,6 +557,12 @@ async fn finish_tx(
     let changed=sqlx::query("UPDATE development_workspace_operations SET state=$2,result=$3,finished_at=CASE WHEN $2 IN ('succeeded','failed') THEN clock_timestamp() ELSE NULL END WHERE id=$1 AND state IN ('queued','running','unknown')")
         .bind(work.id).bind(state).bind(result).execute(&mut **tx).await.map_err(ApiError::internal)?;
     if changed.rows_affected() == 1 {
+        sqlx::query("SELECT pg_notify($1, $2)")
+            .bind(crate::dispatch_signal::WORKSPACE_OPERATION_CHANNEL)
+            .bind(format!("{}:{}", work.workspace_id, work.id))
+            .execute(&mut **tx)
+            .await
+            .map_err(ApiError::internal)?;
         sqlx::query("UPDATE development_workspaces SET version=version+1 WHERE id=$1")
             .bind(work.workspace_id)
             .execute(&mut **tx)

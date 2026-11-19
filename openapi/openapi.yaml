@@ -2214,6 +2214,14 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: wait_for_session
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+          format: uuid
       responses:
         '200':
           description: ''
@@ -2300,6 +2308,11 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: wait_for_terminal
+        in: query
+        required: false
+        schema:
+          type: boolean
       responses:
         '200':
           description: ''
@@ -3253,11 +3266,6 @@ paths:
         required: true
         schema:
           type: string
-      - name: base_commit
-        in: query
-        required: true
-        schema:
-          type: string
       - name: delivery_configuration_name
         in: query
         required: true
@@ -3372,11 +3380,6 @@ paths:
           type: string
           format: uuid
       - name: base_ref
-        in: query
-        required: true
-        schema:
-          type: string
-      - name: base_commit
         in: query
         required: true
         schema:
@@ -12081,7 +12084,6 @@ components:
       - forge_instance_id
       - repository_id
       - base_ref
-      - base_commit
       - candidate_ref
       - source_revision
       - policy_hash
@@ -12089,8 +12091,6 @@ components:
       - owner_subject
       - created_at
       properties:
-        base_commit:
-          type: string
         base_ref:
           type: string
         candidate_ref:
@@ -12149,6 +12149,10 @@ components:
       - repository_id
       - clone_url
       properties:
+        checkout_path:
+          type:
+          - string
+          - 'null'
         clone_url:
           type: string
         key:
@@ -12797,13 +12801,10 @@ components:
       - repository_id
       - public_name
       - base_ref
-      - base_commit
       - default_ref
       - protected_refs
       - observed_at
       properties:
-        base_commit:
-          type: string
         base_ref:
           type: string
         default_ref:

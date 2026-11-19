@@ -685,7 +685,6 @@ async fn task_git_sync_guard_case(f: &TaskPipeline) {
         forge_instance_id: command.resource.instance_id,
         repository_id: f.intent.repository_id,
         base_ref: "refs/heads/main".into(),
-        base_commit: f.intent.source_commit.clone(),
         candidate_ref: format!("refs/heads/sdlc/{}", f.intent.binding.task_id),
         source_revision: 1,
         policy_hash: "d".repeat(64),
@@ -852,7 +851,7 @@ async fn task_git_sync_guard_case(f: &TaskPipeline) {
                 "refs/heads/main"
             ]
         ),
-        context.source.base_commit
+        context.intent.source_commit
     );
     assert!(f.tracker.lock().await["git_reads"].as_u64().unwrap() >= reads_before_push + 4);
     assert!(

@@ -85,7 +85,6 @@ pub(crate) fn fixture() -> (
         registry_instance_id: Uuid::new_v4(),
         namespace_id: Uuid::new_v4(),
         base_ref: "refs/heads/main".into(),
-        base_commit: "e".repeat(40),
         delivery_configuration_name: "pipeline".into(),
         project_id: project,
         source_pipeline_id: record.pipeline_id,
@@ -107,7 +106,7 @@ fn closed_exact_selectors_reject_authority_fields_and_unsafe_keys() {
     assert!(query.source_query().is_ok());
     let valid = json!({
         "registry_instance_id":query.registry_instance_id, "namespace_id":query.namespace_id,
-        "base_ref":query.base_ref, "base_commit":query.base_commit,
+        "base_ref":query.base_ref,
         "delivery_configuration_name":query.delivery_configuration_name,
         "project_id":query.project_id, "source_pipeline_id":query.source_pipeline_id,
         "operation_key":query.operation_key, "source_commit":query.source_commit,
@@ -208,7 +207,6 @@ fn configuration_readback_requires_exact_project_and_repository() {
         repository_id: repository,
         public_name: "fixture/repo".into(),
         base_ref: query.base_ref.clone(),
-        base_commit: query.base_commit.clone(),
         default_ref: query.base_ref.clone(),
         protected_refs: vec![],
         observed_at: chrono::Utc::now(),
