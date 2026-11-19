@@ -784,20 +784,25 @@ async fn child(data: serde_json::Value) {
         !denied.status.success(),
         "stale assignment kept native Git access"
     );
-    let end = Uuid::new_v4();
-    let end_request = json!({"operation_id":end,"expected_version":version,"command":{"action":"end_session","session_id":begin}});
+    // A stale assignment may release only its own original workspace session.
+    // Native Git access above stays denied; a foreign session remains forbidden.
+    let foreign_end = json!({
+        "operation_id": Uuid::new_v4(),
+        "expected_version": version,
+        "command": {"action":"end_session", "session_id":Uuid::new_v4()}
+    });
     assert_eq!(
-        http(
-            &app,
-            "POST",
-            &format!("{path}/operations"),
-            Some(TOKEN),
-            end_request.clone()
-        )
-        .await
-        .0,
+        http(&app, "POST", &format!("{path}/operations"), Some(TOKEN), foreign_end).await.0,
         StatusCode::FORBIDDEN
     );
+    assert!(store::session(&pool, workspace).await.unwrap().is_some());
+    let end = Uuid::new_v4();
+    let end_request = json!({"operation_id":end,"expected_version":version,"command":{"action":"end_session","session_id":begin}});
+    let (status, ended) = http(
+        &app, "POST", &format!("{path}/operations"), Some(TOKEN), end_request.clone(),
+    ).await;
+    assert_eq!(status, StatusCode::OK, "{ended}");
+    assert_eq!(wait(end).await.state, "succeeded");
     // A lost response can read the original receipt even after its assignment ends.
     let (status, replay) = http(
         &app,
@@ -842,14 +847,6 @@ async fn child(data: serde_json::Value) {
         .1["state"],
         "succeeded"
     );
-    client
-        .post(&control)
-        .json("restore")
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
     let (status, result) = http(
         &app,
         "POST",
@@ -871,6 +868,16 @@ async fn child(data: serde_json::Value) {
         .unwrap(),
         1
     );
+    // Release was verified while the original assignment was stale. Reset only
+    // the fake Tracker before the next independent profile-adoption scenario.
+    client
+        .post(&control)
+        .json("restore")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
     checks::exercise_profile_adoption(&app,&pool,workspace,&data,catalog.path(),begin,binding).await;
     checks::exercise_devops(&app,&pool,workspace,&data,catalog.path(),artifacts.path(),begin).await;
     exercise_automatic_memberships(&app, &pool, &data, &pull).await;
