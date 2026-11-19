@@ -639,15 +639,14 @@ fn require_immutable_plan(
     config_source: &str,
     commit: &str,
 ) -> Result<(), ApiError> {
-    let encoded = serde_json::to_vec(plan)
-        .map_err(|_| ApiError::conflict("Invalid publication execution plan"))?;
-    if plan["format"] != "v1-dag"
-        || plan["version"] != 1
-        || plan["resolved_commit_sha"] != commit
-        || plan["config_source"] != config_source
-        || format!("{:x}", Sha256::digest(encoded)) != plan_hash
-        || format!("{:x}", Sha256::digest(raw_config.as_bytes())) != config_hash
-    {
+    if !crate::execution_plan::matches_snapshot(
+        plan,
+        config_source,
+        commit,
+        raw_config,
+        plan_hash,
+        config_hash,
+    ) {
         return Err(ApiError::conflict(
             "Publication pipeline differs from its immutable execution plan",
         ));

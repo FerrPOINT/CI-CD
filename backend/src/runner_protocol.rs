@@ -1953,10 +1953,30 @@ fn runner_supports_job(capabilities: &serde_json::Value, kind: &str) -> bool {
         .is_some_and(|kinds| kinds.iter().any(|value| value.as_str() == Some(kind)))
 }
 
-/// Both sources contain frozen owner-admitted plans, unlike legacy templates.
-fn valid_typed_plan_source(plan: &serde_json::Value, config_source: &str) -> bool {
+fn matches_claimed_plan(
+    row: &ClaimedWork,
+    plan: &serde_json::Value,
+    plan_hash: &str,
+    config_hash: &str,
+    raw_config: &str,
+    resolved_commit: Option<&str>,
+    config_source: &str,
+) -> bool {
+    let Some(commit) = resolved_commit else {
+        return false;
+    };
     matches!(config_source, "repository" | "development_workspace")
-        && plan["config_source"].as_str() == Some(config_source)
+        && cicd_domain::image_build::valid_commit(commit)
+        && row.commit_sha.as_deref() == Some(commit)
+        && row.plan_sha256.as_deref() == Some(plan_hash)
+        && crate::execution_plan::matches_snapshot(
+            plan,
+            config_source,
+            commit,
+            raw_config,
+            plan_hash,
+            config_hash,
+        )
 }
 
 /// Validate before committing the claim. The lease and source identities remain
@@ -1970,7 +1990,6 @@ fn validated_image_publish(
     resolved_commit: Option<&str>,
     config_source: &str,
 ) -> Result<cicd_domain::image_publish::ImagePublishSpec, ApiError> {
-    use sha2::{Digest, Sha256};
     let invalid =
         || ApiError::conflict("Image publication differs from its immutable execution plan");
     let entry = plan["jobs"]
@@ -1983,23 +2002,19 @@ fn validated_image_publish(
     let spec: cicd_domain::image_publish::ImagePublishSpec =
         serde_json::from_value(entry["image_publish"].clone()).map_err(|_| invalid())?;
     spec.validate().map_err(ApiError::conflict)?;
-    let bytes = serde_json::to_vec(plan).map_err(|_| invalid())?;
     let artifacts = vec![
         spec.descriptor_artifact.clone(),
         spec.published_artifact.clone(),
     ];
-    if plan["format"] != "v1-dag"
-        || plan["version"] != 1
-        || !valid_typed_plan_source(plan, config_source)
-        || row
-            .commit_sha
-            .as_deref()
-            .is_none_or(|s| !cicd_domain::image_build::valid_commit(s))
-        || resolved_commit != row.commit_sha.as_deref()
-        || plan["resolved_commit_sha"].as_str() != resolved_commit
-        || format!("{:x}", Sha256::digest(bytes)) != plan_hash
-        || row.plan_sha256.as_deref() != Some(plan_hash)
-        || format!("{:x}", Sha256::digest(raw_config.as_bytes())) != config_hash
+    if !matches_claimed_plan(
+        row,
+        plan,
+        plan_hash,
+        config_hash,
+        raw_config,
+        resolved_commit,
+        config_source,
+    )
         || row.command != "forge:image-publish"
         || entry["command"] != row.command
         || row.image != "forge:runner-image-publish"
@@ -2039,21 +2054,15 @@ fn validated_helm_deploy(
         serde_json::from_value(entry["helm_deploy"].clone()).map_err(|_| invalid())?;
     spec.validate().map_err(ApiError::conflict)?;
     let artifacts = vec![spec.receipt_artifact.clone()];
-    if plan["format"] != "v1-dag"
-        || plan["version"] != 1
-        || !valid_typed_plan_source(plan, config_source)
-        || row
-            .commit_sha
-            .as_deref()
-            .is_none_or(|sha| !cicd_domain::image_build::valid_commit(sha))
-        || resolved_commit != row.commit_sha.as_deref()
-        || plan["resolved_commit_sha"].as_str() != resolved_commit
-        || format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(plan).map_err(|_| invalid())?)
-        ) != plan_hash
-        || row.plan_sha256.as_deref() != Some(plan_hash)
-        || format!("{:x}", Sha256::digest(raw_config.as_bytes())) != config_hash
+    if !matches_claimed_plan(
+        row,
+        plan,
+        plan_hash,
+        config_hash,
+        raw_config,
+        resolved_commit,
+        config_source,
+    )
         || row.command != "forge:helm-deploy"
         || entry["command"] != row.command
         || row.image != "forge:runner-helm-deploy"

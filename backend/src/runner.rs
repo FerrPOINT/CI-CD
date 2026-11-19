@@ -977,7 +977,6 @@ fn planned_image_build(
     job: &JobRow,
     snapshot: &ImageBuildPlan,
 ) -> Result<Option<cicd_domain::image_build::ImageBuildSpec>, ApiError> {
-    use sha2::{Digest, Sha256};
     let entry = snapshot.plan["jobs"].as_array().and_then(|jobs| {
         jobs.iter().find(|entry| {
             entry["stage_position"].as_i64() == Some(i64::from(snapshot.stage_position))
@@ -996,21 +995,22 @@ fn planned_image_build(
         .map_err(|_| ApiError::conflict("Invalid image build plan"))?;
     spec.validate().map_err(ApiError::conflict)?;
     let entry = entry.expect("typed entry was found");
-    let bytes = serde_json::to_vec(&snapshot.plan)
-        .map_err(|_| ApiError::conflict("Invalid immutable build plan"))?;
+    let commit = job
+        .commit_sha
+        .as_deref()
+        .filter(|commit| cicd_domain::image_build::valid_commit(commit))
+        .ok_or_else(|| ApiError::conflict("Image build differs from its repository plan"))?;
     let expected_artifacts = vec![spec.descriptor_artifact.clone()];
     if snapshot.config_source != "repository"
-        || snapshot.plan["format"] != "v1-dag"
-        || snapshot.plan["version"] != 1
-        || snapshot.plan["config_source"] != "repository"
-        || job
-            .commit_sha
-            .as_deref()
-            .is_none_or(|sha| !cicd_domain::image_build::valid_commit(sha))
-        || snapshot.resolved_commit_sha != job.commit_sha
-        || snapshot.plan["resolved_commit_sha"].as_str() != job.commit_sha.as_deref()
-        || format!("{:x}", Sha256::digest(&bytes)) != snapshot.plan_sha256
-        || format!("{:x}", Sha256::digest(snapshot.raw_config.as_bytes())) != snapshot.config_sha256
+        || snapshot.resolved_commit_sha.as_deref() != Some(commit)
+        || !crate::execution_plan::matches_snapshot(
+            &snapshot.plan,
+            "repository",
+            commit,
+            &snapshot.raw_config,
+            &snapshot.plan_sha256,
+            &snapshot.config_sha256,
+        )
         || entry["key"].as_str() != Some(job.name.as_str())
         || entry["stage"].as_str() != Some(job.stage_name.as_str())
         || job.command != "forge:image-build"
