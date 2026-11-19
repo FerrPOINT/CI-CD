@@ -4,8 +4,7 @@ use serde_json::json;
 
 fn query() -> RepositoryQuery {
     serde_json::from_value(json!({"registry_instance_id":Uuid::from_u128(1),
-        "namespace_id":Uuid::from_u128(2),"base_ref":"refs/heads/main",
-        "base_commit":"a".repeat(40)}))
+        "namespace_id":Uuid::from_u128(2),"base_ref":"refs/heads/main"}))
     .unwrap()
 }
 
@@ -25,14 +24,11 @@ fn delivery_configuration_selector_is_bounded_exact_and_source_only() {
     }
     value.delivery_configuration_name = Some("pipeline".into());
     assert!(value.source().is_ok());
-    value.base_commit.clear();
-    assert!(value.source().is_err());
     value.base_ref.clear();
     assert!(value.source().is_err());
     value.delivery_configuration_name = None;
     assert!(value.source().is_err());
     value.base_ref = "refs/heads/main".into();
-    value.base_commit = "a".repeat(40);
     assert!(value.source().is_ok());
 }
 
@@ -80,16 +76,14 @@ fn delivery_configuration_projection_requires_one_exact_same_repo_and_four_field
 }
 
 #[test]
-fn default_source_response_is_byte_identical_and_only_optin_adds_four_fields() {
-    // The nine original fields, in their original serialization order.
+fn branch_source_response_and_exact_delivery_configuration() {
     #[derive(Serialize)]
-    struct LegacySource<'a> {
+    struct BranchSource<'a> {
         namespace: &'a NamespaceRef,
         forge_instance_id: Uuid,
         repository_id: Uuid,
         public_name: &'a str,
         base_ref: &'a str,
-        base_commit: &'a str,
         default_ref: &'a str,
         protected_refs: &'a [String],
         observed_at: DateTime<Utc>,
@@ -101,7 +95,6 @@ fn default_source_response_is_byte_identical_and_only_optin_adds_four_fields() {
         repository_id: Uuid::from_u128(3),
         public_name: "fixture/repo".into(),
         base_ref: "refs/heads/main".into(),
-        base_commit: "a".repeat(40),
         default_ref: "refs/heads/main".into(),
         protected_refs: vec!["refs/heads/main".into()],
         observed_at: DateTime::parse_from_rfc3339("2026-10-17T00:00:00Z")
@@ -109,18 +102,17 @@ fn default_source_response_is_byte_identical_and_only_optin_adds_four_fields() {
             .with_timezone(&Utc),
         delivery_configuration: None,
     };
-    let old = LegacySource {
+    let expected = BranchSource {
         namespace: &source.namespace,
         forge_instance_id: source.forge_instance_id,
         repository_id: source.repository_id,
         public_name: &source.public_name,
         base_ref: &source.base_ref,
-        base_commit: &source.base_commit,
         default_ref: &source.default_ref,
         protected_refs: &source.protected_refs,
         observed_at: source.observed_at,
     };
-    let bytes = serde_json::to_vec(&old).unwrap();
+    let bytes = serde_json::to_vec(&expected).unwrap();
     assert_eq!(serde_json::to_vec(&source).unwrap(), bytes);
     assert!(
         serde_json::from_slice::<VerifiedSource>(&bytes)
@@ -138,7 +130,7 @@ fn default_source_response_is_byte_identical_and_only_optin_adds_four_fields() {
         .unwrap(),
     );
     let value = serde_json::to_value(source).unwrap();
-    assert_eq!(value.as_object().unwrap().len(), 10);
+    assert_eq!(value.as_object().unwrap().len(), 9);
     assert_eq!(
         value["delivery_configuration"].as_object().unwrap().len(),
         4
@@ -164,7 +156,7 @@ async fn namespace_delivery_reader_middleware_preserves_machine_and_human_bounda
     // Synthetic test-only ES256 material, never a deployed signing key.
     const TEST_KEY: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgKX9P+FoJSDeTucv5++s77pW0E1Cxb7psEcXcHctu0/uhRANCAARdYQguyhhd0okqeh45rjc8IjgA+QBKkmGgTaWnnGyrq0maxz4o+qemr3hNKATX3eFZYN3kMhUglf9o6EVM0S8Z";
     let path = "/api/v1/namespace-repositories/00000000-0000-0000-0000-000000000003/source";
-    let query = "?registry_instance_id=00000000-0000-0000-0000-000000000001&namespace_id=00000000-0000-0000-0000-000000000002&base_ref=refs%2Fheads%2Fmain&base_commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&delivery_configuration_name=";
+    let query = "?registry_instance_id=00000000-0000-0000-0000-000000000001&namespace_id=00000000-0000-0000-0000-000000000002&base_ref=refs%2Fheads%2Fmain&delivery_configuration_name=";
     if std::env::var_os(CHILD).is_some() {
         async fn fixture(
             Query(query): Query<RepositoryQuery>,

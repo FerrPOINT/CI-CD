@@ -186,6 +186,18 @@ async fn enqueue(
             return Err(ApiError::conflict("workspace_original_runtime_identity_unconfirmed"));
         }
     }
+    if machine_authority.is_some()
+        && let WorkspaceAction::Prepare { sources, .. } = action
+    {
+        let configured: Vec<catalog::SourceRepository> = serde_json::from_value(plan["repositories"].take())
+            .map_err(|_| ApiError::conflict("workspace_profile_invalid"))?;
+        let group = catalog::project_source_group(&mut **tx, workspace.repository_id).await?;
+        group.require_tracker_project(workspace)?;
+        let bindings = catalog::project_sources(&mut **tx, &group, &workspace.profile, &configured).await?;
+        catalog::require_source_bindings(&bindings, sources)?;
+        plan["repositories"] = serde_json::to_value(bindings)
+            .map_err(|_| ApiError::conflict("workspace_profile_invalid"))?;
+    }
     if machine_authority.is_some() {
         machine::require_pipeline(action, &plan, &workspace.profile)?;
     }
@@ -281,20 +293,14 @@ pub(crate) async fn profiles(
     principal_access(&identity, false)?;
     let can_register =
         !machine::principal(&identity) && can_maintain(pool(&state)?, &identity, project).await?;
-    let mut items = catalog::choices(
-        &state,
-        configuration_repository(&state, project).await?,
-        project,
-    )?;
-    if machine::principal(&identity) {
-        // A machine uses Forge's registered Git endpoint, not the upstream
-        // account/SSH key that an existing human checkout may use.
+    let repository = configuration_repository(&state, project).await?;
+    let mut items = catalog::choices(&state, repository, project)?;
+    if machine::principal(&identity) && !items.is_empty() {
+        let pool = pool(&state)?;
+        let group = catalog::project_source_group(pool, repository).await?;
         for item in &mut items {
-            for repository in &mut item.repositories {
-                let (group,slug):(String,String)=sqlx::query_as("SELECT g.slug,r.slug FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id WHERE r.id=$1 AND r.kind='hosted'")
-                    .bind(repository.repository_id).fetch_optional(pool(&state)?).await.map_err(ApiError::internal)?.ok_or_else(ApiError::forbidden)?;
-                repository.clone_url = crate::repository_catalog::public_git_url(&group, &slug)?;
-            }
+            item.repositories =
+                catalog::project_sources(pool, &group, &item.profile, &item.repositories).await?;
         }
     }
     Ok(Json(DevelopmentWorkspaceTargets {

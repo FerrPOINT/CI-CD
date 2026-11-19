@@ -25,7 +25,6 @@ pub struct EvidenceQuery {
     pub registry_instance_id: Uuid,
     pub namespace_id: Uuid,
     pub base_ref: String,
-    pub base_commit: String,
     pub delivery_configuration_name: String,
     pub project_id: Uuid,
     pub source_pipeline_id: Uuid,
@@ -70,7 +69,6 @@ impl EvidenceQuery {
             registry_instance_id: self.registry_instance_id,
             namespace_id: self.namespace_id,
             base_ref: self.base_ref.clone(),
-            base_commit: self.base_commit.clone(),
             delivery_configuration_name: Some(self.delivery_configuration_name.clone()),
         };
         query.source()?;

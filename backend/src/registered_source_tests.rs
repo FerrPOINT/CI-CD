@@ -5,13 +5,13 @@ use serde_json::json;
 fn query() -> RepositoryQuery {
     serde_json::from_value(
         json!({"registry_instance_id":Uuid::new_v4(),"namespace_id":Uuid::new_v4(),
-            "base_ref":"refs/heads/main","base_commit":"a".repeat(40)}),
+            "base_ref":"refs/heads/main"}),
     )
     .unwrap()
 }
 
 #[test]
-fn old_reader_query_remains_metadata_only_and_source_requires_both_fields() {
+fn old_reader_query_remains_metadata_only_and_source_requires_branch() {
     let metadata = json!({"registry_instance_id":Uuid::new_v4(),"namespace_id":Uuid::new_v4()});
     assert!(
         serde_json::from_value::<crate::repository_catalog::NamespaceQuery>(metadata.clone())
@@ -20,8 +20,6 @@ fn old_reader_query_remains_metadata_only_and_source_requires_both_fields() {
     assert!(serde_json::from_value::<RepositoryQuery>(metadata.clone()).is_err());
     let mut source = metadata;
     source["base_ref"] = json!("refs/heads/main");
-    assert!(serde_json::from_value::<RepositoryQuery>(source.clone()).is_err());
-    source["base_commit"] = json!("a".repeat(40));
     assert!(
         serde_json::from_value::<RepositoryQuery>(source.clone())
             .unwrap()
@@ -33,10 +31,9 @@ fn old_reader_query_remains_metadata_only_and_source_requires_both_fields() {
 }
 
 #[test]
-fn source_query_is_exact_branch_sha_not_a_caller_observation_or_path() {
+fn source_query_selects_a_branch_and_rejects_commit_pins() {
     let mut query = query();
     query.base_ref = "refs/heads/main".into();
-    query.base_commit = "a".repeat(40);
     for reference in [
         "main",
         "HEAD",
@@ -50,18 +47,10 @@ fn source_query_is_exact_branch_sha_not_a_caller_observation_or_path() {
         assert!(query.source().is_err(), "{reference}");
     }
     query.base_ref = "refs/heads/main".into();
-    for commit in [
-        "A".repeat(40),
-        "a".repeat(39),
-        "a".repeat(64),
-        "main".into(),
-    ] {
-        query.base_commit = commit;
-        assert!(query.source().is_err());
-    }
     let raw = json!({"registry_instance_id":Uuid::new_v4(),"namespace_id":Uuid::new_v4(),
-        "base_ref":"refs/heads/main","base_commit":"a".repeat(40)});
+        "base_ref":"refs/heads/main"});
     for field in [
+        "base_commit",
         "storage_name",
         "default_ref",
         "protected_refs",
@@ -164,14 +153,13 @@ fn old_catalog_wire_shape_is_unchanged_and_source_has_no_git_grant() {
         repository_id: Uuid::new_v4(),
         public_name: "fixture/repo".into(),
         base_ref: "refs/heads/main".into(),
-        base_commit: "a".repeat(40),
         default_ref: "refs/heads/main".into(),
         protected_refs: vec!["refs/heads/main".into()],
         observed_at: Utc::now(),
         delivery_configuration: None,
     };
     let value = serde_json::to_value(source).unwrap();
-    assert_eq!(value.as_object().unwrap().len(), 9);
+    assert_eq!(value.as_object().unwrap().len(), 8);
     for field in [
         "token",
         "candidate_ref",
@@ -219,7 +207,7 @@ impl Drop for BareFixture {
 }
 
 #[tokio::test]
-async fn native_exact_branch_ignores_same_named_tag_and_does_not_change_refs() {
+async fn native_source_accepts_main_after_a_merge_without_a_policy_edit() {
     let fixture = BareFixture::new();
     let commit = fixture.commit();
     fixture.git(&["update-ref", "refs/heads/main", &commit]);
@@ -229,19 +217,24 @@ async fn native_exact_branch_ignores_same_named_tag_and_does_not_change_refs() {
     let expected = ExpectedSource {
         workspace: None,
         reference: "refs/heads/main".into(),
-        commit: commit.clone(),
     };
-    let (observed, default) = native_source(&fixture.0, &expected).await.unwrap();
-    assert_eq!(observed, commit);
+    let default = native_source(&fixture.0, &expected).await.unwrap();
     assert_eq!(default, "refs/heads/main");
     assert_eq!(
         before,
         fixture.git(&["for-each-ref", "--format=%(refname) %(objectname)"])
     );
+    let tree = fixture.git(&["rev-parse", "refs/heads/main^{tree}"]);
+    let next = fixture.git(&["commit-tree", &tree, "-p", &commit, "-m", "Merge"]);
+    fixture.git(&["update-ref", "refs/heads/main", &next, &commit]);
+    assert_eq!(
+        native_source(&fixture.0, &expected).await.unwrap(),
+        "refs/heads/main"
+    );
 }
 
 #[tokio::test]
-async fn native_missing_branch_or_wrong_sha_has_no_head_tag_fallback() {
+async fn native_missing_branch_has_no_head_tag_fallback() {
     let fixture = BareFixture::new();
     let commit = fixture.commit();
     fixture.git(&["update-ref", "refs/heads/main", &commit]);
@@ -252,24 +245,12 @@ async fn native_missing_branch_or_wrong_sha_has_no_head_tag_fallback() {
             &ExpectedSource {
                 workspace: None,
                 reference: "refs/heads/release".into(),
-                commit: commit.clone()
             }
         )
         .await
         .is_err()
     );
-    let error = native_source(
-        &fixture.0,
-        &ExpectedSource {
-            workspace: None,
-            reference: "refs/heads/main".into(),
-            commit: "f".repeat(40),
-        },
-    )
-    .await
-    .err()
-    .unwrap();
-    assert_eq!(error.status, axum::http::StatusCode::CONFLICT);
+
 }
 
 #[tokio::test]
@@ -283,7 +264,6 @@ async fn native_detached_head_is_not_a_guessed_default() {
             &fixture.0,
             &ExpectedSource {
                 reference: "refs/heads/main".into(),
-                commit,
                 workspace: None,
             }
         )
@@ -306,7 +286,6 @@ async fn native_branch_must_be_a_commit_not_just_a_known_object_sha() {
             &fixture.0,
             &ExpectedSource {
                 reference: "refs/heads/not-a-commit".into(),
-                commit: blob,
                 workspace: None,
             }
         )

@@ -1,9 +1,8 @@
 # Проверка чтения Forge из Analyst
 
 Проверяется отдельный комплект инструментов в PDLC1, без Fleet и production.
-Analyst получает `repository_id`, `base_ref` и `base_commit` из контекста
-исходной задачи Tracker. Исследуемая версия — `base_commit`, а не текущее
-состояние ветки.
+Analyst получает `repository_id` и `base_ref` из контекста Tracker. Forge
+читает исходники из текущей основной ветки.
 
 Активный SDK pin — `.namespace-base-revision`:
 `8bfb35abdedf02c13ed64c2e270106311a0127e2`. UI и skills pins независимы.
@@ -14,8 +13,8 @@ Base предоставляет `ApiClient::request_segments`; Forge перед�
 ```sh
 cicd-cli repository get --id "$REPOSITORY_ID"
 # REPOSITORY — public_name из этого ответа, не имя проекта и не URL clone.
-cicd-cli repository tree --repo "$REPOSITORY" --git-ref "$COMMIT" --path docs
-cicd-cli repository blob --repo "$REPOSITORY" --git-ref "$COMMIT" --path docs/webhooks.md
+cicd-cli repository tree --repo "$REPOSITORY" --git-ref "$BASE_REF" --path docs
+cicd-cli repository blob --repo "$REPOSITORY" --git-ref "$BASE_REF" --path docs/webhooks.md
 ```
 
 Адрес и отдельный read-only token задаются заранее конфигурацией CLI.
@@ -31,9 +30,9 @@ cicd-cli repository blob --repo "$REPOSITORY" --git-ref "$COMMIT" --path docs/we
 свой действующий admission. Чужой настоящий UUID проверяется отдельно от
 неизвестного UUID; отсутствие записи не является доказательством изоляции.
 
-Обязательные проверки: дерево и файл закреплённого commit, сохранение старого
-содержимого после изменения `main`, отказ для чужого репозитория и операций
-записи. Исправность CLI отдельно от версии установленного сервера и прав.
+Проверки включают чтение дерева и файла до и после изменения `main`, отказ для
+чужого репозитория и операций записи. Исправность CLI проверяется отдельно от
+версии установленного сервера и прав.
 Сборка нового CLI не означает обновление Fleet или установленной платформы.
 
 CLI использует `ApiClient::request_segments` из Base для полного имени репозитория.

@@ -292,6 +292,11 @@ curl -fsS -X DELETE http://127.0.0.1:22801/api/v1/repositories/smoke-repo
 
 ## Git в Namespace
 
+Учётные данные сессии Developer разрешают читать hosted-репозитории
+Git-группы назначенного проекта. Forge при каждом запросе сверяет действующую
+сессию и назначение. Push с этими данными разрешён только в ветку задачи
+назначенного репозитория.
+
 Git Group, стабильный repository UUID, единственное публичное имя и archive admission описаны в [Namespace](NAMESPACE.md) и [ADR 0023](adr/0023-namespace-repository-identity.md). Bare paths сохраняются. Clone URL после подключения к группе меняется на текущий group/slug из каталога, прежний flat адрес возвращает 404. Отсутствующее storage требует восстановления исходных данных.
 
 ## Внешняя синхронизация

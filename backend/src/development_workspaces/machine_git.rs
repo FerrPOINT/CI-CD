@@ -43,6 +43,7 @@ pub(crate) struct Authorization {
     pub deadline: GitDeadline,
     pub(super) source: serde_json::Value,
     sealed: Option<String>,
+    prepared_commit: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
@@ -109,14 +110,23 @@ pub(crate) async fn admit(
         .await
         .map_err(super::error)?;
     let repository = resolve_hosted(pool, repo).await?;
-    if repository.id != workspace.repository_id {
-        return Err(ApiError::forbidden());
-    }
     let session = store::session(pool, workspace_id)
         .await
         .map_err(super::error)?
         .filter(|s| s.actor_id == identity.claims.sub && s.owner_subject == subject)
         .ok_or_else(ApiError::forbidden)?;
+    let prepared_commit = if write {
+        if workspace.preparation != "prepared" || session.sources != workspace.sources {
+            return Err(ApiError::forbidden());
+        }
+        Some(session.sources.as_array().and_then(|sources| sources.iter().find(|source|
+            source["repository_id"] == workspace.repository_id.to_string()))
+            .and_then(|source| source["commit"].as_str())
+            .filter(|commit| commit.len() == 40 && commit.bytes().all(|c| c.is_ascii_hexdigit()))
+            .ok_or_else(ApiError::forbidden)?.to_owned())
+    } else {
+        None
+    };
     let assignment: WorkspaceAssignment =
         serde_json::from_value(session.machine_assignment.ok_or_else(ApiError::forbidden)?)
             .map_err(|_| ApiError::forbidden())?;
@@ -137,6 +147,20 @@ pub(crate) async fn admit(
         },
     )
     .await?;
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM repository_catalog
+         WHERE id=$1 AND group_id=$2 AND kind='hosted' AND ready AND (NOT $3 OR id=$4))",
+    )
+    .bind(repository.id)
+    .bind(proof.source_group)
+    .bind(write)
+    .bind(workspace.repository_id)
+    .fetch_one(pool)
+    .await
+    .map_err(ApiError::internal)?;
+    if !allowed {
+        return Err(ApiError::forbidden());
+    }
     let sealed = if write {
         let ticket = Ticket {
             purpose: PURPOSE.into(),
@@ -163,6 +187,7 @@ pub(crate) async fn admit(
             deadline: proof.clock,
             source: proof.assignment.source,
             sealed,
+            prepared_commit,
         },
     )))
 }
@@ -279,9 +304,7 @@ pub(crate) fn install(
     let candidate = authorization.source["candidate_ref"]
         .as_str()
         .ok_or_else(error)?;
-    let base = authorization.source["base_commit"]
-        .as_str()
-        .ok_or_else(error)?;
+    let base = authorization.prepared_commit.as_deref().ok_or_else(error)?;
     if !crate::registered_source::full_branch(candidate)
         || base.len() != 40
         || !base.bytes().all(|b| b.is_ascii_hexdigit())
@@ -351,6 +374,7 @@ pub(crate) mod tests {
             source,
             deadline,
             sealed: Some("synthetic-server-ciphertext".into()),
+            prepared_commit: Some("a".repeat(40)),
         }
     }
     #[test]

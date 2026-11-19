@@ -249,6 +249,19 @@ Unknown/timeout удерживает original attempt без автоматич�
 Artifact не означает deployment или SDLC acceptance. Подробности:
 [ADR-0027](adr/0027-task-backend-image-build.md).
 
+## Репозитории рабочего места Developer
+
+Для служебной учётной записи Developer `GET /api/v1/projects/{project_id}/development-workspace-profiles`
+возвращает в `repositories` состав активной Git-группы проекта. Каждый элемент
+содержит `key`, `repository_id`, `checkout_path` и `clone_url` Forge. Профиль
+задаёт пути настроенных копий. Для остальных Forge использует slug группы и
+репозитория. Допускается до 16 готовых hosted-репозиториев.
+
+`Prepare` требует полный SHA каждого репозитория и сохраняет состав группы в
+плане операции. Повтор с тем же ключом возвращает исходную операцию. UUID
+основного репозитория берётся из назначения Tracker. Запись через Git разрешена
+только в ветку задачи этого репозитория.
+
 ## Task Pipeline Workspace (Source Candidate)
 
 Optional `task_intent` у прежнего `POST /api/v1/projects/{project_id}/pipelines`
