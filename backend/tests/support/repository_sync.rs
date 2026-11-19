@@ -355,9 +355,7 @@ async fn sync_guard_serializes_concurrent_pr_merge_without_duplicate_commit() {
         cicd::pulls::pr_action(
             axum::extract::State(state.clone()),
             axum::extract::Path((name.clone(), 1)),
-            None,
-            None,
-            None,
+            axum::http::Extensions::new(),
             axum::Json(cicd::pulls::PrAction {
                 action: "merge".into(),
             }),
