@@ -264,13 +264,22 @@ UNIQUE(trigger_event_id)
 
 ### 7.1 Ограничения текущей реализации
 
-Текущий hook отправляет repository/ref/old_rev/new_rev, использует статический header-токен в сгенерированном shell-файле, игнорирует ошибку через `|| true` и создаёт pipeline непосредственно из HTTP-handler. Повтор same `repository/ref/new_rev` уже дедуплицируется через `pipeline_triggers`, но это ещё не полноценный durable ingress. Остаются риски:
+Текущий hook передаёт обязательные `repository_id`, `ref_name` и `new_rev`.
+Callback разрешает storage по UUID каталога и читает сохранённую push policy:
+одна связанная CI-конфигурация либо «Отключён». Имя репозитория, URL tail и
+`old_rev` не входят в этот контракт. Pipeline создаётся на переданном SHA;
+повтор сохраняет исходное push-решение через `repository_push_operations` и
+ID pipeline через `pipeline_triggers`. Контракт подробно описан в
+[Git hosting](GIT_HOSTING.md#5-связь-с-проектом-и-auto-trigger).
+
+Hook использует статический header-токен в сгенерированном shell-файле и
+игнорирует ошибку доставки через `|| true`. Отдельного durable ingress пока нет.
+Остаются риски:
 
 - потери события при недоступности API;
-- повторного pipeline при старом hook без `new_rev` или при другом source/key;
+- отсутствия общей дедупликации между разными источниками событий;
 - отсутствия immutable ingress event и audited replay;
-- best-effort commit SHA вместо immutable event snapshot;
-- неверного выбора проекта при нескольких похожих URL.
+- отсутствия immutable event snapshot для последующего аудита доставки.
 
 ### 7.2 Новый hook payload
 
