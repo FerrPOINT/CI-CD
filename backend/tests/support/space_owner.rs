@@ -198,7 +198,7 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>) {
     }
     *profile.write().unwrap() = Profile {
         subject: owner,
-        role: "member".into(),
+        role: "user".into(),
         expires_in: 300,
         scopes: vec!["ci-cd:write"],
     };
