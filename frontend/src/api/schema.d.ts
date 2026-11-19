@@ -1117,70 +1117,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/namespace-available-resources": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["forge_namespace_available_resources"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/namespace-contexts": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["forge_namespace_contexts"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/namespace-contexts/{registry}/{namespace}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["forge_namespace_context"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/namespace-repositories": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["forge_namespace_repository_catalog"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/namespace-repositories/{id}": {
         parameters: {
             query?: never;
@@ -1221,54 +1157,6 @@ export interface paths {
             cookie?: never;
         };
         get: operations["forge_namespace_repository_source"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/namespace-resources/git_group/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["forge_namespace_readback"];
-        put: operations["forge_namespace_apply"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/namespace-stats/{registry}/{namespace}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["forge_namespace_stats"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/namespace-task-evidence/{tracker}/{task}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["forge_task_pull_evidence"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2687,6 +2575,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/spaces/{registry}/{space}/git-group": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["attach_space_git_group"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/spaces/{registry}/{space}/owner-state": {
         parameters: {
             query?: never;
@@ -2696,6 +2600,38 @@ export interface paths {
         };
         get: operations["forge_space_owner_v2_readback"];
         put: operations["forge_space_owner_v2_apply"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/spaces/{registry}/{space}/repositories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["forge_space_repository_catalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["forge_task_pull_evidence"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -3565,6 +3501,13 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        GitGroupAttachment: {
+            /** Format: int64 */
+            expected_space_revision: number;
+            /** Format: uuid */
+            group_id: string;
+            slug: string;
+        };
         GitPushEvent: {
             new_rev?: string | null;
             old_rev?: string | null;
@@ -3994,18 +3937,6 @@ export interface components {
             /** Format: int64 */
             total: number;
         };
-        OwnerCommand: {
-            create_spec?: unknown;
-            /** Format: int64 */
-            generation: number;
-            namespace: components["schemas"]["NamespaceRef"];
-            /** Format: uuid */
-            operation_id: string;
-            resource: components["schemas"]["ResourceRef"];
-            /** Format: int32 */
-            schema_version: number;
-            state: string;
-        };
         OwnerDeliverySelection: {
             action: components["schemas"]["OwnerDeliverySelectionAction"];
             artifact: components["schemas"]["CandidateArtifactEvidence"];
@@ -4017,18 +3948,6 @@ export interface components {
         };
         /** @enum {string} */
         OwnerDeliverySelectionAction: "deploy";
-        OwnerReadback: {
-            drained: boolean;
-            /** Format: int64 */
-            generation: number;
-            namespace: components["schemas"]["NamespaceRef"];
-            /** Format: uuid */
-            operation_id: string;
-            resource: components["schemas"]["ResourceRef"];
-            /** Format: int32 */
-            schema_version: number;
-            state: string;
-        };
         Pipeline: {
             /** Format: date-time */
             created_at: string;
@@ -4418,17 +4337,6 @@ export interface components {
             /** Format: uuid */
             replay_of_id: string;
         };
-        ResourceCatalogItem: {
-            label: string;
-            resource: components["schemas"]["ResourceRef"];
-            resource_key: string;
-        };
-        /** @description Owner-local navigation metadata. Labels and keys are never used as identities. */
-        ResourceContextSummary: {
-            binding: components["schemas"]["OwnerReadback"];
-            label: string;
-            resource_key: string;
-        };
         /** @enum {string} */
         ResourceKind: "tracker_project" | "wiki_space" | "git_group";
         ResourceRef: {
@@ -4437,12 +4345,6 @@ export interface components {
             kind: components["schemas"]["ResourceKind"];
             /** Format: uuid */
             resource_id: string;
-        };
-        ResourceStats: {
-            binding: components["schemas"]["OwnerReadback"];
-            counters: {
-                [key: string]: number;
-            };
         };
         RetriedPipelineResult: {
             /** Format: uuid */
@@ -4796,6 +4698,19 @@ export interface components {
             /** Format: uuid */
             space_id: string;
         };
+        SpaceRepositoryItem: {
+            /** Format: uuid */
+            forge_instance_id: string;
+            kind: string;
+            public_name: string;
+            /** Format: uuid */
+            repository_id: string;
+        };
+        /** @description Forge lists repositories under a single confirmed space, including empty pages. */
+        SpaceRepositoryPage: {
+            repositories: components["schemas"]["SpaceRepositoryItem"][];
+            space: components["schemas"]["SpaceRef"];
+        };
         Stage: {
             /** Format: uuid */
             id: string;
@@ -4879,12 +4794,12 @@ export interface components {
         TaskPullEvidence: {
             checks: components["schemas"]["RepositoryCheckRef"][];
             commits: string[];
-            namespace: components["schemas"]["NamespaceRef"];
             /** Format: int32 */
             number: number;
             /** Format: uuid */
             pull_request_id: string;
             repository: components["schemas"]["RepositoryRef"];
+            space: components["schemas"]["SpaceRef"];
             status: string;
             title: string;
         };
@@ -7799,102 +7714,6 @@ export interface operations {
             };
         };
     };
-    forge_namespace_available_resources: {
-        parameters: {
-            query?: {
-                limit?: number | null;
-                offset?: number | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ResourceCatalogItem"][];
-                };
-            };
-        };
-    };
-    forge_namespace_contexts: {
-        parameters: {
-            query?: {
-                limit?: number | null;
-                offset?: number | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ResourceContextSummary"][];
-                };
-            };
-        };
-    };
-    forge_namespace_context: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                registry: string;
-                namespace: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ResourceContextSummary"];
-                };
-            };
-            /** @description No confirmed local binding */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    forge_namespace_repository_catalog: {
-        parameters: {
-            query: {
-                registry_instance_id: string;
-                namespace_id: string;
-                offset?: number | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["VerifiedRepository"][];
-                };
-            };
-        };
-    };
     forge_verify_repository_ref: {
         parameters: {
             query: {
@@ -8067,114 +7886,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-        };
-    };
-    forge_namespace_readback: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OwnerReadback"];
-                };
-            };
-            /** @description Binding not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    forge_namespace_apply: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["OwnerCommand"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OwnerReadback"];
-                };
-            };
-            /** @description Binding/fence conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    forge_namespace_stats: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                registry: string;
-                namespace: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ResourceStats"];
-                };
-            };
-        };
-    };
-    forge_task_pull_evidence: {
-        parameters: {
-            query: {
-                registry_instance_id: string;
-                namespace_id: string;
-                offset?: number | null;
-            };
-            header?: never;
-            path: {
-                tracker: string;
-                task: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TaskPullEvidence"][];
-                };
             };
         };
     };
@@ -11856,6 +11567,46 @@ export interface operations {
             };
         };
     };
+    attach_space_git_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                registry: string;
+                space: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitGroupAttachment"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourceRef"];
+                };
+            };
+            /** @description Registered Forge owner required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Attachment or revision conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     forge_space_owner_v2_readback: {
         parameters: {
             query?: never;
@@ -11922,6 +11673,63 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    forge_space_repository_catalog: {
+        parameters: {
+            query?: {
+                offset?: number | null;
+            };
+            header?: never;
+            path: {
+                registry: string;
+                space: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceRepositoryPage"];
+                };
+            };
+            /** @description Space unavailable to the registered reader */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    forge_task_pull_evidence: {
+        parameters: {
+            query?: {
+                offset?: number | null;
+            };
+            header?: never;
+            path: {
+                registry: string;
+                space: string;
+                tracker: string;
+                task: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskPullEvidence"][];
+                };
             };
         };
     };

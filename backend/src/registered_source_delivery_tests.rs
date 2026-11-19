@@ -193,6 +193,7 @@ async fn namespace_delivery_reader_middleware_preserves_machine_and_human_bounda
             ("sdlc_pat_reader", "duplicate", StatusCode::CONFLICT),
             ("sdlc_pat_reader", "foreign-repo", StatusCode::FORBIDDEN),
             ("sdlc_pat_foreign", "pipeline", StatusCode::FORBIDDEN),
+            ("sdlc_pat_human", "pipeline", StatusCode::FORBIDDEN),
             ("sdlc_pat_write_only", "pipeline", StatusCode::FORBIDDEN),
             ("sdlc_pat_task_child", "pipeline", StatusCode::FORBIDDEN),
             ("sdlc_pat_revoked", "pipeline", StatusCode::UNAUTHORIZED),
@@ -241,12 +242,12 @@ async fn namespace_delivery_reader_middleware_preserves_machine_and_human_bounda
             &jsonwebtoken::EncodingKey::from_ec_der(&STANDARD.decode(TEST_KEY).unwrap()),
         )
         .unwrap();
-        let verified_human = crate::central_auth::try_central(&human)
+        let verified_human = crate::central_auth::try_verified_central(&human)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(verified_human.role.as_deref(), Some("admin"));
-        assert!(verified_human.session_id.is_some());
+        assert_eq!(verified_human.subject_role.as_deref(), Some("admin"));
+        assert!(verified_human.context.session_id.is_some());
         let response = app
             .clone()
             .oneshot(
@@ -353,12 +354,23 @@ async fn namespace_delivery_reader_middleware_preserves_machine_and_human_bounda
         .route("/oidc/jwks", get(|| async { Json(json!({"keys":[{
             "kty":"EC","crv":"P-256","use":"sig","alg":"ES256","kid":"namespace-delivery-fixture",
             "x":"XWEILsoYXdKJKnoeOa43PCI4APkASpJhoE2lp5xsq6s","y":"SZrHPij6p6aveE0oBNfd4Vlg3eQyFSCV_2joRUzRLxk"}]})) }))
-        .route("/auth/me", get(|| async { Json(json!({"id":READER,"display_name":"Fixture human"})) }))
+        .route("/auth/me", get(|| async {
+            Json(json!({
+                "id": READER,
+                "role": "admin",
+                "status": "active",
+                "display_name": "Fixture human"
+            }))
+        }))
         .route("/auth/tokens/introspect", get(|headers: HeaderMap| async move {
             let token = headers.get("authorization").unwrap().to_str().unwrap();
-            let mut value = json!({"sub":READER,"email":"fixture@example.invalid","scopes":["ci-cd:read"],"display_name":"Fixture"});
+            let observed = Utc::now();
+            let mut value = json!({"sub":READER,"email":"fixture@example.invalid","scopes":["ci-cd:read"],
+                "subject_role":"service_account","observed_at":observed,
+                "expires_at":observed+chrono::Duration::seconds(60)});
             match token {
                 "Bearer sdlc_pat_foreign" => value["sub"] = json!(FOREIGN),
+                "Bearer sdlc_pat_human" => value["subject_role"] = json!("member"),
                 "Bearer sdlc_pat_write_only" => value["scopes"] = json!(["ci-cd:write"]),
                 "Bearer sdlc_pat_task_child" => value["scopes"] = json!(["ci-cd:read",format!("ci-cd:sdlc:task:v1:{}", "a".repeat(64))]),
                 "Bearer sdlc_pat_revoked" => return (StatusCode::UNAUTHORIZED, Json(json!({}))),

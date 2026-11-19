@@ -1,4 +1,5 @@
-use super::{ApiClient, support};
+use super::ApiClient;
+use pdlc_cli_core::response;
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
@@ -571,7 +572,7 @@ pub async fn wait_pipeline(
 }
 
 fn pipeline_timeout(wait_limited: bool) -> anyhow::Error {
-    support::ApiFailure {
+    response::ApiFailure {
         status: None,
         code: Some(
             if wait_limited {

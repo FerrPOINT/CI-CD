@@ -319,20 +319,14 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
         human_access: HumanAccess::Technical,
     },
     RoutePolicy {
-        methods: GET,
-        path: "/api/v1/namespace-resources/git_group/{id}",
-        access: RouteAccess::NamespaceOwner,
-        human_access: HumanAccess::Technical,
-    },
-    RoutePolicy {
         methods: PUT,
-        path: "/api/v1/namespace-resources/git_group/{id}",
+        path: "/api/v2/spaces/{registry}/{space}/git-group",
         access: RouteAccess::NamespaceOwner,
         human_access: HumanAccess::Technical,
     },
     RoutePolicy {
         methods: GET,
-        path: "/api/v1/namespace-repositories",
+        path: "/api/v2/spaces/{registry}/{space}/repositories",
         access: RouteAccess::NamespaceReader,
         human_access: HumanAccess::Technical,
     },
@@ -356,22 +350,10 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     },
     RoutePolicy {
         methods: GET,
-        path: "/api/v1/namespace-task-evidence/{tracker}/{task}",
+        path: "/api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}",
         access: RouteAccess::NamespaceReader,
         human_access: HumanAccess::Technical,
     },
-    work(
-        GET,
-        "/api/v1/namespace-available-resources",
-        Action::Read,
-        Role::Viewer,
-    ),
-    work(
-        GET,
-        "/api/v1/namespace-stats/{registry}/{namespace}",
-        Action::Read,
-        Role::Viewer,
-    ),
     work(
         GET,
         "/api/v1/catalog/available-repositories",
@@ -524,18 +506,6 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
         "/api/v1/catalog/repositories/{id}/push-config",
         Action::Write,
         Role::Developer,
-    ),
-    work(
-        GET,
-        "/api/v1/namespace-contexts",
-        Action::Read,
-        Role::Viewer,
-    ),
-    work(
-        GET,
-        "/api/v1/namespace-contexts/{registry}/{namespace}",
-        Action::Read,
-        Role::Viewer,
     ),
     work(
         GET,

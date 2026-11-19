@@ -1,5 +1,7 @@
 //! Real HTTP/Git regression; no Docker, pipeline dispatch or credential protocol.
 use super::*;
+use crate::space_group_fixture as space_fixture;
+use pdlc_shared::space_lifecycle::DesiredSpaceState;
 use std::{fs, path::Path, process::Command};
 
 struct Directory(std::path::PathBuf);
@@ -417,7 +419,7 @@ struct ReceiveRace {
     release: std::path::PathBuf,
     name: String,
     group: Uuid,
-    command: pdlc_shared::resource_context::OwnerCommand,
+    command: pdlc_shared::space_lifecycle::SpaceOwnerCommandV2,
     pool: sqlx::PgPool,
     admission: sqlx::PgPool,
     app: axum::Router,
@@ -559,7 +561,10 @@ impl ReceiveRace {
                 "/git/{repo}/git-receive-pack",
                 axum::routing::post(cicd::git_host::git_service_endpoint),
             )
-            .route("/archive/{id}", axum::routing::put(cicd::namespace::apply))
+            .route(
+                "/api/v2/spaces/{registry}/{space}/owner-state",
+                axum::routing::put(cicd::space_owner::apply).layer(axum::Extension(space_fixture::authority())),
+            )
             .with_state(state);
         Self {
             root,
@@ -739,10 +744,11 @@ async fn concurrent_bootstrap_and_receive_finish_around_waiting_namespace_archiv
     fixture.native_entered().await;
     while requests_rx.try_recv().is_ok() {}
     let mut command = fixture.command.clone();
-    command.generation += 1;
-    command.operation_id = Uuid::new_v4();
-    command.state = "archived".into();
-    let request = Request::put(format!("/archive/{}", fixture.group))
+    space_fixture::next(&mut command, DesiredSpaceState::Archived);
+    let request = Request::put(format!(
+        "/api/v2/spaces/{}/{}/owner-state",
+        command.space.registry_instance_id, command.space.space_id,
+    ))
         .header("content-type", "application/json")
         .body(Body::from(serde_json::to_vec(&command).unwrap()))
         .unwrap();
@@ -807,7 +813,7 @@ async fn concurrent_bootstrap_and_receive_finish_around_waiting_namespace_archiv
         b"refs/heads/main\n"
     );
     let state: String =
-        sqlx::query_scalar("SELECT state FROM forge_namespace_bindings WHERE resource_id=$1")
+        sqlx::query_scalar("SELECT state FROM forge_space_catalog WHERE group_id=$1")
             .bind(fixture.group)
             .fetch_one(&fixture.pool)
             .await

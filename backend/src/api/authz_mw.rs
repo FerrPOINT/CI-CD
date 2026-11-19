@@ -297,7 +297,6 @@ pub(crate) async fn require_auth(
             || path.contains("/development-workspace-tracker-projects")
             || path.starts_with("/api/v1/git-groups/")
             || (path.starts_with("/api/v1/catalog/repositories") && native_repository.is_none())
-            || path.starts_with("/api/v1/namespace-contexts")
             || path.starts_with("/api/v1/workspace-")
             || path.starts_with("/api/v1/delivery-configurations"))
     {
@@ -826,7 +825,7 @@ pub(crate) async fn list_projects_for_claims(
             "SELECT p.id, p.name, p.repository_url, p.default_branch, p.max_running_jobs, p.created_at \
                  FROM projects p \
                  LEFT JOIN project_memberships m ON m.project_id = p.id AND m.user_id = $3 \
-                 WHERE p.id = $4 AND (m.user_id = $3 OR EXISTS(SELECT 1 FROM repository_catalog r JOIN forge_namespace_bindings b ON b.resource_id=r.group_id WHERE r.id=p.repository_id)) \
+                 WHERE p.id = $4 AND (m.user_id = $3 OR EXISTS(SELECT 1 FROM repository_catalog r JOIN forge_space_catalog c ON c.group_id=r.group_id WHERE r.id=p.repository_id)) \
                  ORDER BY p.created_at DESC LIMIT $1 OFFSET $2",
         )
         .bind(limit)
@@ -847,7 +846,7 @@ pub(crate) async fn list_projects_for_claims(
                  LEFT JOIN tenants t ON t.id = p.tenant_id \
                  WHERE m.user_id = $3 \
                     OR (p.tenant_id IS NOT NULL AND tm.user_id = $3 AND t.status = 'active') \
-                    OR EXISTS(SELECT 1 FROM repository_catalog r JOIN forge_namespace_bindings b ON b.resource_id=r.group_id WHERE r.id=p.repository_id) \
+                    OR EXISTS(SELECT 1 FROM repository_catalog r JOIN forge_space_catalog c ON c.group_id=r.group_id WHERE r.id=p.repository_id) \
                  ORDER BY p.created_at DESC LIMIT $1 OFFSET $2",
         )
         .bind(limit)

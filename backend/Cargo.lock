@@ -1731,6 +1731,7 @@ dependencies = [
 name = "pdlc-cli-core"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "clap",
  "pdlc-shared",
  "reqwest 0.12.28",

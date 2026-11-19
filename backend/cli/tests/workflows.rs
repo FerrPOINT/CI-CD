@@ -207,6 +207,7 @@ async fn record(State(state): State<Arc<TestState>>, req: Request<Body>) -> Resp
     Response::builder()
         .status(StatusCode::from_u16(status).unwrap())
         .header("content-type", "application/json")
+        .header("x-request-id", "req-fixture")
         .body(Body::from(bytes))
         .unwrap()
 }
@@ -491,7 +492,11 @@ async fn wait_polls_until_success() {
 }
 #[tokio::test]
 async fn secret_stdin_redaction_and_artifact_no_clobber() {
-    let server=Server::start(vec![(409,json!({"error":{"code":"CONFLICT","message":"sensitive-value fixture-token","request_id":"req-fixture"}}))]).await;
+    let server = Server::start(vec![(
+        409,
+        json!({"error":{"code":"CONFLICT","message":"sensitive-value fixture-token"}}),
+    )])
+    .await;
     let failed = server
         .run(
             &[
@@ -510,6 +515,8 @@ async fn secret_stdin_redaction_and_artifact_no_clobber() {
         )
         .await;
     assert_eq!(failed.status.code(), Some(2));
+    let error: Value = serde_json::from_slice(&failed.stderr).unwrap();
+    assert_eq!(error["error"]["request_id"], "req-fixture");
     assert!(!String::from_utf8_lossy(&failed.stderr).contains("sensitive-value"));
     assert!(!String::from_utf8_lossy(&failed.stderr).contains("fixture-token"));
     assert_eq!(

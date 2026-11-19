@@ -25,7 +25,7 @@ import { WorkspaceLinks } from "@/widgets/workspace-links";
 import { ExecutionList } from "@/widgets/execution-list";
 import { RepositorySyncsPage } from "@/pages/repository-syncs";
 import { DevelopmentWorkspacesPage } from "@/pages/development-workspaces";
-import { NamespacePage } from "@/pages/namespace";
+import { WorkspaceRepositories } from "./repositories";
 export function WorkspacePage() {
   const { ref, malformed, all } = useNamespaceRef();
   const { "*": section = "" } = useParams();
@@ -36,7 +36,7 @@ export function WorkspacePage() {
       ref?.registry_instance_id,
       ref?.namespace_id,
     ],
-    enabled: !!ref && !!project.data?.group_id,
+    enabled: section === "" && !!ref && !!project.data?.group_id,
     queryFn: ({ signal }) =>
       api<components["schemas"]["WorkspaceSummary"]>(
         `/workspace-spaces/${workspaceKey(ref!)}/summary`,
@@ -108,7 +108,12 @@ export function WorkspacePage() {
           Admin.
         </p>
       ) : section === "repositories" ? (
-        <NamespacePage embedded />
+        <WorkspaceRepositories
+          key={workspaceKey(ref)}
+          namespace={ref}
+          groupId={data.group_id}
+          writable={data.state === "active"}
+        />
       ) : section === "syncs" ? (
         <RepositorySyncsPage groupId={data.group_id} />
       ) : section === "development-workspaces" ? (

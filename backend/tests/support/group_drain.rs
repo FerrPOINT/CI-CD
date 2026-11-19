@@ -18,6 +18,25 @@ pub(super) struct Work {
     pub(super) storage: String,
 }
 
+impl Work {
+    pub(super) async fn prepare_execution(&self, pool: &PgPool, subject: Uuid) {
+        sqlx::query("INSERT INTO pipeline_human_owners(pipeline_id,owner_subject) VALUES($1,$2)")
+            .bind(self.pipeline)
+            .bind(subject)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,config_sha256,plan_sha256,raw_config,plan)
+             VALUES($1,'repository','forge-dsl/1.0.0','main',repeat('a',64),repeat('b',64),'fixture','{\"format\":\"v1-dag\",\"version\":1}')",
+        )
+        .bind(self.pipeline)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+}
+
 pub(super) async fn work(pool: &PgPool, runner: Option<Uuid>) -> Work {
     let status = if runner.is_some() {
         "running"
@@ -98,7 +117,7 @@ pub(super) fn completion(w: &Work, credential: &str) -> Request<Body> {
         .unwrap()
 }
 
-pub async fn verify(pool: &PgPool) {
+pub async fn verify(pool: &PgPool, runner_owner: Uuid) {
     let runner = Uuid::new_v4();
     let foreign = Uuid::new_v4();
     for (id, secret) in [
@@ -198,7 +217,7 @@ pub async fn verify(pool: &PgPool) {
             .unwrap(),
         "one missing attempt receipt still blocks"
     );
-    verify_embedded_completion(pool).await;
+    verify_embedded_completion(pool, runner_owner).await;
     let empty = Uuid::new_v4();
     sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Empty knowledge space')")
         .bind(empty)
@@ -213,8 +232,9 @@ pub async fn verify(pool: &PgPool) {
     );
 }
 
-async fn verify_embedded_completion(pool: &PgPool) {
+async fn verify_embedded_completion(pool: &PgPool, runner_owner: Uuid) {
     let w = work(pool, None).await;
+    w.prepare_execution(pool, runner_owner).await;
     let root = std::env::temp_dir().join(format!("forge-drain-native-{}", w.pipeline));
     let source = root.join("source");
     let bare = root.join("bare");

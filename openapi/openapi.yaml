@@ -3057,131 +3057,6 @@ paths:
                   $ref: '#/components/schemas/TestReport'
         '413':
           description: test report body exceeds 10 MiB
-  /api/v1/namespace-available-resources:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_namespace_available_resources
-      parameters:
-      - name: limit
-        in: query
-        required: false
-        schema:
-          type:
-          - integer
-          - 'null'
-          format: int64
-      - name: offset
-        in: query
-        required: false
-        schema:
-          type:
-          - integer
-          - 'null'
-          format: int64
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/ResourceCatalogItem'
-  /api/v1/namespace-contexts:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_namespace_contexts
-      parameters:
-      - name: limit
-        in: query
-        required: false
-        schema:
-          type:
-          - integer
-          - 'null'
-          format: int64
-      - name: offset
-        in: query
-        required: false
-        schema:
-          type:
-          - integer
-          - 'null'
-          format: int64
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/ResourceContextSummary'
-  /api/v1/namespace-contexts/{registry}/{namespace}:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_namespace_context
-      parameters:
-      - name: registry
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: namespace
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ResourceContextSummary'
-        '404':
-          description: No confirmed local binding
-  /api/v1/namespace-repositories:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_namespace_repository_catalog
-      parameters:
-      - name: registry_instance_id
-        in: query
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: namespace_id
-        in: query
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: offset
-        in: query
-        required: false
-        schema:
-          type:
-          - integer
-          - 'null'
-          format: int32
-          minimum: 0
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/VerifiedRepository'
   /api/v1/namespace-repositories/{id}:
     get:
       tags:
@@ -3407,126 +3282,6 @@ paths:
           description: ''
         '503':
           description: ''
-  /api/v1/namespace-resources/git_group/{id}:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_namespace_readback
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OwnerReadback'
-        '404':
-          description: Binding not found
-    put:
-      tags:
-      - namespaces
-      operationId: forge_namespace_apply
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/OwnerCommand'
-        required: true
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OwnerReadback'
-        '409':
-          description: Binding/fence conflict
-  /api/v1/namespace-stats/{registry}/{namespace}:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_namespace_stats
-      parameters:
-      - name: registry
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: namespace
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ResourceStats'
-  /api/v1/namespace-task-evidence/{tracker}/{task}:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_task_pull_evidence
-      parameters:
-      - name: tracker
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: task
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: registry_instance_id
-        in: query
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: namespace_id
-        in: query
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: offset
-        in: query
-        required: false
-        schema:
-          type:
-          - integer
-          - 'null'
-          format: int32
-          minimum: 0
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/TaskPullEvidence'
   /api/v1/openapi.json:
     get:
       tags:
@@ -7072,6 +6827,41 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkspaceSummary'
+  /api/v2/spaces/{registry}/{space}/git-group:
+    put:
+      tags:
+      - spaces-v2
+      operationId: attach_space_git_group
+      parameters:
+      - name: registry
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: space
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GitGroupAttachment'
+        required: true
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResourceRef'
+        '403':
+          description: Registered Forge owner required
+        '409':
+          description: Attachment or revision conflict
   /api/v2/spaces/{registry}/{space}/owner-state:
     get:
       tags:
@@ -7133,6 +6923,90 @@ paths:
           description: Registered service account and exact ci-cd write scope required
         '409':
           description: Original mapping, operation or revision conflict
+  /api/v2/spaces/{registry}/{space}/repositories:
+    get:
+      tags:
+      - spaces-v2
+      operationId: forge_space_repository_catalog
+      parameters:
+      - name: registry
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: space
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpaceRepositoryPage'
+        '403':
+          description: Space unavailable to the registered reader
+  /api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}:
+    get:
+      tags:
+      - spaces-v2
+      operationId: forge_task_pull_evidence
+      parameters:
+      - name: registry
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: space
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: tracker
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: task
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TaskPullEvidence'
   /git/{repo}/git-receive-pack:
     post:
       tags:
@@ -9215,6 +9089,22 @@ components:
           format: int32
           minimum: 0
       additionalProperties: false
+    GitGroupAttachment:
+      type: object
+      required:
+      - group_id
+      - slug
+      - expected_space_revision
+      properties:
+        expected_space_revision:
+          type: integer
+          format: int64
+        group_id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+      additionalProperties: false
     GitPushEvent:
       type: object
       required:
@@ -10301,34 +10191,6 @@ components:
         total:
           type: integer
           format: int64
-    OwnerCommand:
-      type: object
-      required:
-      - schema_version
-      - namespace
-      - resource
-      - operation_id
-      - generation
-      - state
-      properties:
-        create_spec: {}
-        generation:
-          type: integer
-          format: int64
-        namespace:
-          $ref: '#/components/schemas/NamespaceRef'
-        operation_id:
-          type: string
-          format: uuid
-        resource:
-          $ref: '#/components/schemas/ResourceRef'
-        schema_version:
-          type: integer
-          format: int32
-          minimum: 0
-        state:
-          type: string
-      additionalProperties: false
     OwnerDeliverySelection:
       type: object
       required:
@@ -10356,36 +10218,6 @@ components:
       type: string
       enum:
       - deploy
-    OwnerReadback:
-      type: object
-      required:
-      - schema_version
-      - namespace
-      - resource
-      - operation_id
-      - generation
-      - state
-      - drained
-      properties:
-        drained:
-          type: boolean
-        generation:
-          type: integer
-          format: int64
-        namespace:
-          $ref: '#/components/schemas/NamespaceRef'
-        operation_id:
-          type: string
-          format: uuid
-        resource:
-          $ref: '#/components/schemas/ResourceRef'
-        schema_version:
-          type: integer
-          format: int32
-          minimum: 0
-        state:
-          type: string
-      additionalProperties: false
     Pipeline:
       type: object
       required:
@@ -11342,33 +11174,6 @@ components:
         replay_of_id:
           type: string
           format: uuid
-    ResourceCatalogItem:
-      type: object
-      required:
-      - resource
-      - label
-      - resource_key
-      properties:
-        label:
-          type: string
-        resource:
-          $ref: '#/components/schemas/ResourceRef'
-        resource_key:
-          type: string
-    ResourceContextSummary:
-      type: object
-      description: Owner-local navigation metadata. Labels and keys are never used as identities.
-      required:
-      - binding
-      - label
-      - resource_key
-      properties:
-        binding:
-          $ref: '#/components/schemas/OwnerReadback'
-        label:
-          type: string
-        resource_key:
-          type: string
     ResourceKind:
       type: string
       enum:
@@ -11391,21 +11196,6 @@ components:
           type: string
           format: uuid
       additionalProperties: false
-    ResourceStats:
-      type: object
-      required:
-      - binding
-      - counters
-      properties:
-        binding:
-          $ref: '#/components/schemas/OwnerReadback'
-        counters:
-          type: object
-          additionalProperties:
-            type: integer
-            format: int64
-          propertyNames:
-            type: string
     RetriedPipelineResult:
       type: object
       required:
@@ -12254,6 +12044,39 @@ components:
           type: string
           format: uuid
       additionalProperties: false
+    SpaceRepositoryItem:
+      type: object
+      required:
+      - forge_instance_id
+      - repository_id
+      - public_name
+      - kind
+      properties:
+        forge_instance_id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+        public_name:
+          type: string
+        repository_id:
+          type: string
+          format: uuid
+      additionalProperties: false
+    SpaceRepositoryPage:
+      type: object
+      description: Forge lists repositories under a single confirmed space, including empty pages.
+      required:
+      - space
+      - repositories
+      properties:
+        repositories:
+          type: array
+          items:
+            $ref: '#/components/schemas/SpaceRepositoryItem'
+        space:
+          $ref: '#/components/schemas/SpaceRef'
+      additionalProperties: false
     Stage:
       type: object
       required:
@@ -12448,7 +12271,7 @@ components:
     TaskPullEvidence:
       type: object
       required:
-      - namespace
+      - space
       - repository
       - pull_request_id
       - number
@@ -12465,8 +12288,6 @@ components:
           type: array
           items:
             type: string
-        namespace:
-          $ref: '#/components/schemas/NamespaceRef'
         number:
           type: integer
           format: int32
@@ -12475,10 +12296,13 @@ components:
           format: uuid
         repository:
           $ref: '#/components/schemas/RepositoryRef'
+        space:
+          $ref: '#/components/schemas/SpaceRef'
         status:
           type: string
         title:
           type: string
+      additionalProperties: false
     TaskRef:
       type: object
       required:

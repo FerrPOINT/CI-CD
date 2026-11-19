@@ -16,6 +16,7 @@ use axum::{
     routing::{get, post},
 };
 pub use catalog::{SourceRepository, TargetChoice};
+pub(crate) use catalog::delivery_environment;
 use cicd_domain::development_workspace::WorkspaceAction;
 use cicd_infra::development_workspace::{self as store, Operation, Session, Workspace};
 use pdlc_shared::space_access::{ProjectRef, SpaceRef, SpaceState};
@@ -206,14 +207,18 @@ async fn enqueue(
         machine::require_pipeline(action, &plan, &workspace.profile)?;
     }
     if !plan.as_object().is_some_and(|value| value.is_empty()) {
-        let environment =
+        let source_environment =
             catalog::execution_target(&mut **tx, workspace.environment_id, workspace.project_id)
                 .await?;
-        if store::request_hash(&environment).map_err(error)? != workspace.environment_hash {
+        if store::request_hash(&source_environment).map_err(error)? != workspace.environment_hash {
             return Err(ApiError::conflict("workspace_environment_target_drift"));
         }
+        let selected = catalog::delivery_environment(&plan)?.unwrap_or(workspace.environment_id);
+        let environment = if selected == workspace.environment_id { source_environment } else {
+            catalog::execution_target(&mut **tx, selected, workspace.project_id).await?
+        };
+        plan["environmentHash"] = serde_json::json!(store::request_hash(&environment).map_err(error)?);
         plan["environment"] = environment;
-        plan["environmentHash"] = serde_json::json!(workspace.environment_hash);
     }
     if let Some(authority) = machine_authority {
         // Keep the stored protocol key so original operation replay remains readable.

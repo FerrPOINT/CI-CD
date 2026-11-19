@@ -1,6 +1,7 @@
 //! Published owner catalog. Public requests select UUIDs, never paths or commands.
 
 use crate::api::{ApiError, AppState};
+use cicd_domain::helm_deploy::HelmDeploySpec;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -299,9 +300,6 @@ pub(crate) fn operation_plan(
     let mut delivery_job = None;
     for (name, job) in jobs.iter() {
         if let Some(deployment) = job.get("helm_deploy") {
-            if deployment["environment_id"] != workspace.environment_id.to_string() {
-                return Err(ApiError::conflict("workspace_recipe_environment_mismatch"));
-            }
             if deployment.get("source_pipeline_id").is_some()
                 || (delivery_job.is_some() && source_pipeline_id.is_some())
             {
@@ -346,7 +344,31 @@ pub(crate) fn operation_plan(
         cicd_infra::development_workspace::request_hash(&pipeline).map_err(super::error)?
     );
     plan["pipeline"] = pipeline;
+    if delivery_environment(&plan)?.is_some_and(|id| id != workspace.environment_id)
+        && !(matches!(action, WorkspaceAction::Check { .. })
+            && check.is_some_and(|item| item["executor"] == "forge-delivery" && item["requiresRuntime"] == false))
+    {
+        return Err(ApiError::conflict("workspace_recipe_environment_mismatch"));
+    }
     Ok(plan)
+}
+
+/// The published final pipeline owns delivery selection, independently of the
+/// source workspace's immutable environment. Never select a current recipe here.
+pub(crate) fn delivery_environment(plan: &Value) -> Result<Option<Uuid>, ApiError> {
+    let Some(pipeline) = plan.get("pipeline") else { return Ok(None); };
+    let invalid = || ApiError::conflict("workspace_published_pipeline_invalid");
+    let jobs = pipeline["jobs"].as_object().ok_or_else(invalid)?;
+    let mut selected = None;
+    for job in jobs.values() {
+        if let Some(value) = job.get("helm_deploy") {
+            let spec: HelmDeploySpec =
+                serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+            spec.validate().map_err(|_| invalid())?;
+            if selected.replace(spec.environment_id).is_some() { return Err(invalid()); }
+        }
+    }
+    Ok(selected)
 }
 
 pub(super) fn runtime_path(root: &Path, target: Uuid, catalog: Uuid) -> PathBuf {
@@ -510,10 +532,35 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{runtime_path, validate_adoption, validate_developer_checks, validate_recipe, SourceRepository, TargetChoice};
+    use super::{delivery_environment, runtime_path, validate_adoption, validate_developer_checks, validate_recipe, SourceRepository, TargetChoice};
     use serde_json::{json, Value};
     use std::path::Path;
     use uuid::Uuid;
+
+    #[test]
+    fn delivery_target_is_one_valid_published_environment_independent_of_source() {
+        let source = Uuid::new_v4();
+        let selected = Uuid::new_v4();
+        let spec = json!({"environment_id":selected,"images":{"image":{"job":"publish","artifact":"out/image.json"}},"receipt_artifact":"out/release.json"});
+        let plan = json!({"pipeline":{"version":1,"jobs":{"deploy":{"helm_deploy":spec}}}});
+        assert_ne!(selected, source);
+        assert_eq!(delivery_environment(&plan).unwrap(), Some(selected));
+        let mut same = plan.clone();
+        same["pipeline"]["jobs"]["deploy"]["helm_deploy"]["environment_id"] = json!(source);
+        assert_eq!(delivery_environment(&same).unwrap(), Some(source));
+        for invalid in [json!(Uuid::nil()), json!("foreign"), Value::Null] {
+            let mut changed = plan.clone();
+            changed["pipeline"]["jobs"]["deploy"]["helm_deploy"]["environment_id"] = invalid;
+            assert!(delivery_environment(&changed).is_err());
+        }
+        let mut multiple = plan.clone();
+        multiple["pipeline"]["jobs"]["other"] = json!({"helm_deploy":spec});
+        assert!(delivery_environment(&multiple).is_err());
+        multiple["pipeline"]["jobs"]["other"]["helm_deploy"]["environment_id"] = json!(source);
+        assert!(delivery_environment(&multiple).is_err());
+        assert_eq!(delivery_environment(&json!({"pipeline":{"jobs":{"prepare":{"commands":["check"]}}}})).unwrap(), None);
+        assert_eq!(delivery_environment(&json!({"baseResourceTarget":{}})).unwrap(), None);
+    }
 
     fn adoption_fixture()->(cicd_infra::development_workspace::Workspace,TargetChoice,TargetChoice,Value) {
         let (project,repository,environment,target)=(Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4());

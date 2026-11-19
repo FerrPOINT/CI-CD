@@ -96,13 +96,11 @@ function NavigationList({
       {links(
         navItems.filter((item) => canAdmin || item.to !== "/repository-syncs"),
       )}
-      {import.meta.env.VITE_NAMESPACE_ENABLED === "true" && (
-        <WorkspaceNavigation
-          {...disclosures}
-          compact={compact}
-          onNavigate={onNavigate}
-        />
-      )}
+      <WorkspaceNavigation
+        {...disclosures}
+        compact={compact}
+        onNavigate={onNavigate}
+      />
       {canAdmin && (
         <SidebarNavigationGroup
           label="Служебное"
@@ -161,11 +159,7 @@ export function AppShell() {
       renderHeader={(navigationTrigger) => (
         <PlatformHeader
           currentServiceKey="ci-cd"
-          context={
-            import.meta.env.VITE_NAMESPACE_ENABLED === "true" ? (
-              <NamespaceShellContext />
-            ) : undefined
-          }
+          context={<NamespaceShellContext />}
           leading={
             <>
               {navigationTrigger}

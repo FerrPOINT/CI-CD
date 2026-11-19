@@ -5,10 +5,7 @@ use axum::{
     http::{Request, StatusCode, Uri},
     response::Response,
 };
-use pdlc_shared::{
-    resource_context::{NamespaceRef, OwnerCommand, ResourceKind, ResourceRef},
-    space_access::SpaceRef,
-};
+use pdlc_shared::{resource_context::NamespaceRef, space_access::SpaceRef};
 use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -68,22 +65,6 @@ pub(crate) async fn seed_with_owner(
     let context = &original.context;
     let project = context.project_id;
     let group = Uuid::new_v4();
-    let command = OwnerCommand {
-        schema_version: 1,
-        namespace: NamespaceRef {
-            registry_instance_id: space.registry_instance_id,
-            namespace_id: space.space_id,
-        },
-        resource: ResourceRef {
-            instance_id: instance,
-            kind: ResourceKind::GitGroup,
-            resource_id: group,
-        },
-        operation_id: Uuid::new_v4(),
-        generation: 1,
-        state: "active".into(),
-        create_spec: None,
-    };
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Renewal fixture')")
         .bind(group)
@@ -91,9 +72,6 @@ pub(crate) async fn seed_with_owner(
         .execute(&mut *tx)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'active',$4)")
-        .bind(group).bind(space.registry_instance_id).bind(space.space_id)
-        .bind(serde_json::to_value(command).unwrap()).execute(&mut *tx).await.unwrap();
     let operation = Uuid::new_v4();
     let projection = json!({"schema_version":2,"space":space,
         "participant_instance_id":instance,"operation_id":operation,"revision":1,"desired_state":"active",

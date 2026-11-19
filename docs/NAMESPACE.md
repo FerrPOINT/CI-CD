@@ -1,19 +1,18 @@
 # Namespace, Git Group и repository catalog
 
-Admin хранит канонический Namespace; Forge хранит confirmed local Git Group
-binding. Registry/instance/resource UUID и generation обязательны. Git Group
-имеет неизменяемый slug, display name и ноль или несколько repositories.
+Admin хранит каноническое пространство. Forge хранит его подтверждённую
+проекцию и связь с Git-группой в `forge_space_catalog`. У Git-группы
+неизменяемый slug, имя из метаданных Admin и свой каталог репозиториев.
 
 ## API и данные
 
-Owner API: `GET/PUT /api/v1/namespace-resources/git_group/{id}`.
-Human contexts, available groups и counters находятся в `/api/v1/namespace-*`.
+Жизненный цикл и привязка группы используют [owner API пространства](SPACE_LIFECYCLE_V2.md).
 Repository catalog: `GET/POST /api/v1/git-groups/{id}/repositories`,
 `GET /api/v1/catalog/repositories/{id}`. Unbound resources выбираются явно
 через `/catalog/available-repositories`; `PUT /catalog/repositories/{id}/group`
 сохраняет operation ID, actor и original payload/readback.
 
-Migration 0090 добавляет Git Groups, immutable managed marker, local bindings,
+Миграция 0090 добавила Git Groups, immutable managed marker и
 stable repository catalog, aliases, attach operations, permanent PR counter и
 TaskRef links. PR получает repository UUID без изменения IDs, номеров и legacy
 names. CI configuration получает repository UUID; legacy `project_id` не
@@ -54,6 +53,12 @@ Forge читает связь задачи или проекта через то
 `forge_space_catalog`. При недоступном подтверждении допуска каталог отвечает 503.
 Machine subjects проверяются до human/admin mapping; service scopes остаются.
 
+Человеческие страницы получают пространство из `GET /api/v1/workspace-spaces` и
+`GET /api/v1/workspace-spaces/{registry}/{space}`. Вкладка репозиториев
+использует Git-группу из ответа о пространстве. Изменение состава доступно при
+состоянии `active`; история репозиториев остаётся доступной при наличии допуска.
+Сводка открывается через `/api/v1/workspace-spaces/{registry}/{space}/summary`.
+
 Сводка Forge, история пайплайнов и деплоев и списки CI-конфигураций берут
 охват из текущих связей пространства и Git-группы. Перед выборкой Forge
 подтверждает читаемые пространства исходного пользователя и применяет этот
@@ -64,9 +69,9 @@ Machine subjects проверяются до human/admin mapping; service scopes
 
 Admission pool имеет две дополнительные connections, основной pool остаётся
 для API/hooks. Общий PostgreSQL budget проверяется до cohort rollout.
-UI включается `VITE_NAMESPACE_ENABLED=true` после compatible schema/cohort.
-Rollback сохраняет guards даже с выключенным UI; старые namespace-unaware
-writers после активации не допускаются.
+UI всегда использует актуальный каталог пространств. Перед установкой
+согласуйте схему и сервисы установки. Rollback сохраняет ограничения записи
+для пространств и требует соответствующего актуальному контракту writer.
 
 ## Пространства и CI-конфигурации
 

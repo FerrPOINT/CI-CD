@@ -4,7 +4,8 @@ use cicd_domain::sdlc_workspace::{
     TaskWorkspaceIntent, WorkspaceOperationReceipt, WorkspaceRole, WorkspaceTaskBinding,
 };
 use pdlc_shared::{
-    resource_context::{NamespaceRef, OwnerCommand, ResourceKind, ResourceRef},
+    resource_context::NamespaceRef,
+    space_lifecycle::SpaceOwnerCommandV2,
     space_access::SpaceRef,
 };
 use std::{
@@ -271,32 +272,11 @@ impl TaskPipeline {
         let namespace = Uuid::new_v4();
         let tracker_instance = Uuid::new_v4();
         let tracker_project = Uuid::new_v4();
-        let owner_command = OwnerCommand {
-            schema_version: 1,
-            namespace: NamespaceRef {
-                registry_instance_id: registry,
-                namespace_id: namespace,
-            },
-            resource: ResourceRef {
-                instance_id: instance,
-                kind: ResourceKind::GitGroup,
-                resource_id: group,
-            },
-            operation_id: Uuid::new_v4(),
-            generation: 1,
-            state: "active".into(),
-            create_spec: None,
-        };
-        sqlx::query(
-            "INSERT INTO git_groups(id,slug,name,namespace_managed) VALUES($1,$2,'Task QA',true)",
-        )
-        .bind(group)
-        .bind(format!("task-{}", group.simple()))
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'active',$4)")
-            .bind(group).bind(registry).bind(namespace).bind(serde_json::to_value(owner_command).unwrap()).execute(&pool).await.unwrap();
+        let group_command = crate::space_group_fixture::attach(
+            crate::space_group_fixture::state(&pool), namespace, group,
+            &format!("task-{}", group.simple()), "Task QA",
+        ).await;
+        assert!(group_command.valid_for(registry, instance));
         sqlx::query("INSERT INTO repositories(id,name) VALUES($1,$2)")
             .bind(repository)
             .bind(&name)
@@ -324,13 +304,7 @@ impl TaskPipeline {
         .unwrap();
         let subject = Uuid::new_v4();
         let space = SpaceRef { registry_instance_id: registry, space_id: namespace };
-        let operation = Uuid::new_v4();
-        let projection = serde_json::json!({"schema_version":2,"space":space,
-            "participant_instance_id":instance,"operation_id":operation,"revision":1,"desired_state":"active",
-            "metadata":{"slug":"task-qa","name":"Task QA","description":"","responsible_subject":subject}});
-        sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command) VALUES($1,$2,$3,1,'active',$4,$5)")
-            .bind(registry).bind(namespace).bind(group).bind(operation).bind(projection)
-            .execute(&pool).await.unwrap();
+
         sqlx::query("INSERT INTO service_accounts(id,name) VALUES($1,$2)")
             .bind(subject)
             .bind(format!("task-{subject}"))
@@ -667,9 +641,9 @@ async fn task_git_sync_guard_case(f: &TaskPipeline) {
     use cicd_infra::sync_git::MutationGuard;
 
     let (repository, command): (String, serde_json::Value) = sqlx::query_as(
-        "SELECT g.slug||'/'||r.slug,b.command FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id JOIN forge_namespace_bindings b ON b.resource_id=g.id WHERE r.id=$1",
+        "SELECT g.slug||'/'||r.slug,b.command FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id JOIN forge_space_catalog b ON b.group_id=g.id WHERE r.id=$1",
     ).bind(f.intent.repository_id).fetch_one(&f.pool).await.unwrap();
-    let command: OwnerCommand = serde_json::from_value(command).unwrap();
+    let command: SpaceOwnerCommandV2 = serde_json::from_value(command).unwrap();
     let current = f.tracker.lock().await.clone();
     let mut source = SourceBinding {
         contract_version: 1,
@@ -681,8 +655,11 @@ async fn task_git_sync_guard_case(f: &TaskPipeline) {
         requirement_revision: f.intent.binding.requirement_revision,
         content_hash: "c".repeat(64),
         routing_snapshot_id: f.intent.binding.routing_snapshot_id,
-        namespace: command.namespace,
-        forge_instance_id: command.resource.instance_id,
+        namespace: NamespaceRef {
+            registry_instance_id: command.space.registry_instance_id,
+            namespace_id: command.space.space_id,
+        },
+        forge_instance_id: command.participant_instance_id,
         repository_id: f.intent.repository_id,
         base_ref: "refs/heads/main".into(),
         base_commit: f.intent.source_commit.clone(),

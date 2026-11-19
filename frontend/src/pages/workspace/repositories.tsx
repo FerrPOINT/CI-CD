@@ -2,7 +2,6 @@ import {
   ResourceListDescription,
   EmptyState,
   PageNavigation,
-  PageHeader,
   CardTitle,
   Card,
   CardContent,
@@ -14,7 +13,6 @@ import {
   Dialog,
   DialogContent,
   DialogTitle,
-  ErrorState,
   Notice,
   TextLink,
   FormField,
@@ -24,17 +22,22 @@ import { useSearchParams } from "react-router";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { useSessionCommand, withNamespaceLocation } from "@pdlc/ui/lib";
+import { type NamespaceLocation, useSessionCommand, withNamespaceLocation } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
 import { catalogErrorMessage } from "@/api/catalog-errors";
 import { useAuth } from "@/shared/auth/auth-provider";
 import type { components } from "@/api/schema";
-import { useNamespaceContext } from "@/widgets/namespace-context";
 import { AttachRepository } from "./attach-repository";
 type CreateRepository = components["schemas"]["CreateRepository"];
-export function NamespacePage({ embedded = false }: { embedded?: boolean }) {
-  const { ref, malformed, query } = useNamespaceContext();
-  const resource = query.data;
+export function WorkspaceRepositories({
+  namespace,
+  groupId,
+  writable,
+}: {
+  namespace: NamespaceLocation;
+  groupId: string;
+  writable: boolean;
+}) {
   const cache = useQueryClient();
   const { session } = useAuth();
   const [params, setParams] = useSearchParams();
@@ -54,29 +57,32 @@ export function NamespacePage({ embedded = false }: { embedded?: boolean }) {
     "hosted",
   );
   const journal = useSessionCommand<CreateRepository>(
-    `forge:repository-create:${session?.subject}:${ref?.registry_instance_id}:${ref?.namespace_id}`,
+    `forge:repository-create:${session?.subject}:${namespace.registry_instance_id}:${namespace.namespace_id}`,
   );
   const [adding, setAdding] = useState(() => Boolean(journal.command));
   const effectiveKind = journal.command?.kind ?? kind;
   const repositories = useQuery({
     queryKey: [
       "namespace-repositories",
-      ref?.registry_instance_id,
-      ref?.namespace_id,
-      resource?.binding.resource.resource_id,
+      namespace.registry_instance_id,
+      namespace.namespace_id,
+      groupId,
       offset,
       search,
     ],
-    enabled: Boolean(resource),
     queryFn: ({ signal }) =>
       api<components["schemas"]["CatalogPage"]>(
-        `/git-groups/${resource!.binding.resource.resource_id}/repositories?limit=50&offset=${offset}&search=${encodeURIComponent(search)}`,
+        `/git-groups/${groupId}/repositories?limit=50&offset=${offset}&search=${encodeURIComponent(search)}`,
         { signal },
       ),
   });
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
+    if (!writable) {
+      setError("Изменения репозиториев в этом пространстве приостановлены.");
+      return;
+    }
     if (!session?.subject) {
       setError("Для создания требуется действующая SSO-сессия");
       return;
@@ -95,7 +101,7 @@ export function NamespacePage({ embedded = false }: { embedded?: boolean }) {
     setError(undefined);
     try {
       await api(
-        `/git-groups/${resource!.binding.resource.resource_id}/repositories`,
+        `/git-groups/${groupId}/repositories`,
         {
           method: "POST",
           body: JSON.stringify(command),
@@ -107,15 +113,15 @@ export function NamespacePage({ embedded = false }: { embedded?: boolean }) {
       await cache.invalidateQueries({
         queryKey: [
           "namespace-repositories",
-          ref?.registry_instance_id,
-          ref?.namespace_id,
+          namespace.registry_instance_id,
+          namespace.namespace_id,
         ],
       });
       await cache.invalidateQueries({
         queryKey: [
           "workspace-summary",
-          ref?.registry_instance_id,
-          ref?.namespace_id,
+          namespace.registry_instance_id,
+          namespace.namespace_id,
         ],
       });
     } catch (e) {
@@ -124,33 +130,15 @@ export function NamespacePage({ embedded = false }: { embedded?: boolean }) {
       setBusy(false);
     }
   }
-  if (malformed) return <ErrorState message="Некорректная ссылка на проект." />;
-  if (!ref)
-    return (
-      <div className="space-y-3">
-        <PageHeader title="Репозитории проекта" />
-        <p>Выберите проект в верхней панели.</p>
-        <TextLink asChild>
-          <Link to="/repositories">Каталог Forge</Link>
-        </TextLink>
-      </div>
-    );
-  if (query.isPending)
-    return <LoadingState message="Разрешаем привязку Git-группы…" />;
-  if (query.isError || !resource)
-    return (
-      <ErrorState message="Привязка Git-группы недоступна. Другая группа не выбрана." />
-    );
   return (
     <div className="space-y-5">
-      {!embedded && <PageHeader title="Репозитории проекта" />}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-text-muted">
-          {resource.binding.state === "archived"
-            ? "Проект в архиве. Push, merge и новые pipeline закрыты."
-            : "Репозитории проекта"}
+          {writable
+            ? "Репозитории пространства"
+            : "Изменения репозиториев в этом пространстве приостановлены."}
         </p>
-        {resource.binding.state === "active" && (
+        {writable && (
           <Button type="button" onClick={() => setAdding(true)}>
             {journal.command ? "Проверить создание" : "Добавить репозиторий"}
           </Button>
@@ -193,7 +181,7 @@ export function NamespacePage({ embedded = false }: { embedded?: boolean }) {
                         <Link
                           to={withNamespaceLocation(
                             `/catalog/repositories/${repo.id}`,
-                            ref,
+                            namespace,
                           )}
                         >
                           {repo.public_name}
@@ -223,7 +211,7 @@ export function NamespacePage({ embedded = false }: { embedded?: boolean }) {
 
                           to={withNamespaceLocation(
                             `/catalog/repositories/${repo.id}?tab=${tab}`,
-                            ref,
+                            namespace,
                           )}
                         >
                           {label}
@@ -282,7 +270,7 @@ export function NamespacePage({ embedded = false }: { embedded?: boolean }) {
           nextLabel="Далее"
         />
       )}
-      {resource.binding.state === "active" && (
+      {writable && (
         <Dialog
           open={adding}
           onOpenChange={(open) => {
@@ -317,8 +305,8 @@ export function NamespacePage({ embedded = false }: { embedded?: boolean }) {
             </FormField>
             {effectiveKind === "existing" ? (
               <AttachRepository
-                groupId={resource.binding.resource.resource_id}
-                namespace={ref}
+                groupId={groupId}
+                namespace={namespace}
                 onAttached={() => setAdding(false)}
               />
             ) : (

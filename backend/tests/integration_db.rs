@@ -19,6 +19,7 @@ use axum::{
 };
 use base64::Engine;
 use chrono::{Duration, Timelike, Utc};
+use pdlc_shared::space_lifecycle::DesiredSpaceState;
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgPoolOptions;
 use std::str::FromStr;
@@ -42,6 +43,12 @@ mod task_pipeline_http;
 
 #[path = "support/task_pipeline_migration.rs"]
 mod task_pipeline_migration;
+
+#[path = "support/current_space_group_migration.rs"]
+mod current_space_group_migration;
+
+#[path = "support/space_group_fixture.rs"]
+mod space_group_fixture;
 
 #[path = "support/task_credential_successor_migration.rs"]
 mod task_credential_successor_migration;
@@ -9739,7 +9746,6 @@ async fn migration_catalog_39_does_not_backfill_historical_terminal_authority() 
 
 #[tokio::test]
 async fn namespace_git_shares_human_access_without_project_memberships() {
-    use pdlc_shared::resource_context::{NamespaceRef, OwnerCommand, ResourceKind, ResourceRef};
     let pool = test_pool().await;
     let group = Uuid::new_v4();
     let repository = Uuid::new_v4();
@@ -9753,36 +9759,14 @@ async fn namespace_git_shares_human_access_without_project_memberships() {
         Some(&root.join(format!("{name}.git"))),
     )
     .await;
-    let command = OwnerCommand {
-        schema_version: 1,
-        namespace: NamespaceRef {
-            registry_instance_id: std::env::var("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")
-                .expect("explicit namespace test registry")
-                .parse()
-                .unwrap(),
-            namespace_id: Uuid::new_v4(),
-        },
-        resource: ResourceRef {
-            kind: ResourceKind::GitGroup,
-            instance_id: std::env::var("CICD_NAMESPACE__INSTANCE_ID")
-                .expect("explicit namespace test instance")
-                .parse()
-                .unwrap(),
-            resource_id: group,
-        },
-        operation_id: Uuid::new_v4(),
-        generation: 1,
-        state: "active".into(),
-        create_spec: None,
-    };
-    sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Shared')")
-        .bind(group)
-        .bind(format!("shared-{}", group.simple()))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'active',$4)")
-        .bind(group).bind(command.namespace.registry_instance_id).bind(command.namespace.namespace_id).bind(serde_json::to_value(&command).unwrap()).execute(&pool).await.unwrap();
+    let mut command = space_group_fixture::attach(
+        space_group_fixture::state(&pool),
+        Uuid::new_v4(),
+        group,
+        &format!("shared-{}", group.simple()),
+        "Shared",
+    )
+    .await;
     sqlx::query("INSERT INTO repositories(id,name,visibility) VALUES($1,$2,'private')")
         .bind(repository)
         .bind(&name)
@@ -9947,14 +9931,8 @@ async fn namespace_git_shares_human_access_without_project_memberships() {
     );
     let schedule = response_json(response).await;
     let schedule_id = schedule["id"].as_str().unwrap();
-    let archived = OwnerCommand {
-        generation: 2,
-        operation_id: Uuid::new_v4(),
-        state: "archived".into(),
-        ..command
-    };
-    sqlx::query("UPDATE forge_namespace_bindings SET generation=2,state='archived',command=$2 WHERE resource_id=$1")
-        .bind(group).bind(serde_json::to_value(archived).unwrap()).execute(&pool).await.unwrap();
+    space_group_fixture::next(&mut command, DesiredSpaceState::Archived);
+    assert!(space_group_fixture::apply(space_group_fixture::state(&pool), command).await.drained);
     for (method, path) in [
         ("POST", format!("/api/v1/projects/{project}/schedules")),
         ("PATCH", format!("/api/v1/schedules/{schedule_id}")),
@@ -10023,46 +10001,12 @@ async fn workspace_fixture(
     pool: &sqlx::PgPool,
     namespace: Uuid,
     slug: &str,
-) -> (Uuid, Uuid, pdlc_shared::resource_context::OwnerCommand) {
-    use pdlc_shared::resource_context::{NamespaceRef, OwnerCommand, ResourceKind, ResourceRef};
+) -> (Uuid, Uuid, pdlc_shared::space_lifecycle::SpaceOwnerCommandV2) {
     let group = Uuid::new_v4();
     let repository = Uuid::new_v4();
-    let registry: Uuid = std::env::var("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")
-        .unwrap()
-        .parse()
-        .unwrap();
-    let instance: Uuid = std::env::var("CICD_NAMESPACE__INSTANCE_ID")
-        .unwrap()
-        .parse()
-        .unwrap();
-    let command = OwnerCommand {
-        schema_version: 1,
-        namespace: NamespaceRef {
-            registry_instance_id: registry,
-            namespace_id: namespace,
-        },
-        resource: ResourceRef {
-            instance_id: instance,
-            kind: ResourceKind::GitGroup,
-            resource_id: group,
-        },
-        operation_id: Uuid::new_v4(),
-        generation: 1,
-        state: "active".into(),
-        create_spec: None,
-    };
-    sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Same project')")
-        .bind(group)
-        .bind(slug)
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'active',$4)").bind(group).bind(registry).bind(namespace).bind(serde_json::to_value(&command).unwrap()).execute(pool).await.unwrap();
-    sqlx::query("UPDATE git_groups SET namespace_managed=true WHERE id=$1")
-        .bind(group)
-        .execute(pool)
-        .await
-        .unwrap();
+    let command = space_group_fixture::attach(
+        space_group_fixture::state(pool), namespace, group, slug, "Same project",
+    ).await;
     sqlx::query("INSERT INTO repositories(id,name,visibility) VALUES($1,$2,'private')")
         .bind(repository)
         .bind(format!("external_{}", repository.simple()))
@@ -10334,7 +10278,7 @@ async fn deployment_maintenance_follows_owned_execution_and_preserves_manual_his
 async fn delivery_configurations_replay_and_archive_preserve_identity_and_history() {
     let pool = test_pool().await;
     let namespace = Uuid::new_v4();
-    let (group, repository, mut command) =
+    let (_, repository, mut command) =
         workspace_fixture(&pool, namespace, "delivery-group").await;
     let app = authenticated_app(pool.clone()).await;
     let operation = Uuid::new_v4();
@@ -10407,10 +10351,8 @@ async fn delivery_configurations_replay_and_archive_preserve_identity_and_histor
         app.clone().oneshot(delete).await.unwrap().status(),
         StatusCode::CONFLICT
     );
-    command.generation = 2;
-    command.operation_id = Uuid::new_v4();
-    command.state = "archived".into();
-    sqlx::query("UPDATE forge_namespace_bindings SET state='archived',generation=2,command=$2 WHERE resource_id=$1").bind(group).bind(serde_json::to_value(&command).unwrap()).execute(&pool).await.unwrap();
+    space_group_fixture::next(&mut command, DesiredSpaceState::Archived);
+    assert!(space_group_fixture::apply(space_group_fixture::state(&pool), command).await.drained);
     assert_eq!(
         response_json(app.clone().oneshot(create()).await.unwrap()).await,
         a,
@@ -10519,8 +10461,8 @@ async fn corrupted_binding_rejects_repository_configuration_writes() {
         workspace_fixture(&pool, Uuid::new_v4(), "corrupt-binding").await;
     let app = authenticated_app(pool.clone()).await;
     let mut corrupt = serde_json::to_value(&command).unwrap();
-    corrupt["resource"]["instance_id"] = serde_json::json!(Uuid::new_v4());
-    sqlx::query("UPDATE forge_namespace_bindings SET command=$2 WHERE resource_id=$1")
+    corrupt["participant_instance_id"] = serde_json::json!(Uuid::new_v4());
+    sqlx::query("UPDATE forge_space_catalog SET command=$2 WHERE group_id=$1")
         .bind(group)
         .bind(corrupt)
         .execute(&pool)
@@ -10539,7 +10481,7 @@ async fn corrupted_binding_rejects_repository_configuration_writes() {
         app.clone().oneshot(create()).await.unwrap().status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
-    sqlx::query("UPDATE forge_namespace_bindings SET command=$2 WHERE resource_id=$1")
+    sqlx::query("UPDATE forge_space_catalog SET command=$2 WHERE group_id=$1")
         .bind(group)
         .bind(serde_json::to_value(&command).unwrap())
         .execute(&pool)

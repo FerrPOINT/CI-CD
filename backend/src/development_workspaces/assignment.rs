@@ -25,7 +25,7 @@ pub(super) struct WorkspaceAssignment {
 }
 
 pub(super) struct WorkspacePreparation {
-    commit: String,
+    pub(super) commit: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,17 +45,6 @@ impl AssignmentAccess {
             WorkspaceAction::EndSession { .. } => Self::Closing,
             _ => Self::Active,
         }
-    }
-}
-
-impl WorkspacePreparation {
-    pub fn require_source(&self, action: &WorkspaceAction) -> Result<(), ApiError> {
-        if let WorkspaceAction::Prepare { sources, .. } = action
-            && (sources.len() != 1 || sources[0].commit != self.commit)
-        {
-            return Err(ApiError::forbidden());
-        }
-        Ok(())
     }
 }
 
@@ -489,6 +478,48 @@ mod tests {
         let prepare=WorkspaceAction::Prepare { sources:vec![], local:cicd_domain::development_workspace::LocalPreparation {
             machine_id:Uuid::new_v4(),profile_hash:"a".repeat(64),repositories:vec![],tools:vec![] } };
         assert!(deployment.require_action(&prepare,&profile).is_err());
+    }
+
+    #[test]
+    fn deployment_assignment_rejects_runtime_free_forge_checks_without_changing_developer_access() {
+        let space = SpaceRef {
+            registry_instance_id: Uuid::new_v4(),
+            space_id: Uuid::new_v4(),
+        };
+        let (tracker, project, task, actor, repository, workspace) = (
+            Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(),
+            Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(),
+        );
+        let mut value = context(&space, tracker, project, task, actor, repository, workspace);
+        let developer = WorkspaceAssignment::read(
+            &value, &space, tracker, project, task, actor, repository, workspace,
+            AssignmentAccess::Active,
+        ).unwrap().0;
+        value["execution"]["stage"] = json!("Deployment");
+        let deployment = WorkspaceAssignment::read(
+            &value, &space, tracker, project, task, actor, repository, workspace,
+            AssignmentAccess::Active,
+        ).unwrap().0;
+        for recipe in ["application-acceptance", "checkout-verification"] {
+            let check = WorkspaceAction::Check {
+                recipe: recipe.into(),
+                source_commit: "a".repeat(40),
+                source_pipeline_id: None,
+            };
+            let profile = json!({"checks":[{
+                "key":recipe, "executor":"forge", "kind":"delivery",
+                "requiresRuntime":false, "commands":["./verify-application.sh"]
+            }]});
+            assert!(deployment.require_action(&check, &profile).is_err());
+            assert!(developer.require_action(&check, &profile).is_ok());
+            let with_publication = WorkspaceAction::Check {
+                recipe: recipe.into(),
+                source_commit: "a".repeat(40),
+                source_pipeline_id: Some(Uuid::new_v4()),
+            };
+            assert!(deployment.require_action(&with_publication, &profile).is_err());
+            assert!(developer.require_action(&with_publication, &profile).is_err());
+        }
     }
 
     #[test]
