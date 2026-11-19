@@ -205,6 +205,12 @@ expected_version и command: observe/start/stop, begin_session/end_session/
 recover_session, prepare/check/build. Create/register выбирают опубликованный
 target UUID. API не принимает shell, pipeline, kubeconfig или путь сервера.
 
+Fleet освобождает сессию через `end_session` по исходному ID сессии. Forge
+сверяет владельца, учётку, проект и точную сохранённую привязку при постановке
+операции и при выполнении. Поэтому закрытие назначения в Tracker не мешает
+освободить workspace. Подготовка, запись исходников и запуск проверок по-прежнему
+требуют действующего назначения.
+
 Состояния: queued/running/succeeded/failed/unknown. Actor, исходный owner, payload,
 version и execution plan сохраняются. Точный повтор возвращает исходную запись
 даже после изменения каталога или версии workspace. Иной payload/actor с тем же

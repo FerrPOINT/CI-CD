@@ -29,7 +29,7 @@ pub(super) enum AssignmentAccess {
     Active,
     Preparing,
     Reading,
-    Closing,
+    OwnedSession(Uuid),
 }
 
 impl AssignmentAccess {
@@ -38,7 +38,7 @@ impl AssignmentAccess {
             WorkspaceAction::BeginSession { .. } | WorkspaceAction::Prepare { .. } => {
                 Self::Preparing
             }
-            WorkspaceAction::EndSession { .. } => Self::Closing,
+            WorkspaceAction::EndSession { session_id } => Self::OwnedSession(*session_id),
             _ => Self::Active,
         }
     }
@@ -58,16 +58,15 @@ impl WorkspaceAssignment {
         access: AssignmentAccess,
     ) -> Result<(Self, Option<WorkspacePreparation>), ApiError> {
         let denied = ApiError::forbidden;
+        if matches!(access, AssignmentAccess::OwnedSession(_)) {
+            return Err(denied());
+        }
         let execution = &context["execution"];
         let assignment = &execution["assignment"];
         let source = &execution["source_binding"];
         let preparation = if execution["status"] == "InProgress"
             || (access == AssignmentAccess::Preparing && execution["stage"] == "Deployment" && execution["status"] == "Ready")
-            || (access == AssignmentAccess::Closing && execution["status"] == "Ready")
-            || (matches!(
-                access,
-                AssignmentAccess::Reading | AssignmentAccess::Closing
-            ) && execution["status"] == "Completed")
+            || (access == AssignmentAccess::Reading && execution["status"] == "Completed")
         {
             None
         } else if matches!(
@@ -266,16 +265,13 @@ mod tests {
             AssignmentAccess::Active,
             AssignmentAccess::Preparing,
             AssignmentAccess::Reading,
-            AssignmentAccess::Closing,
+            AssignmentAccess::OwnedSession(Uuid::new_v4()),
         ] {
             let result = WorkspaceAssignment::read(
                 &completed, &namespace, tracker, project, task, actor, repository, workspace,
                 access,
             );
-            if matches!(
-                access,
-                AssignmentAccess::Reading | AssignmentAccess::Closing
-            ) {
+            if access == AssignmentAccess::Reading {
                 let (closing, deadline) = result.unwrap();
                 closing.require_same(&saved).unwrap();
                 assert!(deadline.is_none());
@@ -303,7 +299,7 @@ mod tests {
             )
         };
         assert!(read_preparation(&reserved).is_err());
-        let (closing, deadline) = WorkspaceAssignment::read(
+        assert!(WorkspaceAssignment::read(
             &reserved,
             &namespace,
             tracker,
@@ -312,11 +308,8 @@ mod tests {
             actor,
             repository,
             workspace,
-            AssignmentAccess::Closing,
-        )
-        .unwrap();
-        closing.require_same(&saved).unwrap();
-        assert!(deadline.is_none());
+            AssignmentAccess::OwnedSession(Uuid::new_v4()),
+        ).is_err());
         reserved["execution"]["workspace_preparation_expires_at"] =
             json!(chrono::Utc::now() + chrono::Duration::seconds(30));
         reserved["execution"]["workspace_preparation_commit"] = json!("a".repeat(40));

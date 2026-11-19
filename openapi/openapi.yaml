@@ -2214,6 +2214,14 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: wait_for_session
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+          format: uuid
       responses:
         '200':
           description: ''
@@ -2300,6 +2308,11 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: wait_for_terminal
+        in: query
+        required: false
+        schema:
+          type: boolean
       responses:
         '200':
           description: ''
