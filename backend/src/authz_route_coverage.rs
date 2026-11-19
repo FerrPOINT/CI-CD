@@ -119,15 +119,9 @@ fn legacy_operations_keep_object_contracts_and_new_routes_are_explicit() {
         source["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
         "#/components/schemas/VerifiedSource"
     );
-    for field in ["base_ref", "base_commit"] {
-        assert!(
-            source["parameters"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|p| p["name"] == field && p["required"] == true)
-        );
-    }
+    let parameters = source["parameters"].as_array().unwrap();
+    assert!(parameters.iter().any(|p| p["name"] == "base_ref" && p["required"] == true));
+    assert!(parameters.iter().all(|p| p["name"] != "base_commit"));
     let task = &paths["/api/v1/internal/task-git-check"]["post"];
     assert_eq!(
         task["requestBody"]["content"]["application/json"]["schema"]["$ref"],

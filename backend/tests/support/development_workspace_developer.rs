@@ -126,7 +126,7 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
         "routing_snapshot_id":Uuid::new_v4(),"namespace":namespace,
         "forge_instance_id":forge_instance,
         "repository_id":workspace.repository_id,"base_ref":"refs/heads/main",
-        "base_commit":base,"candidate_ref":format!("refs/heads/sdlc/{task}"),
+        "candidate_ref":format!("refs/heads/sdlc/{task}"),
         "source_revision":1,"policy_hash":"c".repeat(64),"source_hash":"d".repeat(64),
         "owner_subject":Uuid::new_v4(),"created_at":chrono::Utc::now()});
     let owner = Arc::new(RwLock::new(Owner {
@@ -453,7 +453,6 @@ async fn child(data: serde_json::Value) {
         .append_pair("registry_instance_id", data["registry"].as_str().unwrap())
         .append_pair("namespace_id", data["namespace"].as_str().unwrap())
         .append_pair("base_ref", "refs/heads/main")
-        .append_pair("base_commit", data["base_commit"].as_str().unwrap())
         .append_pair("development_workspace_id", &workspace.to_string());
     let endpoint = format!("{}?{}", observation.path(), observation.query().unwrap());
     let (status, proof) = http(&app, "GET", &endpoint, Some(SOURCE_READER), json!(null)).await;

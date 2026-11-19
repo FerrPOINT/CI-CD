@@ -21,7 +21,7 @@ pub(super) struct WorkspaceAssignment {
 }
 
 pub(super) struct WorkspacePreparation {
-    pub(super) commit: String,
+    pub(super) commit: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -79,14 +79,13 @@ impl WorkspaceAssignment {
                 || execution["workspace_preparation_authorized"] != true {
                 return Err(denied());
             }
-            Some(WorkspacePreparation {
-                commit: execution["workspace_preparation_commit"]
-                    .as_str()
-                    .filter(|sha| commit_sha(sha))
-                    .filter(|sha| execution["stage"] == "Rework" || source["base_commit"] == *sha)
-                    .ok_or_else(denied)?
-                    .into(),
-            })
+            let commit = if execution["stage"] == "Rework" {
+                Some(execution["workspace_preparation_commit"]
+                    .as_str().filter(|sha| commit_sha(sha)).ok_or_else(denied)?.to_owned())
+            } else {
+                None
+            };
+            Some(WorkspacePreparation { commit })
         } else {
             return Err(denied());
         };
@@ -118,7 +117,6 @@ impl WorkspaceAssignment {
                 .as_str()
                 .is_some_and(crate::registered_source::full_branch)
             || source["base_ref"] == source["candidate_ref"]
-            || !source["base_commit"].as_str().is_some_and(commit_sha)
         {
             return Err(denied());
         }
@@ -223,7 +221,7 @@ mod tests {
                     "development_workspace_id":workspace,
                     "project_id":project,"tracker_instance_id":tracker,"repository_id":repository,
                     "forge_instance_id":Uuid::new_v4(),"namespace":namespace,"requirement_revision":3,
-                    "base_ref":"refs/heads/main","base_commit":"a".repeat(40),
+                    "base_ref":"refs/heads/main",
                     "candidate_ref":format!("refs/heads/workspace/{task}")},
                 "assignment":{"assignment_id":Uuid::new_v4(),"execution_id":Uuid::new_v4(),
                     "agent_id":Uuid::new_v4(),"version":7,"machine_subject":actor}}})
@@ -373,7 +371,7 @@ mod tests {
             ),
             ("/execution/source_binding/task_id", json!(Uuid::new_v4())),
             ("/execution/source_binding/requirement_revision", json!(4)),
-            ("/execution/source_binding/base_commit", json!("main")),
+            ("/execution/source_binding/base_ref", json!("main")),
             (
                 "/execution/source_binding/candidate_ref",
                 json!("refs/heads/main"),

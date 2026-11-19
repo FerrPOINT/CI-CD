@@ -354,7 +354,7 @@ async fn execute(
                 if let Some(proof)=machine.as_ref() {
                     if let Some(preparation)=&proof.preparation {
                         super::machine::require_preparation_checkout(&state.git.root,&mut tx,&workspace,
-                            &proof.assignment,preparation,&action).await?;
+                            &proof.assignment,preparation,work.id,&action).await?;
                     }
                 }
                 if local.profile_hash!=workspace.profile_hash {return Err(ApiError::conflict("workspace_local_profile_mismatch"));}
