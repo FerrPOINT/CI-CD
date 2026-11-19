@@ -181,7 +181,7 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::api::jobs_routes::list_logs, crate::api::jobs_routes::list_logs_page,
         crate::api::jobs_routes::append_log,
         crate::platform::list_runners, crate::platform::register_runner,
-        crate::platform::runner_heartbeat, crate::platform::delete_runner,
+        crate::platform::delete_runner,
         crate::runner_protocol::register_runner_protocol,
         crate::runner_protocol::runner_protocol_heartbeat,
         crate::runner_protocol::poll_runner_work, crate::runner_protocol::ack_runner_lease,

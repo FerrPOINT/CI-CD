@@ -682,12 +682,6 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
         Action::Admin,
         Role::Admin,
     ),
-    administration(
-        POST,
-        "/api/v1/runners/{runner_id}/heartbeat",
-        Action::Admin,
-        Role::Admin,
-    ),
     work(GET, "/api/v1/projects", Action::Read, Role::Viewer),
     administration(POST, "/api/v1/projects", Action::Write, Role::Developer),
     work(
@@ -1271,6 +1265,19 @@ fn path_matches(policy_path: &str, path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runner_heartbeat_has_only_a_credential_owned_route() {
+        assert_eq!(
+            route_access("POST", "/api/v1/runner/heartbeat"),
+            Some(RouteAccess::Runner)
+        );
+        for id in ["first-runner", "11111111-1111-4111-8111-111111111111"] {
+            let retired = format!("/api/v1/runners/{id}/heartbeat");
+            assert_eq!(route_access("POST", &retired), None);
+            assert!(!human_allows(true, "POST", &retired));
+        }
+    }
 
     #[test]
     fn credential_renewal_routes_require_dedicated_machine_authorization() {

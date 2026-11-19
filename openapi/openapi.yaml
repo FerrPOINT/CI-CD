@@ -6347,21 +6347,6 @@ paths:
           description: ''
         '404':
           description: ''
-  /api/v1/runners/{runner_id}/heartbeat:
-    post:
-      tags:
-      - runners
-      operationId: runner_heartbeat
-      parameters:
-      - name: runner_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      responses:
-        '410':
-          description: Legacy heartbeat is disabled; use the credential-authenticated runner protocol
   /api/v1/schedules/{schedule_id}:
     delete:
       tags:
