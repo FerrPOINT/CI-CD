@@ -104,7 +104,6 @@ fn fixture() -> (GitContext, Value, AuthContext, SdlcWorkspaceConfig) {
         forge_instance_id: Uuid::new_v4(),
         repository_id: intent.repository_id,
         base_ref: "refs/heads/main".into(),
-        base_commit: intent.source_commit.clone(),
         candidate_ref: format!("refs/heads/sdlc/{task}"),
         source_revision: 1,
         policy_hash: "d".repeat(64),
@@ -336,7 +335,6 @@ async fn current_owner_admits_native_child_without_borrowing_human_or_unrestrict
     context.intent.repository_id = repo.id;
     context.source.repository_id = repo.id;
     context.intent.source_commit = base.clone();
-    context.source.base_commit = base;
     context.new_oid = candidate;
     seal(&mut context.source);
     let registry = context.source.namespace.registry_instance_id;

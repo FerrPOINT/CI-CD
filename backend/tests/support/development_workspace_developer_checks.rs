@@ -4,7 +4,8 @@ use serde_json::Value;
 
 pub(super) async fn publish(pool: &PgPool, root: &std::path::Path, id: Uuid, required: bool) {
     let workspace = store::workspace(pool, id).await.unwrap();
-    let mut profile = json!({"apiVersion":"pdlc.dev/workspace/v1", "repositories":[{"key":"source"}],
+    let mut profile = json!({"apiVersion":"pdlc.dev/workspace/v1",
+        "repositories":[{"key":"source","path":"source","sourceSelection":"explicit-commit"}],
         "tools":[], "services":[], "storage":[], "secrets":[], "preparationChecks":["unit"],
         "checks":[{"key":"unit","executor":"forge","requiresRuntime":false,"commands":["test -f README.md"]},
             {"key":"release","executor":"forge-delivery","requiresRuntime":false},
@@ -64,7 +65,14 @@ pub(super) async fn publish(pool: &PgPool, root: &std::path::Path, id: Uuid, req
 
 }
 
-pub(super) async fn exercise(app: &Router, pool: &PgPool, workspace: Uuid, data: &Value, recipe: &str) {
+pub(super) async fn exercise(
+    app: &Router,
+    pool: &PgPool,
+    workspace: Uuid,
+    data: &Value,
+    auxiliary: &Value,
+    recipe: &str,
+) {
     let (status, registered) = http(app,"POST","/api/v1/runner/register",None,
         json!({"protocolVersion":1,"registrationToken":"workspace-runner-fixture","name":format!("workspace-checks-{}",Uuid::new_v4()),"capabilities":{"executorKinds":["shell"],"pipelineVariables":true}})).await;
     assert_eq!(status, StatusCode::CREATED, "{registered}");
@@ -75,9 +83,21 @@ pub(super) async fn exercise(app: &Router, pool: &PgPool, workspace: Uuid, data:
     let current = store::workspace(pool, workspace).await.unwrap();
     let checkout = std::path::Path::new(data["checkout"].as_str().unwrap());
     let commit = git(checkout, None, &["rev-parse", "HEAD"]).await;
-    let prepare = json!({"action":"prepare","sources":[{"key":"source","repository_id":current.repository_id,"commit":commit}],
+    let auxiliary_commit = data["base_commit"].as_str().unwrap();
+    assert_ne!(commit, auxiliary_commit);
+    let incomplete = json!({"action":"prepare","sources":[{"key":"source","repository_id":current.repository_id,"commit":commit}],
         "local":{"machine_id":Uuid::new_v4(),"profile_hash":current.profile_hash,
         "repositories":[{"key":"source","commit":commit,"dirty":false}],"tools":[]}});
+    let path = format!("/api/v1/development-workspaces/{workspace}/operations");
+    let (status, body) = http(app, "POST", &path, Some(TOKEN),
+        json!({"operation_id":Uuid::new_v4(),"expected_version":current.version,"command":incomplete})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["message"], "workspace_source_bindings_mismatch");
+    let mut prepare = incomplete;
+    prepare["sources"].as_array_mut().unwrap().insert(0, json!({"key":auxiliary["key"],
+        "repository_id":auxiliary["repository_id"],"commit":auxiliary_commit}));
+    prepare["local"]["repositories"].as_array_mut().unwrap().insert(0, json!({"key":auxiliary["key"],
+        "commit":auxiliary_commit,"dirty":false}));
     for command in [
         prepare,
         json!({"action":"check","recipe":recipe,"source_commit":commit}),
@@ -89,12 +109,13 @@ pub(super) async fn exercise(app: &Router, pool: &PgPool, workspace: Uuid, data:
                 .fetch_one(pool)
                 .await
                 .unwrap();
+        let request = json!({"operation_id":operation,"expected_version":version,"command":command});
         let (status, result) = http(
             app,
             "POST",
-            &format!("/api/v1/development-workspaces/{workspace}/operations"),
+            &path,
             Some(TOKEN),
-            json!({"operation_id":operation,"expected_version":version,"command":command}),
+            request.clone(),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{result}");
@@ -210,6 +231,22 @@ pub(super) async fn exercise(app: &Router, pool: &PgPool, workspace: Uuid, data:
         })
         .await
         .unwrap();
+        if command["action"] == "prepare" {
+            let plan: Value = sqlx::query_scalar(
+                "SELECT execution_plan FROM development_workspace_operations WHERE id=$1",
+            )
+            .bind(operation)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert!(plan["repositories"].as_array().unwrap().contains(auxiliary));
+            assert_eq!(store::workspace(pool, workspace).await.unwrap().sources, command["sources"]);
+            assert_eq!(store::session(pool, workspace).await.unwrap().unwrap().sources, command["sources"]);
+            let (status, replay) = http(app, "POST", &path, Some(TOKEN), request).await;
+            assert_eq!(status, StatusCode::OK, "{replay}");
+            assert_eq!(replay["id"], operation.to_string());
+            assert_eq!(replay["pipeline_id"], pipeline.to_string());
+        }
     }
     assert_eq!(
         store::workspace(pool, workspace).await.unwrap().preparation,
@@ -286,7 +323,10 @@ pub(super) async fn exercise_publication(app:&Router,pool:&PgPool,workspace:Uuid
     // An old prepared commit is not the current candidate publication source.
     let base=data["base_commit"].as_str().unwrap();
     assert_ne!(base,commit);
-    let mut stale_sources=current.sources.clone(); stale_sources[0]["commit"]=json!(base);
+    let mut stale_sources=current.sources.clone();
+    let primary = stale_sources.as_array_mut().unwrap().iter_mut()
+        .find(|source| source["repository_id"] == current.repository_id.to_string()).unwrap();
+    primary["commit"]=json!(base);
     sqlx::query("UPDATE development_workspaces SET sources=$2 WHERE id=$1").bind(workspace).bind(stale_sources).execute(pool).await.unwrap();
     let stale=Uuid::new_v4();
     let mut stale_command=command.clone(); stale_command["source_commit"]=json!(base);
@@ -397,7 +437,11 @@ pub(super) async fn exercise_devops(app:&Router,pool:&PgPool,workspace:Uuid,data
     let session=store::session(pool,workspace).await.unwrap().unwrap();
     assert_eq!(session.machine_assignment.unwrap()["stage"],"Deployment");
     let version=store::workspace(pool,workspace).await.unwrap().version;
-    let commit=current.sources[0]["commit"].as_str().unwrap();
+    let primary_repository = current.repository_id.to_string();
+    let primary_index = current.sources.as_array().unwrap().iter().position(|source| {
+        source["repository_id"].as_str() == Some(primary_repository.as_str())
+    }).expect("prepared sources include the workspace repository");
+    let commit=current.sources[primary_index]["commit"].as_str().unwrap();
     let publication=Uuid::new_v4();
     let release=json!({"action":"check","recipe":"release","source_commit":commit,"source_pipeline_id":publication});
     assert_eq!(http(app,"POST",&path,Some(DEVOPS_TOKEN),json!({"operation_id":Uuid::new_v4(),"expected_version":version,"command":release})).await.0,StatusCode::FORBIDDEN);
@@ -427,7 +471,7 @@ pub(super) async fn exercise_devops(app:&Router,pool:&PgPool,workspace:Uuid,data
     // A prepared historical source is insufficient once the candidate moved.
     let base=data["base_commit"].as_str().unwrap();
     assert_ne!(base,commit);
-    let mut stale_sources=current.sources.clone(); stale_sources[0]["commit"]=json!(base);
+    let mut stale_sources=current.sources.clone(); stale_sources[primary_index]["commit"]=json!(base);
     sqlx::query("UPDATE development_workspaces SET sources=$2 WHERE id=$1").bind(workspace).bind(stale_sources).execute(pool).await.unwrap();
     let stale=Uuid::new_v4();
     let mut stale_check=release.clone(); stale_check["source_commit"]=json!(base);
@@ -583,7 +627,7 @@ async fn exercise_base_delivery(app:&Router,pool:&PgPool,workspace:Uuid,catalog:
 
 
 pub(super) async fn exercise_profile_adoption(app:&Router,pool:&PgPool,workspace:Uuid,data:&Value,
-    catalog:&std::path::Path,old_operation:Uuid) {
+    catalog:&std::path::Path,old_operation:Uuid,auxiliary:&Value) {
     let before=store::workspace(pool,workspace).await.unwrap();
     let old_folder=catalog.join("targets").join(before.catalog_target_id.to_string());
     let mut public:Value=serde_json::from_slice(&std::fs::read(old_folder.join("public.json")).unwrap()).unwrap();
@@ -669,7 +713,7 @@ pub(super) async fn exercise_profile_adoption(app:&Router,pool:&PgPool,workspace
         assert!(!matches!(row.state.as_str(),"failed"|"unknown"),"{:?}",row.result);
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     }}).await.unwrap();
-    exercise(app,pool,workspace,data,"adopted-unit").await;
+    exercise(app,pool,workspace,data,auxiliary,"adopted-unit").await;
     let end=Uuid::new_v4();let version=store::workspace(pool,workspace).await.unwrap().version;
     assert_eq!(http(app,"POST",&path,Some(TOKEN),json!({"operation_id":end,"expected_version":version,"command":{"action":"end_session","session_id":begin}})).await.0,StatusCode::OK);
     tokio::time::timeout(std::time::Duration::from_secs(10),async {loop {

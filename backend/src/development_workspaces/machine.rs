@@ -1,7 +1,7 @@
 //! Native agent access through project membership and assignment-scoped workspace operations.
 use super::{
     assignment::{AssignmentAccess, WorkspaceAssignment, machine_action},
-    tracker,
+    catalog, tracker,
 };
 use crate::{
     api::{ApiError, AppState, authz_mw::VerifiedRequestIdentity},
@@ -11,7 +11,6 @@ use crate::{
 use cicd_domain::development_workspace::WorkspaceAction;
 use cicd_infra::development_workspace::{self as store, Workspace};
 use pdlc_auth_core::service_bridge::VerifiedCentralToken;
-use pdlc_shared::resource_context::NamespaceRef;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgExecutor, PgPool};
@@ -303,32 +302,6 @@ pub(crate) async fn authenticate(
     })
 }
 
-async fn namespace(
-    connection: &mut PgConnection,
-    workspace: &Workspace,
-) -> Result<NamespaceRef, ApiError> {
-    let row:Option<(Uuid,Uuid)>=sqlx::query_as("SELECT registry_instance_id,namespace_id FROM forge_workspace_projects WHERE tracker_instance_id=$1 AND tracker_project_id=$2 AND state='active'")
-        .bind(workspace.tracker_instance_id).bind(workspace.tracker_project_id).fetch_optional(&mut *connection).await.map_err(ApiError::internal)?;
-    let (registry_instance_id, namespace_id) = row.ok_or_else(ApiError::forbidden)?;
-    let namespace = NamespaceRef {
-        registry_instance_id,
-        namespace_id,
-    };
-    let row:Option<(Uuid,Value)>=sqlx::query_as("SELECT r.group_id,b.command FROM repository_catalog r JOIN forge_namespace_bindings b ON b.resource_id=r.group_id WHERE r.id=$1 AND r.kind='hosted' AND r.ready AND b.state='active'")
-        .bind(workspace.repository_id).fetch_optional(&mut *connection).await.map_err(ApiError::internal)?;
-    let (group, command) = row.ok_or_else(ApiError::forbidden)?;
-    let command: pdlc_shared::resource_context::OwnerCommand =
-        serde_json::from_value(command).map_err(|_| ApiError::forbidden())?;
-    crate::namespace::validate_projection(&command)?;
-    if command.namespace != namespace
-        || command.resource.resource_id != group
-        || command.state != "active"
-    {
-        return Err(ApiError::forbidden());
-    }
-    Ok(namespace)
-}
-
 async fn repository_access(
     pool: &PgPool,
     actor: Uuid,
@@ -413,11 +386,13 @@ pub(super) async fn seal(
     let subject = require_token(verified, true)?;
     let pool = super::pool(state)?;
     project_access(pool, identity.claims.sub, workspace.project_id, true).await?;
-    let namespace = namespace(
+    let group = catalog::project_source_group(
         &mut *pool.acquire().await.map_err(ApiError::internal)?,
-        workspace,
+        workspace.repository_id,
     )
     .await?;
+    group.require_tracker_project(workspace)?;
+    let namespace = group.namespace;
     let task = if let WorkspaceAction::BeginSession { task } = action {
         tracker::read_task(
             &namespace,
@@ -447,7 +422,7 @@ pub(super) async fn seal(
     if let Some(preparation) = preparation {
         let mut connection = pool.acquire().await.map_err(ApiError::internal)?;
         require_preparation_source(&mut connection, workspace.id, &assignment, &preparation, operation, action).await?;
-        require_preparation_checkout(&state.git.root, &mut connection, workspace, &assignment, &preparation, action).await?;
+        require_preparation_checkout(&state.git.root, &mut connection, workspace, &assignment, &preparation, operation, action).await?;
     }
     if !matches!(action, WorkspaceAction::BeginSession { .. }) {
         let saved:Option<Value>=sqlx::query_scalar("SELECT machine_assignment FROM development_workspace_sessions WHERE workspace_id=$1 AND ended_at IS NULL AND actor_id=$2 AND owner_subject=$3")
@@ -478,6 +453,7 @@ pub(super) async fn seal(
 pub(super) struct Confirmed {
     pub assignment: WorkspaceAssignment,
     pub clock: GitDeadline,
+    pub(super) source_group: Uuid,
     pub(super) preparation: Option<super::assignment::WorkspacePreparation>,
 }
 
@@ -538,15 +514,23 @@ fn checkpoint_source<'a>(
     preparation: &super::assignment::WorkspacePreparation,
     action: &'a WorkspaceAction,
 ) -> Result<Option<&'a cicd_domain::development_workspace::SelectedSource>, ApiError> {
-    let WorkspaceAction::Prepare { sources, local } = action else { return Ok(None); };
-    let [source] = sources.as_slice() else { return Err(ApiError::forbidden()); };
-    if source.commit == preparation.commit { return Ok(None); }
+    let WorkspaceAction::Prepare { sources, local } = action else {
+        return Ok(None);
+    };
+    let mut primary = sources
+        .iter()
+        .filter(|source| assignment.source["repository_id"] == source.repository_id.to_string());
+    let source = primary
+        .next()
+        .filter(|_| primary.next().is_none())
+        .ok_or_else(ApiError::forbidden)?;
+    if preparation.commit.as_deref().is_none_or(|commit| source.commit == commit) {
+        return Ok(None);
+    }
     if !assignment.is_developer()
-        || assignment.source["repository_id"] != source.repository_id.to_string()
-        || local.repositories.len() != 1
-        || local.repositories[0].key != source.key
-        || local.repositories[0].commit != source.commit
-        || local.repositories[0].dirty
+        || !local.repositories.iter().any(|repo| {
+            repo.key == source.key && repo.commit == source.commit && !repo.dirty
+        })
     {
         return Err(ApiError::forbidden());
     }
@@ -597,6 +581,15 @@ async fn require_preparation_source(
     action: &WorkspaceAction,
 ) -> Result<(), ApiError> {
     if checkpoint_source(assignment, preparation, action)?.is_none() { return Ok(()); }
+    require_preceding_checkpoint(connection, workspace, assignment, operation).await
+}
+
+async fn require_preceding_checkpoint(
+    connection: &mut PgConnection,
+    workspace: Uuid,
+    assignment: &WorkspaceAssignment,
+    operation: Uuid,
+) -> Result<(), ApiError> {
     // Profile adoption invalidates preparation, not the closed task session.
     // Select the actual preceding session, so a foreign or unknown one cannot
     // be skipped by searching only for an older matching task.
@@ -623,31 +616,52 @@ pub(super) async fn require_preparation_checkout(
     workspace: &Workspace,
     assignment: &WorkspaceAssignment,
     preparation: &super::assignment::WorkspacePreparation,
+    operation: Uuid,
     action: &WorkspaceAction,
 ) -> Result<(), ApiError> {
-    let Some(source) = checkpoint_source(assignment, preparation, action)? else { return Ok(()); };
+    let WorkspaceAction::Prepare { sources, .. } = action else { return Ok(()); };
+    let source = sources.iter().find(|source| source.repository_id == workspace.repository_id)
+        .ok_or_else(ApiError::forbidden)?;
     let repository: String = sqlx::query_scalar("SELECT storage_name FROM repository_catalog WHERE id=$1")
-        .bind(workspace.repository_id).fetch_one(connection).await.map_err(ApiError::internal)?;
+        .bind(workspace.repository_id).fetch_one(&mut *connection).await.map_err(ApiError::internal)?;
     let candidate = assignment.source["candidate_ref"].as_str().ok_or_else(ApiError::forbidden)?;
-    let base = assignment.source["base_commit"].as_str().ok_or_else(ApiError::forbidden)?;
-    confirm_checkpoint(root, &repository, &preparation.commit, base, candidate, &source.commit).await
+    if let Some(previous) = preparation.commit.as_deref() {
+        return confirm_checkpoint(root, &repository, previous, candidate, &source.commit).await;
+    }
+    let base = assignment.source["base_ref"].as_str().ok_or_else(ApiError::forbidden)?;
+    if branch_contains(root, &repository, &source.commit, base).await? {
+        return Ok(());
+    }
+    require_preceding_checkpoint(connection, workspace.id, assignment, operation).await?;
+    super::worker::confirm_commit(root, &repository, &source.commit, Some(candidate)).await
 }
 
 async fn confirm_checkpoint(root: &std::path::Path, repository: &str, expected: &str,
-    base: &str, candidate: &str, commit: &str) -> Result<(), ApiError> {
+    candidate: &str, commit: &str) -> Result<(), ApiError> {
     super::worker::confirm_commit(root, repository, commit, Some(candidate)).await?;
-    let name = crate::git_host::validate_repo_name(repository).map_err(|_| ApiError::forbidden())?;
-    for start in [expected, base].into_iter().enumerate().filter_map(|(index,value)|
-        (index==0 || value!=expected).then_some(value)) {
-        let mut command = tokio::process::Command::new("git");
-        command.arg("--git-dir").arg(root.join(format!("{name}.git")))
-            .args(["merge-base", "--is-ancestor", start, commit]).kill_on_drop(true);
-        let output = tokio::time::timeout(std::time::Duration::from_secs(5), command.output()).await
-            .map_err(|_| ApiError::service_unavailable("workspace_source_observation_timeout"))?
-            .map_err(|_| ApiError::conflict("workspace_source_unavailable"))?;
-        if !output.status.success() { return Err(ApiError::forbidden()); }
+    if !branch_contains(root, repository, expected, commit).await? {
+        return Err(ApiError::forbidden());
     }
     Ok(())
+}
+
+async fn branch_contains(root: &std::path::Path, repository: &str, ancestor: &str,
+    reference: &str) -> Result<bool, ApiError> {
+    let name = crate::git_host::validate_repo_name(repository).map_err(|_| ApiError::forbidden())?;
+    let mut command = tokio::process::Command::new("git");
+    command.arg("--git-dir").arg(root.join(format!("{name}.git")))
+        .args(["merge-base", "--is-ancestor", ancestor, reference])
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(std::time::Duration::from_secs(5), command.output()).await
+        .map_err(|_| ApiError::service_unavailable("workspace_source_observation_timeout"))?
+        .map_err(|_| ApiError::conflict("workspace_source_unavailable"))?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(ApiError::conflict("workspace_source_unavailable")),
+    }
 }
 
 pub(super) async fn confirm_identity(
@@ -670,15 +684,17 @@ pub(super) async fn confirm_identity(
         return Err(ApiError::forbidden());
     }
     project_access(&mut *connection, actor, workspace.project_id, write).await?;
-    let namespace = namespace(&mut *connection, workspace).await?;
+    let group = catalog::project_source_group(&mut *connection, workspace.repository_id).await?;
+    group.require_tracker_project(workspace)?;
     let (assignment, preparation) =
-        tracker::read_assignment(&namespace, workspace, saved.task_id, subject, access).await?;
+        tracker::read_assignment(&group.namespace, workspace, saved.task_id, subject, access).await?;
     assignment.require_same(saved)?;
     let clock = GitDeadline::identity(&verified);
     clock.require()?;
     Ok(Confirmed {
         assignment,
         clock,
+        source_group: group.id,
         preparation,
     })
 }
@@ -725,7 +741,7 @@ mod tests {
             agent_id: Uuid::new_v4(), version: 7, machine_subject: Uuid::new_v4(),
             requirement_revision: 9, stage: "Development".into(),
             source: json!({"repository_id":repository,"development_workspace_id":workspace,
-                "base_commit":"a".repeat(40),"candidate_ref":"refs/heads/sdlc/task"}),
+                "candidate_ref":"refs/heads/sdlc/task"}),
         }
     }
 
@@ -734,7 +750,7 @@ mod tests {
         use cicd_domain::development_workspace::{LocalPreparation, LocalRepository, SelectedSource};
         let workspace=Uuid::new_v4();let repository=Uuid::new_v4();
         let assignment=checkpoint_assignment(repository,workspace);
-        let preparation=super::super::assignment::WorkspacePreparation {commit:"a".repeat(40)};
+        let preparation=super::super::assignment::WorkspacePreparation {commit:Some("a".repeat(40))};
         let action=WorkspaceAction::Prepare {
             sources:vec![SelectedSource {key:"app".into(),repository_id:repository,commit:"b".repeat(40)}],
             local:LocalPreparation {machine_id:Uuid::new_v4(),profile_hash:"c".repeat(64),tools:vec![],
@@ -794,14 +810,13 @@ mod tests {
         let next=run(&["commit-tree",&tree,"-p",&checkpoint,"-m","next"]);
         let foreign=run(&["commit-tree",&tree,"-m","foreign"]);
         let branch="refs/heads/sdlc/task";run(&["update-ref",branch,&checkpoint]);
-        confirm_checkpoint(root,"checkpoint",&base,&base,branch,&checkpoint).await.unwrap();
-        assert!(confirm_checkpoint(root,"checkpoint",&base,&base,branch,&next).await.is_err());
+        confirm_checkpoint(root,"checkpoint",&base,branch,&checkpoint).await.unwrap();
+        assert!(confirm_checkpoint(root,"checkpoint",&base,branch,&next).await.is_err());
         run(&["update-ref",branch,&foreign]);
-        assert!(confirm_checkpoint(root,"checkpoint",&base,&base,branch,&foreign).await.is_err());
+        assert!(confirm_checkpoint(root,"checkpoint",&base,branch,&foreign).await.is_err());
         run(&["update-ref",branch,&next]);
-        confirm_checkpoint(root,"checkpoint",&checkpoint,&base,branch,&next).await.unwrap();
-        assert!(confirm_checkpoint(root,"checkpoint",&foreign,&base,branch,&next).await.is_err());
-        assert!(confirm_checkpoint(root,"checkpoint",&base,&foreign,branch,&next).await.is_err());
+        confirm_checkpoint(root,"checkpoint",&checkpoint,branch,&next).await.unwrap();
+        assert!(confirm_checkpoint(root,"checkpoint",&foreign,branch,&next).await.is_err());
     }
 
     #[tokio::test]
@@ -822,7 +837,7 @@ mod tests {
         let workspace=Uuid::new_v4();let repository=Uuid::new_v4();let previous=Uuid::new_v4();
         let current=Uuid::new_v4();let operation=Uuid::new_v4();
         let assignment=checkpoint_assignment(repository,workspace);
-        let preparation=super::super::assignment::WorkspacePreparation {commit:"a".repeat(40)};
+        let preparation=super::super::assignment::WorkspacePreparation {commit:Some("a".repeat(40))};
         let action=WorkspaceAction::Prepare {
             sources:vec![SelectedSource {key:"app".into(),repository_id:repository,commit:"b".repeat(40)}],
             local:LocalPreparation {machine_id:Uuid::new_v4(),profile_hash:"c".repeat(64),tools:vec![],
