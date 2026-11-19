@@ -553,6 +553,12 @@ async fn finish_tx(
     let changed=sqlx::query("UPDATE development_workspace_operations SET state=$2,result=$3,finished_at=CASE WHEN $2 IN ('succeeded','failed') THEN clock_timestamp() ELSE NULL END WHERE id=$1 AND state IN ('queued','running','unknown')")
         .bind(work.id).bind(state).bind(result).execute(&mut **tx).await.map_err(ApiError::internal)?;
     if changed.rows_affected() == 1 {
+        sqlx::query("SELECT pg_notify($1, $2)")
+            .bind(crate::dispatch_signal::WORKSPACE_OPERATION_CHANNEL)
+            .bind(format!("{}:{}", work.workspace_id, work.id))
+            .execute(&mut **tx)
+            .await
+            .map_err(ApiError::internal)?;
         sqlx::query("UPDATE development_workspaces SET version=version+1 WHERE id=$1")
             .bind(work.workspace_id)
             .execute(&mut **tx)
