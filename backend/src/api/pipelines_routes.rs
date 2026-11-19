@@ -1626,14 +1626,15 @@ mod image_build_parser_tests {
     }
 
     #[test]
-    fn ordinary_v1_plan_keeps_its_existing_fields_and_shell_sentinel_is_not_an_action() {
+    fn ordinary_v1_plan_keeps_current_fields_and_shell_sentinel_is_not_an_action() {
         let raw = "version: 1\njobs:\n  test:\n    commands: [forge:image-build]\n";
         let parsed = parse_pipeline_config(Some(raw)).unwrap();
         assert!(!parsed.has_image_build());
         let snapshot =
             build_pipeline_plan_snapshot("main", None, "repository", raw.into(), &parsed);
         let job = snapshot.plan["jobs"][0].as_object().unwrap();
-        assert_eq!(job.len(), 13);
+        assert_eq!(job.len(), 14);
+        assert_eq!(job["manual"], false);
         assert!(!job.contains_key("image_build"));
         assert_eq!(job["command"], "set -e\nforge:image-build");
         assert_eq!(job["image"], "alpine:3.21");
