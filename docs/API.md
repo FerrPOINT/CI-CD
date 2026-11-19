@@ -38,6 +38,14 @@ receipt возвращается как `result.state:"unknown"` с
 `reason:"workspace_deployment_receipt_unconfirmed"` и
 `requiresReconciliation:true`. [Поля и границы](DEVELOPMENT_WORKSPACES.md).
 
+`GET /api/v1/development-workspaces/{workspace_id}/operations/{operation_id}?wait_for_terminal=true`
+возвращает исходную операцию сразу для `succeeded`, `failed` или `unknown`.
+Для `queued` и `running` запрос ждёт сообщения PostgreSQL о фиксации результата.
+После обрыва соединения клиент открывает запрос с тем же ID операции.
+`GET /api/v1/development-workspaces/{workspace_id}?wait_for_session={session_id}`
+возвращает карточку, когда указанный владелец освободил workspace. Проверка
+прав и форма ответа совпадают с обычным GET карточки.
+
 Опубликованный Helm delivery Check с `requiresRuntime:false` может выбирать
 другое существующее окружение того же Forge-проекта через имеющееся
 `helm_deploy.environment_id`. Source workspace и её environment/hash сохраняются;

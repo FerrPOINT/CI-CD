@@ -393,45 +393,35 @@ pub(super) async fn seal(
     .await?;
     group.require_tracker_project(workspace)?;
     let namespace = group.namespace;
-    let task = if let WorkspaceAction::BeginSession { task } = action {
-        tracker::read_task(
-            &namespace,
-            workspace.tracker_instance_id,
-            workspace.tracker_project_id,
-            task,
-        )
-        .await?
-        .0
+    let access = AssignmentAccess::for_action(action);
+    let mut connection = pool.acquire().await.map_err(ApiError::internal)?;
+    let assignment = if let AssignmentAccess::OwnedSession(session) = access {
+        owned_session_assignment(&mut connection, workspace, identity.claims.sub, subject, Some(session)).await?
     } else {
-        store::session(pool, workspace.id)
-            .await
-            .map_err(super::error)?
-            .filter(|s| s.actor_id == identity.claims.sub && s.owner_subject == subject)
-            .ok_or_else(ApiError::forbidden)?
-            .task_id
+        let saved = if matches!(action, WorkspaceAction::BeginSession { .. }) {
+            None
+        } else {
+            Some(owned_session_assignment(&mut connection, workspace, identity.claims.sub, subject, None).await?)
+        };
+        let task = if let WorkspaceAction::BeginSession { task } = action {
+            tracker::read_task(&namespace, workspace.tracker_instance_id, workspace.tracker_project_id, task)
+                .await?
+                .0
+        } else {
+            saved.as_ref().ok_or_else(ApiError::forbidden)?.task_id
+        };
+        let (assignment, preparation) =
+            tracker::read_assignment(&namespace, workspace, task, subject, access).await?;
+        if let Some(saved) = saved {
+            assignment.require_same(&saved)?;
+        }
+        if let Some(preparation) = preparation {
+            require_preparation_source(&mut connection, workspace.id, &assignment, &preparation, operation, action).await?;
+            require_preparation_checkout(&state.git.root, &mut connection, workspace, &assignment, &preparation, operation, action).await?;
+        }
+        assignment
     };
-    let (assignment, preparation) = tracker::read_assignment(
-        &namespace,
-        workspace,
-        task,
-        subject,
-        AssignmentAccess::for_action(action),
-    )
-    .await?;
     assignment.require_action(action, &workspace.profile)?;
-    if let Some(preparation) = preparation {
-        let mut connection = pool.acquire().await.map_err(ApiError::internal)?;
-        require_preparation_source(&mut connection, workspace.id, &assignment, &preparation, operation, action).await?;
-        require_preparation_checkout(&state.git.root, &mut connection, workspace, &assignment, &preparation, operation, action).await?;
-    }
-    if !matches!(action, WorkspaceAction::BeginSession { .. }) {
-        let saved:Option<Value>=sqlx::query_scalar("SELECT machine_assignment FROM development_workspace_sessions WHERE workspace_id=$1 AND ended_at IS NULL AND actor_id=$2 AND owner_subject=$3")
-            .bind(workspace.id).bind(identity.claims.sub).bind(subject).fetch_optional(pool).await.map_err(ApiError::internal)?.flatten();
-        let saved: WorkspaceAssignment =
-            serde_json::from_value(saved.ok_or_else(ApiError::forbidden)?)
-                .map_err(|_| ApiError::forbidden())?;
-        assignment.require_same(&saved)?;
-    }
     let credential = Credential {
         workspace: workspace.id,
         operation,
@@ -664,6 +654,31 @@ async fn branch_contains(root: &std::path::Path, repository: &str, ancestor: &st
     }
 }
 
+/// The original workspace session authorizes its own release even after
+/// Tracker records that its run ended. The same custody is checked at execution.
+async fn owned_session_assignment(
+    connection: &mut PgConnection,
+    workspace: &Workspace,
+    actor: Uuid,
+    subject: Uuid,
+    session: Option<Uuid>,
+) -> Result<WorkspaceAssignment, ApiError> {
+    let row: Option<(Uuid, Option<Value>)> = sqlx::query_as(
+        "SELECT task_id,machine_assignment FROM development_workspace_sessions
+         WHERE workspace_id=$1 AND actor_id=$2 AND owner_subject=$3
+           AND ended_at IS NULL AND ($4::uuid IS NULL OR id=$4)",
+    )
+    .bind(workspace.id).bind(actor).bind(subject).bind(session)
+    .fetch_optional(connection).await.map_err(ApiError::internal)?;
+    let (task, saved) = row.ok_or_else(ApiError::forbidden)?;
+    let saved: WorkspaceAssignment = serde_json::from_value(saved.ok_or_else(ApiError::forbidden)?)
+        .map_err(|_| ApiError::forbidden())?;
+    if saved.task_id != task || saved.machine_subject != subject {
+        return Err(ApiError::forbidden());
+    }
+    Ok(saved)
+}
+
 pub(super) async fn confirm_identity(
     connection: &mut PgConnection,
     workspace: &Workspace,
@@ -686,8 +701,11 @@ pub(super) async fn confirm_identity(
     project_access(&mut *connection, actor, workspace.project_id, write).await?;
     let group = catalog::project_source_group(&mut *connection, workspace.repository_id).await?;
     group.require_tracker_project(workspace)?;
-    let (assignment, preparation) =
-        tracker::read_assignment(&group.namespace, workspace, saved.task_id, subject, access).await?;
+    let (assignment, preparation) = if let AssignmentAccess::OwnedSession(session) = access {
+        (owned_session_assignment(connection, workspace, actor, subject, Some(session)).await?, None)
+    } else {
+        tracker::read_assignment(&group.namespace, workspace, saved.task_id, subject, access).await?
+    };
     assignment.require_same(saved)?;
     let clock = GitDeadline::identity(&verified);
     clock.require()?;
