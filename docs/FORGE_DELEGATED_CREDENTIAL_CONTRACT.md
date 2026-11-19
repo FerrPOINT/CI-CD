@@ -90,9 +90,9 @@ deny/hold; cached grant/server token не подставляется.
 
 ### Lifetime: явная граница
 
-Forge использует один текущий SDK-путь `try_verified_central` для human,
+Forge использует один текущий SDK-путь `try_verified_token` для human,
 machine owner и delegated credentials. SDK запрашивает
-`GET /auth/tokens/introspect?include_lifetime=true` и проверяет identity и
+`GET /auth/tokens/introspect` и проверяет identity и
 срок из того же ответа Auth. Прежний context-only bridge и ручная HTTP-реализация
 introspection удалены вместе с callers. Транспорт, bounded parsing и clocks
 принадлежат общему SDK; каждый эффект получает свежее подтверждение.

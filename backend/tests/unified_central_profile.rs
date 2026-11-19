@@ -120,11 +120,11 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     let router=Router::new().route("/oidc/jwks",get(||async{Json(serde_json::json!({"keys":[]}))}))
  .route("/auth/tokens/introspect",get(move|uri:axum::http::Uri,headers:axum::http::HeaderMap|{
   let profile=expected.read().unwrap().clone();async move{
-   assert!(matches!(uri.query(), None | Some("include_lifetime=true")),"known legacy/v2 introspection contracts only");
+   assert!(uri.query().is_none(),"one current introspection contract");
    assert_eq!(headers.get("authorization").unwrap(),"Bearer sdlc_pat_fixture_product_roles");
    let observed=chrono::Utc::now();
    let expires=observed+chrono::Duration::seconds(profile.expires_in);
-   let mut payload=serde_json::json!({"sub":profile.subject,"email":"fixture@example.test","subject_role":profile.role,"role":profile.role,"scopes":profile.scopes,"observed_at":observed,"expires_at":expires});
+   let mut payload=serde_json::json!({"sub":profile.subject,"email":"fixture@example.test","subject_role":profile.role,"scopes":profile.scopes,"observed_at":observed,"expires_at":expires});
    if profile.role!="service_account" {
     payload["application_access"]=application_access(&profile,&headers);
    }

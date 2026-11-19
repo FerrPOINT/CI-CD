@@ -261,8 +261,8 @@ mod child_expiry_tests {
                     let identity_count = identity_count.clone();
                     async move {
                         let mut wire = json!({"sub":SUBJECT,"email":"fixture@example.invalid",
-                            "scopes":["ci-cd:read"],"display_name":"Fixture"});
-                        assert_eq!(uri.query(), Some("include_lifetime=true"));
+                            "subject_role":"user","scopes":["ci-cd:read"],"display_name":"Fixture"});
+                        assert!(uri.query().is_none());
                         identity_count.fetch_add(1, Ordering::SeqCst);
                         let observed = chrono::Utc::now();
                         wire["observed_at"] = json!(observed);

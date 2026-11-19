@@ -573,7 +573,7 @@ async fn task_git_receive_waits_for_busy_repository_sync_guard_without_pipeline_
             axum::routing::get(move |uri: axum::http::Uri, headers: HeaderMap| {
                 let calls = counted.clone();
                 async move {
-                    assert_eq!(uri.query(), Some("include_lifetime=true"));
+                    assert!(uri.query().is_none());
                     let digest = headers["authorization"]
                         .to_str()
                         .unwrap()
