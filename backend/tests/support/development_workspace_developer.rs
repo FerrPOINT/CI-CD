@@ -105,12 +105,15 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
     git(&checkout, None, &["add", "README.md"]).await;
     git(&checkout, None, &["commit", "-m", "base"]).await;
     let base = git(&checkout, None, &["rev-parse", "HEAD"]).await;
+    std::fs::write(checkout.join("README.md"), "candidate\n").unwrap();
+    git(&checkout, None, &["commit", "-am", "candidate"]).await;
     let storage: String =
         sqlx::query_scalar("SELECT storage_name FROM repository_catalog WHERE id=$1")
             .bind(workspace.repository_id)
             .fetch_one(&f.pool)
             .await
             .unwrap();
+    // Prepare needs a commit Forge already has. The candidate ref is published by the test.
     let bare = git_root.join(format!("{storage}.git"));
     git(
         &checkout,
@@ -118,8 +121,6 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
         &["clone", "--bare", ".", bare.to_str().unwrap()],
     )
     .await;
-    std::fs::write(checkout.join("README.md"), "candidate\n").unwrap();
-    git(&checkout, None, &["commit", "-am", "candidate"]).await;
     let source = json!({"contract_version":1,"tracker_instance_id":workspace.tracker_instance_id,"development_workspace_id":workspace.id,
         "project_id":workspace.tracker_project_id,"task_id":task,"root_task_id":task,
         "confirmation_id":Uuid::new_v4(),"requirement_revision":1,"content_hash":"a".repeat(64),
@@ -639,26 +640,13 @@ async fn child(data: serde_json::Value) {
     let checkout = std::path::Path::new(data["checkout"].as_str().unwrap());
     git(checkout, None, &["remote", "add", "origin", &git_url]).await;
     let candidate = format!("refs/heads/sdlc/{task}");
-    git(
+    let denied = git_output(
         checkout,
         Some(workspace),
         &["push", "origin", &format!("HEAD:{candidate}")],
     )
     .await;
-    let remote = git(
-        checkout,
-        Some(workspace),
-        &["ls-remote", "origin", &candidate],
-    )
-    .await;
-    assert!(remote.starts_with(&git(checkout, None, &["rev-parse", "HEAD"]).await));
-    let denied = git_output(
-        checkout,
-        Some(workspace),
-        &["push", "origin", "HEAD:refs/heads/foreign"],
-    )
-    .await;
-    assert!(!denied.status.success(), "foreign branch was accepted");
+    assert!(!denied.status.success(), "unprepared workspace wrote a candidate branch");
     let auxiliary = Uuid::new_v4();
     let storage = format!("workspace-infra-{}", auxiliary.simple());
     let (group, group_slug): (Uuid, String) = sqlx::query_as(
@@ -700,6 +688,28 @@ async fn child(data: serde_json::Value) {
     assert_eq!(binding["clone_url"], auxiliary_url);
     let auxiliary_head = git(checkout, Some(workspace), &["ls-remote", &auxiliary_url, "HEAD"]).await;
     assert_eq!(auxiliary_head, format!("{auxiliary_commit}\tHEAD"));
+    checks::exercise(&app, &pool, workspace, &data, binding, "unit").await;
+    let pipelines_before_push: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pipelines WHERE project_id=$1")
+            .bind(project)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    git(
+        checkout,
+        Some(workspace),
+        &["push", "origin", &format!("HEAD:{candidate}")],
+    )
+    .await;
+    let remote = git(checkout, Some(workspace), &["ls-remote", "origin", &candidate]).await;
+    assert!(remote.starts_with(&git(checkout, None, &["rev-parse", "HEAD"]).await));
+    let denied = git_output(
+        checkout,
+        Some(workspace),
+        &["push", "origin", "HEAD:refs/heads/foreign"],
+    )
+    .await;
+    assert!(!denied.status.success(), "foreign branch was accepted");
     let push = git_output(checkout, Some(workspace), &["push", &auxiliary_url, &format!("HEAD:{candidate}")]).await;
     assert!(!push.status.success(), "workspace credentials allowed a push to the additional repository");
     assert!(git(checkout, Some(workspace), &["ls-remote", &auxiliary_url, &candidate]).await.is_empty());
@@ -736,7 +746,7 @@ async fn child(data: serde_json::Value) {
         .await
         .unwrap();
     assert_eq!(
-        pipelines, 0,
+        pipelines, pipelines_before_push,
         "Developer Git must not invoke ordinary delivery"
     );
     let foreign_group = Uuid::new_v4();
@@ -757,7 +767,6 @@ async fn child(data: serde_json::Value) {
     let foreign_url = auxiliary_url.replace(&alias, &foreign_alias);
     let foreign = git_output(checkout, Some(workspace), &["ls-remote", &foreign_url, "HEAD"]).await;
     assert!(!foreign.status.success(), "workspace credentials read a repository from another group");
-    checks::exercise(&app, &pool, workspace, &data, binding, "unit").await;
     checks::exercise_publication(&app, &pool, workspace, &data, catalog.path()).await;
     let version: i64 = sqlx::query_scalar("SELECT version FROM development_workspaces WHERE id=$1")
         .bind(workspace)
