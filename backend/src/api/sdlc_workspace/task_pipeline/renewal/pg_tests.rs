@@ -5,7 +5,7 @@ use axum::{
     http::{Request, StatusCode, Uri},
     response::Response,
 };
-use pdlc_shared::{resource_context::NamespaceRef, space_access::SpaceRef};
+use pdlc_shared::space_access::SpaceRef;
 use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
