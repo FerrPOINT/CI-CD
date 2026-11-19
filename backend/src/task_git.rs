@@ -341,7 +341,6 @@ async fn verify_context(
         return Err(ApiError::forbidden());
     }
     let storage: String = row.try_get("storage_name").map_err(ApiError::internal)?;
-    let published: bool = row.try_get("published").map_err(ApiError::internal)?;
     let protected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE repository_id=$1 AND ($2='refs/heads/'||default_branch OR $2=ANY(SELECT 'refs/heads/'||unnest(protected_branches))))")
         .bind(context.source.repository_id).bind(&context.source.candidate_ref).fetch_one(&mut *conn).await.map_err(ApiError::internal)?;
     if protected {
