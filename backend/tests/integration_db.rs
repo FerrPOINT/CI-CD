@@ -274,7 +274,7 @@ async fn readiness_reports_database_and_migrations() {
 }
 
 #[tokio::test]
-async fn manual_runner_registration_cannot_forge_legacy_heartbeat() {
+async fn manual_runner_inventory_cannot_publish_a_heartbeat() {
     let pool = test_pool().await;
     let app = authenticated_app(pool).await;
     let response = app
@@ -303,7 +303,7 @@ async fn manual_runner_registration_cannot_forge_legacy_heartbeat() {
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::GONE);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
     let response = app
         .oneshot(Request::get("/api/v1/runners").body(Body::empty()).unwrap())

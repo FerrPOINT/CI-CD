@@ -95,7 +95,7 @@ cohort и установка ещё не завершены. Глобальны�
 Owner-local manifest delivery переиспользует existing candidate observer и
 project machine ACL. `domain::task_delivery` задаёт strict commands/evidence;
 server IO primitive `task_delivery` содержит isolated filesystem publication и
-bounded HTTP probes. Privileged CLI сохраняет отдельный legacy verification adapter.
+bounded HTTP probes. Privileged CLI выполняет явную owner-local verification; это не agent dispatch или HTTP deployment adapter.
 Source candidate2026-10-13 подключает прежний static-manifest HTTP executor только
 для опубликованного nonproduction target и fresh Tracker DevOps assignment/lease;
 [границы](API.md#task-bound-nonproduction-delivery). Это не новый controller или
