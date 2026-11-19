@@ -229,7 +229,6 @@ async fn typed_publication_claims_frozen_workspace_and_repository_plans_only() {
         ("development_workspace", "development_workspace", true),
         ("repository", "development_workspace", false),
         ("development_workspace", "repository", false),
-        ("legacy_template", "legacy_template", false),
     ] {
         let pipeline = Uuid::new_v4();
         let stage = Uuid::new_v4();

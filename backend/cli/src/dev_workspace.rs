@@ -411,7 +411,20 @@ async fn prepare(
             .push(json!({"key":key,"commit":commit,"repository_id":binding["repository_id"]}));
     }
     let mut profile = tempfile::NamedTempFile::new()?;
-    serde_json::to_writer(&mut profile, &workspace["profile"])?;
+    let mut local_profile = workspace["profile"].clone();
+    if machine {
+        let local_repositories = bindings
+            .iter()
+            .map(|binding| {
+                let path = binding["checkout_path"]
+                    .as_str()
+                    .context("Forge не вернул путь рабочей копии репозитория")?;
+                Ok(json!({"key":binding["key"],"path":path,"sourceSelection":"explicit-commit"}))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        local_profile["repositories"] = Value::Array(local_repositories);
+    }
+    serde_json::to_writer(&mut profile, &local_profile)?;
     profile.flush()?;
     let request = json!({"root":root,"repositories":selected,"operationId":mutation.operation_id});
     let workspace_id = mutation.workspace;

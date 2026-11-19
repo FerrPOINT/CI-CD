@@ -104,7 +104,7 @@ pub(crate) fn install(
     )?;
     write(
         &directory.join("base"),
-        context.source.base_commit.as_bytes(),
+        context.intent.source_commit.as_bytes(),
         false,
     )?;
     let bytes = serde_json::to_vec(&CandidateCheck {
@@ -236,13 +236,11 @@ mod tests {
                 fs::write(f.source.join("data"), "first").unwrap();
                 assert!(f.git(&["add", "data"]).status.success());
                 assert!(f.git(&["commit", "-m", "first"]).status.success());
-                f.authorization.context.source.base_commit =
+                f.authorization.context.intent.source_commit =
                     String::from_utf8(f.git(&["rev-parse", "HEAD"]).stdout)
                         .unwrap()
                         .trim()
                         .into();
-                f.authorization.context.intent.source_commit =
-                    f.authorization.context.source.base_commit.clone();
                 assert!(
                     f.git(&["clone", "--bare", ".", f.bare.to_str().unwrap()])
                         .status
@@ -417,7 +415,7 @@ mod tests {
             }
             assert!(f.push(&[&f.candidate()]).status.success());
             let candidate = f.authorization.context.source.candidate_ref.clone();
-            let forced = format!("{}:{candidate}", f.authorization.context.source.base_commit);
+            let forced = format!("{}:{candidate}", f.authorization.context.intent.source_commit);
             assert!(!f.push(&["--force", &forced]).status.success());
             assert_eq!(
                 f.reference(&candidate).as_deref(),
@@ -521,7 +519,7 @@ mod tests {
         fn native_non_fast_forward_is_denied_even_with_exact_old_cas() {
             let mut f = Fixture::new();
             assert!(f.push(&[&f.candidate()]).status.success());
-            let base = f.authorization.context.source.base_commit.clone();
+            let base = f.authorization.context.intent.source_commit.clone();
             let old = f.authorization.context.new_oid.clone();
             assert!(f.git(&["checkout", "--detach", &base]).status.success());
             fs::write(f.source.join("data"), "diverged").unwrap();

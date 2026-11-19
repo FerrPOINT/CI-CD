@@ -35,7 +35,6 @@ pub struct SourceBinding {
     pub forge_instance_id: Uuid,
     pub repository_id: Uuid,
     pub base_ref: String,
-    pub base_commit: String,
     pub candidate_ref: String,
     pub source_revision: i64,
     pub policy_hash: String,
@@ -98,7 +97,6 @@ impl GitContext {
             || s.repository_id != self.intent.repository_id
             || s.routing_snapshot_id != b.routing_snapshot_id
             || s.requirement_revision != b.requirement_revision
-            || s.base_commit != self.intent.source_commit
             || s.candidate_ref != canonical_ref
             || s.base_ref == canonical_ref
             || !s.base_ref.starts_with("refs/heads/")

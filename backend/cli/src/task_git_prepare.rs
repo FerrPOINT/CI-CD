@@ -227,7 +227,7 @@ pub(crate) async fn candidate(
         let request=json!({"operation":"candidate","oldOid":old_oid,"newOid":head});
         let (context,context_file,token_file)=prepare(&access_file,&request).await?;
         ensure!(context["oldOid"]==request["oldOid"] && context["newOid"]==request["newOid"],"OID CAS изменился");
-        ancestor(&checkout,field(&context["source"],"base_commit")?,&head).await?;
+        ancestor(&checkout,field(&context["intent"],"sourceCommit")?,&head).await?;
         ensure!(commit(&checkout).await?==head,"HEAD изменился во время preparation");
         Ok(json!({"state":"candidate_prepared","context_file":context_file,"child_token_file":token_file,
             "old_oid":old_oid,"new_oid":head,"business_accepted":false}))
@@ -332,7 +332,7 @@ async fn checkout_inner(
     checkout_location(checkout)?;
     let (context, context_file, token_file) =
         prepare(access_file, &json!({"operation":"checkout"})).await?;
-    let base = field(&context["source"], "base_commit")?;
+    let base = field(&context["intent"], "sourceCommit")?;
     ensure!(
         context["newOid"] == base && context["oldOid"] == "0".repeat(40),
         "Checkout grant не соответствует base"
