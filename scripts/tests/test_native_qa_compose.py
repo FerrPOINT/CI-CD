@@ -129,7 +129,7 @@ class NativeSdkTests(unittest.TestCase):
         patch.object(self.sdk, 'checked', side_effect=self.model.checked).start()
         patch.object(self.sdk, 'restrict', lambda _: None).start()
         patch.object(self.sdk.shutil, 'disk_usage', return_value=type('Usage', (), {'free': 200 * 1024 ** 3})()).start()
-        patch.dict(os.environ, {'PDLC_RESOURCE_REGISTRY': str(self.root / 'registry'), 'PDLC_MIN_FREE_GIB': '30'}).start()
+        patch.dict(os.environ, {'SDLC_RESOURCE_REGISTRY': str(self.root / 'registry'), 'SDLC_MIN_FREE_GIB': '30'}).start()
         self.bridge = q.NativeComposeBridge(sdk=self.sdk, children=self.children,
             pg_project=PG, oci_project=OCI, registry=self.root / 'registry', **TARGET)
         self.data = self.root / 'data.json'
