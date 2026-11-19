@@ -6864,7 +6864,9 @@ export interface operations {
     };
     detail: {
         parameters: {
-            query?: never;
+            query?: {
+                wait_for_session?: string | null;
+            };
             header?: never;
             path: {
                 workspace_id: string;
@@ -6934,7 +6936,9 @@ export interface operations {
     };
     operation: {
         parameters: {
-            query?: never;
+            query?: {
+                wait_for_terminal?: boolean;
+            };
             header?: never;
             path: {
                 workspace_id: string;
