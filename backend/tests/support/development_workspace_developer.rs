@@ -631,6 +631,20 @@ async fn child(data: serde_json::Value) {
     let checkout = std::path::Path::new(data["checkout"].as_str().unwrap());
     git(checkout, None, &["remote", "add", "origin", &git_url]).await;
     let candidate = format!("refs/heads/sdlc/{task}");
+    let unprepared = git_output(
+        checkout, Some(workspace), &["push", "origin", &format!("HEAD:{candidate}")],
+    ).await;
+    assert!(!unprepared.status.success(), "unprepared workspace allowed a push");
+    // Existing prepared checkout is fixture input. The actual prepare/runner
+    // contract is exercised below; Git authority uses its observed base.
+    let sources = json!([{"key":"source","repository_id":id("repository_id"),
+        "commit":data["base_commit"]}]);
+    let mut prepared = pool.begin().await.unwrap();
+    sqlx::query("UPDATE development_workspaces SET sources=$2,preparation='prepared' WHERE id=$1")
+        .bind(workspace).bind(&sources).execute(&mut *prepared).await.unwrap();
+    sqlx::query("UPDATE development_workspace_sessions SET sources=$2 WHERE id=$1")
+        .bind(begin).bind(&sources).execute(&mut *prepared).await.unwrap();
+    prepared.commit().await.unwrap();
     git(
         checkout,
         Some(workspace),
@@ -665,8 +679,6 @@ async fn child(data: serde_json::Value) {
     sqlx::query("UPDATE repository_catalog SET group_id=$2,slug='infra',ready=true WHERE id=$1")
         .bind(auxiliary).bind(group).execute(&pool).await.unwrap();
     let alias = format!("{group_slug}/infra");
-    sqlx::query("INSERT INTO repository_aliases(alias,repository_id) VALUES($1,$2)")
-        .bind(&alias).bind(auxiliary).execute(&pool).await.unwrap();
     let bare = std::path::Path::new(data["git_root"].as_str().unwrap()).join(format!("{storage}.git"));
     git(checkout, None, &["clone", "--bare", ".", bare.to_str().unwrap()]).await;
     let auxiliary_commit = data["base_commit"].as_str().unwrap();
@@ -742,8 +754,6 @@ async fn child(data: serde_json::Value) {
     sqlx::query("UPDATE repository_catalog SET group_id=$2,slug='infra',ready=true WHERE id=$1")
         .bind(foreign_repo).bind(foreign_group).execute(&pool).await.unwrap();
     let foreign_alias = format!("{foreign_slug}/infra");
-    sqlx::query("INSERT INTO repository_aliases(alias,repository_id) VALUES($1,$2)")
-        .bind(&foreign_alias).bind(foreign_repo).execute(&pool).await.unwrap();
     let foreign_path = bare.with_file_name(format!("{foreign_storage}.git"));
     git(checkout, None, &["clone", "--bare", bare.to_str().unwrap(), foreign_path.to_str().unwrap()]).await;
     let foreign_url = auxiliary_url.replace(&alias, &foreign_alias);
