@@ -807,18 +807,14 @@ async fn child(data: serde_json::Value) {
     );
     let end = Uuid::new_v4();
     let end_request = json!({"operation_id":end,"expected_version":version,"command":{"action":"end_session","session_id":begin}});
-    assert_eq!(
-        http(
-            &app,
-            "POST",
-            &format!("{path}/operations"),
-            Some(TOKEN),
-            end_request.clone()
-        )
-        .await
-        .0,
-        StatusCode::FORBIDDEN
-    );
+    let (status, forbidden_close) = http(&app, "POST", &format!("{path}/operations"), Some(TOKEN),
+        json!({"operation_id":Uuid::new_v4(),"expected_version":version,
+               "command":{"action":"end_session","session_id":Uuid::new_v4()}})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{forbidden_close}");
+    let (status, owned_close) = http(&app, "POST", &format!("{path}/operations"), Some(TOKEN),
+        end_request.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{owned_close}");
+    assert_eq!(owned_close["id"], end.to_string());
     // A lost response can read the original receipt even after its assignment ends.
     let (status, replay) = http(
         &app,
