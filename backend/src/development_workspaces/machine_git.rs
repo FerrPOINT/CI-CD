@@ -414,6 +414,7 @@ pub(crate) mod tests {
         let ticket = Ticket {
             purpose: PURPOSE.into(),
             workspace: Uuid::new_v4(),
+            repository: Uuid::new_v4(),
             actor: Uuid::new_v4(),
             subject,
             issuer: "https://fixture.invalid".into(),
