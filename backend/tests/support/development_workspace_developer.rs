@@ -790,6 +790,20 @@ async fn child(data: serde_json::Value) {
         json!({"title":"Second repository","source_branch":candidate,"target_branch":"main",
         "primary_task":{"tracker_instance_id":id("tracker_instance_id"),"task_id":task}})).await;
     assert_eq!(status, StatusCode::OK, "{second_pull}");
+    let task_pulls = format!(
+        "/api/v1/task-pulls?tracker_instance_id={}&task_id={task}",
+        id("tracker_instance_id"),
+    );
+    let (status, catalog) = http(&app, "GET", &task_pulls, Some(TOKEN), json!(null)).await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    assert_eq!(catalog["total"], 2);
+    let listed = catalog["items"].as_array().unwrap();
+    assert!(listed.iter().any(|item| item["id"] == pull["id"]));
+    assert!(listed.iter().any(|item| item["id"] == second_pull["id"]));
+    assert_eq!(
+        http(&app, "GET", &task_pulls, Some(REVIEWER_TOKEN), json!(null)).await.0,
+        StatusCode::FORBIDDEN
+    );
     checks::exercise_publication(&app, &pool, workspace, &data, catalog.path()).await;
     let version: i64 = sqlx::query_scalar("SELECT version FROM development_workspaces WHERE id=$1")
         .bind(workspace)
@@ -900,6 +914,9 @@ async fn child(data: serde_json::Value) {
     checks::exercise_profile_adoption(&app,&pool,workspace,&data,catalog.path(),begin,binding).await;
     checks::exercise_devops(&app,&pool,workspace,&data,catalog.path(),artifacts.path(),begin).await;
     exercise_automatic_memberships(&app, &pool, &data, &pull).await;
+    let (status, catalog) = http(&app, "GET", &task_pulls, Some(REVIEWER_TOKEN), json!(null)).await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    assert_eq!(catalog["total"], 2);
 
     let primary_storage: String = sqlx::query_scalar(
         "SELECT storage_name FROM repository_catalog WHERE id=$1",
