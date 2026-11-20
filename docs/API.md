@@ -1790,6 +1790,8 @@ curl -sS "http://127.0.0.1:22801/api/v1/pipelines/$(printf '%s' "$PIPELINE" | jq
 | POST | `/deployments/{deployment_id}/approvals` | Записать approval decision (`approved`/`rejected`, optional actor/comment) |
 | POST | `/deployments/{deployment_id}/rollback` | Создать отдельную rollback delivery запись |
 
+Сервисная учётка центрального Auth с `ci-cd:read` и действующим членством в проекте читает список его окружений через `GET /projects/{project_id}/environments`. Forge проверяет принадлежность к проекту по тому же правилу, что и при чтении workspace.
+
 `Environment` содержит `protected` и `required_approvals`. Для protected environment deployment нельзя сразу создать как terminal `success`/`failed` или связать с уже запущенным pipeline: запись стартует как `pending`, а `POST /deployments/{deployment_id}/approvals` сохраняет immutable decision. При включённой auth-схеме actor берётся из JWT/PAT subject; body `actor` используется только в trusted-network режиме. Когда набрано `required_approvals`, backend запускает pipeline через тот же idempotent trigger helper и связывает его с deployment. Rollback не переписывает исходный deployment: создаётся новая запись с `rollback_of_id`; для обычного окружения pipeline стартует сразу, для protected окружения rollback также ждёт approval.
 
 Общий runner reconcile обновляет только незавершённые автоматические деплои,
