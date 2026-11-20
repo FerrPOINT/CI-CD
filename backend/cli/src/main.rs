@@ -1077,8 +1077,6 @@ async fn execute(api: &ApiClient, command: Command) -> anyhow::Result<Value> {
     }
 }
 
-#[cfg(test)]
-
 async fn project(api: &ApiClient, command: ProjectCommand) -> anyhow::Result<Value> {
     match command {
         ProjectCommand::List { limit, offset } => {
