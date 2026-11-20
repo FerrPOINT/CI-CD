@@ -5,6 +5,15 @@ import { afterEach, expect, it, vi } from "vitest";
 import { api } from "@/api/client";
 import { CatalogPullPage } from "./index";
 
+vi.mock("@pdlc/ui/ui", async importOriginal => ({
+  ...await importOriginal<object>(),
+  usePlatformServices: () => ({ services: [] }),
+}));
+
+vi.mock("@/shared/auth/auth-provider", () => ({
+  useAuth: () => ({ session: { subject: "catalog-reviewer" } }),
+}));
+
 vi.mock("@/api/client", async importOriginal => ({ ...await importOriginal<object>(), api: vi.fn() }));
 
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
