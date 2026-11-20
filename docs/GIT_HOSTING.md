@@ -411,6 +411,9 @@ unknown outcome с exact ref readback; старый callback не публику
 
 ## Текущий допуск владельца task Git
 
+CLI передаёт Fleet и Git только делегированные PAT формата `pdlc_pat_`.
+Авторизацию и срок проверяет сервис, который принимает вызов.
+
 При обязательной application policy Task Git V1 дополнительно проверяет
 текущие ci-cd/task-tracker/fleet-control владельца, подтверждённого readback
 Tracker. Строгий child grant и прежние exact OID/ref/lease/custody ограничения

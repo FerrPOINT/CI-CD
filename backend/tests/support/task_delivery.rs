@@ -1,5 +1,5 @@
 use super::*;
-use cicd::domain::task_delivery::*;
+use cicd_domain::task_delivery::*;
 use sha2::{Digest, Sha256};
 use std::{
     path::PathBuf,
@@ -248,7 +248,7 @@ impl ActualDelivery {
         let pipeline_id: Uuid = serde_json::from_value(pipeline["pipeline"]["id"].clone()).unwrap();
         let runner_id = Uuid::new_v4();
         let credential = format!("cicd_runner_{}", runner_id.simple());
-        sqlx::query("INSERT INTO runners(id,name,tags,status,last_seen_at,credential_hash,credential_expires_at,capabilities) VALUES($1,$2,$3,'online',now(),$4,now()+interval '1 hour','{}')").bind(runner_id).bind(format!("delivery-{runner_id}")).bind(vec![self.tag.clone()]).bind(cicd::auth::hash_token(&credential)).execute(&self.f.pool).await.unwrap();
+        sqlx::query("INSERT INTO runners(id,name,tags,status,last_seen_at,credential_hash,credential_expires_at,capabilities) VALUES($1,$2,$3,'online',now(),$4,now()+interval '1 hour','{}')").bind(runner_id).bind(format!("delivery-{runner_id}")).bind(vec![self.tag.clone()]).bind(cicd_app::auth::hash_token(&credential)).execute(&self.f.pool).await.unwrap();
         let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_forge-runner"))
             .kill_on_drop(true)
             .args([
@@ -318,7 +318,7 @@ impl ActualDelivery {
             DeliveryCommand {
                 operation_key: format!("deploy:{version}"),
                 workspace_operation_key: self.f.request.operation_key.clone(),
-                original: cicd::domain::sdlc_workspace::WorkspaceOperationLookup {
+                original: cicd_domain::sdlc_workspace::WorkspaceOperationLookup {
                     request_hash: original["requestHash"].as_str().unwrap().into(),
                     task_id: b.task_id,
                     root_task_id: b.root_task_id,
@@ -486,7 +486,7 @@ async fn task_bound_http_delivery_uses_live_devops_and_preserves_rollback_and_re
     use axum::{Json, Router, routing::get};
     use serde_json::{Value, json};
     let mut t = ActualDelivery::new().await;
-    t.f.request.role = cicd::domain::sdlc_workspace::WorkspaceRole::Developer;
+    t.f.request.role = cicd_domain::sdlc_workspace::WorkspaceRole::Developer;
     t.f.request.binding.root_task_id = t.f.request.binding.task_id;
     let environment = Uuid::new_v4();
     sqlx::query("INSERT INTO environments(id,project_id,name,protected,required_approvals) VALUES($1,$2,'task-nonproduction',false,0)")
@@ -996,7 +996,7 @@ async fn sdlc_task_delivery_http_dispatch_remains_closed_and_lookup_is_scoped() 
     let command = DeliveryCommand {
         operation_key: "deploy:blocked".into(),
         workspace_operation_key: f.request.operation_key.clone(),
-        original: cicd::domain::sdlc_workspace::WorkspaceOperationLookup {
+        original: cicd_domain::sdlc_workspace::WorkspaceOperationLookup {
             request_hash: receipt["requestHash"].as_str().unwrap().into(),
             task_id: b.task_id,
             root_task_id: b.root_task_id,

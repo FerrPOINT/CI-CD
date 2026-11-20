@@ -20,6 +20,23 @@ pub struct Mutation {
     #[arg(long)]
     expected_version: i64,
 }
+#[derive(Args)]
+pub struct Registration {
+    #[arg(long)]
+    project: Uuid,
+    #[arg(long)]
+    workspace: Uuid,
+    #[arg(long)]
+    operation_id: Uuid,
+    #[arg(long)]
+    target: Uuid,
+    #[arg(long)]
+    name: String,
+    #[arg(long)]
+    tracker_instance_id: Uuid,
+    #[arg(long)]
+    tracker_project_id: Uuid,
+}
 #[derive(Subcommand)]
 pub enum Command {
     List {
@@ -30,33 +47,25 @@ pub enum Command {
         #[arg(long)]
         project: Uuid,
     },
+    TrackerProjects {
+        #[arg(long)]
+        project: Uuid,
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+        #[arg(long, default_value_t = 0)]
+        offset: u32,
+    },
     Show {
         #[arg(long)]
         workspace: Uuid,
     },
     Register {
-        #[arg(long)]
-        project: Uuid,
-        #[arg(long)]
-        workspace: Uuid,
-        #[arg(long)]
-        operation_id: Uuid,
-        #[arg(long)]
-        target: Uuid,
-        #[arg(long)]
-        name: String,
+        #[command(flatten)]
+        registration: Registration,
     },
     Create {
-        #[arg(long)]
-        project: Uuid,
-        #[arg(long)]
-        workspace: Uuid,
-        #[arg(long)]
-        operation_id: Uuid,
-        #[arg(long)]
-        target: Uuid,
-        #[arg(long)]
-        name: String,
+        #[command(flatten)]
+        registration: Registration,
     },
     Observe {
         #[command(flatten)]
@@ -169,7 +178,7 @@ async fn submit(api: &ApiClient, mutation: Mutation, body: Value) -> Result<Valu
     // Never invent a replacement key after a lost response. The caller can
     // read this exact UUID using `operation`, `wait` or `reconcile`.
     api.json(
-        api.post(&format!("{}/operations", path(mutation.workspace)))
+        api.post(&format!("{}/operations", path(mutation.workspace)))?
             .json(&body),
     )
     .await
@@ -183,30 +192,23 @@ async fn submit(api: &ApiClient, mutation: Mutation, body: Value) -> Result<Valu
 pub async fn execute(api: &ApiClient, command: Command) -> Result<Value> {
     match command {
         Command::List { project } => {
-            api.json(api.get(&format!("/projects/{project}/development-workspaces")))
+            api.json(api.get(&format!("/projects/{project}/development-workspaces"))?)
                 .await
         }
         Command::Profiles { project } => {
             api.json(api.get(&format!(
                 "/projects/{project}/development-workspace-profiles"
-            )))
+            ))?)
             .await
         }
-        Command::Show { workspace } => api.json(api.get(&path(workspace))).await,
-        Command::Register {
-            project,
-            workspace,
-            operation_id,
-            target,
-            name,
-        } => register(api, project, workspace, operation_id, target, name, false).await,
-        Command::Create {
-            project,
-            workspace,
-            operation_id,
-            target,
-            name,
-        } => register(api, project, workspace, operation_id, target, name, true).await,
+        Command::TrackerProjects { project, limit, offset } => {
+            api.json(api.get(&format!(
+                "/projects/{project}/development-workspace-tracker-projects?limit={limit}&offset={offset}"
+            ))?).await
+        }
+        Command::Show { workspace } => api.json(api.get(&path(workspace))?).await,
+        Command::Register { registration } => register(api, registration, false).await,
+        Command::Create { registration } => register(api, registration, true).await,
         Command::Observe { mutation } => mutate(api, mutation, json!({"action":"observe"})).await,
         Command::Start { mutation } => mutate(api, mutation, json!({"action":"start"})).await,
         Command::Stop { mutation } => mutate(api, mutation, json!({"action":"stop"})).await,
@@ -271,14 +273,14 @@ pub async fn execute(api: &ApiClient, command: Command) -> Result<Value> {
             }
         }
         Command::Operations { workspace } => {
-            api.json(api.get(&format!("{}/operations", path(workspace))))
+            api.json(api.get(&format!("{}/operations", path(workspace)))?)
                 .await
         }
         Command::Operation {
             workspace,
             operation_id,
         } => {
-            api.json(api.get(&format!("{}/operations/{operation_id}", path(workspace))))
+            api.json(api.get(&format!("{}/operations/{operation_id}", path(workspace)))?)
                 .await
         }
         Command::Reconcile {
@@ -288,7 +290,7 @@ pub async fn execute(api: &ApiClient, command: Command) -> Result<Value> {
             api.json(api.post(&format!(
                 "{}/operations/{operation_id}/reconcile",
                 path(workspace)
-            )))
+            ))?)
             .await
         }
         Command::Wait {
@@ -303,7 +305,7 @@ pub async fn execute(api: &ApiClient, command: Command) -> Result<Value> {
             let until = tokio::time::Instant::now() + Duration::from_secs(timeout_seconds);
             loop {
                 let result = api
-                    .json(api.get(&format!("{}/operations/{operation_id}", path(workspace))))
+                    .json(api.get(&format!("{}/operations/{operation_id}", path(workspace)))?)
                     .await?;
                 if matches!(
                     result["state"].as_str(),
@@ -352,7 +354,7 @@ async fn prepare(
         root.is_absolute() && !root.is_symlink(),
         "Нужен абсолютный локальный каталог workspace"
     );
-    let detail = api.json(api.get(&path(mutation.workspace))).await?;
+    let detail = api.json(api.get(&path(mutation.workspace))?).await?;
     let machine = detail["session"]["machine_assignment"].is_object();
     if machine {
         ensure!(
@@ -371,7 +373,7 @@ async fn prepare(
     let choices = api
         .json(api.get(&format!(
             "/projects/{project}/development-workspace-profiles"
-        )))
+        ))?)
         .await?;
     let target = choices["items"]
         .as_array()
@@ -513,17 +515,14 @@ async fn prepare(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn register(
-    api: &ApiClient,
-    project: Uuid,
-    workspace: Uuid,
-    operation_id: Uuid,
-    target: Uuid,
-    name: String,
-    create: bool,
-) -> Result<Value> {
-    api.json(api.post(&format!("/projects/{project}/development-workspaces")).json(&json!({"id":workspace,"operation_id":operation_id,"catalog_target_id":target,"name":name,"create":create}))).await
+async fn register(api: &ApiClient, args: Registration, create: bool) -> Result<Value> {
+    let url = format!("/projects/{}/development-workspaces", args.project);
+    api.json(api.post(&url)?.json(&json!({
+        "id":args.workspace, "operation_id":args.operation_id, "catalog_target_id":args.target,
+        "name":args.name, "create":create, "tracker_project": {
+            "tracker_instance_id":args.tracker_instance_id, "project_id":args.tracker_project_id,
+        },
+    }))).await
 }
 
 #[cfg(test)]

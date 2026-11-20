@@ -12,7 +12,6 @@ mod probes;
 pub(crate) mod tracker;
 use crate::{
     api::{AppState, sdlc_workspace},
-    domain::{sdlc_workspace::*, task_delivery::*},
     store::sdlc_workspace as ledger,
 };
 use anyhow::{Context, ensure};
@@ -21,6 +20,7 @@ use axum::{
     extract::{Path as ApiPath, Query, State},
 };
 use chrono::Utc;
+use cicd_domain::{sdlc_workspace::*, task_delivery::*};
 use files::*;
 pub use probes::DeliveryPolicy;
 use serde::{Deserialize, Serialize};
@@ -654,7 +654,7 @@ struct VerifiedCandidate {
 
 async fn candidate(
     state: Arc<AppState>,
-    claims: crate::auth::AccessClaims,
+    claims: cicd_app::auth::AccessClaims,
     project: Uuid,
     command: &DeliveryCommand,
     policy_sha256: String,
@@ -859,7 +859,7 @@ pub async fn local_command(
 #[utoipa::path(post,path="/api/v1/projects/{project_id}/sdlc/workspace-operations/{operation_key}/delivery-operations",operation_id="reject_sdlc_delivery",tag="SDLC workspace",params(("project_id"=Uuid,Path),("operation_key"=String,Path)),request_body=DeliveryCommand,responses((status=200,body=TaskDeliveryReadback),(status=503,description="Owner task target or Tracker readback unavailable"),(status=400),(status=401),(status=403),(status=404),(status=409)))]
 pub(crate) async fn execute_task_delivery(
     State(state): State<Arc<AppState>>,
-    claims: Option<Extension<crate::auth::AccessClaims>>,
+    claims: Option<Extension<cicd_app::auth::AccessClaims>>,
     child: Option<Extension<crate::delegated_credentials::Identity>>,
     ApiPath((project, key)): ApiPath<(Uuid, String)>,
     Json(command): Json<DeliveryCommand>,
@@ -961,7 +961,7 @@ pub(crate) async fn execute_task_delivery(
 #[utoipa::path(get,path="/api/v1/projects/{project_id}/sdlc/workspace-operations/{operation_key}/delivery-operations/{delivery_key}",tag="SDLC workspace",params(("project_id"=Uuid,Path),("operation_key"=String,Path),("delivery_key"=String,Path),("requestHash"=String,Query),("taskId"=Uuid,Query),("rootTaskId"=Uuid,Query),("assignmentId"=Uuid,Query),("executionId"=Uuid,Query),("fencingToken"=i64,Query)),responses((status=200,body=TaskDeliveryReadback),(status=400),(status=401),(status=403),(status=404),(status=409),(status=503)))]
 pub(crate) async fn get_local_delivery(
     State(state): State<Arc<AppState>>,
-    claims: Option<Extension<crate::auth::AccessClaims>>,
+    claims: Option<Extension<cicd_app::auth::AccessClaims>>,
     child: Option<Extension<crate::delegated_credentials::Identity>>,
     ApiPath((project, key, delivery_key)): ApiPath<(Uuid, String, String)>,
     Query(expected): Query<WorkspaceOperationLookup>,

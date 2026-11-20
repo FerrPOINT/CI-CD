@@ -34,8 +34,10 @@ R возвращает optional `target.selection`: schema
 configSha256, planSha256 и полный CandidateArtifactEvidence. Это observation
 policy selection, а не writer permit. Registry/namespace authorization,
 catalog fence, фактический retained original receipt и target ownership
-сохраняются. Child issuance/renewal и execution consumer по-прежнему требуют
-актуальные Auth/Tracker/source/artifact/policy/CAS проверки.
+сохраняются. R проверяет сохранённую задачу по исходному receipt; текущее
+состояние Tracker не переопределяет уже записанные факты. Child issuance,
+renewal и исполнение требуют актуальных Auth/Tracker/source/artifact/policy/CAS
+проверок.
 
 Rollback не выбирается автоматически по ошибке или наличию confirmed pointer.
 Новый selector содержит только deploy. Fleet может replay уже сохранённой

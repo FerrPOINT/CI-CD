@@ -8,13 +8,13 @@ use axum::{
 };
 use std::sync::{Arc, RwLock};
 
-const TOKEN: &str = "sdlc_pat_workspace_developer_fixture";
-const DEVOPS_TOKEN: &str = "sdlc_pat_workspace_devops_fixture";
-const REVIEWER_TOKEN: &str = "sdlc_pat_workspace_reviewer_fixture";
-const SOURCE_READER: &str = "sdlc_pat_workspace_source_reader_fixture";
-const PROJECT_OWNER: &str = "sdlc_pat_workspace_project_owner_fixture";
+const TOKEN: &str = "pdlc_pat_workspace_developer_fixture";
+const DEVOPS_TOKEN: &str = "pdlc_pat_workspace_devops_fixture";
+const REVIEWER_TOKEN: &str = "pdlc_pat_workspace_reviewer_fixture";
+const SOURCE_READER: &str = "pdlc_pat_workspace_source_reader_fixture";
+const PROJECT_OWNER: &str = "pdlc_pat_workspace_project_owner_fixture";
 const OWNER_READER: &str = "workspace-current-owner-reader-fixture";
-const OTHER_HUMAN: &str = "sdlc_pat_workspace_other_human_fixture";
+const OTHER_HUMAN: &str = "pdlc_pat_workspace_other_human_fixture";
 const CHILD: &str = "FORGE_WORKSPACE_DEVELOPER_TEST";
 const SELECTOR: &str =
     "developer::configured_developer_is_fenced_by_assignment_and_keeps_humans_separate";
@@ -51,21 +51,23 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
     }
     let f = Fixture::new().await;
     let workspace = store::workspace(&f.pool, f.workspace).await.unwrap();
-    let (registry,namespace):(Uuid,Uuid)=sqlx::query_as("SELECT registry_instance_id,namespace_id FROM forge_workspace_projects WHERE tracker_instance_id=$1 AND tracker_project_id=$2")
-        .bind(workspace.tracker_instance_id).bind(workspace.tracker_project_id).fetch_one(&f.pool).await.unwrap();
+    let registry = Uuid::new_v4();
+    let namespace = Uuid::new_v4();
     let subject = Uuid::new_v4();
     let forge_instance = Uuid::new_v4();
     let source_reader = Uuid::new_v4();
     let task = Uuid::new_v4();
     let namespace = json!({"registry_instance_id":registry,"namespace_id":namespace});
     let group = Uuid::new_v4();
-    sqlx::query("INSERT INTO git_groups(id,slug,name,namespace_managed) VALUES($1,$2,'Workspace Developer fixture',true)")
+    sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Workspace Developer fixture')")
         .bind(group).bind(format!("workspace-{}",group.simple())).execute(&f.pool).await.unwrap();
-    let command = json!({"schema_version":1,"namespace":namespace,
-        "resource":{"kind":"git_group","instance_id":forge_instance,"resource_id":group},
-        "operation_id":Uuid::new_v4(),"generation":1,"state":"active"});
-    sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'active',$4)")
-        .bind(group).bind(registry).bind(namespace["namespace_id"].as_str().unwrap().parse::<Uuid>().unwrap()).bind(command).execute(&f.pool).await.unwrap();
+    let space_operation = Uuid::new_v4();
+    let space_command = json!({"schema_version":2,"space":{"registry_instance_id":registry,"space_id":namespace["namespace_id"]},
+        "participant_instance_id":forge_instance,"operation_id":space_operation,"revision":1,"desired_state":"active",
+        "metadata":{"slug":"workspace-developer","name":"Workspace Developer fixture","description":"","responsible_subject":source_reader}});
+    sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command) VALUES($1,$2,$3,1,'active',$4,$5)")
+        .bind(registry).bind(namespace["namespace_id"].as_str().unwrap().parse::<Uuid>().unwrap())
+        .bind(group).bind(space_operation).bind(space_command).execute(&f.pool).await.unwrap();
     sqlx::query(
         "UPDATE repository_catalog SET group_id=$2,ready=true WHERE id=$1 AND group_id IS NULL",
     )
@@ -132,8 +134,11 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
         revoked: false,
         persistent: true,
         context: json!({
-        "schema_version":1,"namespace":namespace,"tracker_instance_id":workspace.tracker_instance_id,
-        "project_id":workspace.tracker_project_id,"task_id":task,"task_key":"DEV-1","state":"active",
+        "relation":{
+            "space":{"registry_instance_id":registry,"space_id":namespace["namespace_id"]},
+            "project":{"tracker_instance_id":workspace.tracker_instance_id,"project_id":workspace.tracker_project_id},
+            "task":{"tracker_instance_id":workspace.tracker_instance_id,"task_id":task},
+            "task_key":"DEV-1","links_revision":1,"lifecycle_revision":1,"archived":false},
         "execution":{"interaction_protocol":"configured-cli-v1","root_task_id":task,
             "stage":"Development","status":"InProgress","requirement_revision":1,"source_binding":source,
             "assignment":{"assignment_id":Uuid::new_v4(),"execution_id":Uuid::new_v4(),
@@ -185,15 +190,31 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
                 {"status":"active","id":owner.other_human,"email":"human@fixture.invalid","username":"human","display_name":"Human"}
             ]))
         }))
-        .route("/api/v1/namespace-tasks/{id}",get(|State(owner):State<Arc<RwLock<Owner>>>, headers:HeaderMap, axum::extract::Path(id):axum::extract::Path<Uuid>, uri:axum::http::Uri|async move {
+        .route("/api/v2/project-contexts/readback",post(|State(owner): State<Arc<RwLock<Owner>>>, headers: HeaderMap, Json(query): Json<Value>| async move {
+            assert_eq!(headers["authorization"],"Bearer workspace-reader-fixture");
+            let owner = owner.read().unwrap();
+            let mut relation = owner.context["relation"].clone();
+            assert_eq!(query["space"], relation["space"]);
+            if query["selector"]["kind"] == "project" {
+                assert_eq!(query["selector"], json!({"kind":"project","project":relation["project"]}));
+                relation["task"] = Value::Null;
+                relation["task_key"] = Value::Null;
+            } else {
+                assert!(query["selector"] == json!({"kind":"task","task":relation["task"]}) ||
+                    query["selector"] == json!({"kind":"task_key","tracker_instance_id":relation["task"]["tracker_instance_id"],
+                        "task_key":relation["task_key"]}));
+            }
+            let now=chrono::Utc::now().timestamp();
+            relation["validity"] = json!({"observed_at":now,"valid_until":now+60});
+            Json(relation)
+        }))
+        .route("/api/v2/project-contexts/execution",post(|State(owner):State<Arc<RwLock<Owner>>>, headers:HeaderMap, Json(query):Json<Value>|async move {
             assert_eq!(headers["authorization"],"Bearer workspace-reader-fixture");
             let mut context=owner.read().unwrap().context.clone();
-            assert_eq!(context["task_id"],id.to_string());
-            let query=reqwest::Url::parse(&format!("http://fixture{uri}")).unwrap();
-            let params:std::collections::BTreeMap<_,_>=query.query_pairs().into_owned().collect();
-            assert_eq!(params["registry_instance_id"],context["namespace"]["registry_instance_id"].as_str().unwrap());
-            assert_eq!(params["namespace_id"],context["namespace"]["namespace_id"].as_str().unwrap());
-            if params.get("include_execution").map(String::as_str)!=Some("true") {context.as_object_mut().unwrap().remove("execution");}
+            assert_eq!(query,json!({"space":context["relation"]["space"],
+                "project":context["relation"]["project"],"task":context["relation"]["task"]}));
+            let now=chrono::Utc::now().timestamp();
+            context["relation"]["validity"] = json!({"observed_at":now,"valid_until":now+60});
             Json(context)
         }))
         .route("/fixture",post(|State(owner):State<Arc<RwLock<Owner>>>,Json(mode):Json<String>|async move {
@@ -203,6 +224,8 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
                 "restore_repository"=>{ let repository=owner.repository; owner.context["execution"]["source_binding"]["repository_id"]=json!(repository); },
                 "stale"=>owner.context["execution"]["assignment"]["version"]=json!(2),
                 "restore"=>owner.context["execution"]["assignment"]["version"]=json!(1),
+                "archive_project"=>owner.context["relation"]["archived"]=json!(true),
+                "restore_project"=>owner.context["relation"]["archived"]=json!(false),
                 "deployment_ready"=>{
                     owner.context["execution"]["stage"]=json!("Deployment");
                     owner.context["execution"]["status"]=json!("Ready");
@@ -307,7 +330,11 @@ async fn child(data: serde_json::Value) {
         .unwrap();
     let catalog = tempfile::tempdir().unwrap();
     checks::publish(&pool, catalog.path(), workspace, true).await;
-    let mut config = cicd::config::RuntimeConfig::from_env_source(|_| None, false)
+    let mut config = cicd::config::RuntimeConfig::from_env_source(|key| match key {
+        "CICD_NAMESPACE__REGISTRY_INSTANCE_ID" | "CICD_NAMESPACE__TRACKER_INSTANCE_ID" |
+        "CICD_NAMESPACE__TRACKER_URL" | "CICD_NAMESPACE__TRACKER_TOKEN_FILE" => std::env::var(key).ok(),
+        _ => None,
+    }, false)
         .unwrap()
         .with_auth_secret(Some("workspace-developer-fixture-only".into()));
     let artifacts = tempfile::tempdir().unwrap();
@@ -450,6 +477,10 @@ async fn child(data: serde_json::Value) {
     let (status, proof) = http(&app, "GET", &endpoint, Some(SOURCE_READER), json!(null)).await;
     assert_eq!(status, StatusCode::OK, "{proof}");
     assert_eq!(proof["development_workspace_id"], workspace.to_string());
+    for (mode, expected) in [("archive_project", StatusCode::CONFLICT), ("restore_project", StatusCode::OK)] {
+        client.post(&control).json(mode).send().await.unwrap().error_for_status().unwrap();
+        assert_eq!(http(&app, "GET", &endpoint, Some(SOURCE_READER), json!(null)).await.0, expected);
+    }
     assert_eq!(
         http(
             &app,
@@ -968,22 +999,23 @@ async fn exercise_automatic_memberships(app: &Router, pool: &PgPool, data: &Valu
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM delivery_configuration_operations WHERE operation_id=$1")
         .bind(operation).fetch_one(pool).await.unwrap(), 0, "unconfirmed principal must roll back creation");
     unsafe { std::env::set_var("CICD_DEFAULT_AGENT_SUBJECTS_JSON", &raw); }
-    let (group, command): (Uuid, Value) = sqlx::query_as("SELECT b.resource_id,b.command FROM forge_namespace_bindings b JOIN repository_catalog r ON r.group_id=b.resource_id WHERE r.id=$1")
+    let (group, command): (Uuid, Value) = sqlx::query_as("SELECT c.group_id,c.command FROM forge_space_catalog c JOIN repository_catalog r ON r.group_id=c.group_id WHERE r.id=$1")
         .bind(repository).fetch_one(pool).await.unwrap();
     // Foreign custody must be internally consistent too; never corrupt the
     // original namespace projection to arrange an HTTP authorization negative.
     let foreign_group = Uuid::new_v4();
     let foreign_namespace = Uuid::new_v4();
     let foreign_repository = Uuid::new_v4();
+    let foreign_space_operation = Uuid::new_v4();
     let mut foreign = command.clone();
-    foreign["namespace"]["namespace_id"] = json!(foreign_namespace);
-    foreign["resource"]["resource_id"] = json!(foreign_group);
-    foreign["operation_id"] = json!(Uuid::new_v4());
-    sqlx::query("INSERT INTO git_groups(id,slug,name,namespace_managed) VALUES($1,$2,'Foreign enrollment fixture',true)")
+    foreign["space"]["space_id"] = json!(foreign_namespace);
+    foreign["operation_id"] = json!(foreign_space_operation);
+    sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Foreign enrollment fixture')")
         .bind(foreign_group).bind(format!("foreign-{}",foreign_group.simple())).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,$4,$5,$6)")
-        .bind(foreign_group).bind(id("registry")).bind(foreign_namespace)
-        .bind(foreign["generation"].as_i64().unwrap()).bind(foreign["state"].as_str().unwrap())
+    sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command)
+                 VALUES($1,$2,$3,$4,'active',$5,$6)")
+        .bind(id("registry")).bind(foreign_namespace).bind(foreign_group)
+        .bind(foreign["revision"].as_i64().unwrap()).bind(foreign_space_operation)
         .bind(&foreign).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO repositories(id,name,visibility) VALUES($1,$2,'private')")
         .bind(foreign_repository)
@@ -1007,7 +1039,7 @@ async fn exercise_automatic_memberships(app: &Router, pool: &PgPool, data: &Valu
         .bind(foreign_operation).fetch_one(pool).await.unwrap(), 0);
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM projects WHERE repository_id=$1")
         .bind(foreign_repository).fetch_one(pool).await.unwrap(), 0);
-    assert_eq!(sqlx::query_scalar::<_,Value>("SELECT command FROM forge_namespace_bindings WHERE resource_id=$1")
+    assert_eq!(sqlx::query_scalar::<_,Value>("SELECT command FROM forge_space_catalog WHERE group_id=$1")
         .bind(group).fetch_one(pool).await.unwrap(), command);
     assert_eq!(sqlx::query_scalar::<_,Uuid>("SELECT repository_id FROM projects WHERE id=$1")
         .bind(project).fetch_one(pool).await.unwrap(), repository);

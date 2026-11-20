@@ -17,23 +17,27 @@ const TEST_DATABASE_URL: &str = "postgresql://cicd-test-placeholder";
 
 /// Parse a CICD_ROLES value ("api,worker,runner"). Empty input means
 /// "all roles" (single-process local compose behaviour).
-pub fn parse_roles(raw: &str) -> Vec<&'static str> {
+pub fn parse_roles(raw: &str) -> Result<Vec<&'static str>, ConfigError> {
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let invalid = || ConfigError::invalid("CICD_ROLES", "expected api, worker or runner roles");
     let mut roles = Vec::new();
     for part in raw.split(',').map(str::trim).filter(|p| !p.is_empty()) {
         let role = match part.to_ascii_lowercase().as_str() {
             "api" => "api",
             "worker" => "worker",
             "runner" => "runner",
-            other => {
-                tracing::warn!(role = other, "unknown CICD_ROLES entry ignored");
-                continue;
-            }
+            _ => return Err(invalid()),
         };
         if !roles.contains(&role) {
             roles.push(role);
         }
     }
-    roles
+    if roles.is_empty() {
+        return Err(invalid());
+    }
+    Ok(roles)
 }
 
 #[cfg(test)]
@@ -42,22 +46,24 @@ mod role_tests {
 
     #[test]
     fn empty_means_all_roles() {
-        assert!(parse_roles("").is_empty());
-        assert!(parse_roles("  ").is_empty());
+        assert!(parse_roles("").unwrap().is_empty());
+        assert!(parse_roles("  ").unwrap().is_empty());
     }
 
     #[test]
     fn parses_and_dedupes_known_roles() {
-        assert_eq!(parse_roles("api,worker"), vec!["api", "worker"]);
+        assert_eq!(parse_roles("api,worker").unwrap(), vec!["api", "worker"]);
         assert_eq!(
-            parse_roles("worker, worker ,runner"),
+            parse_roles("worker, WORKER ,runner").unwrap(),
             vec!["worker", "runner"]
         );
     }
 
     #[test]
-    fn unknown_roles_are_ignored() {
-        assert_eq!(parse_roles("api,queen"), vec!["api"]);
+    fn invalid_roles_are_rejected() {
+        for value in ["queen", "api,queen", ", ,"] {
+            assert_eq!(parse_roles(value).unwrap_err().variable, "CICD_ROLES");
+        }
     }
 }
 
@@ -242,6 +248,30 @@ pub struct SdlcWorkspaceConfig {
     pub local_delivery_kind: LocalDeliveryKind,
     pub tracker_read_url: Option<String>,
     pub tracker_read_token: Option<String>,
+    pub tracker_owner: TrackerOwnerConfig,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrackerOwnerConfig {
+    pub registry_instance_id: Option<uuid::Uuid>,
+    pub tracker_instance_id: Option<uuid::Uuid>,
+    pub origin: Option<String>,
+    pub token_file: Option<PathBuf>,
+}
+
+impl TrackerOwnerConfig {
+    pub(crate) fn from_source(mut get: impl FnMut(&str) -> Option<String>) -> Self {
+        let parse_id = |value: Option<String>| {
+            value.and_then(|value| value.parse::<uuid::Uuid>().ok())
+                .filter(|id| !id.is_nil())
+        };
+        Self {
+            registry_instance_id: parse_id(get("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")),
+            tracker_instance_id: parse_id(get("CICD_NAMESPACE__TRACKER_INSTANCE_ID")),
+            origin: get("CICD_NAMESPACE__TRACKER_URL"),
+            token_file: get("CICD_NAMESPACE__TRACKER_TOKEN_FILE").map(PathBuf::from),
+        }
+    }
 }
 
 impl std::fmt::Debug for SdlcWorkspaceConfig {
@@ -531,6 +561,7 @@ impl RuntimeConfig {
                 local_delivery_kind: LocalDeliveryKind::from_env(get("CICD_LOCAL_DELIVERY_KIND"))?,
                 tracker_read_url: optional_trimmed(get("CICD_TASK_TRACKER_URL")),
                 tracker_read_token: optional_secret_value(get("CICD_TASK_TRACKER_READ_TOKEN")),
+                tracker_owner: TrackerOwnerConfig::from_source(&mut get),
                 local_delivery_root: optional_trimmed(get("CICD_LOCAL_DELIVERY_ROOT"))
                     .map(PathBuf::from),
                 local_delivery_policy: optional_trimmed(get("CICD_LOCAL_DELIVERY_POLICY"))

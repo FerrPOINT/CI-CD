@@ -412,7 +412,7 @@ pub(crate) mod tests {
                 stage: "Development".into(),
                 source: serde_json::json!({}),
             },
-            token: "sdlc_pat_fixture_same_root".into(),
+            token: "pdlc_pat_fixture_same_root".into(),
             until: None,
         };
         let mut wire = serde_json::to_value(ticket).unwrap();

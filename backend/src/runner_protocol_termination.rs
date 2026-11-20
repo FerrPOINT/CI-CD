@@ -28,7 +28,7 @@ pub(super) async fn complete(
         .termination_proof
         .as_ref()
         .ok_or_else(|| ApiError::conflict("Stopped proof required"))?;
-    let hash = crate::auth::hash_token(input.lease_token.trim());
+    let hash = cicd_app::auth::hash_token(input.lease_token.trim());
     let row=sqlx::query_as::<_,(Uuid,bool)>("SELECT l.job_id,l.completion_received_at IS NOT NULL FROM job_leases l WHERE l.id=$1 AND l.runner_id=$2 AND l.lease_token_hash=$3 AND l.attempt_id=$4 AND l.generation=$5 AND l.lease_expires_at<=now() AND l.acknowledged_at IS NOT NULL").bind(lease).bind(runner.id).bind(&hash).bind(input.attempt_id).bind(input.fencing_token).fetch_optional(db).await.map_err(ApiError::internal)?.ok_or_else(||ApiError::conflict("Original expired lease unavailable"))?;
     // No caller boolean is accepted: read the exact shared protected custody and actual API object.
     let execution = Execution::reopen(
@@ -122,7 +122,7 @@ async fn acknowledge_with_observation(
     token_hash: &str,
     scope: &Scope,
     outcome: &str,
-    observation: Option<&crate::domain::helm_deploy::DeploymentObservation>,
+    observation: Option<&cicd_domain::helm_deploy::DeploymentObservation>,
 ) -> Result<bool, ApiError> {
     if !matches!(outcome, "failed" | "canceled") {
         return Ok(false);
@@ -210,7 +210,7 @@ mod tests {
         sqlx::query("INSERT INTO stages(id,pipeline_id,name,position,status) VALUES($1,$2,'test',0,'failed')").bind(stage).bind(pipeline).execute(db).await.unwrap();
         sqlx::query("INSERT INTO jobs(id,stage_id,name,image,command,position,status) VALUES($1,$2,'test','unused','true',0,'failed')").bind(job).bind(stage).execute(db).await.unwrap();
         sqlx::query("INSERT INTO execution_attempts(id,job_id,attempt_no,status,trigger,finished_at) VALUES($1,$2,1,'failed','external_runner',now())").bind(attempt).bind(job).execute(db).await.unwrap();
-        sqlx::query("INSERT INTO job_leases(id,job_id,attempt_id,runner_id,runner_name,lease_status,generation,lease_expires_at,completed_at,terminal_status,acknowledged_at,lease_token_hash) VALUES($1,$2,$3,$4,'fixture','expired',1,now()-interval '1 minute',now(),'failed',now(),$5)").bind(lease).bind(job).bind(attempt).bind(runner).bind(crate::auth::hash_token("original-lease-token")).execute(db).await.unwrap();
+        sqlx::query("INSERT INTO job_leases(id,job_id,attempt_id,runner_id,runner_name,lease_status,generation,lease_expires_at,completed_at,terminal_status,acknowledged_at,lease_token_hash) VALUES($1,$2,$3,$4,'fixture','expired',1,now()-interval '1 minute',now(),'failed',now(),$5)").bind(lease).bind(job).bind(attempt).bind(runner).bind(cicd_app::auth::hash_token("original-lease-token")).execute(db).await.unwrap();
         (
             runner,
             lease,
@@ -232,7 +232,7 @@ mod tests {
     async fn expired_termination_ack_is_owned_failure_only_latest_generation_and_idempotent() {
         let (db, admin, schema) = pool().await;
         let (runner, lease, scope, terminal) = fixture(&db).await;
-        let token = crate::auth::hash_token("original-lease-token");
+        let token = cicd_app::auth::hash_token("original-lease-token");
         assert!(
             !acknowledge(
                 &db,

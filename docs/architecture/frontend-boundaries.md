@@ -2,6 +2,14 @@
 
 > **Статус:** объяснительный документ. Канон — `docs/contracts/UI_API_CONTRACT.md`.
 
+В исходном UI-кандидате HTTP error envelope, requestId, details и Retry-After
+разбирает `createApiError` Base из `.base-ui-revision`. Forge читает body один раз,
+сохраняет его в ошибке и адаптирует decoder к существующему `ApiError` с видами
+api/network/cancelled. Полнота field/code/message для предметных details,
+отмена, retry policy и auth/namespace fences остаются у Forge. Прежние raw parsers
+удалены. Артефакты и Git blob sizes используют общий `formatBytes` с locale UI
+и binary IEC units; локальных алгоритмов нет. Source pin не является live-приёмкой.
+
 ## Текущая структура (verified)
 
 ```text
@@ -14,6 +22,19 @@ frontend/src/
 ```
 
 ## Правила границ
+
+Ввод нового или заменяемого секрета защищён одним UnsavedChangesGuard Base.
+Предзаполненный ключ без нового значения ещё не является правкой; явная отмена
+или подтверждённое сохранение очищает форму и снимает guard. Значения секретов
+не сохраняются в browser storage ради восстановления или защиты ухода.
+
+Редактор замечаний PR хранит отправленную команду в `useSessionCommand` Base,
+отдельно для авторизованного subject пользователя, repository ID и номера PR.
+Секреты в журнал не входят. После возврата восстанавливаются исходный текст,
+anchor и operation ID. Неизвестный результат сначала сверяется по исходному
+ключу; принятая запись не отправляется повторно. HTTP 408 считается неизвестным
+исходом через `isUnknownWriteOutcome`, отказ чтения не очищает старую команду.
+Проверка соответствия полученного замечания отправленному payload остаётся в Forge.
 
 - Native поле с иконкой действия использует InputWithAction Base. В редакторе
   секретов Forge сохраняет value/type, showValue, callbacks и pending; Base задаёт

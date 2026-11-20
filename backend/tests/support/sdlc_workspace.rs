@@ -1,5 +1,5 @@
 use super::*;
-use cicd::domain::sdlc_workspace::*;
+use cicd_domain::sdlc_workspace::*;
 
 #[path = "candidate_evidence.rs"]
 mod candidate_evidence;
@@ -76,7 +76,7 @@ impl Fixture {
             (Uuid::new_v4(), &read_token, vec!["api:read"]),
         ] {
             sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,project_id,scopes,principal_type,service_account_id) VALUES($1,'workspace', $2,'qa-only',$3,$4,'service_account',$5)")
-                .bind(id).bind(cicd::auth::hash_token(raw)).bind(project).bind(scopes).bind(subject)
+                .bind(id).bind(cicd_app::auth::hash_token(raw)).bind(project).bind(scopes).bind(subject)
                 .execute(&pool).await.unwrap();
         }
         sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,status,commit_sha) VALUES($1,$2,'main','running',$3)")
@@ -494,7 +494,7 @@ async fn sdlc_workspace_malformed_claim_and_local_fences_fail_without_receipt() 
         .unwrap();
     let pat = format!("cicd_{}", Uuid::new_v4().simple());
     sqlx::query("INSERT INTO api_tokens(id,name,user_id,token_hash,token_hint,project_id,scopes) VALUES($1,'human',$2,$3,'qa-only',$4,ARRAY['api:read','api:write'])")
-        .bind(Uuid::new_v4()).bind(human).bind(cicd::auth::hash_token(&pat)).bind(f.project).execute(&f.pool).await.unwrap();
+        .bind(Uuid::new_v4()).bind(human).bind(cicd_app::auth::hash_token(&pat)).bind(f.project).execute(&f.pool).await.unwrap();
     assert_eq!(
         call(
             &f.app,
@@ -996,7 +996,7 @@ async fn sdlc_workspace_fail_closed_config_subject_rotation_write_only_and_json_
     let url = f.lookup_url(&first);
     let write_token = format!("forge_sat_{}", Uuid::new_v4().simple());
     sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,project_id,scopes,principal_type,service_account_id) VALUES($1,'write-only',$2,'qa-only',$3,ARRAY['api:write'],'service_account',$4)")
-        .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(&write_token)).bind(f.project).bind(f.subject).execute(&f.pool).await.unwrap();
+        .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(&write_token)).bind(f.project).bind(f.subject).execute(&f.pool).await.unwrap();
     assert_eq!(
         call(&f.app, "GET", &url, &write_token, String::new())
             .await
@@ -1053,7 +1053,7 @@ async fn sdlc_workspace_fail_closed_config_subject_rotation_write_only_and_json_
         .await
         .unwrap();
     sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,project_id,scopes,principal_type,service_account_id) VALUES($1,'rotated',$2,'qa-only',$3,ARRAY['api:read','api:write'],'service_account',$4)")
-        .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(&token)).bind(f.project).bind(rotated).execute(&f.pool).await.unwrap();
+        .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(&token)).bind(f.project).bind(rotated).execute(&f.pool).await.unwrap();
     let mut config = cicd::config::RuntimeConfig::test_default()
         .with_auth_secret(Some("workspace-test-secret".into()));
     config.sdlc_workspace.operation_subject = Some(rotated);

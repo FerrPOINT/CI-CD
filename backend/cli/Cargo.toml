@@ -16,6 +16,7 @@ integration = []
 [dependencies]
 urlencoding = "2"
 tempfile = "3"
+pdlc-auth-core = { path = "../../../services-base/base-modules/rust/pdlc-auth-core" }
 pdlc-cli-core = { path = "../../../services-base/base-modules/rust/pdlc-cli-core" }
 anyhow.workspace = true
 clap.workspace = true
@@ -27,6 +28,7 @@ tokio.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+cicd-app = { path = "../app" }
 axum = { version = "0.8", features = ["macros"] }
 cicd = { package = "cicd-server", path = ".." }
 sqlx.workspace = true

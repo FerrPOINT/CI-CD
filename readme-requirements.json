@@ -1,0 +1,22 @@
+{
+  "schema": "base-readme-requirements/v1",
+  "anchors": [
+    "capabilities",
+    "license",
+    "overview",
+    "quality",
+    "quick-start",
+    "safety",
+    "visual-proof"
+  ],
+  "images": [
+    "docs/screenshots/02-dashboard.png",
+    "docs/screenshots/06-pipeline-detail.png",
+    "docs/screenshots/07-settings.png"
+  ],
+  "layouts": [
+    "wide",
+    "reading/form",
+    "detail-with-aside"
+  ]
+}

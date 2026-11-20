@@ -42,7 +42,7 @@ impl RenewalRequest {
     fn fingerprint(&self, project: Uuid, pipeline: Uuid, owner: Uuid) -> Result<String, ApiError> {
         digest(&json!({"project":project,"pipeline":pipeline,"owner":owner,
             "key":self.renewal_key,"predecessor":self.predecessor_fingerprint,
-            "context":self.credential_context,"replacement":crate::auth::hash_token(&self.replacement_token)}))
+            "context":self.credential_context,"replacement":cicd_app::auth::hash_token(&self.replacement_token)}))
     }
 }
 
@@ -94,10 +94,10 @@ fn bearer(headers: &HeaderMap) -> Result<&str, ApiError> {
 }
 
 async fn owner(state: &AppState, headers: &HeaderMap) -> Result<Uuid, ApiError> {
-    let ctx = crate::central_auth::try_central(bearer(headers)?)
+    let verified = crate::central_auth::try_verified_central(bearer(headers)?)
         .await?
         .ok_or_else(ApiError::unauthorized)?;
-    owner_identity(&ctx, &state.config.sdlc_workspace)
+    owner_identity(&verified.context, &state.config.sdlc_workspace)
 }
 
 fn original(
@@ -137,7 +137,7 @@ fn compare_predecessor(
     if current.context != request.credential_context {
         return Err(ApiError::forbidden());
     }
-    if crate::auth::hash_token(&request.replacement_token) == current.fingerprint {
+    if cicd_app::auth::hash_token(&request.replacement_token) == current.fingerprint {
         return Err(ApiError::conflict("Credential successor must differ"));
     }
     Ok(())
@@ -167,9 +167,7 @@ async fn live_context(
     record: &ledger::TaskPipelineJournal,
     stored: &StoredCredential,
 ) -> Result<Option<Instant>, ApiError> {
-    if !ledger::task_project_matches(conn, record.project_id, &record.intent)
-        .await
-        .map_err(ApiError::internal)?
+    if !super::task_project_matches(conn, &state.config.sdlc_workspace, record.project_id, &record.intent).await?
     {
         return Err(ApiError::forbidden());
     }
@@ -228,9 +226,8 @@ pub(crate) async fn renew(
     }
     let current = custody::current(&mut tx, &record).await?;
     compare_predecessor(&current, &request)?;
-    let (ctx, child_until) = crate::central_auth::try_central_child(&request.replacement_token)
-        .await?
-        .ok_or_else(ApiError::forbidden)?;
+    let (ctx, child_until) =
+        crate::central_auth::delegated_central(&request.replacement_token).await?;
     let replacement = replacement(
         &ctx,
         &state.config.sdlc_workspace,
@@ -243,7 +240,8 @@ pub(crate) async fn renew(
             "Original credential cannot be reinstalled",
         ));
     }
-    let until = live_context(&mut tx, &state, &record, &replacement).await?
+    let until = live_context(&mut tx, &state, &record, &replacement)
+        .await?
         .map_or(child_until, |owner_until| child_until.min(owner_until));
     // Fresh root authentication after all lock/network waits. The expired predecessor
     // is data only, never the credential authenticating this handoff.
@@ -288,7 +286,9 @@ pub(crate) async fn readback(
         .await?
         .ok_or_else(ApiError::not_found)?;
     let until = live_context(&mut tx, &state, &record, &original).await?;
-    if owner(&state, &headers).await? != subject || until.is_some_and(|until| Instant::now() >= until) {
+    if owner(&state, &headers).await? != subject
+        || until.is_some_and(|until| Instant::now() >= until)
+    {
         return Err(ApiError::forbidden());
     }
     tx.commit().await.map_err(ApiError::internal)?;

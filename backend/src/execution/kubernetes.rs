@@ -113,7 +113,7 @@ impl HostBuild {
             "Invalid host build identity"
         );
         ensure!(
-            crate::domain::published_image::immutable_registry_ref(&format!(
+            cicd_domain::published_image::immutable_registry_ref(&format!(
                 "{}/probe@sha256:{}",
                 self.registry_prefix,
                 "a".repeat(64)
@@ -336,7 +336,7 @@ impl Scope {
             !self.attempt_id.is_nil()
                 && !self.lease_id.is_nil()
                 && self.generation > 0
-                && crate::domain::image_build::valid_commit(&self.source_commit),
+                && cicd_domain::image_build::valid_commit(&self.source_commit),
             "pinned attempt/lease/generation required"
         );
         Ok(())
@@ -1154,7 +1154,7 @@ impl Execution {
     }
     pub fn helm_template(
         &mut self,
-        offer: &crate::domain::helm_deploy::DeploymentOffer,
+        offer: &cicd_domain::helm_deploy::DeploymentOffer,
     ) -> anyhow::Result<()> {
         offer.validate().map_err(anyhow::Error::msg)?;
         ensure!(
@@ -1196,14 +1196,12 @@ impl Execution {
         self.seal_effect()?;
         Ok(())
     }
-    pub fn helm_offer(
-        &self,
-    ) -> anyhow::Result<Option<crate::domain::helm_deploy::DeploymentOffer>> {
+    pub fn helm_offer(&self) -> anyhow::Result<Option<cicd_domain::helm_deploy::DeploymentOffer>> {
         let path = self.directory.join("helm-deployment.json");
         if !path.exists() {
             return Ok(None);
         }
-        let offer: crate::domain::helm_deploy::DeploymentOffer = read(&path)?;
+        let offer: cicd_domain::helm_deploy::DeploymentOffer = read(&path)?;
         let grant = self
             .config
             .helm_targets
@@ -1238,7 +1236,7 @@ impl Execution {
     }
     pub fn host_build_template(
         &mut self,
-        spec: &crate::domain::image_publish::ImagePublishSpec,
+        spec: &cicd_domain::image_publish::ImagePublishSpec,
     ) -> anyhow::Result<()> {
         spec.validate().map_err(anyhow::Error::msg)?;
         let host = self
@@ -1294,12 +1292,12 @@ impl Execution {
     }
     pub fn host_build_spec(
         &self,
-    ) -> anyhow::Result<Option<crate::domain::image_publish::ImagePublishSpec>> {
+    ) -> anyhow::Result<Option<cicd_domain::image_publish::ImagePublishSpec>> {
         let path = self.directory.join("host-image-publish.json");
         if !path.exists() {
             return Ok(None);
         }
-        let spec: crate::domain::image_publish::ImagePublishSpec = read(&path)?;
+        let spec: cicd_domain::image_publish::ImagePublishSpec = read(&path)?;
         spec.validate().map_err(anyhow::Error::msg)?;
         let host = self
             .config
@@ -1766,9 +1764,15 @@ pub fn unprepared_closure(
     generation: i64,
     workspace: &Path,
 ) -> anyhow::Result<Option<PathBuf>> {
-    ensure!(generation > 0 && !attempt.is_nil() && !lease.is_nil(), "invalid unprepared scope");
-    let directory = root.join(".kubernetes-control")
-        .join(format!("forge-{}-g{}", attempt.simple(), generation));
+    ensure!(
+        generation > 0 && !attempt.is_nil() && !lease.is_nil(),
+        "invalid unprepared scope"
+    );
+    let directory = root.join(".kubernetes-control").join(format!(
+        "forge-{}-g{}",
+        attempt.simple(),
+        generation
+    ));
     match fs::symlink_metadata(&directory) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
@@ -1785,18 +1789,36 @@ pub fn unprepared_closure(
         return Ok(None); // A prepared execution validates its own native custody.
     }
     let relative = workspace.strip_prefix(root)?;
-    ensure!(proof.as_object().is_some_and(|value| value.len() == 7)
-        && proof["schemaVersion"] == 1 && proof["attemptId"] == json!(attempt)
-        && proof["leaseId"] == json!(lease) && proof["generation"] == generation
-        && proof["workspace"] == json!(relative)
-        && proof["configSha256"].as_str().is_some_and(|value|
-            value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
-        "unprepared closure identity changed");
+    ensure!(
+        proof.as_object().is_some_and(|value| value.len() == 7)
+            && proof["schemaVersion"] == 1
+            && proof["attemptId"] == json!(attempt)
+            && proof["leaseId"] == json!(lease)
+            && proof["generation"] == generation
+            && proof["workspace"] == json!(relative)
+            && proof["configSha256"]
+                .as_str()
+                .is_some_and(|value| value.len() == 64
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
+        "unprepared closure identity changed"
+    );
     let _submission = submission_lock(&directory)?;
-    for name in ["intent.json", "issued.json", "created.json", "terminal.json", "ack.json", "cancel.json", "cleanup-intent.json"] {
-        ensure!(fs::symlink_metadata(directory.join(name))
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
-            "unprepared closure contains submitted state");
+    for name in [
+        "intent.json",
+        "issued.json",
+        "created.json",
+        "terminal.json",
+        "ack.json",
+        "cancel.json",
+        "cleanup-intent.json",
+    ] {
+        ensure!(
+            fs::symlink_metadata(directory.join(name))
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+            "unprepared closure contains submitted state"
+        );
     }
     Ok(Some(directory))
 }
@@ -2589,12 +2611,37 @@ mod lifecycle_tests {
         assert!(!workspace.checkout().exists());
         assert_eq!(state.lock().unwrap().creates, 0);
         assert_eq!(
-            unprepared_closure(&root, scope.attempt_id, scope.lease_id, scope.generation, workspace.checkout()).unwrap(),
+            unprepared_closure(
+                &root,
+                scope.attempt_id,
+                scope.lease_id,
+                scope.generation,
+                workspace.checkout()
+            )
+            .unwrap(),
             Some(directory.clone())
         );
-        assert!(unprepared_closure(&root, scope.attempt_id, Uuid::new_v4(), scope.generation, workspace.checkout()).is_err());
+        assert!(
+            unprepared_closure(
+                &root,
+                scope.attempt_id,
+                Uuid::new_v4(),
+                scope.generation,
+                workspace.checkout()
+            )
+            .is_err()
+        );
         write_once(&directory.join("issued.json"), b"{}").unwrap();
-        assert!(unprepared_closure(&root, scope.attempt_id, scope.lease_id, scope.generation, workspace.checkout()).is_err());
+        assert!(
+            unprepared_closure(
+                &root,
+                scope.attempt_id,
+                scope.lease_id,
+                scope.generation,
+                workspace.checkout()
+            )
+            .is_err()
+        );
         assert!(
             close_unprepared_with_transport(
                 &execution.config,

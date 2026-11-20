@@ -219,7 +219,7 @@ let cors = CorsLayer::new()
 ## 11. Dependency Security
 
 - Current: Cargo/npm обновляются вручную с полным workspace; GHA-only Dependabot configuration удалена вместе с workflows.
-- Current: GitHub Actions workflows удалены. Docs/hygiene, Rust fmt/clippy/tests, real PostgreSQL integration, OpenAPI drift, frontend `openapi:check`, test/lint/build, secret scan, dependency audit, SBOM drift, image scan, release build и backward compatibility сохраняются как локальные checks по scope. Их исполнение и evidence подтверждаются для точного кандидата отдельно.
+- Current: GitHub Actions workflows удалены. Docs/hygiene, Rust fmt/clippy/tests, real PostgreSQL integration, OpenAPI drift, frontend `openapi:check`, test/lint/build, secret scan, dependency audit, SBOM drift, image scan и release build выполняются локально по scope. Их исполнение и evidence подтверждаются для точного кандидата отдельно.
 - Current: YAML compatibility path использует dependency alias `serde_yaml = { package = "yaml_serde" }`; resolved graph больше не содержит deprecated crate `serde_yaml` или `unsafe-libyaml`.
 - Current: `RUSTSEC-2023-0071` игнорируется только после guard-команд `cargo tree -i sqlx-mysql --edges features --target all` и `cargo tree -i rsa --target all`; это компенсирует Cargo.lock false-positive от optional SQLx MySQL path, который не активен в Postgres-only build.
 - Current: `cargo audit` может печатать allowed warnings `RUSTSEC-2026-0183`/`RUSTSEC-2026-0184` по `git2 0.20.4`; `git2 0.21.0` проверен и не компилируется на закреплённом Rust 1.88, поэтому remediation — совместимый upstream patch либо отдельный MSRV/toolchain bump.

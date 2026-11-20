@@ -35,6 +35,7 @@ function renderPipelineDetail(
   requests: string[],
   options: {
     jobStatus?: "running" | "failed";
+    historical?: boolean;
     attemptErrorTail?: string | null;
     failFirstDetail?: boolean;
     failFirstLogs?: boolean;
@@ -77,18 +78,19 @@ function renderPipelineDetail(
             started_at: now,
             finished_at: jobStatus === "failed" ? now : null,
           },
-          plan: {
+          plan: options.historical ? null : {
             pipeline_id: pipelineId,
-            config_source: "legacy_template",
-            parser_version: "forge-legacy-linear/1",
+            config_source: "repository",
+            parser_version: "forge-dsl/1.0.0",
             git_ref: "main",
-            resolved_commit_sha: null,
+            resolved_commit_sha: "c".repeat(40),
             config_sha256: "a".repeat(64),
             plan_sha256: "b".repeat(64),
-            raw_config: "stages:\n  - name: build\n",
+            raw_config: "version: 1\njobs:\n  prepare:\n    commands: [echo prepare]\n  compile:\n    commands: [echo test]\n    needs: [prepare]\n",
             plan: {
-              format: "legacy-linear",
-              dependencies: [{ from: "stage-0/job-0", to: "stage-1/job-0" }],
+              format: "v1-dag",
+              version: 1,
+              dependencies: [{ from: "prepare", to: "compile" }],
             },
             created_at: now,
           },
@@ -266,8 +268,8 @@ describe("PipelineDetailPage logs", () => {
     expect(planToggle?.closest("details")).not.toHaveAttribute("open");
     fireEvent.click(planToggle!);
     expect(planToggle?.closest("details")).toHaveAttribute("open");
-    expect(screen.getByText("legacy_template")).toBeInTheDocument();
-    expect(screen.getByText("forge-legacy-linear/1")).toBeInTheDocument();
+    expect(screen.getByText("repository")).toBeInTheDocument();
+    expect(screen.getByText("forge-dsl/1.0.0")).toBeInTheDocument();
     expect(screen.getByText("a".repeat(64))).toBeInTheDocument();
     expect(screen.getByText("b".repeat(64))).toBeInTheDocument();
     expect(screen.getByText("1")).toBeInTheDocument();
@@ -532,6 +534,14 @@ describe("PipelineDetailPage logs", () => {
         requests.filter((url) => url === `/api/v1/pipelines/${pipelineId}`),
       ).toHaveLength(2),
     );
+  });
+
+  it("keeps historical job details available without offering a retry", async () => {
+    renderPipelineDetail([], { jobStatus: "failed", historical: true });
+    expect(await screen.findByText("compile")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "pipelines.retry" }),
+    ).not.toBeInTheDocument();
   });
 
   it("keeps manual job transitions out of the primary actions", async () => {

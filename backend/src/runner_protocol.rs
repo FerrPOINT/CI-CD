@@ -205,9 +205,9 @@ pub(crate) struct RunnerAttemptSpec {
     workspace: RunnerWorkspace,
     artifacts: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    image_publish: Option<crate::domain::image_publish::ImagePublishSpec>,
+    image_publish: Option<cicd_domain::image_publish::ImagePublishSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    helm_deploy: Option<crate::domain::helm_deploy::DeploymentOffer>,
+    helm_deploy: Option<cicd_domain::helm_deploy::DeploymentOffer>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -290,7 +290,7 @@ pub(crate) struct RunnerLogAppendResponse {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RunnerCompleteRequest {
     #[serde(default)]
-    deployment_observation: Option<crate::domain::helm_deploy::DeploymentObservation>,
+    deployment_observation: Option<cicd_domain::helm_deploy::DeploymentObservation>,
     #[serde(default)]
     termination_proof: Option<termination::KubernetesTerminationProof>,
     protocol_version: i32,
@@ -427,7 +427,7 @@ pub(crate) async fn register_runner_protocol(
     validate_capabilities(&input.capabilities)?;
 
     let credential = new_opaque_token("cicd_runner");
-    let credential_hash = crate::auth::hash_token(&credential);
+    let credential_hash = cicd_app::auth::hash_token(&credential);
     let token_hint = token_hint(&credential);
     let credential_expires_at = Utc::now() + Duration::days(CREDENTIAL_TTL_DAYS);
     let db = pool(&state)?;
@@ -618,10 +618,13 @@ pub(crate) async fn ack_runner_lease(
     }
     let db = pool(&state)?;
     let runner = authenticate_runner(db, &headers).await?;
-    let token_hash = crate::auth::hash_token(input.lease_token.trim());
+    let token_hash = cicd_app::auth::hash_token(input.lease_token.trim());
     let owner_clock =
         lease_owner_clock(db, lease_id, runner.id, &token_hash, input.fencing_token).await?;
-    let owner_until = owner_clock.map(|clock| clock.valid_until()).transpose()?.flatten();
+    let owner_until = owner_clock
+        .map(|clock| clock.valid_until())
+        .transpose()?
+        .flatten();
     let row = sqlx::query_as::<_, LeaseControlRow>(
         "UPDATE job_leases \
          SET acknowledged_at = COALESCE(acknowledged_at, now()), last_renewed_at = now(), lease_expires_at = LEAST(lease_expires_at, COALESCE($6::timestamptz,lease_expires_at)) \
@@ -676,10 +679,13 @@ pub(crate) async fn renew_runner_lease(
     }
     let db = pool(&state)?;
     let runner = authenticate_runner(db, &headers).await?;
-    let token_hash = crate::auth::hash_token(input.lease_token.trim());
+    let token_hash = cicd_app::auth::hash_token(input.lease_token.trim());
     let owner_clock =
         lease_owner_clock(db, lease_id, runner.id, &token_hash, input.fencing_token).await?;
-    let owner_until = owner_clock.map(|clock| clock.valid_until()).transpose()?.flatten();
+    let owner_until = owner_clock
+        .map(|clock| clock.valid_until())
+        .transpose()?
+        .flatten();
     let row = sqlx::query_as::<_, LeaseControlRow>(
         "UPDATE job_leases \
          SET lease_expires_at = LEAST(now() + ($5::bigint * interval '1 second'),COALESCE($7::timestamptz,now() + ($5::bigint * interval '1 second'))), \
@@ -752,7 +758,7 @@ pub(crate) async fn poll_runner_lease_control(
 
     let db = pool(&state)?;
     let runner = authenticate_runner(db, &headers).await?;
-    let token_hash = crate::auth::hash_token(&lease_token);
+    let token_hash = cicd_app::auth::hash_token(&lease_token);
     let row = sqlx::query_as::<_, LeaseControlRow>(
         "SELECT lease_expires_at, now() + ($5::bigint * interval '1 second') AS renew_after, \
                 cancel_requested_at IS NOT NULL AS cancel_requested \
@@ -804,7 +810,7 @@ pub(crate) async fn resolve_runner_lease_secrets(
 
     let db = pool(&state)?;
     let runner = authenticate_runner(db, &headers).await?;
-    let token_hash = crate::auth::hash_token(input.lease_token.trim());
+    let token_hash = cicd_app::auth::hash_token(input.lease_token.trim());
     let row = sqlx::query_as::<_, RunnerSecretLeaseRow>(
         "SELECT p.project_id, j.required_secrets \
          FROM job_leases l \
@@ -940,7 +946,7 @@ pub(crate) async fn upload_runner_lease_artifact(
 
     let db = pool(&state)?;
     let runner = authenticate_runner(db, &headers).await?;
-    let token_hash = crate::auth::hash_token(&lease_token);
+    let token_hash = cicd_app::auth::hash_token(&lease_token);
     let row = sqlx::query_as::<_, RunnerArtifactLeaseRow>(
         "SELECT l.job_id, l.attempt_id, j.artifact_paths \
          FROM job_leases l \
@@ -1019,7 +1025,7 @@ pub(crate) async fn append_runner_lease_logs(
 
     let db = pool(&state)?;
     let runner = authenticate_runner(db, &headers).await?;
-    let token_hash = crate::auth::hash_token(input.lease_token.trim());
+    let token_hash = cicd_app::auth::hash_token(input.lease_token.trim());
     let row = sqlx::query_as::<_, RunnerLogLeaseRow>(
         "SELECT l.job_id, l.attempt_id \
          FROM job_leases l \
@@ -1111,7 +1117,7 @@ pub(crate) async fn complete_runner_lease(
 
     let db = pool(&state)?;
     let runner = authenticate_runner(db, &headers).await?;
-    let token_hash = crate::auth::hash_token(input.lease_token.trim());
+    let token_hash = cicd_app::auth::hash_token(input.lease_token.trim());
     let mut tx = db.begin().await.map_err(ApiError::internal)?;
     let row = sqlx::query_as::<_, CompleteLeaseRow>(
         "SELECT l.job_id, j.stage_id, l.attempt_id, j.command AS job_command \
@@ -1277,7 +1283,7 @@ async fn claim_next_work(
     for _ in 0..CLAIM_SERIALIZATION_ATTEMPTS {
         let lease_id = Uuid::new_v4();
         let lease_token = new_opaque_token("cicd_lease");
-        let lease_token_hash = crate::auth::hash_token(&lease_token);
+        let lease_token_hash = cicd_app::auth::hash_token(&lease_token);
         let mut tx = db.begin().await.map_err(ApiError::internal)?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
             .execute(&mut *tx)
@@ -1296,11 +1302,10 @@ async fn claim_next_work(
              JOIN stages s ON s.id = j.stage_id \
              JOIN pipelines p ON p.id = s.pipeline_id \
              JOIN projects pr ON pr.id = p.project_id \
-             LEFT JOIN pipeline_plans pp ON pp.pipeline_id = p.id \
+             JOIN pipeline_plans pp ON pp.pipeline_id = p.id \
              LEFT JOIN repository_catalog rc ON rc.id=pr.repository_id \
              LEFT JOIN git_groups gg ON gg.id=rc.group_id \
              WHERE q.state = 'queued' AND NOT EXISTS (SELECT 1 FROM task_pipeline_intents ti WHERE ti.pipeline_id=p.id) \
-                AND NOT EXISTS(SELECT 1 FROM task_pipeline_intents ti WHERE ti.pipeline_id=p.id) \
                 AND j.command <> 'forge:image-build' \
                 AND ($12::boolean OR p.variables IS NULL OR p.variables IN ('null'::jsonb, '{}'::jsonb)) \
                 AND (j.command <> 'forge:image-publish' OR $9::boolean) \
@@ -1314,7 +1319,7 @@ async fn claim_next_work(
                   WHERE planned->>'key'=j.name \
                     AND d.environment_id::text=planned->'helm_deploy'->>'environment_id' \
                     AND d.runtime_phase IN ('prepared','running','held'))) \
-               AND NOT EXISTS(SELECT 1 FROM repository_catalog nr JOIN forge_namespace_bindings nb ON nb.resource_id=nr.group_id WHERE nr.id=pr.repository_id AND nb.state<>'active') \
+               AND COALESCE(forge_effective_group_state(gg.id) = 'active', gg.namespace_managed IS DISTINCT FROM TRUE) \
                AND q.not_before <= now() \
                AND q.required_tags <@ $8::text[] \
                AND j.status = 'queued' \
@@ -1636,7 +1641,7 @@ async fn authenticate_runner(
     headers: &HeaderMap,
 ) -> Result<AuthenticatedRunner, ApiError> {
     let token = bearer_token(headers)?;
-    let token_hash = crate::auth::hash_token(token);
+    let token_hash = cicd_app::auth::hash_token(token);
     let runner = sqlx::query_as::<_, AuthenticatedRunner>(
         "SELECT id, name, tags, status, draining, capabilities \
          FROM runners \
@@ -1948,10 +1953,30 @@ fn runner_supports_job(capabilities: &serde_json::Value, kind: &str) -> bool {
         .is_some_and(|kinds| kinds.iter().any(|value| value.as_str() == Some(kind)))
 }
 
-/// Both sources contain frozen owner-admitted plans, unlike legacy templates.
-fn valid_typed_plan_source(plan: &serde_json::Value, config_source: &str) -> bool {
+fn matches_claimed_plan(
+    row: &ClaimedWork,
+    plan: &serde_json::Value,
+    plan_hash: &str,
+    config_hash: &str,
+    raw_config: &str,
+    resolved_commit: Option<&str>,
+    config_source: &str,
+) -> bool {
+    let Some(commit) = resolved_commit else {
+        return false;
+    };
     matches!(config_source, "repository" | "development_workspace")
-        && plan["config_source"].as_str() == Some(config_source)
+        && cicd_domain::image_build::valid_commit(commit)
+        && row.commit_sha.as_deref() == Some(commit)
+        && row.plan_sha256.as_deref() == Some(plan_hash)
+        && crate::execution_plan::matches_snapshot(
+            plan,
+            config_source,
+            commit,
+            raw_config,
+            plan_hash,
+            config_hash,
+        )
 }
 
 /// Validate before committing the claim. The lease and source identities remain
@@ -1964,8 +1989,7 @@ fn validated_image_publish(
     raw_config: &str,
     resolved_commit: Option<&str>,
     config_source: &str,
-) -> Result<crate::domain::image_publish::ImagePublishSpec, ApiError> {
-    use sha2::{Digest, Sha256};
+) -> Result<cicd_domain::image_publish::ImagePublishSpec, ApiError> {
     let invalid =
         || ApiError::conflict("Image publication differs from its immutable execution plan");
     let entry = plan["jobs"]
@@ -1975,26 +1999,22 @@ fn validated_image_publish(
                 .find(|entry| entry["key"].as_str() == Some(row.job_name.as_str()))
         })
         .ok_or_else(invalid)?;
-    let spec: crate::domain::image_publish::ImagePublishSpec =
+    let spec: cicd_domain::image_publish::ImagePublishSpec =
         serde_json::from_value(entry["image_publish"].clone()).map_err(|_| invalid())?;
     spec.validate().map_err(ApiError::conflict)?;
-    let bytes = serde_json::to_vec(plan).map_err(|_| invalid())?;
     let artifacts = vec![
         spec.descriptor_artifact.clone(),
         spec.published_artifact.clone(),
     ];
-    if plan["format"] != "v1-dag"
-        || plan["version"] != 1
-        || !valid_typed_plan_source(plan, config_source)
-        || row
-            .commit_sha
-            .as_deref()
-            .is_none_or(|s| !crate::domain::image_build::valid_commit(s))
-        || resolved_commit != row.commit_sha.as_deref()
-        || plan["resolved_commit_sha"].as_str() != resolved_commit
-        || format!("{:x}", Sha256::digest(bytes)) != plan_hash
-        || row.plan_sha256.as_deref() != Some(plan_hash)
-        || format!("{:x}", Sha256::digest(raw_config.as_bytes())) != config_hash
+    if !matches_claimed_plan(
+        row,
+        plan,
+        plan_hash,
+        config_hash,
+        raw_config,
+        resolved_commit,
+        config_source,
+    )
         || row.command != "forge:image-publish"
         || entry["command"] != row.command
         || row.image != "forge:runner-image-publish"
@@ -2019,7 +2039,7 @@ fn validated_helm_deploy(
     raw_config: &str,
     resolved_commit: Option<&str>,
     config_source: &str,
-) -> Result<crate::domain::helm_deploy::HelmDeploySpec, ApiError> {
+) -> Result<cicd_domain::helm_deploy::HelmDeploySpec, ApiError> {
     let invalid =
         || ApiError::conflict("Helm deployment differs from its immutable execution plan");
     let entry = plan["jobs"]
@@ -2030,25 +2050,19 @@ fn validated_helm_deploy(
                 .find(|entry| entry["key"].as_str() == Some(row.job_name.as_str()))
         })
         .ok_or_else(invalid)?;
-    let spec: crate::domain::helm_deploy::HelmDeploySpec =
+    let spec: cicd_domain::helm_deploy::HelmDeploySpec =
         serde_json::from_value(entry["helm_deploy"].clone()).map_err(|_| invalid())?;
     spec.validate().map_err(ApiError::conflict)?;
     let artifacts = vec![spec.receipt_artifact.clone()];
-    if plan["format"] != "v1-dag"
-        || plan["version"] != 1
-        || !valid_typed_plan_source(plan, config_source)
-        || row
-            .commit_sha
-            .as_deref()
-            .is_none_or(|sha| !crate::domain::image_build::valid_commit(sha))
-        || resolved_commit != row.commit_sha.as_deref()
-        || plan["resolved_commit_sha"].as_str() != resolved_commit
-        || format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(plan).map_err(|_| invalid())?)
-        ) != plan_hash
-        || row.plan_sha256.as_deref() != Some(plan_hash)
-        || format!("{:x}", Sha256::digest(raw_config.as_bytes())) != config_hash
+    if !matches_claimed_plan(
+        row,
+        plan,
+        plan_hash,
+        config_hash,
+        raw_config,
+        resolved_commit,
+        config_source,
+    )
         || row.command != "forge:helm-deploy"
         || entry["command"] != row.command
         || row.image != "forge:runner-helm-deploy"
@@ -2385,7 +2399,7 @@ pub(crate) async fn begin_artifact_upload_session(
 
     let db = pool(&state)?;
     let runner = authenticate_runner(db, &headers).await?;
-    let token_hash = crate::auth::hash_token(input.lease_token.trim());
+    let token_hash = cicd_app::auth::hash_token(input.lease_token.trim());
     let (row, owner_clock) = lease_artifact_row(
         db,
         lease_id,
@@ -2586,7 +2600,7 @@ pub(crate) async fn append_artifact_upload_chunk(
 
     let db = pool(&state)?;
     let runner = authenticate_runner(db, &headers).await?;
-    let token_hash = crate::auth::hash_token(&lease_token);
+    let token_hash = cicd_app::auth::hash_token(&lease_token);
     let (_, owner_clock) = lease_artifact_row(
         db,
         lease_id,
@@ -2716,7 +2730,7 @@ pub(crate) async fn complete_artifact_upload_session(
     }
     let db = pool(&state)?;
     let runner = authenticate_runner(db, &headers).await?;
-    let token_hash = crate::auth::hash_token(input.lease_token.trim());
+    let token_hash = cicd_app::auth::hash_token(input.lease_token.trim());
     let (_, owner_clock) = lease_artifact_row(
         db,
         lease_id,
@@ -2853,7 +2867,7 @@ pub(crate) async fn abort_artifact_upload_session(
     }
     let db = pool(&state)?;
     let runner = authenticate_runner(db, &headers).await?;
-    let token_hash = crate::auth::hash_token(input.lease_token.trim());
+    let token_hash = cicd_app::auth::hash_token(input.lease_token.trim());
     let (_, owner_clock) = lease_artifact_row(
         db,
         lease_id,

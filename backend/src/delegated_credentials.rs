@@ -2,8 +2,8 @@
 use crate::{
     api::ApiError,
     config::{SdlcWorkspaceConfig, SecretsConfig},
-    domain::sdlc_workspace::TaskWorkspaceIntent,
 };
+use cicd_domain::sdlc_workspace::TaskWorkspaceIntent;
 use pdlc_auth_core::AuthContext;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -120,7 +120,7 @@ pub(crate) struct Identity {
 
 impl Identity {
     pub(crate) fn fingerprint(&self) -> String {
-        crate::auth::hash_token(&self.token)
+        cicd_app::auth::hash_token(&self.token)
     }
 
     pub(crate) fn verified(
@@ -290,7 +290,7 @@ impl Identity {
         secrets: &SecretsConfig,
     ) -> Result<StoredCredential, ApiError> {
         self.bind(&context, context.project_id, &context.intent)?;
-        let fingerprint = crate::auth::hash_token(&self.token);
+        let fingerprint = cicd_app::auth::hash_token(&self.token);
         let plain = serde_json::to_string(
             &json!({"subject":self.subject,"context":context,"token":self.token}),
         )
@@ -347,7 +347,7 @@ impl StoredCredential {
         intent: &TaskWorkspaceIntent,
     ) -> Result<std::time::Instant, ApiError> {
         self.verify_with(config, secrets, project, intent, |token| async move {
-            crate::central_auth::try_central_child(&token).await
+            crate::central_auth::delegated_central(&token).await
         })
         .await
     }
@@ -362,15 +362,13 @@ impl StoredCredential {
     ) -> Result<std::time::Instant, ApiError>
     where
         F: FnOnce(String) -> Fut,
-        Fut: std::future::Future<
-                Output = Result<Option<(AuthContext, std::time::Instant)>, ApiError>,
-            >,
+        Fut: std::future::Future<Output = Result<(AuthContext, std::time::Instant), ApiError>>,
     {
         let token = self.open(secrets)?;
-        let (central, until) = introspect(token).await?.ok_or_else(ApiError::forbidden)?;
+        let (central, until) = introspect(token).await?;
         let identity = Identity::verified(&central, config)?;
         if identity.subject != self.subject
-            || crate::auth::hash_token(&identity.token) != self.fingerprint
+            || cicd_app::auth::hash_token(&identity.token) != self.fingerprint
         {
             return Err(ApiError::forbidden());
         }
@@ -406,7 +404,7 @@ impl StoredCredential {
         if envelope.subject != self.subject
             || envelope.context != self.context
             || digest(&self.context)? != self.context_hash
-            || crate::auth::hash_token(&envelope.token) != self.fingerprint
+            || cicd_app::auth::hash_token(&envelope.token) != self.fingerprint
         {
             return Err(ApiError::forbidden());
         }

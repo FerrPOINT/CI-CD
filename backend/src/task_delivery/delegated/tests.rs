@@ -1,6 +1,6 @@
 use super::*;
 use crate::delegated_credentials::StoredCredential;
-use crate::domain::sdlc_workspace::{
+use cicd_domain::sdlc_workspace::{
     WorkspaceOperationBlocker, WorkspaceOperationStatus, WorkspaceTaskBinding,
 };
 use pdlc_auth_core::AuthContext;
@@ -133,7 +133,7 @@ fn identity(context: &TaskCredentialContext) -> (Identity, StoredCredential) {
         email: Some("fixture@example.invalid".into()),
         role: None,
         session_id: None,
-        token: format!("sdlc_pat_{}", "x".repeat(43)),
+        token: format!("pdlc_pat_{}", "x".repeat(43)),
         scopes: [
             "ci-cd:read".into(),
             "ci-cd:write".into(),
@@ -504,7 +504,7 @@ async fn delivery_pg_retained_variables_current_child_lock_and_http_denial_witho
 
         let config = crate::config::SdlcWorkspaceConfig { delegated_subject: Some(identity.subject), ..Default::default() };
         let replacement = AuthContext { user_id: identity.subject.to_string(), email: Some("fixture@example.invalid".into()), role: None, session_id: None,
-            token: format!("sdlc_pat_{}", "y".repeat(43)), scopes: ["ci-cd:read".into(), "ci-cd:write".into(), context.grant().unwrap()].into() };
+            token: format!("pdlc_pat_{}", "y".repeat(43)), scopes: ["ci-cd:read".into(), "ci-cd:write".into(), context.grant().unwrap()].into() };
         let successor = Identity::verified(&replacement, &config).unwrap();
         let next = successor.store(context.clone(), &crate::config::SecretsConfig { key: Some([29;32]) }).unwrap();
         let mut tx = pool.begin().await.unwrap();

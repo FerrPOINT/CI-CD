@@ -4,6 +4,6 @@ import type { QueryClient } from '@tanstack/react-query'
 export function invalidateExecutionViews(client: QueryClient) {
   void client.invalidateQueries({ queryKey: ['executions'] })
   void client.invalidateQueries({ queryKey: ['workspace-summary'] })
-  void client.invalidateQueries({ queryKey: ['workspace-projects'] })
+  void client.invalidateQueries({ queryKey: ['workspace-spaces'] })
   void client.invalidateQueries({ queryKey: ['workspace-catalog'] })
 }

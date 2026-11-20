@@ -1,7 +1,7 @@
 //! Source observations behind the existing namespace repository reader, never Git authority.
 use crate::api::{ApiError, AppState};
 use chrono::{DateTime, Utc};
-use pdlc_shared::resource_context::{NamespaceRef, OwnerCommand};
+use pdlc_shared::{resource_context::NamespaceRef, space_access::{ProjectRef, SpaceRef}};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use std::{collections::BTreeSet, path::Path, process::Stdio, time::Duration};
@@ -133,25 +133,6 @@ pub(crate) fn full_branch(value: &str) -> bool {
             .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
 }
 
-fn validate_catalog(
-    command: &OwnerCommand,
-    namespace: &NamespaceRef,
-    group: Uuid,
-    kind: &str,
-    ready: bool,
-) -> Result<(), ApiError> {
-    if command.namespace != *namespace
-        || command.resource.resource_id != group
-        || command.state != "active"
-    {
-        return Err(ApiError::forbidden());
-    }
-    if kind != "hosted" || !ready {
-        return Err(unavailable());
-    }
-    Ok(())
-}
-
 fn protected_refs(
     default: &str,
     policies: Vec<(String, Vec<String>)>,
@@ -275,22 +256,47 @@ pub(crate) async fn observe_on(
     expected: ExpectedSource,
     delivery_configuration_name: Option<&str>,
 ) -> Result<VerifiedSource, ApiError> {
-    let row = sqlx::query("SELECT r.group_id,r.kind,r.ready,r.storage_name,g.slug||'/'||r.slug AS public_name,b.command
+    let space = SpaceRef {
+        registry_instance_id: namespace.registry_instance_id,
+        space_id: namespace.namespace_id,
+    };
+    let registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
+    let forge_instance_id = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?;
+    if !space.valid() || space.registry_instance_id != registry {
+        return Err(ApiError::forbidden());
+    }
+    let row = sqlx::query("SELECT r.kind,r.ready,r.storage_name,g.slug||'/'||r.slug AS public_name,
+        c.command->>'participant_instance_id' AS participant
         FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id
-        JOIN forge_namespace_bindings b ON b.resource_id=g.id WHERE r.id=$1")
-        .bind(repository).fetch_optional(&mut *connection).await.map_err(ApiError::internal)?.ok_or_else(ApiError::not_found)?;
-    let command: OwnerCommand =
-        serde_json::from_value(row.try_get("command").map_err(ApiError::internal)?)
-            .map_err(|_| unavailable())?;
-    crate::namespace::validate_projection(&command)?;
-    validate_catalog(
-        &command,
-        &namespace,
-        row.try_get("group_id").map_err(ApiError::internal)?,
-        &row.try_get::<String, _>("kind")
-            .map_err(ApiError::internal)?,
-        row.try_get("ready").map_err(ApiError::internal)?,
-    )?;
+        JOIN forge_space_catalog c ON c.group_id=g.id
+        WHERE r.id=$1 AND c.registry_instance_id=$2 AND c.space_id=$3 AND c.state='active'
+        FOR SHARE OF c")
+        .bind(repository).bind(space.registry_instance_id).bind(space.space_id)
+        .fetch_optional(&mut *connection).await.map_err(ApiError::internal)?
+        .ok_or_else(ApiError::forbidden)?;
+    if row.try_get::<Option<String>, _>("participant").map_err(ApiError::internal)?.as_deref()
+        != Some(forge_instance_id.to_string().as_str())
+        || row.try_get::<String, _>("kind").map_err(ApiError::internal)? != "hosted"
+        || !row.try_get::<bool, _>("ready").map_err(ApiError::internal)?
+    {
+        return Err(unavailable());
+    }
+    if let Some(workspace) = expected.workspace {
+        let (tracker_instance_id, project_id) = sqlx::query_as(
+            "SELECT tracker_instance_id,tracker_project_id FROM development_workspaces WHERE id=$1 AND repository_id=$2",
+        )
+        .bind(workspace)
+        .bind(repository)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(ApiError::forbidden)?;
+        crate::development_workspaces::tracker::require_project(
+            &space,
+            ProjectRef { tracker_instance_id, project_id },
+        )
+        .await?;
+    }
     let storage: String = row.try_get("storage_name").map_err(ApiError::internal)?;
     if crate::git_host::validate_repo_name(&storage).map_err(|_| unavailable())? != storage {
         return Err(unavailable());
@@ -316,14 +322,6 @@ pub(crate) async fn observe_on(
         .bind(repository).fetch_all(&mut *connection).await.map_err(ApiError::internal)?;
     let default = native_source(&path, &expected).await?;
     let protected_refs = protected_refs(&default, policies)?;
-    if let Some(workspace) = expected.workspace {
-        let matches:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM development_workspaces w JOIN forge_workspace_projects p ON p.tracker_instance_id=w.tracker_instance_id AND p.tracker_project_id=w.tracker_project_id WHERE w.id=$1 AND w.repository_id=$2 AND p.registry_instance_id=$3 AND p.namespace_id=$4 AND p.state='active')")
-            .bind(workspace).bind(repository).bind(namespace.registry_instance_id).bind(namespace.namespace_id)
-            .fetch_one(&mut *connection).await.map_err(ApiError::internal)?;
-        if !matches {
-            return Err(ApiError::forbidden());
-        }
-    }
     // Same catalog/namespace fence, exact repo and name; never a human catalog listing.
     let delivery_configuration = if let Some(name) = delivery_configuration_name {
         let rows = sqlx::query_as::<_, (Uuid, String, Uuid)>(
@@ -346,7 +344,7 @@ pub(crate) async fn observe_on(
     let observation = VerifiedSource {
         development_workspace_id: expected.workspace,
         namespace,
-        forge_instance_id: command.resource.instance_id,
+        forge_instance_id,
         repository_id: repository,
         public_name,
         base_ref: expected.reference,

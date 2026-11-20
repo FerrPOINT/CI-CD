@@ -9,11 +9,11 @@ use axum::{
 use chrono::Utc;
 use cicd::{
     config::SdlcWorkspaceConfig,
-    domain::sdlc_workspace::{TaskWorkspaceIntent, WorkspaceRole, WorkspaceTaskBinding},
     task_git::{GitContext, SourceBinding},
 };
+use cicd_domain::sdlc_workspace::{TaskWorkspaceIntent, WorkspaceRole, WorkspaceTaskBinding};
 use pdlc_auth_core::AuthContext;
-use pdlc_shared::resource_context::NamespaceRef;
+use pdlc_shared::{resource_context::NamespaceRef, space_access::SpaceRef};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -22,6 +22,8 @@ use std::{
     time::Duration,
 };
 use uuid::Uuid;
+#[path = "support/tracker_owner_peer.rs"]
+mod tracker_owner_peer;
 fn digest(value: &impl serde::Serialize) -> Result<String, serde_json::Error> {
     fn canonical(value: Value) -> Value {
         match value {
@@ -138,7 +140,7 @@ fn fixture() -> (GitContext, Value, AuthContext, SdlcWorkspaceConfig) {
         email: None,
         role: None,
         session_id: None,
-        token: "sdlc_pat_fixture_child".into(),
+        token: "pdlc_pat_fixture_child".into(),
         scopes: [
             "ci-cd:read".into(),
             "ci-cd:write".into(),
@@ -159,6 +161,8 @@ struct Peer {
     context: GitContext,
     readback: Value,
     child_subject: String,
+    child_observed_offset_secs: i64,
+    child_persistent: bool,
     apps: Vec<&'static str>,
     expires_ms: i64,
     unavailable: bool,
@@ -166,7 +170,7 @@ struct Peer {
 }
 fn child_token(context: &GitContext) -> String {
     format!(
-        "sdlc_pat_{}",
+        "pdlc_pat_{}",
         context
             .grant()
             .unwrap()
@@ -180,9 +184,14 @@ async fn introspect(State(peer): State<Arc<RwLock<Peer>>>, headers: HeaderMap) -
         headers["authorization"].to_str().unwrap(),
         format!("Bearer {}", child_token(&p.context))
     );
-    let now = Utc::now();
+    let now = Utc::now() + chrono::Duration::seconds(p.child_observed_offset_secs);
+    let expires = if p.child_persistent {
+        Value::Null
+    } else {
+        json!(now + chrono::Duration::seconds(30))
+    };
     Json(
-        json!({"sub":p.child_subject,"email":"native-child@example.test","scopes":["ci-cd:read","ci-cd:write",p.context.grant().unwrap()],"observed_at":now,"expires_at":now+chrono::Duration::seconds(30)}),
+        json!({"sub":p.child_subject,"subject_role":"service_account","email":"native-child@example.test","scopes":["ci-cd:read","ci-cd:write",p.context.grant().unwrap()],"observed_at":now,"expires_at":expires}),
     )
 }
 async fn owner(
@@ -351,10 +360,18 @@ async fn current_owner_admits_native_child_without_borrowing_human_or_unrestrict
         .execute(&pool)
         .await
         .unwrap();
-    let command = json!({"schema_version":1,"namespace":context.source.namespace,"resource":{"instance_id":instance,"resource_id":group,"kind":"git_group"},"operation_id":Uuid::new_v4(),"generation":1,"state":"active"});
-    sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'active',$4)").bind(group).bind(registry).bind(namespace).bind(command).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO forge_workspace_projects(registry_instance_id,namespace_id,tracker_instance_id,tracker_project_id,generation,name,project_key,state,observed_at) VALUES($1,$2,$3,$4,1,'Fixture','FIX','active',now())")
- .bind(registry).bind(namespace).bind(context.intent.binding.tracker_instance_id.parse::<Uuid>().unwrap()).bind(context.intent.binding.tracker_project_id).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO repository_aliases(alias,repository_id) VALUES('fixture/repo',$1)")
+        .bind(repo.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let space = SpaceRef { registry_instance_id: registry, space_id: namespace };
+    let operation = Uuid::new_v4();
+    let projection = json!({"schema_version":2,"space":space,
+        "participant_instance_id":instance,"operation_id":operation,"revision":1,"desired_state":"active",
+        "metadata":{"slug":"fixture","name":"Native fixture","description":"","responsible_subject":actor.user_id}});
+    sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command) VALUES($1,$2,$3,1,'active',$4,$5)")
+        .bind(registry).bind(namespace).bind(group).bind(operation).bind(projection).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO projects(id,name,repository_url,repository_id) VALUES($1,'Native','https://fixture.invalid',$2)").bind(context.project_id).bind(repo.id).execute(&pool).await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer = format!("http://{}", listener.local_addr().unwrap());
@@ -363,16 +380,26 @@ async fn current_owner_admits_native_child_without_borrowing_human_or_unrestrict
         context: context.clone(),
         readback,
         child_subject: actor.user_id,
+        child_observed_offset_secs: 0,
+        child_persistent: false,
         apps: vec!["ci-cd", "task-tracker", "fleet-control"],
         expires_ms: 30000,
         unavailable: false,
         space_allowed: false,
     }));
+    let tracker = context.intent.binding.tracker_instance_id.parse::<Uuid>().unwrap();
+    let project = context.intent.binding.tracker_project_id;
+    let task = context.intent.binding.task_id;
+    let reader_file = root.join("tracker-reader");
+    tokio::fs::write(&reader_file, "task-source-reader").await.unwrap();
     let router = Router::new()
         .route("/oidc/jwks", get(|| async { Json(json!({"keys":[]})) }))
         .route("/auth/tokens/introspect", get(introspect))
         .route("/auth/access/decisions", post(owner))
         .route("/admission", post(spaces))
+        .route("/api/v2/project-contexts/readback", tracker_owner_peer::readback(
+            "task-source-reader", space, tracker, project, task,
+        ))
         .route(
             &format!(
                 "/api/v1/issues/{}/sdlc/source-binding",
@@ -395,6 +422,12 @@ async fn current_owner_admits_native_child_without_borrowing_human_or_unrestrict
         std::env::set_var("CICD_SPACES__ADMISSION_TOKEN", "task-space-reader");
     }
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    native.tracker_owner = cicd::config::TrackerOwnerConfig {
+        registry_instance_id: Some(registry),
+        tracker_instance_id: Some(tracker),
+        origin: Some(issuer.clone()),
+        token_file: Some(reader_file),
+    };
     native.tracker_read_url = Some(issuer);
     native.tracker_read_token = Some("task-source-reader".into());
     config.sdlc_workspace = native;
@@ -418,6 +451,21 @@ async fn current_owner_admits_native_child_without_borrowing_human_or_unrestrict
             .unwrap()
             .status()
     }
+    assert_eq!(discover(&http, &endpoint, &context).await, StatusCode::OK);
+    peer.write().unwrap().child_observed_offset_secs = -90;
+    assert_eq!(
+        discover(&http, &endpoint, &context).await,
+        StatusCode::UNAUTHORIZED,
+        "a stale Auth response must not renew the expired original credential"
+    );
+    peer.write().unwrap().child_observed_offset_secs = 0;
+    peer.write().unwrap().child_persistent = true;
+    assert_eq!(
+        discover(&http, &endpoint, &context).await,
+        StatusCode::FORBIDDEN,
+        "a persistent root cannot become a finite task credential"
+    );
+    peer.write().unwrap().child_persistent = false;
     assert_eq!(discover(&http, &endpoint, &context).await, StatusCode::OK);
     peer.write().unwrap().apps = vec!["ci-cd", "task-tracker"];
     assert_eq!(
@@ -540,9 +588,6 @@ async fn current_owner_admits_native_child_without_borrowing_human_or_unrestrict
     tokio::fs::remove_file(hook).await.unwrap();
     peer.write().unwrap().expires_ms = 30000;
     // Space admission is independent and composes with the same verified task owner.
-    let operation = Uuid::new_v4();
-    let command = json!({"schema_version":2,"space":{"registry_instance_id":registry,"space_id":namespace},"operation_id":operation,"revision":1});
-    sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command) VALUES($1,$2,$3,1,'active',$4,$5)").bind(registry).bind(namespace).bind(group).bind(operation).bind(command).execute(&pool).await.unwrap();
     sqlx::query("UPDATE forge_space_admission_state SET active=true WHERE singleton")
         .execute(&pool)
         .await

@@ -15,9 +15,9 @@ use uuid::Uuid;
 
 use crate::{
     api::{ApiError, AppState},
-    auth::AccessClaims,
     space_admission::{RepositoryWrite, require_write},
 };
+use cicd_app::auth::AccessClaims;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]
@@ -289,8 +289,13 @@ pub(crate) async fn create(
     let mut tx = pool.begin().await.map_err(ApiError::internal)?;
     let native_clock = if let Some(identity) = native {
         Some(
-            crate::development_workspaces::machine::lock_repository(&mut tx, &storage, &identity.0, false)
-                .await?,
+            crate::development_workspaces::machine::lock_repository(
+                &mut tx,
+                &storage,
+                &identity.0,
+                false,
+            )
+            .await?,
         )
     } else {
         None

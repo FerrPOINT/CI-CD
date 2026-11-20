@@ -1,9 +1,9 @@
 //! Optional privileged owner policy, not a command supplied by the task caller.
-use crate::domain::{
+use anyhow::ensure;
+use cicd_domain::{
     sdlc_workspace::{CandidateArtifactEvidence, CandidateEvidenceReadback},
     task_delivery::digest,
 };
-use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -121,8 +121,8 @@ pub(super) async fn resolve(
         .bind(&policy.artifact_name).fetch_all(connection).await?;
     ensure!(rows.len() == 1, "owner selection is missing or ambiguous");
     let (artifact, paths) = &rows[0];
-    let names = crate::domain::artifact_names::declared_artifact_names(paths)
-        .map_err(anyhow::Error::msg)?;
+    let names =
+        cicd_domain::artifact_names::declared_artifact_names(paths).map_err(anyhow::Error::msg)?;
     ensure!(
         names
             .iter()

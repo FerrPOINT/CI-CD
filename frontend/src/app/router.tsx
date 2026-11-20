@@ -1,14 +1,10 @@
 import { RequireForgeAdministrator as RequireAdministrator } from "@/shared/auth/application-policy";
-import { LoadingState } from "@pdlc/ui/ui";
+import { ErrorState, LoadingState } from "@pdlc/ui/ui";
 import { createProductRouter, PlatformRoute } from "@pdlc/ui/platform";
 import { ConfigurationContext } from "@/widgets/configuration-context";
 import { CatalogRepositoryPage } from "@/pages/catalog-repository";
 import { CatalogPullPage } from "@/pages/catalog-pull";
-import {
-  WorkspacePage,
-  NamespaceRedirect,
-  LegacyConfigRedirect,
-} from "@/pages/workspace";
+import { WorkspacePage } from "@/pages/workspace";
 import { DeliveryConfigurationsPage } from "@/pages/delivery-configurations";
 import { lazy, Suspense, type ReactElement } from "react";
 import { Navigate, Outlet } from "react-router";
@@ -30,8 +26,8 @@ const RepositorySyncPage = lazy(() =>
 const DashboardPage = lazy(() =>
   import("@/pages/dashboard").then((m) => ({ default: m.DashboardPage })),
 );
-const ProjectsPage = lazy(() =>
-  import("@/pages/projects").then((m) => ({ default: m.ProjectsPage })),
+const SpacesPage = lazy(() =>
+  import("@/pages/spaces").then((m) => ({ default: m.SpacesPage })),
 );
 const PipelinesPage = lazy(() =>
   import("@/pages/pipelines").then((m) => ({ default: m.PipelinesPage })),
@@ -127,7 +123,6 @@ export const appRoutes = [
           {
             element: <AppShell />,
             children: [
-              { path: "/namespace", element: <NamespaceRedirect /> },
               {
                 path: "/workspaces/:registry/:namespace/*",
                 element: withSuspense(<WorkspacePage />),
@@ -175,7 +170,7 @@ export const appRoutes = [
                 element: withSuspense(<CatalogPullPage />),
               },
               { path: "/", element: withSuspense(<DashboardPage />) },
-              { path: "/projects", element: withSuspense(<ProjectsPage />) },
+              { path: "/spaces", element: withSuspense(<SpacesPage />) },
               {
                 path: "/delivery-configs/:projectId/pipelines",
                 element: withSuspense(
@@ -234,11 +229,6 @@ export const appRoutes = [
                   </ConfigurationContext>,
                 ),
               },
-              // Preserve old bookmarks; membership mutations are unavailable in Central Auth mode.
-              {
-                path: "/projects/:projectId/members",
-                element: <Navigate to="/projects" replace />,
-              },
               {
                 path: "/jobs/:jobId/artifacts",
                 element: withSuspense(<ArtifactsPage />),
@@ -281,17 +271,7 @@ export const appRoutes = [
                   </ConfigurationContext>,
                 ),
               },
-              ...[
-                "pipelines",
-                "secrets",
-                "environments",
-                "schedules",
-                "webhooks",
-                "reports",
-              ].map((section) => ({
-                path: `/projects/:projectId/${section}`,
-                element: <LegacyConfigRedirect />,
-              })),
+
               {
                 path: "/audit-log",
                 element: withSuspense(
@@ -317,7 +297,7 @@ export const appRoutes = [
     ],
   },
   { path: "/forbidden", element: withSuspense(<ForbiddenPage />) },
-  { path: "*", element: <Navigate to="/" replace /> },
+  { path: "*", element: <ErrorState message="Страница не найдена." /> },
 ];
 
 export const router = createProductRouter(appRoutes, {

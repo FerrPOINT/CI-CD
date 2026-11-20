@@ -22,12 +22,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { withNamespaceLocation } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
 import type { components } from "@/api/schema";
-import { useNamespaceContext } from "@/widgets/namespace-context";
+import { useNamespaceRef } from "@/widgets/namespace-context";
 import { PullComments } from "@/pages/pull-request-detail/comments";
 export function CatalogPullPage() {
   const { search } = useLocation();
   const { id, number } = useParams();
-  const { ref, malformed } = useNamespaceContext();
+  const { ref, malformed } = useNamespaceRef();
   const cache = useQueryClient();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);

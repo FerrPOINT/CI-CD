@@ -54,6 +54,11 @@ receipt возвращается как `result.state:"unknown"` с
 
 Отдельное семейство `/development-workspaces`: реестр, сессии, именованные
 проверки и original-key async lifecycle. [Контракт и recovery](DEVELOPMENT_WORKSPACES.md).
+`GET /api/v1/projects/{project_id}/development-workspace-tracker-projects`
+возвращает страницы проектов Tracker для регистрации в пространстве репозитория.
+`POST /api/v1/projects/{project_id}/development-workspaces` требует точный
+`tracker_project` (`tracker_instance_id`, `project_id`). Повтор регистрации
+проверяет ту же привязку и исходный идентификатор операции.
 Существующие project/task workspace routes и identifiers сохраняются.
 Постоянная configured-cli-v1 machine identity Developer получает только scoped
 read/session/prepare/check adapter; регистрация, recovery, lifecycle и runtime
@@ -91,6 +96,10 @@ invalid request, 503 — source/storage/unbound/unresolved legacy references.
 JSON/path/body-limit отказы сохраняют штатные HTTP статусы. Секреты и значения
 legacy actor не возвращаются. [Inventory, deployment и gates](plans/2026-10-22-identity-deletion-owner.md).
 
+Base `identity_deletion_http` владеет допуском, пределом тела 16 KiB и
+девятисекундным deadline запроса. Forge передаёт ограниченное окно полномочий
+в собственную транзакцию и проверку COMMIT.
+
 Source candidate: [write admission PR](adr/0037-pull-request-write-admission.md)
 сохраняет прежние DTO/URL, добавляет opaque request permit, atomic PR number
 transaction и original proof до native publication. GET связанных задач PR
@@ -106,7 +115,8 @@ Source candidate: [общий read admission Git-браузера и PR](adr/003
 в отчёте задачи. Это source candidate, не установленная политика и не готовность
 всего serving cohort.
 
-Source candidate общего Space lifecycle добавляет отдельный owner v2 GET/PUT, без изменения строгих v1 DTO: [протокол и ограничения](SPACE_LIFECYCLE_V2.md). Endpoint не означает готовность полного admission или установленного cohort.
+Forge принимает жизненный цикл общего пространства и явную привязку Git-группы
+через [owner API пространства](SPACE_LIFECYCLE_V2.md).
 
 Source candidate `/api/v1/runner/leases/{lease_id}/complete` принимает optional
 `terminationProof` {`clusterCaSha256`, `namespaceUid`, `workspaceClaimUid`, `podUid`}.
@@ -130,6 +140,19 @@ Source-only owner-P credential renewal сохраняет original pipeline/inte
 routes зарегистрированы вне legacy user middleware. OpenAPI и затронутые
 Rust/PostgreSQL source gates проверены; установка и совместная live-приёмка
 учитываются отдельно: [контракт и квалификация](TASK_CREDENTIAL_RENEWAL.md).
+
+Зарегистрированный сервисный аккаунт с `ci-cd:read` и действующим PAT
+получает каталог через `GET /api/v2/spaces/{registry}/{space}/repositories`.
+Forge подтверждает тип субъекта и срок PAT через центральный Auth. Ответ содержит
+`SpaceRef` и до 50 записей Forge. `offset` применяется к одному
+пространству. Пустая страница подтверждает тот же активный scope.
+Неизвестное или архивированное пространство недоступно для каталога.
+
+Свидетельства задачи читаются через
+`GET /api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}`.
+Запрос требует зарегистрированного читателя и известное пространство.
+Каждая запись подтверждает тот же `SpaceRef` вместе с репозиторием,
+PR, коммитами и проверками. Смена адреса сохраняет архивные связи.
 
 Registered-reader `GET /api/v1/namespace-repositories/{id}/source` возвращает
 exact source readback и optional delivery configuration того же repository.
@@ -175,9 +198,8 @@ task-trigger/task-workspace readback. Legacy SAT и default auth не меняю
 Git/delivery/admin права child закрыты. Exact scope/wire и private async custody:
 [delegated task credential](FORGE_DELEGATED_CREDENTIAL_CONTRACT.md).
 Async effect permit ограничен минимумом authoritative child expiry из additive
-Base introspection metadata (только `include_lifetime=true`) и current Tracker
-lease; отсутствие metadata закрывает delegated effects без изменения SDK/SAT
-или продления исходного child.
+Base introspection metadata и current Tracker authority; отсутствие metadata
+закрывает delegated effects без продления исходного child.
 Rust/PG qualification и installation этого slice не заявлены.
 
 Отдельная source-проверка сохраняет обычный catalog GET/JSON и использует тот же
@@ -222,6 +244,7 @@ operation_outcome_unknown и требует exact operation/ref readback. HTTP g
 | Метод | Путь | Контракт |
 | --- | --- | --- |
 | GET, PUT | `/api/v2/spaces/{registry}/{space}/owner-state` | [Source candidate и ограничения lifecycle](SPACE_LIFECYCLE_V2.md) |
+| PUT | `/api/v2/spaces/{registry}/{space}/git-group` | Привязать Git-группу по UUID и slug к активному пространству с указанной ревизией |
 
 ## Typed Image Build In Task Pipeline
 
@@ -506,10 +529,10 @@ Central machine credential с `ci-cd:read` использует для этог�
 
 | Endpoint | Назначение |
 | --- | --- |
-| `GET /api/v1/workspace-projects` | Каталог Tracker-проектов с подтверждённым Namespace, `search`, `limit`, `offset` |
-| `GET /api/v1/workspace-projects/{registry}/{namespace}` | Метаданные, Tracker ResourceRef, Git binding и признак stale |
-| `GET .../summary` | Пакетные counters проекта |
-| `GET .../pipelines`, `GET .../deployments` | Общие списки проекта |
+| `GET /api/v1/workspace-spaces` | Допущенные пространства по метаданным Admin, `search`, `limit`, `offset` |
+| `GET /api/v1/workspace-spaces/{registry}/{space}` | Точные метаданные пространства и его Git-группа, если она привязана |
+| `GET .../summary` | Счётчики пространства |
+| `GET .../pipelines`, `GET .../deployments` | Пайплайны и деплои пространства |
 | `GET /api/v1/workspace-summary`, `GET /api/v1/workspace-pipelines` | Общая сводка и список для дашборда |
 | `GET /api/v1/catalog/repositories` | UUID-каталог hosted/external, `search`, `group_id`, `limit`, `offset` |
 | `GET /api/v1/catalog/repositories/{id}` | Метаданные точного UUID; ограниченное чтение service account по связи с проектом |
@@ -523,8 +546,9 @@ Execution lists возвращают `{items,total}` после серверны
 `repository_id`, `configuration_id`, `status`, `git_ref`, ISO `since`/`until`,
 `limit` (1–100), `offset`. Чужая repository/config identity относительно route
 возвращает 409. Counts используют тот же фильтр, страницы не размножаются joins.
-Неизвестный каталог — 503; успешно прочитанный пустой каталог — 200 с пустым
-списком. При outage сохраняется последний снимок с `stale=true`.
+При недоступном подтверждении допуска каталог отвечает 503. Подтверждённый
+пустой допуск возвращает 200 с пустым списком. Архивированное пространство
+убрано из списка, его история читается по точному адресу при наличии прав.
 
 Legacy `/api/v1/projects` и `project_id` продолжают обозначать CI-конфигурацию.
 `PUT .../delivery-configs/{project_id}` сохраняет явное immutable attach.
@@ -771,6 +795,10 @@ curl -sS http://127.0.0.1:22801/api/v1/readiness
 Auth enforcement включается только если задан непустой `CICD_AUTH_SECRET`. Access token — JWT HS256 на 15 минут, содержит `sessions.id` и `users.token_version`, а protected API на каждом запросе проверяет активную session, enabled user, текущую роль и token version из БД. Refresh token хранится hash-ом в `sessions`, rotate-ится через `/auth/refresh` и отзывается через `/auth/logout`. Browser flow получает refresh token в `HttpOnly; SameSite=Lax` cookie `forge_refresh` и CSRF companion cookie `forge_csrf`; `/auth/refresh` и `/auth/logout` с cookie требуют совпадающий `X-CSRF-Token`. Rotation/reuse сериализуются по session family; повторное использование уже заменённого refresh token отзывает всю family и один раз инвалидирует ранее выданные access JWT через `users.token_version`. Body `refresh_token` остаётся совместимым для CLI/API clients и legacy dashboard migration. PAT `cicd_...` принимается как Bearer token при включённом enforcement; новые PAT в auth-mode требуют `project_id`, имеют явные scopes и срок действия.
 
 #### POST /api/v1/auth/login
+
+Маршрут принимает локальные учётные данные Forge в режиме standalone.
+При настроенном `CICD_AUTH__CENTRAL_JWKS_URI` он возвращает 403.
+Платформенный браузерный вход выполняет Central Auth.
 
 **Request body:**
 ```json
@@ -1039,7 +1067,15 @@ curl -sS http://127.0.0.1:22801/api/v1/projects/$PROJECT_ID/pipelines
 
 #### POST /api/v1/projects/{project_id}/pipelines
 
-Запускает новый пайплайн для указанного Git-рефа. Backend пытается разрешить ref в commit SHA, прочитать `.forge-ci.yml` из локального bare repository на этом commit; если файл недоступен, создаёт fallback `legacy_template` build/test/deploy. Все задачи — в статусе `queued`. `PipelineDetail.plan` содержит immutable snapshot с raw config, config/plan SHA-256, parser version, node keys и dependency edges. Поддерживаются два current формата plan: `legacy-linear` для unversioned `stages/jobs` и `v1-dag` для `.forge-ci.yml` с `version: 1`, top-level `jobs`, `commands`, `needs`, defaults `image/timeout` и `allow_failure`; current runner исполняет v1 DAG через топологические стадии `dag-*`.
+Новый запуск получает обязательный `.forge-ci.yml` выбранного локального
+commit. Единственный формат планирования описан в
+[Pipeline DSL](contracts/PIPELINE_DSL.md). Отсутствующий рецепт даёт 409,
+некорректный документ — 400. Отказ оставляет pipeline, plan и очередь без записи.
+Повтор принятого запроса возвращает сохранённый результат без планирования.
+
+Для исторического запуска после миграции `0121` детали возвращают
+`plan: null` и сохраняют stages и jobs. Команды retry и ручного старта
+требуют исполняемый план. При его отсутствии API возвращает 409.
 
 **Path params:**
 
@@ -1068,125 +1104,10 @@ curl -sS http://127.0.0.1:22801/api/v1/projects/$PROJECT_ID/pipelines
 | `git_ref` | string | no | Git-реф, default `"main"` |
 | `variables` | object<string,string> | no | Переменные ручного запуска; runner экспортирует только `CICD_VAR_<UPPER_SNAKE_KEY>` |
 
-**Response 200** — `PipelineDetail`:
-```json
-{
-  "pipeline": {
-    "id": "a1b2c3d4-...",
-    "project_id": "550e8400-...",
-    "git_ref": "main",
-    "status": "queued",
-    "created_at": "2026-08-26T10:05:00Z",
-    "started_at": null,
-    "finished_at": null
-  },
-  "plan": {
-    "pipeline_id": "a1b2c3d4-...",
-    "config_source": "legacy_template",
-    "parser_version": "forge-legacy-linear/1",
-    "git_ref": "main",
-    "resolved_commit_sha": null,
-    "config_sha256": "64-char-hex-sha256",
-    "plan_sha256": "64-char-hex-sha256",
-    "raw_config": "stages:\n  - name: build\n    jobs:\n      - name: checkout\n        image: alpine/git:latest\n        command: git fetch --all\n",
-    "plan": {
-      "format": "legacy-linear",
-      "parser_version": "forge-legacy-linear/1",
-      "config_source": "legacy_template",
-      "git_ref": "main",
-      "resolved_commit_sha": null,
-      "stages": [
-        {
-          "name": "build",
-          "position": 0,
-          "jobs": [
-            {
-              "key": "stage-0/job-0",
-              "name": "checkout",
-              "stage": "build",
-              "stage_position": 0,
-              "position": 0,
-              "image": "alpine/git:latest",
-              "command": "git fetch --all",
-              "timeout_seconds": null,
-              "allow_failure": false,
-              "manual": false,
-              "needs": []
-            }
-          ]
-        }
-      ],
-      "dependencies": []
-    },
-    "created_at": "2026-09-01T10:05:00Z"
-  },
-  "stages": [
-    {
-      "id": "stage-uuid-1",
-      "pipeline_id": "a1b2c3d4-...",
-      "name": "build",
-      "position": 0,
-      "status": "queued",
-      "jobs": [
-        {
-          "id": "job-uuid-1",
-          "stage_id": "stage-uuid-1",
-          "name": "checkout",
-          "image": "alpine/git:latest",
-          "command": "git fetch --all",
-          "position": 0,
-          "status": "queued",
-          "started_at": null,
-          "finished_at": null
-        }
-      ]
-    },
-    {
-      "id": "stage-uuid-2",
-      "pipeline_id": "a1b2c3d4-...",
-      "name": "test",
-      "position": 1,
-      "status": "queued",
-      "jobs": [
-        {
-          "id": "job-uuid-2",
-          "stage_id": "stage-uuid-2",
-          "name": "unit-tests",
-          "image": "rust:1.86",
-          "command": "cargo test",
-          "position": 0,
-          "status": "queued",
-          "started_at": null,
-          "finished_at": null
-        }
-      ]
-    },
-    {
-      "id": "stage-uuid-3",
-      "pipeline_id": "a1b2c3d4-...",
-      "name": "deploy",
-      "position": 2,
-      "status": "queued",
-      "jobs": [
-        {
-          "id": "job-uuid-3",
-          "stage_id": "stage-uuid-3",
-          "name": "deploy",
-          "image": "alpine:3.21",
-          "command": "echo deploy",
-          "required_tags": [],
-          "required_secrets": [],
-          "artifact_paths": [],
-          "position": 0,
-          "status": "queued",
-          "started_at": null,
-          "finished_at": null
-        }
-      ]
-    }
-  ]
-}
-```
+**Response 200** — `PipelineDetail` с pipeline, runtime-стадиями и jobs.
+Поле `plan` содержит immutable `v1-dag` snapshot, исходный рецепт,
+SHA-256 рецепта и плана, parser version, выбранный commit и DAG edges.
+Сведения о полях хранилища приведены в [модели данных](DATA_MODEL.md#22-pipeline_plans).
 
 Для v1 `.forge-ci.yml` plan имеет `format: "v1-dag"`, `version: 1`, `parser_version: "forge-dsl/1.0.0"`, массив `jobs[]` с `key`, исходными `commands[]`, runtime `command` (`set -e` script), `needs[]`, `required_tags[]`, `required_secrets[]`, `artifact_paths[]`, resolved runtime stage/position и массив `dependencies[]` вида `{from,to}`. `defaults.tags` наследуется job-ами, `jobs.*.tags` заменяет defaults; tags сохраняются в `jobs.required_tags`/`job_queue.required_tags` и учитываются external runner claim. `jobs.*.secrets` сохраняется в `jobs.required_secrets`, попадает в `LeaseOffer.attempt.secrets` и ограничивает lease-scoped `secrets:resolve`. `jobs.*.artifacts.paths` сохраняется в `jobs.artifact_paths`, попадает в `LeaseOffer.attempt.artifacts`, embedded runner и external `forge-runner` собирают эти relative file paths и сохраняют metadata в `artifacts`. Unsupported v1 ключи (`on`, `retry`, `artifacts.expire_in`) пока отклоняются `400`, а не игнорируются.
 
@@ -2340,6 +2261,8 @@ key и возвращает исходный pipeline с `"replayed": true`. У�
 
 PR merge для репозитория, ещё не связанного с CI-проектом, использует unprotected policy. Пустой результат агрегирования protected branches преобразуется в `false`, исключая ошибку декодирования SQL NULL/HTTP 500. Для связанного protected target прежняя проверка успешного pipeline на source head сохраняется. Регрессионная проверка: `cli_real_api` repository/PR fixture до создания CI-проекта.
 
+Служебная учётка использует этот же маршрут [для merge в текущем назначении DevOps](DEVELOPMENT_WORKSPACES.md#merge-в-назначении-devops).
+
 ## Общая база
 
 Подключение версий, границы контрактов и проверки описаны в [BASE_INTEGRATION](BASE_INTEGRATION.md).
@@ -2507,11 +2430,18 @@ Forge → «Конфигурация сервера» сохраняет нас�
 
 ## PR, обязательная Task и замечания Reviewer
 
+Forge подтверждает задачу для ссылки PR и рабочего пространства через
+`POST /api/v2/project-contexts/readback` у Tracker. Запрос передаёт точное
+пространство репозитория и TaskRef или ключ задачи. Tracker возвращает текущий
+ключ, UUID, проект и ревизии. При наличии проектной привязки Forge сверяет
+точный UUID проекта. Для проверки назначения Forge вызывает
+`POST /api/v2/project-contexts/execution` с точными SpaceRef, ProjectRef и TaskRef.
+
 Source-контракт 2026-11-08: POST `/api/v1/repos/{repo}/pulls` и
 `/api/v1/catalog/repositories/{id}/pulls` требует
 `primary_task: {tracker_instance_id, task_id}`. Ответ PR включает nullable
 `primary_tracker_instance_id`/`primary_task_id` для чтения сохранённой истории.
-Task проверяется прежним namespace-reader; PR и связь коммитятся атомарно.
+PR и проверенная связь коммитятся атомарно.
 
 | Метод и путь | Данные / результат |
 | --- | --- |
@@ -2530,6 +2460,9 @@ SHA и дату. Одинаковая операция PR/автора возв�
 с тем же ключом — 409. Новая запись/patch/checks с изменившейся версией — 409.
 Неизвестное сохранение проверять GET по operation_id, затем повторять исходное
 тело с тем же ключом. Старые записи сохраняются после изменения SHA/restart.
+UI сохраняет исходный intent в session journal Base по actor/repository/PR до
+отправки. HTTP 408 сохраняет ключ. При неопределённом исходе журнал допускает
+очистку после точного подтверждения результата или определённого отказа POST.
 
 Read endpoints используют обычный Repository/Space/Project admission. Запись
 замечания использует существующее право Developer/RepositoryWrite, включая
