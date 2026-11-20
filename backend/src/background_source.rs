@@ -117,7 +117,10 @@ impl FleetReader {
             .send()
             .await
             .map_err(|_| unavailable())?;
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
+        if matches!(
+            response.status(),
+            reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::NOT_FOUND
+        ) {
             return Err(ApiError::forbidden());
         }
         if !response.status().is_success() {
@@ -396,10 +399,55 @@ pub async fn blob(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::StatusCode;
+
+    #[tokio::test]
+    async fn source_admission_preserves_access_denials() {
+        let cases = [
+            (Uuid::new_v4(), StatusCode::FORBIDDEN, StatusCode::FORBIDDEN),
+            (Uuid::new_v4(), StatusCode::NOT_FOUND, StatusCode::FORBIDDEN),
+            (
+                Uuid::new_v4(),
+                StatusCode::UNAUTHORIZED,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                Uuid::new_v4(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+        ];
+        let router = Router::new().route(
+            "/internal/background/v1/runs/{run}",
+            get(move |Path(run): Path<Uuid>| async move {
+                cases
+                    .iter()
+                    .find_map(|(id, status, _)| (*id == run).then_some(*status))
+                    .expect("unknown test run")
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root =
+            reqwest::Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let reader = FleetReader {
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            root,
+            token: "fixture-reader".into(),
+        };
+        for (run, _, expected) in cases {
+            let error = reader
+                .admission(run)
+                .await
+                .err()
+                .expect("admission should fail");
+            assert_eq!(error.status, expected);
+        }
+        server.abort();
+    }
 
     #[tokio::test]
     async fn source_observation_carries_only_the_pinned_source_and_content_flag() {
-        use axum::http::StatusCode;
         use axum::routing::post;
         let (received, mut observations) = tokio::sync::mpsc::channel(3);
         let router = Router::new().route(
