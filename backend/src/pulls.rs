@@ -937,7 +937,9 @@ pub async fn pr_action(
         .get::<crate::api::authz_mw::VerifiedRequestIdentity>()
         .filter(|identity| machine::principal(identity))
         .cloned();
-    if native.is_some() && input.action != "merge" {
+    if (native.is_some() && input.action != "merge")
+        || (claims.is_some_and(|claims| claims.role == "service_account") && native.is_none())
+    {
         return Err(ApiError::forbidden());
     }
     let application_clock = match (authority, claims) {
@@ -994,7 +996,11 @@ async fn pr_action_owned(
     let repo = crate::repository_catalog::resolve_storage(pool, &repo).await?;
     let _namespace_lease = crate::repository_catalog::write_lease(&state, &repo).await?;
     let path = resolve_repo_path(&state, &repo).await?;
-    let write = RepositoryWrite::for_repository(pool, &repo, permit).await?;
+    let write = if native.is_some() {
+        None
+    } else {
+        RepositoryWrite::for_repository(pool, &repo, permit).await?
+    };
     // Merge owns the repository before taking SQL locks, including across the intent commit.
     let mutation_guard = if input.action == "merge" {
         let repository_id: Uuid =
@@ -1065,8 +1071,8 @@ async fn pr_action_owned(
     }
     match input.action.as_str() {
         "merge" => {
-            let owner =
-                crate::pipeline_authority::require_creation(false)?.map(|origin| origin.subject());
+            let owner = crate::pipeline_authority::require_creation(machine_session.is_some())?
+                .map(|origin| origin.subject());
             let mutation_guard = mutation_guard.as_ref().ok_or_else(ApiError::forbidden)?;
             let repository_id = pr.repository_id.ok_or_else(merge_unconfirmed)?;
             if pr.status != "open" {
