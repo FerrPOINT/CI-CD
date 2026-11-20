@@ -3812,14 +3812,14 @@ mod tests {
     #[test]
     fn artifact_names_reject_path_and_header_breakers() {
         assert!(valid_artifact_name("report.txt"));
-        assert!(valid_artifact_name("отчёт.txt"));
+        assert!(valid_artifact_name("РѕС‚С‡С‘С‚.txt"));
         assert!(!valid_artifact_name("../report.txt"));
         assert!(!valid_artifact_name("bad\"name.txt"));
         assert!(!valid_artifact_name("bad\nname.txt"));
     }
     #[test]
     fn artifact_content_disposition_is_header_safe() {
-        let header = artifact_content_disposition("отчёт final.txt");
+        let header = artifact_content_disposition("РѕС‚С‡С‘С‚ final.txt");
         assert!(header.is_ascii());
         assert!(header.contains("filename=\""));
         assert!(header.contains("filename*=UTF-8''"));
