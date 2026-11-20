@@ -22,6 +22,7 @@ const PURPOSE: &str = "forge/development-workspace-git/v1";
 struct Ticket {
     purpose: String,
     workspace: Uuid,
+    repository: Uuid,
     actor: Uuid,
     subject: Uuid,
     issuer: String,
@@ -113,20 +114,8 @@ pub(crate) async fn admit(
         .map_err(super::error)?
         .filter(|s| s.actor_id == identity.claims.sub && s.owner_subject == subject)
         .ok_or_else(ApiError::forbidden)?;
-    let prepared_commit = if write {
-        if workspace.preparation != "prepared" || session.sources != workspace.sources {
-            return Err(ApiError::forbidden());
-        }
-        Some(session.sources.as_array().and_then(|sources| sources.iter().find(|source|
-            source["repository_id"] == workspace.repository_id.to_string()))
-            .and_then(|source| source["commit"].as_str())
-            .filter(|commit| commit.len() == 40 && commit.bytes().all(|c| c.is_ascii_hexdigit()))
-            .ok_or_else(ApiError::forbidden)?.to_owned())
-    } else {
-        None
-    };
     let assignment: WorkspaceAssignment =
-        serde_json::from_value(session.machine_assignment.ok_or_else(ApiError::forbidden)?)
+        serde_json::from_value(session.machine_assignment.clone().ok_or_else(ApiError::forbidden)?)
             .map_err(|_| ApiError::forbidden())?;
     if !assignment.is_developer() { return Err(ApiError::forbidden()); }
     let verified = identity.central.ok_or_else(ApiError::forbidden)?;
@@ -145,24 +134,27 @@ pub(crate) async fn admit(
         },
     )
     .await?;
-    let allowed: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM repository_catalog
-         WHERE storage_name=$1 AND group_id=$2 AND kind='hosted' AND ready AND (NOT $3 OR id=$4))",
+    let repository: Uuid = sqlx::query_scalar(
+        "SELECT id FROM repository_catalog
+         WHERE storage_name=$1 AND group_id=$2 AND kind='hosted' AND ready",
     )
     .bind(storage)
     .bind(proof.source_group)
-    .bind(write)
-    .bind(workspace.repository_id)
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await
-    .map_err(ApiError::internal)?;
-    if !allowed {
-        return Err(ApiError::forbidden());
-    }
+    .map_err(ApiError::internal)?
+    .ok_or_else(ApiError::forbidden)?;
+    let prepared_commit = if write {
+        machine::repository_access(pool, identity.claims.sub, repository, true).await?;
+        Some(prepared_source(&workspace, &session, repository)?.to_owned())
+    } else {
+        None
+    };
     let sealed = if write {
         let ticket = Ticket {
             purpose: PURPOSE.into(),
             workspace: workspace_id,
+            repository,
             actor: identity.claims.sub,
             subject,
             issuer,
@@ -185,6 +177,21 @@ pub(crate) async fn admit(
         sealed,
         prepared_commit,
     }))
+}
+
+fn prepared_source<'a>(
+    workspace: &store::Workspace,
+    session: &'a store::Session,
+    repository: Uuid,
+) -> Result<&'a str, ApiError> {
+    if workspace.preparation != "prepared" || session.sources != workspace.sources {
+        return Err(ApiError::forbidden());
+    }
+    session.sources.as_array()
+        .and_then(|sources| sources.iter().find(|source| source["repository_id"] == repository.to_string()))
+        .and_then(|source| source["commit"].as_str())
+        .filter(|commit| commit.len() == 40 && commit.bytes().all(|c| c.is_ascii_hexdigit()))
+        .ok_or_else(ApiError::forbidden)
 }
 
 #[utoipa::path(post,operation_id="forge_development_workspace_git_check",path="/api/v1/internal/development-workspace-git-check",tag="git",
@@ -236,7 +243,7 @@ async fn check_callback(
         .filter(|s| s.actor_id == ticket.actor && s.owner_subject == ticket.subject)
         .ok_or_else(ApiError::forbidden)?;
     let current: WorkspaceAssignment =
-        serde_json::from_value(session.machine_assignment.ok_or_else(ApiError::forbidden)?)
+        serde_json::from_value(session.machine_assignment.clone().ok_or_else(ApiError::forbidden)?)
             .map_err(|_| ApiError::forbidden())?;
     if !current.is_developer() { return Err(ApiError::forbidden()); }
     ticket.assignment.require_same(&current)?;
@@ -256,6 +263,20 @@ async fn check_callback(
         AssignmentAccess::Active,
     )
     .await?;
+    let in_group: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM repository_catalog
+         WHERE id=$1 AND group_id=$2 AND kind='hosted' AND ready)",
+    )
+    .bind(ticket.repository)
+    .bind(proof.source_group)
+    .fetch_one(pool)
+    .await
+    .map_err(ApiError::internal)?;
+    if !in_group {
+        return Err(ApiError::forbidden());
+    }
+    machine::repository_access(pool, ticket.actor, ticket.repository, true).await?;
+    prepared_source(&workspace, &session, ticket.repository)?;
     if let Some(until) = ticket.until {
         proof.clock.cap_until(until).require()?;
     } else {
