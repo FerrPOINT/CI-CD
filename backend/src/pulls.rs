@@ -926,21 +926,28 @@ pub struct PrAction {
 pub async fn pr_action(
     State(state): State<std::sync::Arc<AppState>>,
     AxumPath((repo, number)): AxumPath<(String, i32)>,
-    permit: Option<axum::Extension<RepositoryWrite>>,
-    authority: Option<axum::Extension<pdlc_auth_core::http_authority::RequestAuthority>>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    extensions: axum::http::Extensions,
     Json(input): Json<PrAction>,
 ) -> Result<Json<PullRequest>, ApiError> {
-    let application_clock = match (authority.as_ref(), claims.as_ref()) {
+    use crate::development_workspaces::machine;
+    let permit = extensions.get::<RepositoryWrite>().cloned();
+    let authority = extensions.get::<pdlc_auth_core::http_authority::RequestAuthority>();
+    let claims = extensions.get::<crate::auth::AccessClaims>();
+    let native = extensions
+        .get::<crate::api::authz_mw::VerifiedRequestIdentity>()
+        .filter(|identity| machine::principal(identity))
+        .cloned();
+    if native.is_some() && input.action != "merge" {
+        return Err(ApiError::forbidden());
+    }
+    let application_clock = match (authority, claims) {
         (Some(authority), Some(claims)) => {
-            crate::git_host::GitDeadline::request(&authority.0, claims.exp)?
+            crate::git_host::GitDeadline::request(authority, claims.exp)?
         }
         _ => None,
     };
     if crate::central_auth::application_policy_required()?
-        && claims
-            .as_ref()
-            .is_none_or(|claims| claims.role != "service_account")
+        && claims.is_none_or(|claims| claims.role != "service_account")
         && application_clock.is_none()
     {
         return Err(ApiError::forbidden());
@@ -958,8 +965,9 @@ pub async fn pr_action(
             state,
             repo,
             number,
-            permit.map(|p| p.0),
+            permit,
             application_clock,
+            native,
             input,
         )
         .await
@@ -978,8 +986,10 @@ async fn pr_action_owned(
     number: i32,
     permit: Option<RepositoryWrite>,
     application_clock: Option<crate::git_host::GitDeadline>,
+    native: Option<crate::api::authz_mw::VerifiedRequestIdentity>,
     input: PrAction,
 ) -> Result<Json<PullRequest>, ApiError> {
+    use crate::development_workspaces::machine;
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let repo = crate::repository_catalog::resolve_storage(pool, &repo).await?;
     let _namespace_lease = crate::repository_catalog::write_lease(&state, &repo).await?;
@@ -1018,12 +1028,24 @@ async fn pr_action_owned(
     .map_err(ApiError::internal)?
     .ok_or_else(ApiError::not_found)?;
 
+    let machine_candidate = if let Some(identity) = &native {
+        let (clock, candidate) = machine::authorize_merge(&mut transaction, &pr, identity).await?;
+        Some((clock, candidate))
+    } else {
+        None
+    };
     require_write(write.as_ref())?;
     if let Some(attempt) = cicd_infra::pull_merge::active(&mut transaction, pr.id)
         .await
         .map_err(ApiError::internal)?
     {
         if input.action == "merge" {
+            if machine_candidate
+                .as_ref()
+                .is_some_and(|(_, candidate)| *candidate != attempt.source_oid)
+            {
+                return Err(merge_unconfirmed());
+            }
             let result = recover_merge(
                 &state,
                 &repo,
@@ -1045,6 +1067,8 @@ async fn pr_action_owned(
     }
     match input.action.as_str() {
         "merge" => {
+            let owner =
+                crate::pipeline_authority::require_creation(false)?.map(|origin| origin.subject());
             let mutation_guard = mutation_guard.as_ref().ok_or_else(ApiError::forbidden)?;
             let repository_id = pr.repository_id.ok_or_else(merge_unconfirmed)?;
             if pr.status != "open" {
@@ -1052,6 +1076,19 @@ async fn pr_action_owned(
             }
             let target = branch_snapshot(&path, &pr.target_branch).await?;
             let source = branch_snapshot(&path, &pr.source_branch).await?;
+            let application_clock = match (application_clock, machine_candidate.as_ref()) {
+                (Some(clock), Some((machine_clock, _))) => Some(clock.intersect(*machine_clock)),
+                (None, Some((machine_clock, _))) => Some(*machine_clock),
+                (clock, None) => clock,
+            };
+            if machine_candidate
+                .as_ref()
+                .is_some_and(|(_, candidate)| *candidate != source.oid)
+            {
+                return Err(ApiError::conflict(
+                    "Головной коммит PR отличается от проверенного кандидата",
+                ));
+            }
             if target.reference == source.reference {
                 return Err(ApiError::bad_request(
                     "Исходная и целевая ветки должны различаться",
@@ -1109,6 +1146,25 @@ async fn pr_action_owned(
                 .next()
                 .unwrap_or("")
                 .to_string();
+            if machine_candidate.is_some() {
+                let source_tree = crate::git_host::pr_output(
+                    &state,
+                    &path,
+                    &["rev-parse", &format!("{}^{{tree}}", source.oid)],
+                    axum::body::Bytes::new(),
+                    write.as_ref().map(RepositoryWrite::proof),
+                    application_clock,
+                    mutation_guard,
+                )
+                .await?;
+                if !source_tree.status.success()
+                    || String::from_utf8_lossy(&source_tree.stdout).trim() != tree_sha
+                {
+                    return Err(ApiError::conflict(
+                        "Результат merge отличается от проверенного дерева кандидата",
+                    ));
+                }
+            }
             // Create merge commit
             let message = format!("Merge PR #{}: {}", pr.number, pr.title);
             let commit_output = crate::git_host::pr_output(
@@ -1156,8 +1212,6 @@ async fn pr_action_owned(
             cicd_infra::pull_merge::prepare(&mut transaction, pr.id, &attempt)
                 .await
                 .map_err(ApiError::internal)?;
-            let owner =
-                crate::pipeline_authority::require_creation(false)?.map(|origin| origin.subject());
             sqlx::query("UPDATE pull_request_merge_attempts SET owner_subject=$2 WHERE id=$1")
                 .bind(attempt.id)
                 .bind(owner)
@@ -1199,6 +1253,13 @@ async fn pr_action_owned(
                     .map_err(|_| merge_unconfirmed())?;
             if current != "open" {
                 return Err(merge_unconfirmed());
+            }
+            if let Some(identity) = &native {
+                let (_, current_candidate) =
+                    machine::authorize_merge(&mut transaction, &pr, identity).await?;
+                if current_candidate != source.oid {
+                    return Err(merge_unconfirmed());
+                }
             }
             require_write(write.as_ref())?;
             if let Err(error) = publish_merge(
