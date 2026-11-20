@@ -342,19 +342,6 @@ pub(crate) async fn catalog_write_lease_on_pool(
     pool: &PgPool,
     repository: Uuid,
 ) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, ApiError> {
-    let (tx, writable) = catalog_lease_on_pool(pool, repository).await?;
-    if !writable {
-        return Err(ApiError::conflict("namespace_resource_read_only"));
-    }
-    Ok(tx)
-}
-
-/// Hold the repository and namespace projections stable while reading an operation
-/// receipt. New mutations must also require the returned writable state.
-pub(crate) async fn catalog_lease_on_pool(
-    pool: &PgPool,
-    repository: Uuid,
-) -> Result<(sqlx::Transaction<'_, sqlx::Postgres>, bool), ApiError> {
     let mut tx = pool.begin().await.map_err(catalog_database_error)?;
     lock_catalog_write(&mut tx, repository).await?;
     Ok(tx)
