@@ -10087,6 +10087,73 @@ async fn workspace_fixture(
 }
 
 #[tokio::test]
+async fn catalog_write_lease_requires_an_active_confirmed_group() {
+    let pool = test_pool().await;
+    let (group, repository, _) =
+        workspace_fixture(&pool, Uuid::new_v4(), "write-admission").await;
+    let state = space_group_fixture::state(&pool);
+    for lifecycle in ["active", "archiving", "archived"] {
+        sqlx::query("UPDATE forge_space_catalog SET state=$2 WHERE group_id=$1")
+            .bind(group)
+            .bind(lifecycle)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let lease = cicd::repository_catalog::catalog_write_lease(&state, repository).await;
+        if lifecycle == "active" {
+            lease.expect("active confirmed group admits the writer").rollback().await.unwrap();
+        } else {
+            let error = lease.err().expect("closed lifecycle must reject admission before any effect");
+            let response = axum::response::IntoResponse::into_response(error);
+            assert_eq!(response.status(), StatusCode::CONFLICT, "{lifecycle}");
+            assert_eq!(
+                response_json(response).await["error"]["message"],
+                "namespace_resource_read_only",
+                "{lifecycle}"
+            );
+        }
+    }
+
+    let pending_group = Uuid::new_v4();
+    let standalone = Uuid::new_v4();
+    sqlx::query("INSERT INTO repositories(id,name,visibility) VALUES($1,$2,'private')")
+        .bind(standalone)
+        .bind(format!("admission-{}", standalone.simple()))
+        .execute(&pool)
+        .await
+        .unwrap();
+    cicd::repository_catalog::catalog_write_lease(&state, standalone)
+        .await
+        .expect("a standalone repository does not require a group projection")
+        .rollback()
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Unconfirmed group')")
+        .bind(pending_group)
+        .bind(format!("unconfirmed-{}", pending_group.simple()))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE repository_catalog SET group_id=$2 WHERE id=$1")
+        .bind(standalone)
+        .bind(pending_group)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let error = cicd::repository_catalog::catalog_write_lease(&state, standalone)
+        .await
+        .err()
+        .expect("an unconfirmed group must not inherit standalone write admission");
+    let response = axum::response::IntoResponse::into_response(error);
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        response_json(response).await["error"]["message"],
+        "namespace_projection_missing"
+    );
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn repository_and_configuration_catalogs_paginate_managed_records() {
     let pool = test_pool().await;
     let (_, repo_a, _) = workspace_fixture(&pool, Uuid::new_v4(), "group-a").await;
