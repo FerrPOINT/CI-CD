@@ -357,7 +357,7 @@ pub async fn task_pulls(
         return Err(ApiError::bad_request("invalid_offset"));
     }
     let mut read = pool.begin().await.map_err(ApiError::internal)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *read)
         .await
         .map_err(ApiError::internal)?;
