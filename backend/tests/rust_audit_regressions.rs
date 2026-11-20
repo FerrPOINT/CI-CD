@@ -82,7 +82,7 @@ impl Fixture {
                 .unwrap();
             sqlx::query("INSERT INTO user_credentials(user_id,password_hash) VALUES($1,$2)")
                 .bind(user)
-                .bind(cicd::auth::hash_password("synthetic-audit-fixture-only").unwrap())
+                .bind(cicd_app::auth::hash_password("synthetic-audit-fixture-only").unwrap())
                 .execute(&pool)
                 .await
                 .unwrap();

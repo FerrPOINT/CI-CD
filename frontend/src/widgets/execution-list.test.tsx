@@ -52,7 +52,7 @@ beforeEach(() => {
   vi.mocked(api).mockImplementation(async (path) => {
     if (path.endsWith("/summary")) return { configurations: 1 };
     if (
-      path.startsWith("/workspace-projects/") &&
+      path.startsWith("/workspace-spaces/") &&
       !path.includes("/pipelines") &&
       !path.includes("/deployments")
     )

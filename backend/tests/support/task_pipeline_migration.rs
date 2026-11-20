@@ -1,10 +1,10 @@
 //! Populated 0091 -> 0092 compatibility, not evidence of actual runner execution.
 use super::*;
-use cicd::domain::sdlc_workspace::{
+use cicd::store::sdlc_workspace as ledger;
+use cicd_domain::sdlc_workspace::{
     WorkspaceAccess, WorkspaceOperationBlocker, WorkspaceOperationReceipt,
     WorkspaceOperationRequest, WorkspaceOperationStatus, WorkspaceRole, WorkspaceTaskBinding,
 };
-use cicd::store::sdlc_workspace as ledger;
 use pdlc_shared::resource_context::{NamespaceRef, OwnerCommand, ResourceKind, ResourceRef};
 
 // Full values, including nullable completion provenance and original JSON, not just row counts.
@@ -280,11 +280,11 @@ async fn populated_0091_to_0092_preserves_workspace_pipeline_history_and_old_gua
     );
     let token_id = Uuid::new_v4();
     sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,project_id,scopes,principal_type,service_account_id) VALUES($1,'legacy-custody',$2,'fixture',$3,ARRAY['api:write'],'service_account',$4)")
-        .bind(token_id).bind(cicd::auth::hash_token("forge_sat_fixture_legacy")).bind(project).bind(subject).execute(&pool).await.unwrap();
+        .bind(token_id).bind(cicd_app::auth::hash_token("forge_sat_fixture_legacy")).bind(project).bind(subject).execute(&pool).await.unwrap();
     let mut binding = receipt.request.binding.clone();
     binding.tracker_instance_id = Uuid::new_v4().to_string();
     binding.root_task_id = binding.task_id;
-    let legacy_intent = cicd::domain::sdlc_workspace::TaskWorkspaceIntent {
+    let legacy_intent = cicd_domain::sdlc_workspace::TaskWorkspaceIntent {
         operation_key: "legacy:before-0094".into(),
         binding,
         repository_id: repository,

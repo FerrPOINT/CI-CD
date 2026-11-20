@@ -19,8 +19,8 @@
 | Валидация | `just openapi-validate` | OpenAPI 3.1 и все examples валидны. |
 | Генерация frontend | `pnpm openapi:generate` | Обновлены только generated-файлы frontend. |
 | Проверка frontend | `pnpm openapi:check` | Сгенерированный transport компилируется. |
-| Совместимость | `pnpm openapi:compat --base-ref origin/main` | Нет breaking change в активном `v1`/Git compatibility surface. |
-| CI | generation, validation, generation client, `git diff --exit-code`, compatibility diff с default branch | Не остаётся незакоммиченного производного артефакта и нет breaking change в `v1`. |
+| Изменение контракта | Ревью OpenAPI diff, данных и вызывающего кода | Все действующие consumers используют обновлённую схему. |
+| Проверка артефактов | Generation, validation, generation client и `git diff --exit-code` | Закоммиченные артефакты воспроизводятся из текущего кода. |
 
 Каждая operation обязана иметь `operationId`, tags, request/response schemas, хотя бы один валидный example, security classification и ссылку на общую error schema для каждого применимого JSON error response. Внутренние routes остаются в том же spec с `x-forge-internal: true`; frontend generator их не использует.
 
@@ -37,24 +37,14 @@
 | Security | Каждая operation явно объявляет security requirement; исключения документируются в OpenAPI. |
 | Сортировка | Только allowlist конкретной operation; порядок детерминирован и имеет уникальный tie-breaker. |
 
-## 3. Версии и совместимость
+## 3. Изменение контракта
 
-`v1` остаётся активной версией. Изменение контракта начинается с OpenAPI PR; implementation, generated clients и tests изменяются в том же изменении.
-
-| Изменение в `v1` | Допустимость | Условие |
-|---|---|---|
-| Новый endpoint | Допустимо | Полная OpenAPI operation и error/security declaration. |
-| Новое optional поле request | Допустимо | Сервер сохраняет прежнее поведение при отсутствии поля. |
-| Новое поле response | Допустимо | Клиенты обязаны игнорировать неизвестные поля. |
-| Новый optional filter | Допустимо | Не меняет default results существующего вызова. |
-| Новое enum value | Допустимо | Документирован fallback клиента. |
-| Удаление/переименование поля или endpoint | Запрещено | Требует новую major version. |
-| Optional -> required | Запрещено | Требует новую major version. |
-| Изменение типа, формата, semantics, status или error code | Запрещено | Требует новую major version. |
-| JSON array -> object у существующей operation | Запрещено | Допустима только additive-миграция из раздела 6. |
-| Новая обязательная auth-политика | Запрещено без migration | Нужны период совместимости и deprecation plan. |
-
-Breaking change выпускается под новым versioned path. Предыдущая версия поддерживается не менее шести месяцев; deprecated operation получает `deprecated: true`, replacement, `Sunset` и usage evidence. Проверка совместимости сравнивает bundled contract с контрактом default branch.
+`/api/v1` — текущий публичный путь. При изменении операции обновляются её
+реализация, OpenAPI, сгенерированные типы, проверки и все действующие consumers.
+Если меняется формат хранения, штатная миграция переводит заполненные данные
+до запуска обновлённого кода. Заменённые routes, поля, adapters и readers
+удаляются в рамках того же перехода. Ревью проверяет права, данные, действующие
+вызовы и воспроизводимость артефактов.
 
 ## 4. Error envelope
 
@@ -131,19 +121,18 @@ GET /api/v1/<collection>?limit=50&cursor=<opaque>
 
 Для каждой paginated operation OpenAPI фиксирует parameters, default, maximum, сортировку, `items` schema и `next_cursor`. Cursor включает version и поля fixed sort; сервер не принимает cursor, созданный для другого порядка или filter scope.
 
-Исключение для append-only логов: `/api/v1/jobs/{job_id}/logs/page` и `/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page` используют монотонный `after` checkpoint по `job_logs.sequence` и возвращают `next_after`. Это сохраняет совместимость с SSE `after` и не переносится на обычные collection endpoints.
+Точки чтения append-only логов `/api/v1/jobs/{job_id}/logs/page` и `/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page` используют общий с SSE монотонный `after` checkpoint по `job_logs.sequence` и возвращают `next_after`.
 
-## 6. Совместимость текущих array responses
+## 6. Текущие array responses
 
-Ни один существующий `v1` endpoint не меняет успешный JSON array на envelope молча, в том числе при добавлении `limit` или `cursor`. До отдельного OpenAPI/versioning решения сохраняются следующие current responses:
+| Operation | Current 2xx shape | Current порядок / ограничение |
+|---|---|---|
+| `GET /api/v1/projects` | `Project[]` | `created_at DESC`, без limit |
+| `GET /api/v1/projects/{project_id}/pipelines` | `Pipeline[]` | `created_at DESC`, последние 50 |
+| `GET /api/v1/jobs/{job_id}/logs` | `JobLog[]` | `sequence ASC`, без limit |
 
-| Operation | Current 2xx shape | Current порядок / ограничение | Правило миграции |
-|---|---|---|---|
-| `GET /api/v1/projects` | `Project[]` | `created_at DESC`, без limit | Сохранять array; новый cursor contract вводить отдельной operation или явно объявленной additive-миграцией. |
-| `GET /api/v1/projects/{project_id}/pipelines` | `Pipeline[]` | `created_at DESC`, последние 50 | Сохранять array и limit 50 до переключения всех UI/CLI consumers. |
-| `GET /api/v1/jobs/{job_id}/logs` | `JobLog[]` | `sequence ASC`, без limit | Сохранять array для совместимости; bounded чтение добавлено отдельными `/logs/page` operations без подмены shape через query parameter. |
-
-Migration array response допускается только так: OpenAPI PR вводит новый совместимый способ получения paged response, UI/CLI migration и contract tests подтверждают его, затем deprecation имеет replacement и срок. Удаление array response возможно лишь в новой API major version.
+При переводе списка на пагинацию OpenAPI, UI/CLI и contract tests меняются
+вместе. Два пути чтения логов требуют свести consumers к одному контракту.
 
 ## 7. Идемпотентность mutations
 

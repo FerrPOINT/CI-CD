@@ -21,7 +21,7 @@ class DeliveryPinPreflightTests(unittest.TestCase):
             (base / "scripts").mkdir(parents=True)
             script = repo / "scripts/verify-task-delivery.ps1"
             script.write_bytes((ROOT / "scripts/verify-task-delivery.ps1").read_bytes())
-            (repo / ".base-revision").write_text("legacy-sdk\n", encoding="ascii")
+            (repo / ".base-revision").write_text("current-sdk\n", encoding="ascii")
             if namespace:
                 (repo / ".namespace-base-revision").write_text("namespace-sdk\n", encoding="ascii")
             # Stop at the Base contract boundary, before any Docker operation.
@@ -43,13 +43,13 @@ class DeliveryPinPreflightTests(unittest.TestCase):
             self.assertIn("Pinned Base validation failed", result.stderr)
             return json.loads(marker.read_text(encoding="utf-8"))
 
-    def test_namespace_pin_is_used_before_any_docker_operation(self):
-        self.assertEqual(self.selected_pin(True), ".namespace-base-revision")
+    def test_retired_pin_cannot_override_sdk_before_any_docker_operation(self):
+        self.assertEqual(self.selected_pin(True), ".base-revision")
 
-    def test_missing_namespace_pin_never_selects_legacy_pin(self):
-        self.assertEqual(self.selected_pin(False), ".namespace-base-revision")
+    def test_current_sdk_pin_is_used_without_a_namespace_pin(self):
+        self.assertEqual(self.selected_pin(False), ".base-revision")
 
-    def test_delivery_source_hashes_cover_the_backend_pin(self):
+    def test_delivery_source_hashes_cover_the_explicit_sdk_pin(self):
         script = (ROOT / "scripts/verify-task-delivery.ps1").read_text(encoding="utf-8")
         source_hashes = script.split("function SourceHashes", 1)[1].split("$before = SourceHashes", 1)[0]
         self.assertIn("$hashes['CI-CD/' + $selectedPinName]", source_hashes)
@@ -65,12 +65,12 @@ class DeliveryPinPreflightTests(unittest.TestCase):
             base.mkdir()
             (repo / "scripts").mkdir()
             (base / "scripts").mkdir()
-            (repo / ".base-revision").write_text("legacy-sdk\n", encoding="ascii")
-            (repo / ".namespace-base-revision").write_text("selected-sdk\n", encoding="ascii")
+            (repo / ".base-revision").write_text("selected-sdk\n", encoding="ascii")
+            (repo / "README.md").write_text("tracked source\n", encoding="ascii")
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
-            subprocess.run(["git", "-C", str(repo), "add", ".base-revision"], check=True)
+            subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
             subprocess.run(["git", "init", "-q", str(base)], check=True)
-            selected_pin = repo / ".namespace-base-revision"
+            selected_pin = repo / ".base-revision"
             ps_quote = lambda value: "'" + str(value).replace("'", "''") + "'"
             command = (
                 f"$repo = {ps_quote(repo)}; $sdk = {ps_quote(base)}; "
@@ -84,7 +84,7 @@ class DeliveryPinPreflightTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             hashes = json.loads(result.stdout)
             self.assertEqual(
-                hashes["CI-CD/.namespace-base-revision"],
+                hashes["CI-CD/.base-revision"],
                 hashlib.sha256(selected_pin.read_bytes()).hexdigest().upper(),
             )
 

@@ -1,7 +1,7 @@
 //! HTTP readback inside an already validated, owner-local transport helper.
 use super::Owner;
-use crate::domain::task_delivery::{DeliveryProbe, DeliveryStatus, digest};
 use chrono::Utc;
+use cicd_domain::task_delivery::{DeliveryProbe, DeliveryStatus, digest};
 use serde::Deserialize;
 use std::net::IpAddr;
 

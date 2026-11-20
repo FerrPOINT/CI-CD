@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::sdlc_workspace::{WorkspaceRole, WorkspaceTaskBinding};
+use cicd_domain::sdlc_workspace::{WorkspaceRole, WorkspaceTaskBinding};
 use std::collections::HashSet;
 
 fn live_child(central: AuthContext) -> (AuthContext, std::time::Instant) {
@@ -54,7 +54,7 @@ pub(super) fn fixture() -> (
         email: Some("machine@example.test".into()),
         role: None,
         session_id: None,
-        token: "sdlc_pat_fixture_child".into(),
+        token: "pdlc_pat_fixture_child".into(),
         scopes: [
             "ci-cd:read".into(),
             "ci-cd:write".into(),
@@ -450,7 +450,7 @@ fn replay_fingerprint_preserves_legacy_and_binds_child_not_random_cipher_nonce()
         trigger_fingerprint("trigger".into(), Some(&b)).unwrap()
     );
     let mut foreign = central;
-    foreign.token = "sdlc_pat_other_child".into(); // Test placeholder.
+    foreign.token = "pdlc_pat_other_child".into(); // Test placeholder.
     let foreign = Identity::verified(&foreign, &config)
         .unwrap()
         .store(context, &secrets)
@@ -493,7 +493,7 @@ async fn expired_revoked_or_replaced_child_cannot_refresh_saved_command_authorit
     }
     // Even a live replacement with identical context is not the original child.
     let mut replacement = central;
-    replacement.token = "sdlc_pat_renewed_fixture".into();
+    replacement.token = "pdlc_pat_renewed_fixture".into();
     assert!(
         stored
             .verify_with(

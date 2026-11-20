@@ -294,9 +294,9 @@ pub(crate) async fn require_auth(
         && (path.starts_with("/api/v1/development-workspaces/")
             || path.contains("/development-workspaces")
             || path.contains("/development-workspace-profiles")
+            || path.contains("/development-workspace-tracker-projects")
             || path.starts_with("/api/v1/git-groups/")
             || (path.starts_with("/api/v1/catalog/repositories") && native_repository.is_none())
-            || path.starts_with("/api/v1/namespace-contexts")
             || path.starts_with("/api/v1/workspace-")
             || path.starts_with("/api/v1/delivery-configurations"))
     {
@@ -430,13 +430,9 @@ pub(crate) async fn require_auth(
         }
     });
     if let Some(verified) = central_authority {
-        return pdlc_auth_core::human_request::with_human_request(
-            local_user,
-            &verified,
-            dispatch,
-        )
-        .await
-        .map_err(|_| ApiError::forbidden())?;
+        return pdlc_auth_core::human_request::with_human_request(local_user, &verified, dispatch)
+            .await
+            .map_err(|_| ApiError::forbidden())?;
     }
     if let Some(source) = product_authority {
         let context = source.context();
@@ -553,7 +549,7 @@ pub(crate) enum ProjectScopeRef {
 
 async fn project_scope_allows(
     state: &AppState,
-    claims: &crate::auth::AccessClaims,
+    claims: &cicd_app::auth::AccessClaims,
     global_role: crate::authz::Role,
     method: &str,
     path: &str,
@@ -661,7 +657,7 @@ fn pull_token_scopes_allow_only_their_exact_write_routes() {
     );
 }
 
-pub(crate) fn api_token_scope_allows(claims: &crate::auth::AccessClaims, method: &str) -> bool {
+pub(crate) fn api_token_scope_allows(claims: &cicd_app::auth::AccessClaims, method: &str) -> bool {
     let required_scope = if matches!(method, "GET" | "HEAD" | "OPTIONS") {
         "api:read"
     } else {
@@ -671,7 +667,7 @@ pub(crate) fn api_token_scope_allows(claims: &crate::auth::AccessClaims, method:
 }
 
 pub(crate) fn bearer_token_has_scope(
-    claims: &crate::auth::AccessClaims,
+    claims: &cicd_app::auth::AccessClaims,
     required_scope: &str,
 ) -> bool {
     // Only mapped human sessions are unscoped. Central PATs have no local id.
@@ -785,7 +781,7 @@ pub(crate) async fn repository_linked_to_project(
 
 pub(crate) async fn list_projects_for_claims(
     pool: &PgPool,
-    claims: &crate::auth::AccessClaims,
+    claims: &cicd_app::auth::AccessClaims,
     role: crate::authz::Role,
     limit: i64,
     offset: i64,
@@ -829,7 +825,7 @@ pub(crate) async fn list_projects_for_claims(
             "SELECT p.id, p.name, p.repository_url, p.default_branch, p.max_running_jobs, p.created_at \
                  FROM projects p \
                  LEFT JOIN project_memberships m ON m.project_id = p.id AND m.user_id = $3 \
-                 WHERE p.id = $4 AND (m.user_id = $3 OR EXISTS(SELECT 1 FROM repository_catalog r JOIN forge_namespace_bindings b ON b.resource_id=r.group_id WHERE r.id=p.repository_id)) \
+                 WHERE p.id = $4 AND (m.user_id = $3 OR EXISTS(SELECT 1 FROM repository_catalog r JOIN forge_space_catalog c ON c.group_id=r.group_id WHERE r.id=p.repository_id)) \
                  ORDER BY p.created_at DESC LIMIT $1 OFFSET $2",
         )
         .bind(limit)
@@ -850,7 +846,7 @@ pub(crate) async fn list_projects_for_claims(
                  LEFT JOIN tenants t ON t.id = p.tenant_id \
                  WHERE m.user_id = $3 \
                     OR (p.tenant_id IS NOT NULL AND tm.user_id = $3 AND t.status = 'active') \
-                    OR EXISTS(SELECT 1 FROM repository_catalog r JOIN forge_namespace_bindings b ON b.resource_id=r.group_id WHERE r.id=p.repository_id) \
+                    OR EXISTS(SELECT 1 FROM repository_catalog r JOIN forge_space_catalog c ON c.group_id=r.group_id WHERE r.id=p.repository_id) \
                  ORDER BY p.created_at DESC LIMIT $1 OFFSET $2",
         )
         .bind(limit)
@@ -992,7 +988,7 @@ async fn verified_bearer_identity(
 async fn central_identity(
     pool: &PgPool,
     verified: &pdlc_auth_core::service_bridge::VerifiedCentralToken,
-) -> Result<crate::auth::AccessClaims, ApiError> {
+) -> Result<cicd_app::auth::AccessClaims, ApiError> {
     let central = &verified.context;
     if crate::namespace::registered_machine(&central.user_id)
         || verified.subject_role.as_deref() == Some("service_account")
@@ -1007,7 +1003,7 @@ async fn central_identity(
 /// Preserve the authenticated origin in memory; central PATs have no local token ID.
 #[derive(Clone)]
 pub(crate) struct VerifiedRequestIdentity {
-    pub(crate) claims: crate::auth::AccessClaims,
+    pub(crate) claims: cicd_app::auth::AccessClaims,
     pub(crate) central: Option<pdlc_auth_core::service_bridge::VerifiedCentralToken>,
     pub(crate) product_personal: Option<cicd_app::product_token::ConfirmedPersonalToken>,
 }
@@ -1138,7 +1134,7 @@ pub(crate) async fn identity_for_bearer_token(
     pool: &PgPool,
     auth_secret: &str,
     token: &str,
-) -> Result<crate::auth::AccessClaims, ApiError> {
+) -> Result<cicd_app::auth::AccessClaims, ApiError> {
     Ok(verified_identity_for_bearer_token(pool, auth_secret, token)
         .await?
         .claims)
@@ -1147,12 +1143,12 @@ async fn local_identity_for_bearer_token(
     pool: &PgPool,
     auth_secret: &str,
     token: &str,
-) -> Result<crate::auth::AccessClaims, ApiError> {
+) -> Result<cicd_app::auth::AccessClaims, ApiError> {
     if crate::central_auth::application_policy_required()? && !token.starts_with("forge_sat_") {
         return Err(ApiError::forbidden());
     }
     if token.starts_with("forge_sat_") {
-        let hash = crate::auth::hash_token(token);
+        let hash = cicd_app::auth::hash_token(token);
         let row = sqlx::query_as::<_, (Uuid, Uuid, String, Option<Uuid>, Vec<String>)>(
             "SELECT t.id, sa.id, sa.name, t.project_id, t.scopes \
              FROM api_tokens t JOIN service_accounts sa ON sa.id = t.service_account_id \
@@ -1171,7 +1167,7 @@ async fn local_identity_for_bearer_token(
             .execute(pool)
             .await;
         let now = chrono::Utc::now();
-        Ok(crate::auth::AccessClaims {
+        Ok(cicd_app::auth::AccessClaims {
             sub: service_account_id,
             sid: None,
             token_id: Some(token_id),
@@ -1184,7 +1180,7 @@ async fn local_identity_for_bearer_token(
             service_account_name: Some(sa_name),
         })
     } else if token.starts_with("cicd_") {
-        let hash = crate::auth::hash_token(token);
+        let hash = cicd_app::auth::hash_token(token);
         let row = sqlx::query_as::<_, (Uuid, Uuid, String, Option<Uuid>, Vec<String>)>(
             "SELECT t.id, u.id, u.role, t.project_id, t.scopes \
              FROM api_tokens t JOIN users u ON u.id = t.user_id \
@@ -1204,7 +1200,7 @@ async fn local_identity_for_bearer_token(
             .execute(pool)
             .await;
         let now = chrono::Utc::now();
-        Ok(crate::auth::AccessClaims {
+        Ok(cicd_app::auth::AccessClaims {
             sub,
             service_account_name: None,
             sid: None,
@@ -1220,10 +1216,10 @@ async fn local_identity_for_bearer_token(
         if std::env::var_os("CICD_AUTH__CENTRAL_JWKS_URI").is_some() {
             return Err(ApiError::unauthorized());
         }
-        let mut claims = crate::auth::verify_access_with_secret(token, auth_secret)
+        let mut claims = cicd_app::auth::verify_access_with_secret(token, auth_secret)
             .map_err(|_| ApiError::unauthorized())?;
         let session_id = claims.sid.ok_or_else(ApiError::unauthorized)?;
-        let current = crate::auth::access_session_user_with_version(
+        let current = cicd_app::auth::access_session_user_with_version(
             pool,
             session_id,
             claims.sub,
@@ -1243,7 +1239,7 @@ mod token_scope_tests {
 
     #[test]
     fn central_capabilities_do_not_replace_exact_local_pat_scopes() {
-        let mut claims = crate::auth::AccessClaims {
+        let mut claims = cicd_app::auth::AccessClaims {
             sub: Uuid::new_v4(),
             sid: None,
             service_account_name: None,

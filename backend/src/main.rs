@@ -112,14 +112,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             cicd::development_workspaces::worker::supervisor(workspace_pool, workspace_config)
                 .await;
         });
-        let catalog_pool = pool.clone();
         let sync_pool = pool.clone();
         let sync_config = config.clone();
         tokio::spawn(async move {
             cicd::repository_sync::supervisor(sync_pool, sync_config).await;
-        });
-        tokio::spawn(async move {
-            cicd::workspace_projects::supervisor(catalog_pool).await;
         });
         let outbox_pool = pool.clone();
         let outbox_git_root = config.git.root.clone();

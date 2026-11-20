@@ -718,7 +718,7 @@ async fn exercise(f: Arc<Fixture>) -> Result<Value> {
         .await?;
     sqlx::query("INSERT INTO user_credentials(user_id,password_hash) VALUES($1,$2)")
         .bind(user)
-        .bind(cicd::auth::hash_password(&password)?)
+        .bind(cicd_app::auth::hash_password(&password)?)
         .execute(&f.pool)
         .await?;
     ensure!(

@@ -180,14 +180,15 @@ async fn namespace_delivery_reader_middleware_preserves_machine_and_human_bounda
             .route("/api/v1/namespace-repositories/{id}/source", get(fixture))
             .route_layer(axum::middleware::from_fn(crate::namespace::reader_auth));
         for (token, name, expected) in [
-            ("sdlc_pat_reader", "pipeline", StatusCode::OK),
-            ("sdlc_pat_reader", "missing", StatusCode::NOT_FOUND),
-            ("sdlc_pat_reader", "duplicate", StatusCode::CONFLICT),
-            ("sdlc_pat_reader", "foreign-repo", StatusCode::FORBIDDEN),
-            ("sdlc_pat_foreign", "pipeline", StatusCode::FORBIDDEN),
-            ("sdlc_pat_write_only", "pipeline", StatusCode::FORBIDDEN),
-            ("sdlc_pat_task_child", "pipeline", StatusCode::FORBIDDEN),
-            ("sdlc_pat_revoked", "pipeline", StatusCode::UNAUTHORIZED),
+            ("pdlc_pat_reader", "pipeline", StatusCode::OK),
+            ("pdlc_pat_reader", "missing", StatusCode::NOT_FOUND),
+            ("pdlc_pat_reader", "duplicate", StatusCode::CONFLICT),
+            ("pdlc_pat_reader", "foreign-repo", StatusCode::FORBIDDEN),
+            ("pdlc_pat_foreign", "pipeline", StatusCode::FORBIDDEN),
+            ("pdlc_pat_human", "pipeline", StatusCode::FORBIDDEN),
+            ("pdlc_pat_write_only", "pipeline", StatusCode::FORBIDDEN),
+            ("pdlc_pat_task_child", "pipeline", StatusCode::FORBIDDEN),
+            ("pdlc_pat_revoked", "pipeline", StatusCode::UNAUTHORIZED),
         ] {
             let response = app
                 .clone()
@@ -221,7 +222,7 @@ async fn namespace_delivery_reader_middleware_preserves_machine_and_human_bounda
             &header,
             &pdlc_auth_core::Claims {
                 sub: READER.into(),
-                aud: "sdlc".into(),
+                aud: pdlc_auth_core::PDLC_AUDIENCE.into(),
                 iss: "http://namespace-fixture.test".into(),
                 exp: Utc::now().timestamp() + 300,
                 iat: Utc::now().timestamp(),
@@ -237,7 +238,7 @@ async fn namespace_delivery_reader_middleware_preserves_machine_and_human_bounda
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(verified_human.context.role.as_deref(), Some("admin"));
+        assert_eq!(verified_human.subject_role.as_deref(), Some("admin"));
         assert!(verified_human.context.session_id.is_some());
         let response = app
             .clone()
@@ -290,7 +291,7 @@ async fn namespace_delivery_reader_middleware_preserves_machine_and_human_bounda
                 .oneshot(
                     Request::builder()
                         .uri(format!("{path}{query}{selector}"))
-                        .header("authorization", "Bearer sdlc_pat_reader")
+                        .header("authorization", "Bearer pdlc_pat_reader")
                         .body(Body::empty())
                         .unwrap(),
                 )
@@ -311,11 +312,11 @@ async fn namespace_delivery_reader_middleware_preserves_machine_and_human_bounda
             "c".repeat(64),
         );
         for (token, expected) in [
-            ("sdlc_pat_reader", StatusCode::SERVICE_UNAVAILABLE),
-            ("sdlc_pat_foreign", StatusCode::FORBIDDEN),
-            ("sdlc_pat_write_only", StatusCode::FORBIDDEN),
-            ("sdlc_pat_task_child", StatusCode::FORBIDDEN),
-            ("sdlc_pat_revoked", StatusCode::UNAUTHORIZED),
+            ("pdlc_pat_reader", StatusCode::SERVICE_UNAVAILABLE),
+            ("pdlc_pat_foreign", StatusCode::FORBIDDEN),
+            ("pdlc_pat_write_only", StatusCode::FORBIDDEN),
+            ("pdlc_pat_task_child", StatusCode::FORBIDDEN),
+            ("pdlc_pat_revoked", StatusCode::UNAUTHORIZED),
             (human.as_str(), StatusCode::FORBIDDEN),
             (
                 "forge_sat_fixture_not_a_central_reader",
@@ -345,16 +346,27 @@ async fn namespace_delivery_reader_middleware_preserves_machine_and_human_bounda
         .route("/oidc/jwks", get(|| async { Json(json!({"keys":[{
             "kty":"EC","crv":"P-256","use":"sig","alg":"ES256","kid":"namespace-delivery-fixture",
             "x":"XWEILsoYXdKJKnoeOa43PCI4APkASpJhoE2lp5xsq6s","y":"SZrHPij6p6aveE0oBNfd4Vlg3eQyFSCV_2joRUzRLxk"}]})) }))
-        .route("/auth/me", get(|| async { Json(json!({"id":READER,"display_name":"Fixture human"})) }))
+        .route("/auth/me", get(|| async {
+            Json(json!({
+                "id": READER,
+                "role": "admin",
+                "status": "active",
+                "display_name": "Fixture human"
+            }))
+        }))
         .route("/auth/tokens/introspect", get(|headers: HeaderMap| async move {
             let token = headers.get("authorization").unwrap().to_str().unwrap();
-            let mut value = json!({"sub":READER,"email":"fixture@example.invalid","scopes":["ci-cd:read"],"display_name":"Fixture"});
+            let observed = Utc::now();
+            let mut value = json!({"sub":READER,"email":"fixture@example.invalid","scopes":["ci-cd:read"],
+                "subject_role":"service_account","observed_at":observed,
+                "expires_at":observed+chrono::Duration::seconds(60)});
             match token {
-                "Bearer sdlc_pat_foreign" => value["sub"] = json!(FOREIGN),
-                "Bearer sdlc_pat_write_only" => value["scopes"] = json!(["ci-cd:write"]),
-                "Bearer sdlc_pat_task_child" => value["scopes"] = json!(["ci-cd:read",format!("ci-cd:sdlc:task:v1:{}", "a".repeat(64))]),
-                "Bearer sdlc_pat_revoked" => return (StatusCode::UNAUTHORIZED, Json(json!({}))),
-                "Bearer sdlc_pat_reader" => (),
+                "Bearer pdlc_pat_foreign" => value["sub"] = json!(FOREIGN),
+                "Bearer pdlc_pat_human" => value["subject_role"] = json!("member"),
+                "Bearer pdlc_pat_write_only" => value["scopes"] = json!(["ci-cd:write"]),
+                "Bearer pdlc_pat_task_child" => value["scopes"] = json!(["ci-cd:read",format!("ci-cd:sdlc:task:v1:{}", "a".repeat(64))]),
+                "Bearer pdlc_pat_revoked" => return (StatusCode::UNAUTHORIZED, Json(json!({}))),
+                "Bearer pdlc_pat_reader" => (),
                 _ => panic!("unexpected synthetic token"),
             }
             (StatusCode::OK, Json(value))

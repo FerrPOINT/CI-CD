@@ -315,10 +315,14 @@ async fn execute(
                 return Err(ApiError::conflict("workspace_retirement_must_complete_on_submission"));
             }
             WorkspaceAction::BeginSession{task} => {
-                let (registry_instance_id,namespace_id):(Uuid,Uuid)=sqlx::query_as("SELECT registry_instance_id,namespace_id FROM forge_workspace_projects WHERE tracker_instance_id=$1 AND tracker_project_id=$2 AND state='active'")
-                    .bind(workspace.tracker_instance_id).bind(workspace.tracker_project_id).fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
-                let namespace=pdlc_shared::resource_context::NamespaceRef{registry_instance_id,namespace_id};
-                let (task_id,task_ref)=super::tracker::read_task(&namespace,workspace.tracker_instance_id,workspace.tracker_project_id,task).await?;
+                let space = super::workspace_space(&mut *tx, workspace.repository_id).await?;
+                let (task_id, task_ref) = super::tracker::read_task(
+                    &state.config.sdlc_workspace.tracker_owner, &space,
+                    workspace.tracker_instance_id, workspace.tracker_project_id, task,
+                ).await?;
+                if machine.as_ref().is_some_and(|proof| proof.assignment.task_id != task_id) {
+                    return Err(ApiError::conflict("workspace_session_task_changed"));
+                }
                 let machine_assignment=machine.as_ref().map(|proof|serde_json::to_value(&proof.assignment))
                     .transpose().map_err(|_|ApiError::forbidden())?;
                 sqlx::query("INSERT INTO development_workspace_sessions(id,workspace_id,actor_id,owner_subject,task_id,task_ref,sources,machine_assignment) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")

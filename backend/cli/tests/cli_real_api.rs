@@ -219,7 +219,7 @@ async fn insert_login_user(
         .execute(pool)
         .await
         .expect("insert test user");
-    let password_hash = cicd::auth::hash_password(password).expect("hash test password");
+    let password_hash = cicd_app::auth::hash_password(password).expect("hash test password");
     sqlx::query("INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)")
         .bind(user_id)
         .bind(password_hash)

@@ -22,7 +22,7 @@ allowlist человеческого PAT не делает его service accoun
 
 | Ресурс | Фактический owner/path | Целевая граница |
 | --- | --- | --- |
-| Git group | git_groups → forge_namespace_bindings; новый Space mapping по ID | Конкретный SpaceRef; сохранение local group UUID и старых aliases |
+| Git group | `git_groups.id` → `forge_space_catalog.group_id` | Конкретный SpaceRef и сохранённый UUID группы |
 | Репозиторий, tree/raw, PR | repository_catalog.group_id → Git group | Допуск именно к owner Space, затем прежние write/admin permissions |
 | Обычный CI project/pipeline/job | projects.repository_id → repository_catalog; pipeline/job FK | Owner Space источника; internal projects.id не Tracker ProjectRef |
 | CI config без repository_id | Прежняя nullable связь поддерживается source | Нужна явная подтверждённая принадлежность; не выбирать первый repo/project |

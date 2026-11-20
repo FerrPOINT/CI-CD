@@ -67,7 +67,7 @@ async fn http(
 async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_neighbor_pipeline() {
     use sha2::{Digest, Sha256};
     const CHILD: &str = "FORGE_WORKSPACE_OBSERVATION_READER_TEST";
-    const READER: &str = "sdlc_pat_workspace_observation_reader_fixture";
+    const READER: &str = "pdlc_pat_workspace_observation_reader_fixture";
     // Like the configured Developer fixture, isolate the process-global Central
     // bridge and authenticate the real HTTP GET; no anonymous/local-auth bypass.
     let subject = if let Ok(subject) = std::env::var(CHILD) {
@@ -130,7 +130,7 @@ async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_ne
         let plan=json!({"format":"v1-dag","version":1,"config_source":"development_workspace","resolved_commit_sha":commit,"jobs":[{"key":"deploy","command":"forge:helm-deploy","image":"forge:runner-helm-deploy","commands":[],"required_secrets":[],"allow_failure":false,"artifact_paths":["out/release.json"],"needs":[],"helm_deploy":recipe["jobs"]["deploy"]["helm_deploy"]}]});
         sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,commit_sha,status,variables) VALUES($1,$2,$3,$3,'success',$4)")
             .bind(pipeline).bind(f.project).bind(&commit).bind(json!({"development_workspace_id":workspace,"development_workspace_operation_id":operation})).execute(&f.pool).await.unwrap();
-        sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,'development_workspace','v1',$2,$2,$3,$4,$5,$6)")
+        sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,'development_workspace','forge-dsl/1.0.0',$2,$2,$3,$4,$5,$6)")
             .bind(pipeline).bind(&commit).bind(hash(raw.as_bytes())).bind(hash(&serde_json::to_vec(&plan).unwrap())).bind(raw).bind(plan).execute(&f.pool).await.unwrap();
         sqlx::query("INSERT INTO stages(id,pipeline_id,name,position,status) VALUES($1,$2,'deploy',0,'success')").bind(stage).bind(pipeline).execute(&f.pool).await.unwrap();
         sqlx::query("INSERT INTO jobs(id,stage_id,name,image,command,position,status) VALUES($1,$2,'deploy','forge:runner-helm-deploy','forge:helm-deploy',0,'success')").bind(job).bind(stage).execute(&f.pool).await.unwrap();
@@ -229,7 +229,6 @@ async fn typed_publication_claims_frozen_workspace_and_repository_plans_only() {
         ("development_workspace", "development_workspace", true),
         ("repository", "development_workspace", false),
         ("development_workspace", "repository", false),
-        ("legacy_template", "legacy_template", false),
     ] {
         let pipeline = Uuid::new_v4();
         let stage = Uuid::new_v4();
@@ -246,7 +245,7 @@ async fn typed_publication_claims_frozen_workspace_and_repository_plans_only() {
         let plan_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&plan).unwrap()));
         sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,commit_sha,status) VALUES($1,$2,'main',$3,'queued')")
             .bind(pipeline).bind(f.project).bind(&commit).execute(&f.pool).await.unwrap();
-        sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,$2,'v1','main',$3,$4,$5,$6,$7)")
+        sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,$2,'forge-dsl/1.0.0','main',$3,$4,$5,$6,$7)")
             .bind(pipeline).bind(stored_source).bind(&commit).bind(&config_hash).bind(&plan_hash).bind(raw_config).bind(&plan).execute(&f.pool).await.unwrap();
         sqlx::query("INSERT INTO stages(id,pipeline_id,name,position,status) VALUES($1,$2,'build',0,'queued')")
             .bind(stage).bind(pipeline).execute(&f.pool).await.unwrap();
@@ -569,7 +568,7 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
             };
             sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,commit_sha,status) VALUES($1,$2,$3,$3,$4)")
                 .bind(publication_id).bind(publication_project).bind(&publication_commit).bind(status).execute(&f.pool).await.unwrap();
-            sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,$2,'v1',$3,$3,$4,$5,$6,$7)")
+            sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,$2,'forge-dsl/1.0.0',$3,$3,$4,$5,$6,$7)")
                 .bind(publication_id).bind(source).bind(&publication_commit).bind(hash(raw.as_bytes())).bind(hash(&serde_json::to_vec(&publication_plan).unwrap())).bind(raw).bind(&publication_plan).execute(&f.pool).await.unwrap();
             sqlx::query("INSERT INTO stages(id,pipeline_id,name,position,status) VALUES($1,$2,'publication',0,$3)")
                 .bind(publication_stage).bind(publication_id).bind(status).execute(&f.pool).await.unwrap();
@@ -577,7 +576,7 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
             plan["jobs"][0]["needs"] = json!([]);
             plan["jobs"][0]["helm_deploy"]["source_pipeline_id"] = json!(publication_id);
         }
-        sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,$2,'v1',$3,$3,$4,$5,$6,$7)")
+        sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) VALUES($1,$2,'forge-dsl/1.0.0',$3,$3,$4,$5,$6,$7)")
             .bind(pipeline).bind(source).bind(&commit).bind(hash(raw.as_bytes())).bind(hash(&serde_json::to_vec(&plan).unwrap())).bind(raw).bind(&plan).execute(&f.pool).await.unwrap();
         if case.pipeline_owner {
             sqlx::query(
@@ -760,7 +759,7 @@ async fn public_api_preserves_original_commands_across_restart_and_revokes_proje
     for actor in [f.actor, f.other_actor] {
         sqlx::query("INSERT INTO user_credentials(user_id,password_hash) VALUES($1,$2)")
             .bind(actor)
-            .bind(cicd::auth::hash_password("WorkspaceFixturePass1!").unwrap())
+            .bind(cicd_app::auth::hash_password("WorkspaceFixturePass1!").unwrap())
             .execute(&f.pool)
             .await
             .unwrap();
@@ -864,8 +863,11 @@ async fn public_api_preserves_original_commands_across_restart_and_revokes_proje
         false
     );
     for token in &tokens {
+        let workspace = store::workspace(&f.pool, f.workspace).await.unwrap();
         let (status, _) = http(&app,"POST",&format!("/api/v1/projects/{}/development-workspaces",f.project),Some(token),
-            json!({"id":Uuid::new_v4(),"operation_id":Uuid::new_v4(),"catalog_target_id":Uuid::new_v4(),"name":"No creator permission","create":false})).await;
+            json!({"id":Uuid::new_v4(),"operation_id":Uuid::new_v4(),"catalog_target_id":Uuid::new_v4(),
+                "tracker_project":{"tracker_instance_id":workspace.tracker_instance_id,"project_id":workspace.tracker_project_id},
+                "name":"No creator permission","create":false})).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
     let account = Uuid::new_v4();
@@ -880,7 +882,7 @@ async fn public_api_preserves_original_commands_across_restart_and_revokes_proje
         Uuid::new_v4().simple()
     );
     sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,principal_type,service_account_id,project_id,scopes,expires_at) VALUES($1,'workspace-fixture',$2,'synthetic-only','service_account',$3,$4,$5,now()+interval '1 day')")
-        .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(&machine)).bind(account).bind(f.project).bind(vec!["api:read","pull:create"]).execute(&f.pool).await.unwrap();
+        .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(&machine)).bind(account).bind(f.project).bind(vec!["api:read","pull:create"]).execute(&f.pool).await.unwrap();
     assert_eq!(
         http(
             &app,
@@ -1094,8 +1096,6 @@ impl Fixture {
         let tracker_instance = Uuid::new_v4();
         let tracker_project = Uuid::new_v4();
         sqlx::query("INSERT INTO projects(id,name,repository_url,repository_id) VALUES($1,'Instance fixture','https://example.invalid/source.git',$2)").bind(project).bind(repository).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO forge_workspace_projects(registry_instance_id,namespace_id,tracker_instance_id,tracker_project_id,generation,name,project_key,state,observed_at) VALUES($1,$2,$3,$4,1,'Product','DEV','active',clock_timestamp())")
-            .bind(Uuid::new_v4()).bind(Uuid::new_v4()).bind(tracker_instance).bind(tracker_project).execute(&pool).await.unwrap();
         let workspace = Uuid::new_v4();
         let other_workspace = Uuid::new_v4();
         let environment = Uuid::new_v4();
@@ -1398,30 +1398,59 @@ async fn native_delivery_hold_blocks_only_its_instance_until_confirmed() {
     f.close().await;
 }
 
-
 #[tokio::test]
 async fn profile_adoption_waits_for_original_operations_sessions_and_pipeline_custody() {
-    let f=Fixture::new().await;
-    let action=WorkspaceAction::AdoptProfile {catalog_target_id:Uuid::new_v4()};
-    let queued=f.enqueue(Uuid::new_v4(),f.actor,1,WorkspaceAction::BeginSession{task:"DEV-1".into()}).await.unwrap();
-    assert!(matches!(f.enqueue(Uuid::new_v4(),f.actor,f.version().await,action.clone()).await,
-        Err(store::Error::Conflict("workspace_operation_in_progress"))));
+    let f = Fixture::new().await;
+    let action = WorkspaceAction::AdoptProfile {
+        catalog_target_id: Uuid::new_v4(),
+    };
+    let queued = f
+        .enqueue(
+            Uuid::new_v4(),
+            f.actor,
+            1,
+            WorkspaceAction::BeginSession {
+                task: "DEV-1".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        f.enqueue(Uuid::new_v4(), f.actor, f.version().await, action.clone())
+            .await,
+        Err(store::Error::Conflict("workspace_operation_in_progress"))
+    ));
     sqlx::query("UPDATE development_workspace_operations SET state='failed',finished_at=clock_timestamp(),result=$2 WHERE id=$1")
         .bind(queued.id).bind(json!({"state":"failed"})).execute(&f.pool).await.unwrap();
-    let session=Uuid::new_v4();
+    let session = Uuid::new_v4();
     sqlx::query("INSERT INTO development_workspace_sessions(id,workspace_id,actor_id,owner_subject,task_id,task_ref) VALUES($1,$2,$3,$3,$4,'DEV-1')")
         .bind(session).bind(f.workspace).bind(f.actor).bind(Uuid::new_v4()).execute(&f.pool).await.unwrap();
-    assert!(matches!(f.enqueue(Uuid::new_v4(),f.actor,f.version().await,action.clone()).await,
-        Err(store::Error::Conflict("workspace_has_active_session"))));
+    assert!(matches!(
+        f.enqueue(Uuid::new_v4(), f.actor, f.version().await, action.clone())
+            .await,
+        Err(store::Error::Conflict("workspace_has_active_session"))
+    ));
     sqlx::query("UPDATE development_workspace_sessions SET ended_at=clock_timestamp() WHERE id=$1")
-        .bind(session).execute(&f.pool).await.unwrap();
-    let pipeline=Uuid::new_v4();
-    sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,status) VALUES($1,$2,'main','queued')")
-        .bind(pipeline).bind(f.project).execute(&f.pool).await.unwrap();
+        .bind(session)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let pipeline = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO pipelines(id,project_id,git_ref,status) VALUES($1,$2,'main','queued')",
+    )
+    .bind(pipeline)
+    .bind(f.project)
+    .execute(&f.pool)
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO deployments(id,environment_id,pipeline_id,git_ref,status) VALUES($1,$2,$3,'main','pending')")
         .bind(Uuid::new_v4()).bind(f.environment).bind(pipeline).execute(&f.pool).await.unwrap();
-    assert!(matches!(f.enqueue(Uuid::new_v4(),f.actor,f.version().await,action).await,
-        Err(store::Error::Conflict("workspace_has_active_pipeline"))));
+    assert!(matches!(
+        f.enqueue(Uuid::new_v4(), f.actor, f.version().await, action)
+            .await,
+        Err(store::Error::Conflict("workspace_has_active_pipeline"))
+    ));
     eprintln!("FORGE_PROFILE_ADOPTION_BUSY=verified");
     f.close().await;
 }

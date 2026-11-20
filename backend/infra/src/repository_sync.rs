@@ -12,7 +12,7 @@ pub(crate) const AUTOMATIC_CONNECTIONS: &str = r#"
     (c.settings->>'automatic')::boolean AND c.settings->>'direction'<>'disabled'
     AND r.ready AND COALESCE(forge_effective_group_state(r.group_id),'active')='active'
     AND NOT EXISTS(SELECT 1 FROM git_groups g WHERE g.id=r.group_id AND g.namespace_managed
-        AND NOT EXISTS(SELECT 1 FROM forge_namespace_bindings b WHERE b.resource_id=g.id))
+        AND NOT EXISTS(SELECT 1 FROM forge_space_catalog s WHERE s.group_id=g.id))
     AND NOT EXISTS(
         SELECT 1 FROM forge_identity_row_refs('repository_sync_connections',to_jsonb(c)) ref
         WHERE (ref.unresolved AND EXISTS(SELECT 1 FROM identity_deletion_operations WHERE state='frozen'))
@@ -38,13 +38,13 @@ fn json<T: serde::Serialize>(value: &T) -> Result<serde_json::Value, Error> {
 }
 const CONNECTION_SELECT: &str = r#"
 SELECT jsonb_build_object('id',c.id,'repository_id',r.id,'repository_name',COALESCE(g.slug||'/'||r.slug,r.slug),
-'namespace',CASE WHEN b.resource_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',b.registry_instance_id,'namespace_id',b.namespace_id) ELSE NULL END,
+'namespace',CASE WHEN s.space_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',s.registry_instance_id,'namespace_id',s.space_id) ELSE NULL END,
 'version',c.version,'settings',c.settings,'has_credential',true,
 'writable',($3 AND r.ready AND COALESCE(forge_effective_group_state(r.group_id),'active')='active'),
 'paused_reason',CASE WHEN NOT r.ready THEN 'storage_pending' WHEN COALESCE(forge_effective_group_state(r.group_id),'active')<>'active' THEN 'namespace_read_only' ELSE NULL END,
 'worker_enabled',$4,'next_check_at',c.next_check_at,'active_run',to_jsonb(a),'last_run',to_jsonb(l))
 FROM repository_sync_connections c JOIN repository_catalog r ON r.id=c.repository_id
-LEFT JOIN git_groups g ON g.id=r.group_id LEFT JOIN forge_namespace_bindings b ON b.resource_id=r.group_id
+LEFT JOIN git_groups g ON g.id=r.group_id LEFT JOIN forge_space_catalog s ON s.group_id=r.group_id
 LEFT JOIN LATERAL (SELECT * FROM repository_sync_runs WHERE connection_id=c.id AND state IN ('queued','running','stopping','reconciling') ORDER BY created_at DESC LIMIT 1) a ON true
 LEFT JOIN LATERAL (SELECT * FROM repository_sync_runs WHERE connection_id=c.id AND finished_at IS NOT NULL AND settings->>'provider'=c.settings->>'provider' AND settings->>'instance_url'=c.settings->>'instance_url' AND settings->>'repository_path'=c.settings->>'repository_path' ORDER BY created_at DESC,id DESC LIMIT 1) l ON true
 WHERE ($1::uuid IS NULL OR r.id=$1) AND ($2::uuid IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=$2 AND p.repository_id=r.id))
@@ -69,7 +69,7 @@ impl PgSyncStore {
         if access.machine && access.project_id.is_none() {
             return Err(Error::Forbidden);
         }
-        let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM repository_catalog r WHERE r.id=$1 AND r.kind='hosted' AND ($2::uuid IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=$2 AND p.repository_id=r.id)) AND ($3 OR $4 OR (NOT $5 AND EXISTS(SELECT 1 FROM forge_namespace_bindings b WHERE b.resource_id=r.group_id)) OR EXISTS(SELECT 1 FROM projects p JOIN project_memberships m ON m.project_id=p.id WHERE p.repository_id=r.id AND m.user_id=$6 AND (NOT $7 OR m.role IN ('developer','maintainer','admin')))))")
+        let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM repository_catalog r WHERE r.id=$1 AND r.kind='hosted' AND ($2::uuid IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=$2 AND p.repository_id=r.id)) AND ($3 OR $4 OR (NOT $5 AND EXISTS(SELECT 1 FROM forge_space_catalog s WHERE s.group_id=r.group_id)) OR EXISTS(SELECT 1 FROM projects p JOIN project_memberships m ON m.project_id=p.id WHERE p.repository_id=r.id AND m.user_id=$6 AND (NOT $7 OR m.role IN ('developer','maintainer','admin')))))")
             .bind(id).bind(access.project_id).bind(access.admin).bind(access.machine && access.project_id.is_some()).bind(access.machine).bind(access.actor_id).bind(write).fetch_one(&self.pool).await.map_err(db)?;
         if !allowed || (write && !access.writable) {
             return Err(Error::Forbidden);
@@ -147,7 +147,7 @@ impl PgSyncStore {
         let predicate = r#" AND ($5='' OR position(lower($5) in lower(COALESCE(g.slug||'/'||r.slug,r.slug)||' '||(c.settings->>'instance_url')||'/'||(c.settings->>'repository_path')))>0)
             AND ($6='' OR c.settings->>'provider'=$6) AND ($7::uuid IS NULL OR r.group_id=$7)
             AND ($13::uuid[] IS NULL OR r.group_id=ANY($13))
-            AND ($13::uuid[] IS NOT NULL OR $8 OR $9 OR (NOT $10 AND b.resource_id IS NOT NULL) OR EXISTS(SELECT 1 FROM projects p JOIN project_memberships m ON m.project_id=p.id WHERE p.repository_id=r.id AND m.user_id=$11))
+            AND ($13::uuid[] IS NOT NULL OR $8 OR $9 OR (NOT $10 AND s.group_id IS NOT NULL) OR EXISTS(SELECT 1 FROM projects p JOIN project_memberships m ON m.project_id=p.id WHERE p.repository_id=r.id AND m.user_id=$11))
             AND ($12='' OR ($12='disabled' AND c.settings->>'direction'='disabled') OR ($12='enabled' AND c.settings->>'direction'<>'disabled') OR COALESCE(a.state,l.state)=$12) "#;
         let query = format!("{CONNECTION_SELECT}{predicate}");
         let count_query = format!("SELECT count(*) FROM ({query}) counted");
@@ -373,7 +373,6 @@ impl PgSyncStore {
                 SELECT DISTINCT ON (run.repository_id) run.id,run.repository_id,r.storage_name,run.created_at,
                     CASE WHEN run.settings->>'direction'='pull' THEN 0 ELSE 1 END AS direction_order
                 FROM repository_sync_runs run JOIN repository_catalog r ON r.id=run.repository_id
-                LEFT JOIN forge_namespace_bindings b ON b.resource_id=r.group_id
                 WHERE (run.state='queued' AND r.ready AND COALESCE(forge_effective_group_state(r.group_id),'active')='active'
                     AND NOT EXISTS(SELECT 1 FROM repository_sync_runs writer
                         WHERE writer.repository_id=run.repository_id
@@ -415,7 +414,7 @@ impl PgSyncStore {
         owner: Uuid,
         generation: i64,
     ) -> Result<bool, Error> {
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM repository_sync_runs run JOIN repository_sync_connections c ON c.id=run.connection_id AND c.repository_id=run.repository_id JOIN repository_catalog r ON r.id=c.repository_id LEFT JOIN forge_namespace_bindings b ON b.resource_id=r.group_id WHERE run.id=$1 AND run.owner_id=$2 AND run.generation=$3 AND run.lease_until>now() AND NOT run.cancel_requested AND c.version=run.connection_version AND c.settings->>'direction'<>'disabled' AND COALESCE(forge_effective_group_state(r.group_id),'active')='active')").bind(run.id).bind(owner).bind(generation).fetch_one(&self.pool).await.map_err(db)
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM repository_sync_runs run JOIN repository_sync_connections c ON c.id=run.connection_id AND c.repository_id=run.repository_id JOIN repository_catalog r ON r.id=c.repository_id WHERE run.id=$1 AND run.owner_id=$2 AND run.generation=$3 AND run.lease_until>now() AND NOT run.cancel_requested AND c.version=run.connection_version AND c.settings->>'direction'<>'disabled' AND COALESCE(forge_effective_group_state(r.group_id),'active')='active')").bind(run.id).bind(owner).bind(generation).fetch_one(&self.pool).await.map_err(db)
     }
     pub async fn record_plan(&self, run: Uuid, refs: &[RefResult]) -> Result<(), Error> {
         let mut tx = self.pool.begin().await.map_err(db)?;

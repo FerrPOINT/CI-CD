@@ -394,7 +394,7 @@ Domain не импортирует Axum, SQLx, filesystem, Docker, crypto key pr
 
 - `AuthenticatePassword`, `RefreshSession`, `Logout`;
 - `CreateApiToken`, `RevokeApiToken`, `AuthorizeRequest`;
-- `CreateProject`, `UpdateProject`, `TriggerPipeline`, `CancelPipeline`;
+- `CreateProject`, `UpdateProject`, `TaskTriggerPipeline`, `CancelPipeline`;
 - `GrantProjectMembership`, `RemoveProjectMembership`;
 - `CreateSecret`, `RotateSecret`, `DeleteSecret`;
 - `RegisterRunner`, `ClaimJob`, `RenewLease`, `PrepareJobSecrets`, `CompleteJob`;

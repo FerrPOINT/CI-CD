@@ -44,10 +44,12 @@ def sql(statement):
     return subprocess.check_output(['docker','exec','-i',data['database_container'],'psql',
         '-X','-v','ON_ERROR_STOP=1','-U','forge_owner','-d','forge_test_bridge','-tAc',statement], text=True).strip()
 
-binding = canonical({'schema_version':1,'namespace':{'registry_instance_id':data['registry'],
-    'namespace_id':data['namespace']},'resource':{'kind':'git_group',
-    'instance_id':data['forge_instance'],'resource_id':data['group']},
-    'operation_id':data['binding_operation'],'generation':1,'state':'active','create_spec':None}).decode()
+space_operation = str(uuid.uuid4())
+space_command = canonical({'schema_version': 2,
+    'space': {'registry_instance_id': data['registry'], 'space_id': data['namespace']},
+    'participant_instance_id': data['forge_instance'], 'operation_id': space_operation,
+    'revision': 1, 'desired_state': 'active', 'metadata': {'slug': 'bridge-fixture',
+        'name': 'Bridge fixture', 'description': '', 'responsible_subject': data['actor']}}).decode()
 sql(f"""
 INSERT INTO users(id,username,role) VALUES ('{data['actor']}','fixture-owner','admin'),
  ('{data['other_actor']}','fixture-second','admin');
@@ -57,11 +59,8 @@ INSERT INTO sessions(id,user_id,refresh_token_hash,expires_at,family_id) VALUES
 INSERT INTO repositories(id,name,visibility) VALUES ('{data['repository']}','bridge-source','private');
 INSERT INTO git_groups(id,slug,name) VALUES ('{data['group']}','bridge-fixture','Bridge fixture');
 UPDATE repository_catalog SET group_id='{data['group']}' WHERE id='{data['repository']}';
-INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command)
- VALUES ('{data['group']}','{data['registry']}','{data['namespace']}',1,'active','{binding}');
-INSERT INTO forge_workspace_projects(registry_instance_id,namespace_id,tracker_instance_id,tracker_project_id,
- generation,name,project_key,state,observed_at) VALUES ('{data['registry']}','{data['namespace']}',
- '{data['tracker']}','{data['tracker_project']}',1,'Fixture','FIXTURE','active',now());
+INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command)
+ VALUES ('{data['registry']}','{data['namespace']}','{data['group']}',1,'active','{space_operation}','{space_command}');
 INSERT INTO projects(id,name,repository_url,repository_id) VALUES ('{data['project']}','Bridge fixture',
  '{data.get('repository_url', 'https://fixture.invalid/app.git')}','{data['repository']}');
 INSERT INTO environments(id,project_id,name,url) VALUES ('{data['environment']}','{data['project']}',
@@ -114,9 +113,18 @@ def wait(operation):
 
 registration = str(uuid.uuid4())
 cli('register','--project',data['project'],'--workspace',data['workspace'],'--operation-id',registration,
-    '--target',data['target'],'--name','Bridge fixture')
+    '--target',data['target'],'--name','Bridge fixture',
+    '--tracker-instance-id',data['tracker'],'--tracker-project-id',data['tracker_project'])
 registered = wait(registration)
-assert request('GET',path)['workspace']['runtime'] == 'running'
+workspace = request('GET', path)['workspace']
+assert workspace['runtime'] == 'running'
+assert (workspace['tracker_instance_id'], workspace['tracker_project_id']) == (
+    data['tracker'], data['tracker_project'])
+request('POST', f"/api/v1/projects/{data['project']}/development-workspaces", {
+    'id': data['workspace'], 'operation_id': registration, 'catalog_target_id': data['target'],
+    'tracker_project': {'tracker_instance_id': data['tracker'], 'project_id': str(uuid.uuid4())},
+    'name': 'Bridge fixture', 'create': False,
+}, expected=409)
 assert len(cli('list','--project',data['project'])['items']) == 1
 assert cli('profiles','--project',data['project'])['items'][0]['id'] == data['target']
 

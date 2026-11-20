@@ -1,7 +1,11 @@
 //! Current Tracker assignment, independent from native runs and CI workspaces.
 use crate::api::ApiError;
 use cicd_domain::development_workspace::WorkspaceAction;
-use pdlc_shared::resource_context::NamespaceRef;
+use pdlc_shared::{
+    project_spaces::{ProjectSpaceOwnerQuery, ProjectSpaceOwnerReadback, ProjectSpaceOwnerSelector},
+    resource_context::{NamespaceRef, TaskRef},
+    space_access::SpaceRef,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -48,7 +52,7 @@ impl WorkspaceAssignment {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn read(
         context: &Value,
-        namespace: &NamespaceRef,
+        space: &SpaceRef,
         tracker: Uuid,
         project: Uuid,
         task: Uuid,
@@ -61,9 +65,23 @@ impl WorkspaceAssignment {
         if matches!(access, AssignmentAccess::OwnedSession(_)) {
             return Err(denied());
         }
+        let query = ProjectSpaceOwnerQuery {
+            space: space.clone(),
+            selector: ProjectSpaceOwnerSelector::Task {
+                task: TaskRef { tracker_instance_id: tracker, task_id: task },
+            },
+        };
+        let proof = ProjectSpaceOwnerReadback::deserialize(&context["relation"])
+            .map_err(|_| denied())?;
+        if !proof.valid_for(&query, tracker, chrono::Utc::now().timestamp())
+            || proof.project.project_id != project
+        {
+            return Err(denied());
+        }
         let execution = &context["execution"];
         let assignment = &execution["assignment"];
         let source = &execution["source_binding"];
+        let source_space = NamespaceRef::deserialize(&source["namespace"]).map_err(|_| denied())?;
         let preparation = if execution["status"] == "InProgress"
             || (access == AssignmentAccess::Preparing && execution["stage"] == "Deployment" && execution["status"] == "Ready")
             || (access == AssignmentAccess::Reading && execution["status"] == "Completed")
@@ -88,18 +106,11 @@ impl WorkspaceAssignment {
         } else {
             return Err(denied());
         };
-        if context["schema_version"] != 1
-            || context["namespace"] != serde_json::to_value(namespace).map_err(|_| denied())?
-            || context["tracker_instance_id"] != tracker.to_string()
-            || context["project_id"] != project.to_string()
-            || context["task_id"] != task.to_string()
-            || context["state"] != "active"
-            || execution["interaction_protocol"] != "configured-cli-v1"
+        if execution["interaction_protocol"] != "configured-cli-v1"
             || execution["root_task_id"] != task.to_string()
             || !matches!(execution["stage"].as_str(), Some("Development" | "Rework" | "Deployment"))
             || assignment["machine_subject"] != subject.to_string()
             || subject.is_nil()
-            || task.is_nil()
             || source["contract_version"] != 1
             || source["task_id"] != task.to_string()
             || source["root_task_id"] != task.to_string()
@@ -107,7 +118,8 @@ impl WorkspaceAssignment {
             || source["tracker_instance_id"] != tracker.to_string()
             || source["repository_id"] != repository.to_string()
             || source["development_workspace_id"] != workspace.to_string()
-            || source["namespace"] != context["namespace"]
+            || source_space.registry_instance_id != space.registry_instance_id
+            || source_space.namespace_id != space.space_id
             || source["requirement_revision"] != execution["requirement_revision"]
             || !source["base_ref"]
                 .as_str()
@@ -204,7 +216,7 @@ mod tests {
     use serde_json::json;
 
     fn context(
-        namespace: &NamespaceRef,
+        space: &SpaceRef,
         tracker: Uuid,
         project: Uuid,
         task: Uuid,
@@ -212,15 +224,20 @@ mod tests {
         repository: Uuid,
         workspace: Uuid,
     ) -> Value {
-        json!({"schema_version":1,"namespace":namespace,"tracker_instance_id":tracker,
-            "project_id":project,"task_id":task,"state":"active",
+        let now = chrono::Utc::now().timestamp();
+        json!({"relation": {
+                "space":space,
+                "project":{"tracker_instance_id":tracker,"project_id":project},
+                "task":{"tracker_instance_id":tracker,"task_id":task},"task_key":"DEV-1",
+                "links_revision":1,"lifecycle_revision":1,"archived":false,
+                "validity":{"observed_at":now,"valid_until":now+60}},
             "execution":{"interaction_protocol":"configured-cli-v1","root_task_id":task,
                 "stage":"Development","status":"InProgress","requirement_revision":3,
                 "source_binding":{"contract_version":1,"task_id":task,"root_task_id":task,
                     "development_workspace_id":workspace,
                     "project_id":project,"tracker_instance_id":tracker,"repository_id":repository,
-                    "forge_instance_id":Uuid::new_v4(),"namespace":namespace,"requirement_revision":3,
-                    "base_ref":"refs/heads/main",
+                    "forge_instance_id":Uuid::new_v4(),"namespace":{"registry_instance_id":space.registry_instance_id,"namespace_id":space.space_id},"requirement_revision":3,
+                    "base_ref":"refs/heads/main","base_commit":"a".repeat(40),
                     "candidate_ref":format!("refs/heads/workspace/{task}")},
                 "assignment":{"assignment_id":Uuid::new_v4(),"execution_id":Uuid::new_v4(),
                     "agent_id":Uuid::new_v4(),"version":7,"machine_subject":actor}}})
@@ -228,9 +245,9 @@ mod tests {
 
     #[test]
     fn current_assignment_accepts_initial_and_rework_and_rejects_foreign_or_stale_context() {
-        let namespace = NamespaceRef {
+        let space = SpaceRef {
             registry_instance_id: Uuid::new_v4(),
-            namespace_id: Uuid::new_v4(),
+            space_id: Uuid::new_v4(),
         };
         let (tracker, project, task, actor) = (
             Uuid::new_v4(),
@@ -241,12 +258,12 @@ mod tests {
         let repository = Uuid::new_v4();
         let workspace = Uuid::new_v4();
         let initial = context(
-            &namespace, tracker, project, task, actor, repository, workspace,
+            &space, tracker, project, task, actor, repository, workspace,
         );
         let read = |v: &Value| {
             WorkspaceAssignment::read(
                 v,
-                &namespace,
+                &space,
                 tracker,
                 project,
                 task,
@@ -268,7 +285,7 @@ mod tests {
             AssignmentAccess::OwnedSession(Uuid::new_v4()),
         ] {
             let result = WorkspaceAssignment::read(
-                &completed, &namespace, tracker, project, task, actor, repository, workspace,
+                &completed, &space, tracker, project, task, actor, repository, workspace,
                 access,
             );
             if access == AssignmentAccess::Reading {
@@ -288,7 +305,7 @@ mod tests {
         let read_preparation = |v: &Value| {
             WorkspaceAssignment::read(
                 v,
-                &namespace,
+                &space,
                 tracker,
                 project,
                 task,
@@ -301,7 +318,7 @@ mod tests {
         assert!(read_preparation(&reserved).is_err());
         assert!(WorkspaceAssignment::read(
             &reserved,
-            &namespace,
+            &space,
             tracker,
             project,
             task,
@@ -326,13 +343,15 @@ mod tests {
         reserved["execution"]["workspace_preparation_authorized"] = json!(false);
         assert!(read_preparation(&reserved).is_err());
         for (pointer, value) in [
-            ("/schema_version", json!(2)),
-            ("/tracker_instance_id", json!(Uuid::new_v4())),
-            ("/namespace/namespace_id", json!(Uuid::new_v4())),
-            ("/namespace/registry_instance_id", json!(Uuid::new_v4())),
-            ("/project_id", json!(Uuid::new_v4())),
-            ("/task_id", json!(Uuid::new_v4())),
-            ("/state", json!("disabled")),
+            ("/relation/project/tracker_instance_id", json!(Uuid::new_v4())),
+            ("/relation/space/space_id", json!(Uuid::new_v4())),
+            ("/relation/space/registry_instance_id", json!(Uuid::new_v4())),
+            ("/relation/project/project_id", json!(Uuid::new_v4())),
+            ("/relation/task/task_id", json!(Uuid::new_v4())),
+            ("/relation/task/tracker_instance_id", json!(Uuid::new_v4())),
+            ("/relation/archived", json!(true)),
+            ("/relation/links_revision", json!(0)),
+            ("/relation/validity/valid_until", json!(0)),
             ("/execution", Value::Null),
             ("/execution/root_task_id", json!(Uuid::new_v4())),
             ("/execution/interaction_protocol", json!("legacy")),
@@ -363,6 +382,7 @@ mod tests {
                 json!(Uuid::new_v4()),
             ),
             ("/execution/source_binding/task_id", json!(Uuid::new_v4())),
+            ("/execution/source_binding/namespace/namespace_id", json!(Uuid::new_v4())),
             ("/execution/source_binding/requirement_revision", json!(4)),
             ("/execution/source_binding/base_ref", json!("main")),
             (
@@ -405,13 +425,13 @@ mod tests {
 
     #[test]
     fn deployment_assignment_uses_its_own_session_and_only_published_delivery_checks() {
-        let namespace = NamespaceRef { registry_instance_id:Uuid::new_v4(), namespace_id:Uuid::new_v4() };
+        let space = SpaceRef { registry_instance_id:Uuid::new_v4(), space_id:Uuid::new_v4() };
         let (tracker, project, task, actor, repository, workspace) =
             (Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4());
-        let mut value = context(&namespace,tracker,project,task,actor,repository,workspace);
-        let developer = WorkspaceAssignment::read(&value,&namespace,tracker,project,task,actor,repository,workspace,AssignmentAccess::Active).unwrap().0;
+        let mut value = context(&space,tracker,project,task,actor,repository,workspace);
+        let developer = WorkspaceAssignment::read(&value,&space,tracker,project,task,actor,repository,workspace,AssignmentAccess::Active).unwrap().0;
         value["execution"]["stage"] = json!("Deployment");
-        let read = |value: &Value, access| WorkspaceAssignment::read(value,&namespace,tracker,project,task,actor,repository,workspace,access);
+        let read = |value: &Value, access| WorkspaceAssignment::read(value,&space,tracker,project,task,actor,repository,workspace,access);
         let deployment = read(&value,AssignmentAccess::Active).unwrap().0;
         assert!(!deployment.is_developer());
         assert!(deployment.require_same(&developer).is_err());
@@ -453,22 +473,22 @@ mod tests {
 
     #[test]
     fn deployment_assignment_rejects_runtime_free_forge_checks_without_changing_developer_access() {
-        let namespace = NamespaceRef {
+        let space = SpaceRef {
             registry_instance_id: Uuid::new_v4(),
-            namespace_id: Uuid::new_v4(),
+            space_id: Uuid::new_v4(),
         };
         let (tracker, project, task, actor, repository, workspace) = (
             Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(),
             Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(),
         );
-        let mut value = context(&namespace, tracker, project, task, actor, repository, workspace);
+        let mut value = context(&space, tracker, project, task, actor, repository, workspace);
         let developer = WorkspaceAssignment::read(
-            &value, &namespace, tracker, project, task, actor, repository, workspace,
+            &value, &space, tracker, project, task, actor, repository, workspace,
             AssignmentAccess::Active,
         ).unwrap().0;
         value["execution"]["stage"] = json!("Deployment");
         let deployment = WorkspaceAssignment::read(
-            &value, &namespace, tracker, project, task, actor, repository, workspace,
+            &value, &space, tracker, project, task, actor, repository, workspace,
             AssignmentAccess::Active,
         ).unwrap().0;
         for recipe in ["application-acceptance", "checkout-verification"] {

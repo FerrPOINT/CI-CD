@@ -89,12 +89,12 @@ pub(super) async fn prepare(
                 .iter()
                 .find(|v| v["key"] == *key)
                 .context("build job missing")?;
-            let spec: crate::domain::image_build::ImageBuildSpec =
+            let spec: cicd_domain::image_build::ImageBuildSpec =
                 serde_json::from_value(planned["image_build"].clone())?;
             spec.validate().map_err(anyhow::Error::msg)?;
-            let names = crate::domain::artifact_names::declared_artifact_names(
-                std::slice::from_ref(&spec.descriptor_artifact),
-            )
+            let names = cicd_domain::artifact_names::declared_artifact_names(std::slice::from_ref(
+                &spec.descriptor_artifact,
+            ))
             .map_err(anyhow::Error::msg)?;
             let mut conn = pool.acquire().await?;
             let jobs =
@@ -143,7 +143,7 @@ pub(super) async fn prepare(
                     && candidate["workspaceClaimUid"] == kube.workspace_claim_uid,
                 "producer Kubernetes custody mismatch"
             );
-            let descriptor: crate::domain::image_build::OciCandidateDescriptor =
+            let descriptor: cicd_domain::image_build::OciCandidateDescriptor =
                 serde_json::from_value(candidate["descriptor"].clone())?;
             descriptor.validate().map_err(anyhow::Error::msg)?;
             let descriptor_bytes = serde_json::to_vec(&descriptor)?;

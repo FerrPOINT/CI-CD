@@ -10,7 +10,7 @@ pub(super) async fn verify(pool: &sqlx::PgPool, profile: Arc<RwLock<Profile>>) {
         expires_in: 300,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     };
-    let verified = cicd::central_auth::try_verified_central("sdlc_pat_fixture_product_roles")
+    let verified = cicd::central_auth::try_verified_central("pdlc_pat_fixture_product_roles")
         .await
         .unwrap()
         .unwrap();
@@ -55,7 +55,7 @@ pub(super) async fn verify(pool: &sqlx::PgPool, profile: Arc<RwLock<Profile>>) {
         .unwrap();
     let request = |service: &str| {
         http.get(format!("{origin}/git/{name}/info/refs?service={service}"))
-            .bearer_auth("sdlc_pat_fixture_product_roles")
+            .bearer_auth("pdlc_pat_fixture_product_roles")
             .send()
     };
     profile.write().unwrap().scopes = vec!["git:read"];
@@ -113,7 +113,7 @@ pub(super) async fn verify(pool: &sqlx::PgPool, profile: Arc<RwLock<Profile>>) {
     let delayed = tokio::spawn(async move {
         delayed_http
             .get(delayed_url)
-            .bearer_auth("sdlc_pat_fixture_product_roles")
+            .bearer_auth("pdlc_pat_fixture_product_roles")
             .send()
             .await
     });
@@ -146,7 +146,7 @@ pub(super) async fn verify(pool: &sqlx::PgPool, profile: Arc<RwLock<Profile>>) {
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_TERMINAL_PROMPT", "0")
                 .arg("-c")
-                .arg("http.extraHeader=Authorization: Bearer sdlc_pat_fixture_product_roles")
+                .arg("http.extraHeader=Authorization: Bearer pdlc_pat_fixture_product_roles")
                 .arg("-C")
                 .arg(checkout)
                 .args(args)
@@ -160,7 +160,7 @@ pub(super) async fn verify(pool: &sqlx::PgPool, profile: Arc<RwLock<Profile>>) {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")
         .arg("-c")
-        .arg("http.extraHeader=Authorization: Bearer sdlc_pat_fixture_product_roles")
+        .arg("http.extraHeader=Authorization: Bearer pdlc_pat_fixture_product_roles")
         .args(["clone", &format!("{origin}/git/{name}.git")])
         .arg(&checkout)
         .output()

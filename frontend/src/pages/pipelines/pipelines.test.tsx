@@ -47,13 +47,13 @@ function setup() {
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
-      <MemoryRouter initialEntries={['/projects/project-1/pipelines']}>
+      <MemoryRouter initialEntries={['/delivery-configs/project-1/pipelines']}>
         <Routes>
           <Route
-            path="/projects/:projectId/pipelines"
+            path="/delivery-configs/:projectId/pipelines"
             element={
               <>
-                <Link to="/projects/project-2/pipelines">Switch project</Link>
+                <Link to="/delivery-configs/project-2/pipelines">Switch project</Link>
                 <PipelinesPage />
               </>
             }

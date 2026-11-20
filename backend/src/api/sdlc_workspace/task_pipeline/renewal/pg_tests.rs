@@ -5,7 +5,7 @@ use axum::{
     http::{Request, StatusCode, Uri},
     response::Response,
 };
-use pdlc_shared::resource_context::{NamespaceRef, OwnerCommand, ResourceKind, ResourceRef};
+use pdlc_shared::space_access::SpaceRef;
 use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -13,11 +13,14 @@ use sqlx::{
 use std::{str::FromStr, sync::Arc};
 use tower::ServiceExt;
 
+#[path = "../../../../../tests/support/tracker_owner_peer.rs"]
+mod tracker_owner_peer;
+
 const CHILD: &str = "FORGE_RENEWAL_HTTP_PG_CHILD";
 const SELECTOR: &str = "api::sdlc_workspace::task_pipeline::renewal::pg_tests::renewal_pg_http_handoff_racing_keys_and_lost_ack";
 
 fn token(letter: char) -> String {
-    format!("sdlc_pat_{}", letter.to_string().repeat(43))
+    format!("pdlc_pat_{}", letter.to_string().repeat(43))
 }
 
 fn body(original: &StoredCredential, key: &str, letter: char) -> Value {
@@ -48,37 +51,20 @@ async fn wire(response: Response) -> Value {
 }
 
 pub(crate) async fn seed(pool: &PgPool, original: &StoredCredential, pipeline: Uuid) {
-    seed_with_owner(pool, original, pipeline, Uuid::new_v4(), Uuid::new_v4()).await;
+    let space = SpaceRef { registry_instance_id: Uuid::new_v4(), space_id: Uuid::new_v4() };
+    seed_with_owner(pool, original, pipeline, &space, Uuid::new_v4()).await;
 }
 
 pub(crate) async fn seed_with_owner(
     pool: &PgPool,
     original: &StoredCredential,
     pipeline: Uuid,
-    registry: Uuid,
+    space: &SpaceRef,
     instance: Uuid,
 ) {
     let context = &original.context;
     let project = context.project_id;
-    let b = &context.intent.binding;
     let group = Uuid::new_v4();
-    let namespace = Uuid::new_v4();
-    let command = OwnerCommand {
-        schema_version: 1,
-        namespace: NamespaceRef {
-            registry_instance_id: registry,
-            namespace_id: namespace,
-        },
-        resource: ResourceRef {
-            instance_id: instance,
-            kind: ResourceKind::GitGroup,
-            resource_id: group,
-        },
-        operation_id: Uuid::new_v4(),
-        generation: 1,
-        state: "active".into(),
-        create_spec: None,
-    };
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Renewal fixture')")
         .bind(group)
@@ -86,15 +72,20 @@ pub(crate) async fn seed_with_owner(
         .execute(&mut *tx)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'active',$4)")
-        .bind(group).bind(registry).bind(namespace).bind(serde_json::to_value(command).unwrap()).execute(&mut *tx).await.unwrap();
+    let operation = Uuid::new_v4();
+    let projection = json!({"schema_version":2,"space":space,
+        "participant_instance_id":instance,"operation_id":operation,"revision":1,"desired_state":"active",
+        "metadata":{"slug":"renewal-fixture","name":"Renewal fixture","description":"","responsible_subject":original.subject}});
+    sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command) VALUES($1,$2,$3,1,'active',$4,$5)")
+        .bind(space.registry_instance_id).bind(space.space_id).bind(group).bind(operation).bind(projection)
+        .execute(&mut *tx).await.unwrap();
     sqlx::query("INSERT INTO repositories(id,name) VALUES($1,$2)")
         .bind(context.intent.repository_id)
         .bind(format!("renewal_{}", pipeline.simple()))
         .execute(&mut *tx)
         .await
         .unwrap();
-    sqlx::query("UPDATE repository_catalog SET group_id=$2 WHERE id=$1")
+    sqlx::query("UPDATE repository_catalog SET group_id=$2,ready=true WHERE id=$1")
         .bind(context.intent.repository_id)
         .bind(group)
         .execute(&mut *tx)
@@ -102,8 +93,6 @@ pub(crate) async fn seed_with_owner(
         .unwrap();
     sqlx::query("INSERT INTO projects(id,name,repository_url,repository_id) VALUES($1,$2,'https://example.invalid/test.git',$3)")
         .bind(project).bind(format!("renewal-{project}")).bind(context.intent.repository_id).execute(&mut *tx).await.unwrap();
-    sqlx::query("INSERT INTO forge_workspace_projects(registry_instance_id,namespace_id,tracker_instance_id,tracker_project_id,generation,name,project_key,state,observed_at) VALUES($1,$2,$3,$4,1,'Renewal fixture','QA','active',now())")
-        .bind(registry).bind(namespace).bind(Uuid::parse_str(&b.tracker_instance_id).unwrap()).bind(b.tracker_project_id).execute(&mut *tx).await.unwrap();
     sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,commit_sha,status) VALUES($1,$2,$3,$3,'queued')")
         .bind(pipeline).bind(project).bind(&context.intent.source_commit).execute(&mut *tx).await.unwrap();
     let stage = Uuid::new_v4();
@@ -216,6 +205,7 @@ async fn run_child() {
     let input: Value =
         serde_json::from_str(&std::env::var("FORGE_RENEWAL_FIXTURE").unwrap()).unwrap();
     let original = StoredCredential::from_value(&input["original"]).unwrap();
+    let space = serde_json::from_value::<SpaceRef>(input["space"].clone()).unwrap();
     let schema = std::env::var("FORGE_RENEWAL_SCHEMA").unwrap();
     assert!(
         schema.starts_with("it_renewal_")
@@ -242,7 +232,7 @@ async fn run_child() {
         .unwrap();
     crate::migrations().await.unwrap().run(&pool).await.unwrap();
     let pipeline = Uuid::new_v4();
-    seed(&pool, &original, pipeline).await;
+    seed_with_owner(&pool, &original, pipeline, &space, Uuid::new_v4()).await;
     let before = business(&pool, pipeline).await;
     assert_eq!(before["queue"], Value::Null);
     assert_eq!(before["attempts"], Value::Null);
@@ -254,6 +244,7 @@ async fn run_child() {
         delegated_subject: Some(original.subject),
         tracker_read_url: Some(std::env::var("FORGE_RENEWAL_PEER").unwrap()),
         tracker_read_token: Some("synthetic-tracker-reader".into()),
+        tracker_owner: crate::config::TrackerOwnerConfig::from_source(|key| std::env::var(key).ok()),
         ..Default::default()
     };
     let state = Arc::new(AppState {
@@ -341,7 +332,7 @@ async fn run_child() {
     assert_eq!(ack["current"], true);
     assert_eq!(
         ack["fingerprint"],
-        crate::auth::hash_token(winner["replacementToken"].as_str().unwrap())
+        cicd_app::auth::hash_token(winner["replacementToken"].as_str().unwrap())
     );
     let request: RenewalRequest = serde_json::from_value(winner.clone()).unwrap();
     assert_eq!(
@@ -443,6 +434,14 @@ async fn renewal_pg_http_handoff_racing_keys_and_lost_ack() {
     let schema = format!("it_renewal_{}", Uuid::new_v4().simple());
     let (original, _, _, _, live) = super::tests::fixture();
     let auth_original = original.clone();
+    let space = SpaceRef { registry_instance_id: Uuid::new_v4(), space_id: Uuid::new_v4() };
+    let binding = &original.context.intent.binding;
+    let tracker = Uuid::parse_str(&binding.tracker_instance_id).unwrap();
+    let project = binding.tracker_project_id;
+    let task = binding.task_id;
+    let private = tempfile::tempdir().unwrap();
+    let tracker_token = private.path().join("tracker-token");
+    std::fs::write(&tracker_token, "synthetic-tracker-reader").unwrap();
     let tracker_path = format!(
         "/api/v1/issues/{}/sdlc/lifecycle",
         original.context.intent.binding.task_id
@@ -474,7 +473,10 @@ async fn renewal_pg_http_handoff_racing_keys_and_lost_ack() {
                 value["receipt"]["lease"]["expires_at"] = json!(now + chrono::Duration::seconds(30));
                 Json(value)
             }
-        }));
+        }))
+        .route("/api/v2/project-contexts/readback", tracker_owner_peer::readback(
+            "synthetic-tracker-reader", space.clone(), tracker, project, task,
+        ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let peer = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -487,9 +489,13 @@ async fn renewal_pg_http_handoff_racing_keys_and_lost_ack() {
         .env("FORGE_RENEWAL_SCHEMA", &schema)
         .env(
             "FORGE_RENEWAL_FIXTURE",
-            json!({"original":original.value().unwrap()}).to_string(),
+            json!({"original":original.value().unwrap(),"space":space}).to_string(),
         )
         .env("FORGE_RENEWAL_PEER", &peer)
+        .env("CICD_NAMESPACE__REGISTRY_INSTANCE_ID", space.registry_instance_id.to_string())
+        .env("CICD_NAMESPACE__TRACKER_INSTANCE_ID", tracker.to_string())
+        .env("CICD_NAMESPACE__TRACKER_URL", &peer)
+        .env("CICD_NAMESPACE__TRACKER_TOKEN_FILE", tracker_token)
         .env("CICD_AUTH__CENTRAL_JWKS_URI", format!("{peer}/oidc/jwks"))
         .env("CICD_AUTH__CENTRAL_TIMEOUT_SECS", "5")
         .env_remove("CICD_NAMESPACE__OWNER_SUBJECTS")

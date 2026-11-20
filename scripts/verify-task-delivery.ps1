@@ -27,7 +27,7 @@ $output = Join-Path $repo ('.local/task-delivery-qa/' + $project)
 $composeHost = Join-Path $output 'oci-compose'
 $composeLocal = $composeHost.Replace('\','/')
 $junction = $null
-$basePin = Join-Path $repo '.namespace-base-revision'
+$basePin = Join-Path $repo '.base-revision'
 python -B "$sdk/scripts/verify_base_revision.py" --base $sdk --revision $basePin
 if ($LASTEXITCODE -ne 0) { throw 'Pinned Base validation failed' }
 $images = @($RustImage, $PostgresImage)
@@ -38,7 +38,7 @@ foreach ($image in $images) {
 }
 function SourceHashes {
     $hashes = [ordered]@{}
-    foreach ($entry in @(@{root=$repo; name='CI-CD'; paths=@('backend','deploy','scripts','openapi','.namespace-base-revision')},
+    foreach ($entry in @(@{root=$repo; name='CI-CD'; paths=@('backend','deploy','scripts','openapi','.base-revision')},
                         @{root=$sdk; name='services-base'; paths=@('base-modules/rust','base-operator/src','scripts','Cargo.toml','Cargo.lock','LICENSE','scripts/platform_backup.py','scripts/platform_postgres.py','scripts/compose_helpers.py')})) {
         $paths = git -C $entry.root ls-files -- $entry.paths
         if ($LASTEXITCODE -ne 0) { throw 'Source inventory failed' }

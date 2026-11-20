@@ -23,9 +23,8 @@ beforeEach(() => {
         state: 'active',
         external_url: 'https://example.test/api.git',
       }
-    if (path.startsWith('/workspace-projects/'))
-      return { name: 'Same name', project_key: 'ONE', group_id: repository }
-    if (path.startsWith('/namespace-contexts/')) return {}
+    if (path.startsWith('/workspace-spaces/'))
+      return { name: 'Same name', slug: 'ONE', group_id: repository }
     return { items: [], total: 0 }
   })
 })
@@ -65,6 +64,9 @@ it.each(['pipelines', 'deployments'])(
     expect(api).toHaveBeenCalledWith(
       `/catalog/repositories/${repository}/${tab}?limit=50&offset=0`,
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+    expect(vi.mocked(api).mock.calls.map(([path]) => path)).not.toContain(
+      `/namespace-contexts/${registry}/${namespace}`,
     )
   },
 )

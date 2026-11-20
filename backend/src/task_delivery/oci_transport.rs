@@ -103,7 +103,7 @@ fn relative_snapshot(root: &Path, path: &Path) -> anyhow::Result<String> {
         .context("snapshot path is not UTF-8")?
         .to_owned();
     ensure!(
-        crate::domain::image_build::valid_relative_path(&relative, false)
+        cicd_domain::image_build::valid_relative_path(&relative, false)
             && relative
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"_./-".contains(&b)),
@@ -141,7 +141,7 @@ impl Owner {
             .as_deref()
             .context("owner transport image absent")?;
         ensure!(
-            crate::domain::image_build::valid_image_id(image),
+            cicd_domain::image_build::valid_image_id(image),
             "exact transport image ID required"
         );
         self.engine().await?;
@@ -212,7 +212,7 @@ impl Owner {
             .as_deref()
             .context("owner transport image absent")?;
         ensure!(
-            crate::domain::image_build::valid_image_id(image),
+            cicd_domain::image_build::valid_image_id(image),
             "exact transport image ID required"
         );
         ensure!(

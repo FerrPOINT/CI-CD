@@ -3,8 +3,11 @@ import { sortProjectNavigation, type NamespaceLocation } from '@pdlc/ui/lib'
 import type { components } from './schema'
 import { api } from './client'
 
-export type Workspace = components['schemas']['WorkspaceProject']
-export const isUnarchivedWorkspace = (project: Workspace) => project.state !== 'archived'
+export type Workspace = components['schemas']['WorkspaceSpace']
+export const workspaceLocation = (space: Workspace): NamespaceLocation => ({
+  registry_instance_id: space.registry_instance_id,
+  namespace_id: space.space_id,
+})
 export type Configuration = components['schemas']['DeliveryConfig']
 export const workspaceKey = (ref: NamespaceLocation) =>
   `${ref.registry_instance_id}/${ref.namespace_id}`
@@ -15,24 +18,24 @@ export function useWorkspace(ref: NamespaceLocation | null) {
     queryKey: ['workspace', ref?.registry_instance_id, ref?.namespace_id],
     enabled: !!ref,
     queryFn: ({ signal }) =>
-      api<Workspace>(`/workspace-projects/${workspaceKey(ref!)}`, { signal }),
+      api<Workspace>(`/workspace-spaces/${workspaceKey(ref!)}`, { signal }),
   })
 }
 export function useWorkspaceCatalog() {
   return useQuery({
     queryKey: ['workspace-catalog'],
-    select: (items: Workspace[]) => items.filter(isUnarchivedWorkspace),
     refetchInterval: 60000,
     queryFn: async ({ signal }) => {
       const items: Workspace[] = []
       for (let offset = 0; ; offset += 100) {
-        const page = await api<components['schemas']['WorkspacePage']>(
-          `/workspace-projects?limit=100&offset=${offset}`,
+        const page = await api<components['schemas']['WorkspaceSpacePage']>(
+          `/workspace-spaces?limit=100&offset=${offset}`,
           { signal },
         )
         items.push(...page.items)
         if (items.length >= page.total)
-          return sortProjectNavigation(items, (p) => p.name, workspaceKey)
+          return sortProjectNavigation(items, (space) => space.name,
+            (space) => workspaceKey(workspaceLocation(space)))
         if (!page.items.length)
           throw new Error('Каталог изменился. Обновите страницу.')
       }
