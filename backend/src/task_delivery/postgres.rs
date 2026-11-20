@@ -103,7 +103,7 @@ const BASE_PG_HELPERS: &[(&str, &[u8])] = &[
 fn verify_base_utilities(base_root: &Path) -> anyhow::Result<()> {
     for &(name, bytes) in BASE_PG_HELPERS {
         ensure!(
-            read_bytes(&base_root.join(name), bytes.len())? == bytes,
+            read_bytes(&base_root.join(name), bytes.len() as u64)? == bytes,
             "pinned Base utility differs"
         );
     }
