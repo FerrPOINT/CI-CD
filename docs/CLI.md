@@ -37,16 +37,9 @@ Forge проверяет членство этой identity в проекте и
 Если отдельный токен задан для другого клиента, CLI использует его только
 для команд `pr`. Некорректное значение даёт ошибку до HTTP-запроса.
 
-Source candidate: `repository prepare-checkout`, `prepare-candidate` и
-`push-candidate [--readback]` исполняются до общего API-клиента. Подготовка
-использует только private Fleet child; push/readback — private Git child/context,
-без требования или fallback к `CICD_API_TOKEN`. Остальные repository-команды
-сохраняют обычный API-клиент. Установка этого CLI ещё не подтверждена.
-
-Только новый собственный checkout получает локальные `user.name = Fleet Control
-Developer` и `user.email = developer@fleet-control.local`, по отдельности и только
-при отсутствии effective Git-настройки. Заданные global/local/config-env identity
-и существующие checkout/rework не переписываются. Это Git metadata, не Auth user.
+Developer готовит исходники через текущие команды `dev-workspace` и использует
+обычный Git transport с identity назначенного workspace. Контракт и порядок
+описаны в [development workspaces](DEVELOPMENT_WORKSPACES.md).
 
 Глобальные флаги:
 

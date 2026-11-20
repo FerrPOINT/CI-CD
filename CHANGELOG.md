@@ -15,6 +15,8 @@
 
 ## [Unreleased]
 
+- Developer candidate Git использует только текущий development workspace и постоянную identity. Удалены прежние child/context callbacks и CLI prepare-checkout / prepare-candidate / push-candidate; действующие проверки назначения и точного кандидата сохранены.
+
 - Git Smart HTTP больше не принимает общий `CICD_GIT_TOKEN` и `x-git-token`
   как operator bypass. Используется существующая JWT/PAT identity с Git scopes;
   первая публикация protected default ref остаётся доступна admin. Старый параметр

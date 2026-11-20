@@ -214,7 +214,6 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::git_host::delete_repository,
         crate::git_host::git_info_refs, crate::git_host::git_service_endpoint,
         crate::git_host::git_receive_pack_openapi, crate::git_host::internal_git_push,
-        crate::task_git::callback,
         crate::development_workspaces::machine_git::callback,
         crate::pulls::list_refs, crate::pulls::list_tree, crate::pulls::get_blob,
         crate::pulls::list_tags, crate::pulls::list_commits, crate::pulls::compare_refs,
@@ -252,8 +251,7 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::delegated_credentials::TaskCredentialContext,
         sdlc_workspace::task_pipeline::renewal::RenewalRequest,
         crate::delegated_credentials::custody::RenewalReadback,
-        crate::task_git::SourceBinding, crate::task_git::GitContext,
-        crate::task_git::CandidateCheck, crate::task_git::CandidateCheckReadback,
+        crate::development_workspaces::machine_git::CandidateCheckReadback,
         cicd_domain::sdlc_workspace::WorkspaceOperationReceipt,
         cicd_domain::sdlc_workspace::WorkspaceOperationReadback,
         cicd_domain::sdlc_workspace::WorkspaceOperationLookup,
@@ -868,10 +866,6 @@ mod tests {
                 .expect("internal hook limit")
                 .class,
             "internal-git-push"
-        );
-        assert_eq!(
-            rate_limit_rule(&Method::POST, "/api/v1/internal/task-git-check"),
-            rate_limit_rule(&Method::POST, "/api/v1/internal/git-push")
         );
         assert_eq!(
             rate_limit_rule(

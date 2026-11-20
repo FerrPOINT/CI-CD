@@ -109,25 +109,11 @@ GET /api/v1/users остаётся адаптером центрального �
 настройка runners, пересекают текущую роль владельца и scopes продуктового токена.
 
 
-## Task Git child и текущий владелец
+## Git и текущий владелец
 
-Adapter task_git сохраняет строгий GitContextV1 и независимую проверку
-child introspection, exact scopes/grant, assignment/lease, зарегистрированного
-Tracker SourceBinding, project/repository, ref и OID CAS. Из подтверждённого
-SourceBinding берётся центральный owner UUID. Auth должен сейчас допускать
-ci-cd, task-tracker и fleet-control. Header сам по себе owner не подтверждает;
-reader token не подменяет child credential и не создаёт human principal.
-
-При независимой space policy общий SDK owner read дополнительно подтверждает
-точное пространство и активную ревизию локальной проекции. Сроки child, Tracker
-lease, owner и пространства пересекаются до Git IO, callback и ref preparation.
-Новый readback callback не продлевает исходный GitDeadline операции. Потеря Auth
-даёт503; отсутствие приложения или пространства —403 без SSO fallback.
-
-Native fixture task_git_owner использует реальные HTTP, PostgreSQL и Git:
-разрешённый candidate push, отсутствие legacy pipeline, отзыв Fleet, отказ Auth,
-пустой/разрешённый space admission и запрет позднего custom hook/ref update после
-истечения исходного owner proof. Это изолированная qualification, а не dev job.
+Developer Git принадлежит [development workspace](DEVELOPMENT_WORKSPACES.md).
+Постоянная machine identity и текущее назначение проверяются перед Git IO и
+native ref preparation. Срок исходного credential не продлевается callback.
 
 
 ## Владелец CI и новые runner stages

@@ -33,11 +33,6 @@ fn namespace_owner_and_reader_routes_never_grant_human_roles() {
         ),
         (
             "POST",
-            "/api/v1/internal/task-git-check",
-            RouteAccess::System,
-        ),
-        (
-            "POST",
             "/api/v1/internal/development-workspace-git-check",
             RouteAccess::System,
         ),
@@ -89,7 +84,7 @@ fn git_and_repository_operations_have_explicit_object_contracts() {
         "GitPushEvent",
         "VerifiedRepository",
         "VerifiedSource",
-        "CandidateCheck",
+        "DevelopmentWorkspaceGitCheck",
         "CandidateCheckReadback",
     ] {
         assert_eq!(schemas[name]["type"], "object", "{name}");
@@ -118,10 +113,10 @@ fn git_and_repository_operations_have_explicit_object_contracts() {
     let parameters = source["parameters"].as_array().unwrap();
     assert!(parameters.iter().any(|p| p["name"] == "base_ref" && p["required"] == true));
     assert!(parameters.iter().all(|p| p["name"] != "base_commit"));
-    let task = &paths["/api/v1/internal/task-git-check"]["post"];
+    let task = &paths["/api/v1/internal/development-workspace-git-check"]["post"];
     assert_eq!(
         task["requestBody"]["content"]["application/json"]["schema"]["$ref"],
-        "#/components/schemas/CandidateCheck"
+        "#/components/schemas/DevelopmentWorkspaceGitCheck"
     );
     assert_eq!(
         task["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],

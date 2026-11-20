@@ -356,10 +356,6 @@ pub(crate) fn build_router_with_cors(
         )
         .route("/api/v1/internal/git-push", post(internal_git_push))
         .route(
-            "/api/v1/internal/task-git-check",
-            post(crate::task_git::callback),
-        )
-        .route(
             "/api/v1/internal/development-workspace-git-check",
             post(crate::development_workspaces::machine_git::callback),
         )

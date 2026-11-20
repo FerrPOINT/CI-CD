@@ -59,7 +59,6 @@ pub(crate) mod space_admission;
 pub mod space_owner;
 pub mod store;
 pub mod task_delivery;
-pub mod task_git;
 pub mod task_links;
 pub(crate) mod task_owner;
 pub mod workspace_spaces;

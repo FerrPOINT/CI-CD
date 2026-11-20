@@ -2607,36 +2607,6 @@ paths:
           description: ''
         '401':
           description: ''
-  /api/v1/internal/task-git-check:
-    post:
-      tags:
-      - git
-      operationId: forge_task_git_check
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CandidateCheck'
-        required: true
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/CandidateCheckReadback'
-        '400':
-          description: ''
-        '401':
-          description: ''
-        '403':
-          description: ''
-        '409':
-          description: ''
-        '422':
-          description: ''
-        '503':
-          description: ''
   /api/v1/jobs/{job_id}/artifacts:
     get:
       tags:
@@ -7490,14 +7460,6 @@ components:
           type: integer
           format: int64
       additionalProperties: false
-    CandidateCheck:
-      type: object
-      required:
-      - task_candidate
-      properties:
-        task_candidate:
-          $ref: '#/components/schemas/GitContext'
-      additionalProperties: false
     CandidateCheckReadback:
       type: object
       required:
@@ -9056,46 +9018,6 @@ components:
           format: date-time
         status:
           type: string
-    GitContext:
-      type: object
-      required:
-      - version
-      - projectId
-      - repository
-      - source
-      - intent
-      - runId
-      - chatId
-      - machineSubject
-      - oldOid
-      - newOid
-      properties:
-        chatId:
-          type: string
-          format: uuid
-        intent:
-          $ref: '#/components/schemas/TaskWorkspaceIntent'
-        machineSubject:
-          type: string
-        newOid:
-          type: string
-        oldOid:
-          type: string
-        projectId:
-          type: string
-          format: uuid
-        repository:
-          type: string
-        runId:
-          type: string
-          format: uuid
-        source:
-          $ref: '#/components/schemas/SourceBinding'
-        version:
-          type: integer
-          format: int32
-          minimum: 0
-      additionalProperties: false
     GitGroupAttachment:
       type: object
       required:
@@ -11854,80 +11776,6 @@ components:
           format: uuid
         name:
           type: string
-    SourceBinding:
-      type: object
-      required:
-      - contract_version
-      - tracker_instance_id
-      - project_id
-      - task_id
-      - root_task_id
-      - confirmation_id
-      - requirement_revision
-      - content_hash
-      - routing_snapshot_id
-      - namespace
-      - forge_instance_id
-      - repository_id
-      - base_ref
-      - candidate_ref
-      - source_revision
-      - policy_hash
-      - source_hash
-      - owner_subject
-      - created_at
-      properties:
-        base_ref:
-          type: string
-        candidate_ref:
-          type: string
-        confirmation_id:
-          type: string
-          format: uuid
-        content_hash:
-          type: string
-        contract_version:
-          type: integer
-          format: int32
-          minimum: 0
-        created_at:
-          type: string
-          format: date-time
-        forge_instance_id:
-          type: string
-          format: uuid
-        namespace:
-          $ref: '#/components/schemas/NamespaceRef'
-        owner_subject:
-          type: string
-        policy_hash:
-          type: string
-        project_id:
-          type: string
-          format: uuid
-        repository_id:
-          type: string
-          format: uuid
-        requirement_revision:
-          type: integer
-          format: int64
-        root_task_id:
-          type: string
-          format: uuid
-        routing_snapshot_id:
-          type: string
-          format: uuid
-        source_hash:
-          type: string
-        source_revision:
-          type: integer
-          format: int64
-        task_id:
-          type: string
-          format: uuid
-        tracker_instance_id:
-          type: string
-      additionalProperties: false
     SourceRepository:
       type: object
       required:

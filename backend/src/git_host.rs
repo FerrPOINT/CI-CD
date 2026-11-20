@@ -84,19 +84,6 @@ struct GitAccess {
     origin: Option<crate::pipeline_authority::Origin>,
 }
 
-enum TaskGitAuthorization {
-    Legacy(Box<crate::task_git::Authorization>),
-    Developer(crate::development_workspaces::machine_git::Authorization),
-}
-
-impl TaskGitAuthorization {
-    fn deadline(&self) -> GitDeadline {
-        match self {
-            Self::Legacy(a) => a.deadline,
-            Self::Developer(a) => a.deadline,
-        }
-    }
-}
 impl GitAccess {
     fn response(self, response: Response) -> Response {
         match self.deadline {
@@ -612,36 +599,16 @@ async fn admit_git_request(
     repo: &str,
     headers: &HeaderMap,
     operation: GitOperation,
-) -> Result<(HostedRepository, GitAccess, Option<TaskGitAuthorization>), ApiError> {
+) -> Result<(HostedRepository, GitAccess, Option<crate::development_workspaces::machine_git::Authorization>), ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let admission_active = crate::space_admission::active(pool).await?;
     let application_active = crate::central_auth::application_policy_required()?;
-    if admission_active && !application_active && headers.contains_key(crate::task_git::HEADER) {
-        return Err(ApiError::forbidden());
-    }
-
-    let task = if let Some((repository, authorization)) =
-        crate::task_git::admit(state, repo, headers).await?
-    {
-        Some((
-            repository,
-            TaskGitAuthorization::Legacy(Box::new(authorization)),
-        ))
-    } else {
-        crate::development_workspaces::machine_git::admit(
-            state,
-            repo,
-            headers,
-            operation == GitOperation::Write,
-        )
-        .await?
-        .map(|(repository, authorization)| {
-            (repository, TaskGitAuthorization::Developer(authorization))
-        })
-    };
+    let task = crate::development_workspaces::machine_git::admit(
+        state, repo, headers, operation == GitOperation::Write,
+    ).await?;
     if let Some((repository, task)) = task {
         let access = GitAccess {
-            deadline: Some(task.deadline()),
+            deadline: Some(task.deadline),
             ..GitAccess::default()
         };
         return Ok((repository, access, Some(task)));
@@ -780,7 +747,7 @@ async fn run_git_service(
     operation: GitOperation,
     body: Bytes,
     access: GitAccess,
-    task: Option<TaskGitAuthorization>,
+    task: Option<crate::development_workspaces::machine_git::Authorization>,
 ) -> Result<std::fs::File, ApiError> {
     // The owner waiter retains the guard until native Git exits, even if HTTP is cancelled.
     let path = repo_path(&state.git.root, &repository.storage);
@@ -829,14 +796,7 @@ async fn run_git_service(
                     .map_err(|_| ApiError::service_unavailable("Git callback bind unavailable"));
                 let installed = configured.and_then(|port| {
                     let internal = state.git.internal_token.as_deref().unwrap_or("");
-                    match task {
-                        TaskGitAuthorization::Legacy(task) => {
-                            hooks.task_candidate(task, internal, port)
-                        }
-                        TaskGitAuthorization::Developer(task) => {
-                            hooks.developer_candidate(task, internal, port)
-                        }
-                    }
+                    hooks.developer_candidate(task, internal, port)
                 });
                 if let Err(error) = installed {
                     hooks.cleanup();

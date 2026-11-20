@@ -14,7 +14,7 @@
 
 Workspace сохраняет identity, исходники, инструменты, данные и конфигурацию
 между сессиями. Выключение завершает вычислительную часть. Завершение задачи
-или сессии не удаляет окружение. Прежние TaskWorkspace/CI workspace API сохраняются.
+или сессии не удаляет окружение. Независимые CI workspace API принадлежат своему pipeline-контракту.
 
 `development_workspaces.project_id` — delivery configuration Forge; реальные
 `tracker_instance_id/tracker_project_id` хранятся отдельно. Репозиторий и
@@ -42,8 +42,7 @@ Space/application proof и подготовки Tracker продолжают о�
 
 Адаптер постоянной machine identity добавлен в исходники; его локальная
 квалификация, поставка и настоящий initial/rework учитываются отдельно.
-Он использует те же API и `cicd-cli dev-workspace`. Старые task-workspace API
-и legacy delegated credentials сохраняют свой отдельный протокол.
+Он использует текущие API и `cicd-cli dev-workspace`.
 
 Developer получает Central PAT со scopes `ci-cd:read` / `ci-cd:write` и явное
 членство в нужной конфигурации Forge. Локальный профиль сохраняет тип
@@ -162,8 +161,7 @@ CLI сохраняет его постоянное окружение и доб�
 
 Git username выбирает окружение, но не является identity или разрешением.
 Workspace hooks используют отдельный внутренний callback
-`/internal/development-workspace-git-check`; прежний `/internal/task-git-check`
-сохраняет свой request contract и не принимает workspace credential.
+`/internal/development-workspace-git-check`.
 Сервер требует PAT текущего владельца живой сессии и заново читает назначение.
 Push допускает один fast-forward ref — `candidate_ref` из Tracker source binding,
 с сохранённым base ancestor. Проверка повторяется в native pre-receive и

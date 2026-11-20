@@ -582,7 +582,6 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     public(POST, "/api/v1/auth/refresh"),
     public(POST, "/api/v1/auth/logout"),
     system(POST, "/api/v1/internal/git-push"),
-    system(POST, "/api/v1/internal/task-git-check"),
     system(POST, "/api/v1/internal/development-workspace-git-check"),
     system(
         POST,

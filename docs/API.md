@@ -178,12 +178,9 @@ cases и hosted gates на0c8572a. Отдельный actual source57bb gate п�
 не является production ELF/image, installed/live R-readback или deployment proof.
 Readback не выдаёт dispatch и не доказывает принятие результата в Tracker.
 
-Existing Smart HTTP and `/api/v1/internal/task-git-check` support an opt-in own-task candidate
-variant with exact confirmed source binding, fresh Developer authority and
-single-ref CAS. Legacy authentication and ordinary post-receive remain separate;
-pipeline-only child credentials do not grant Git access. Wiring is integrated in
-source; typed/native qualification and generated OpenAPI refresh remain pending.
-[Own-task candidate Git](OWN_TASK_CANDIDATE_GIT.md).
+Developer Git uses the assigned development workspace and its current machine
+identity. The private workspace callback rechecks the assignment before the
+candidate ref is committed; see [development workspaces](DEVELOPMENT_WORKSPACES.md).
 
 `workspace_deploy` source candidate связывает exact Git Compose, retained upstream
 `image_build` и existing RemoteJob temporary app/DB lifecycle с repo commands.
@@ -848,7 +845,7 @@ In-process fixed-window limiter выполняется до auth/handler и во
 | `auth-login` | `POST /api/v1/auth/login` | 30/min |
 | `auth-refresh` | `POST /api/v1/auth/refresh` | 120/min |
 | `auth-logout` | `POST /api/v1/auth/logout` | 120/min |
-| `internal-git-push` | `POST /api/v1/internal/git-push`, `POST /api/v1/internal/task-git-check` | общий лимит 120/min |
+| `internal-git-push` | `POST /api/v1/internal/git-push`, `POST /api/v1/internal/development-workspace-git-check` | общий лимит 120/min |
 | `git-read` / `git-push` | `/git/*` Smart HTTP | 240/min |
 | `artifact-upload` | `POST /api/v1/jobs/{job_id}/artifacts` | 60/min |
 | `api-read` / `api-write` | прочие `/api/*` routes | 1200/min read, 600/min write |
@@ -2119,12 +2116,11 @@ Git Smart HTTP допускает unauthenticated read только для `repo
 
 `POST /api/v1/internal/git-push` вызывается generated `post-receive` hook. Заголовок `X-Internal-Token` обязан совпадать с `CICD_GIT_INTERNAL_TOKEN`, когда токен сконфигурирован.
 
-Этот endpoint принимает только `GitPushEvent`; `task_candidate`, включая
-mixed payload, отклоняется до enqueue, без fallback. Task-only pre-receive и
-prepared reference-transaction используют отдельный
-`POST /api/v1/internal/task-git-check` с `CandidateCheck`. Он требует exact internal
-header И fresh central Git child/current context, возвращает
-`{"verified":true,"triggered":false}` и никогда не создаёт pipeline.
+Этот endpoint принимает только `GitPushEvent`. Workspace hooks используют
+`POST /api/v1/internal/development-workspace-git-check` с закрытым
+`DevelopmentWorkspaceGitCheck`. Callback заново проверяет исходную identity
+и текущее назначение, возвращает `{"verified":true,"triggered":false}`
+и не создаёт pipeline.
 
 ```json
 {

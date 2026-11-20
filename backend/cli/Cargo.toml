@@ -16,7 +16,6 @@ integration = []
 [dependencies]
 urlencoding = "2"
 tempfile = "3"
-pdlc-auth-core = { path = "../../../services-base/base-modules/rust/pdlc-auth-core" }
 pdlc-cli-core = { path = "../../../services-base/base-modules/rust/pdlc-cli-core" }
 anyhow.workspace = true
 clap.workspace = true

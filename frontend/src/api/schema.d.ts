@@ -920,22 +920,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/internal/task-git-check": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["forge_task_git_check"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/jobs/{job_id}/artifacts": {
         parameters: {
             query?: never;
@@ -2862,9 +2846,6 @@ export interface components {
             /** Format: int64 */
             sizeBytes: number;
         };
-        CandidateCheck: {
-            task_candidate: components["schemas"]["GitContext"];
-        };
         CandidateCheckReadback: {
             triggered: boolean;
             verified: boolean;
@@ -3484,22 +3465,6 @@ export interface components {
             /** Format: date-time */
             started_at?: string | null;
             status: string;
-        };
-        GitContext: {
-            /** Format: uuid */
-            chatId: string;
-            intent: components["schemas"]["TaskWorkspaceIntent"];
-            machineSubject: string;
-            newOid: string;
-            oldOid: string;
-            /** Format: uuid */
-            projectId: string;
-            repository: string;
-            /** Format: uuid */
-            runId: string;
-            source: components["schemas"]["SourceBinding"];
-            /** Format: int32 */
-            version: number;
         };
         GitGroupAttachment: {
             /** Format: int64 */
@@ -4617,38 +4582,6 @@ export interface components {
             /** Format: uuid */
             id: string;
             name: string;
-        };
-        SourceBinding: {
-            base_ref: string;
-            candidate_ref: string;
-            /** Format: uuid */
-            confirmation_id: string;
-            content_hash: string;
-            /** Format: int32 */
-            contract_version: number;
-            /** Format: date-time */
-            created_at: string;
-            /** Format: uuid */
-            forge_instance_id: string;
-            namespace: components["schemas"]["NamespaceRef"];
-            owner_subject: string;
-            policy_hash: string;
-            /** Format: uuid */
-            project_id: string;
-            /** Format: uuid */
-            repository_id: string;
-            /** Format: int64 */
-            requirement_revision: number;
-            /** Format: uuid */
-            root_task_id: string;
-            /** Format: uuid */
-            routing_snapshot_id: string;
-            source_hash: string;
-            /** Format: int64 */
-            source_revision: number;
-            /** Format: uuid */
-            task_id: string;
-            tracker_instance_id: string;
         };
         SourceRepository: {
             checkout_path?: string | null;
@@ -6794,7 +6727,9 @@ export interface operations {
     };
     detail: {
         parameters: {
-            query?: never;
+            query?: {
+                wait_for_session?: string | null;
+            };
             header?: never;
             path: {
                 workspace_id: string;
@@ -6864,7 +6799,9 @@ export interface operations {
     };
     operation: {
         parameters: {
-            query?: never;
+            query?: {
+                wait_for_terminal?: boolean;
+            };
             header?: never;
             path: {
                 workspace_id: string;
@@ -7205,65 +7142,6 @@ export interface operations {
                 content?: never;
             };
             401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    forge_task_git_check: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CandidateCheck"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CandidateCheckReadback"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            503: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -217,13 +217,6 @@ pub(crate) async fn read_lifecycle(
     read_task(config, task, "lifecycle").await
 }
 
-pub(crate) async fn read_source_binding(
-    config: &crate::config::SdlcWorkspaceConfig,
-    task: uuid::Uuid,
-) -> Result<(Instant, Value), ApiError> {
-    read_task(config, task, "source-binding").await
-}
-
 async fn read_task(
     config: &crate::config::SdlcWorkspaceConfig,
     task: uuid::Uuid,
