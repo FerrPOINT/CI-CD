@@ -312,13 +312,13 @@ pub(crate) async fn authenticate(
     })
 }
 
-pub(super) async fn repository_access(
-    pool: &PgPool,
+pub(crate) async fn repository_access(
+    database: impl PgExecutor<'_>,
     actor: Uuid,
     repository: Uuid,
     write: bool,
 ) -> Result<(), ApiError> {
-    repository_membership(pool, repository, actor, write, None).await
+    repository_membership(database, repository, actor, write, None).await
 }
 
 // The Git group is the owner of repositories in an installed Tracker project.
