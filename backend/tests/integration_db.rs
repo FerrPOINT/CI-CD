@@ -47,10 +47,10 @@ mod task_pipeline_migration;
 #[path = "support/current_repository_name.rs"]
 mod current_repository_name;
 
-#[path = "support/repository_browsing.rs"]
-mod repository_browsing;
 #[path = "support/current_space_group_migration.rs"]
 mod current_space_group_migration;
+#[path = "support/repository_browsing.rs"]
+mod repository_browsing;
 
 #[path = "support/space_group_fixture.rs"]
 mod space_group_fixture;
@@ -3160,8 +3160,16 @@ async fn commit_pipeline_recipe(worktree: &std::path::Path, recipe: &str) {
     run_git(&["-C", worktree, "add", ".forge-ci.yml"], None).await;
     run_git(
         &[
-            "-C", worktree, "-c", "user.name=Forge CI", "-c", "user.email=ci@example.invalid",
-            "commit", "--quiet", "-m", "fixture recipe",
+            "-C",
+            worktree,
+            "-c",
+            "user.name=Forge CI",
+            "-c",
+            "user.email=ci@example.invalid",
+            "commit",
+            "--quiet",
+            "-m",
+            "fixture recipe",
         ],
         None,
     )
@@ -3171,15 +3179,28 @@ async fn commit_pipeline_recipe(worktree: &std::path::Path, recipe: &str) {
 async fn pipeline_recipe_project(
     pool: &sqlx::PgPool,
     recipe: &str,
-) -> (tempfile::TempDir, Uuid, std::path::PathBuf, std::path::PathBuf) {
+) -> (
+    tempfile::TempDir,
+    Uuid,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
     let root = tempfile::tempdir().expect("owned Git fixture");
     let worktree = root.path().join("worktree");
     let repository_id = Uuid::new_v4();
     let name = format!("it_recipe_{}", repository_id.simple());
     let bare_repo = root.path().join(format!("{name}.git"));
-    run_git(&["init", "--quiet", "--initial-branch=main"], Some(&worktree)).await;
+    run_git(
+        &["init", "--quiet", "--initial-branch=main"],
+        Some(&worktree),
+    )
+    .await;
     commit_pipeline_recipe(&worktree, recipe).await;
-    run_git(&["clone", "--bare", "--quiet", worktree.to_str().unwrap()], Some(&bare_repo)).await;
+    run_git(
+        &["clone", "--bare", "--quiet", worktree.to_str().unwrap()],
+        Some(&bare_repo),
+    )
+    .await;
     sqlx::query("INSERT INTO repositories (id, name) VALUES ($1, $2)")
         .bind(repository_id)
         .bind(&name)
@@ -3187,14 +3208,16 @@ async fn pipeline_recipe_project(
         .await
         .expect("register bare fixture repository");
     let project_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO projects (id, name, repository_url, repository_id) VALUES ($1, $2, $3, $4)")
-        .bind(project_id)
-        .bind(format!("it-recipe-{project_id}"))
-        .bind(format!("http://127.0.0.1/git/{name}.git"))
-        .bind(repository_id)
-        .execute(pool)
-        .await
-        .expect("insert project");
+    sqlx::query(
+        "INSERT INTO projects (id, name, repository_url, repository_id) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(project_id)
+    .bind(format!("it-recipe-{project_id}"))
+    .bind(format!("http://127.0.0.1/git/{name}.git"))
+    .bind(repository_id)
+    .execute(pool)
+    .await
+    .expect("insert project");
     (root, project_id, worktree, bare_repo)
 }
 
@@ -3205,10 +3228,14 @@ async fn pipeline_trigger_replays_same_idempotency_key() {
         &pool,
         "version: 1\njobs:\n  build:\n    commands: [echo build]\n  test:\n    needs: [build]\n    commands: [echo test]\n",
     ).await;
-    let app = authenticated_app_with_git(pool.clone(), cicd::git_host::GitConfig {
-        root: root.path().to_owned(),
-        ..Default::default()
-    }).await;
+    let app = authenticated_app_with_git(
+        pool.clone(),
+        cicd::git_host::GitConfig {
+            root: root.path().to_owned(),
+            ..Default::default()
+        },
+    )
+    .await;
     let key = Uuid::new_v4().to_string();
     let body = r#"{"git_ref":"main","variables":{"deploy_env":"staging"}}"#;
     let first = app
@@ -3241,15 +3268,28 @@ async fn pipeline_trigger_replays_same_idempotency_key() {
 
     commit_pipeline_recipe(&worktree, "stages: []\n").await;
     run_git(
-        &["-C", worktree.to_str().unwrap(), "push", "--quiet", bare_repo.to_str().unwrap(), "main"],
+        &[
+            "-C",
+            worktree.to_str().unwrap(),
+            "push",
+            "--quiet",
+            bare_repo.to_str().unwrap(),
+            "main",
+        ],
         None,
-    ).await;
-    let refused = app.clone().oneshot(
-        Request::post(format!("/api/v1/projects/{project_id}/pipelines"))
-            .header("content-type", "application/json")
-            .header("Idempotency-Key", Uuid::new_v4().to_string())
-            .body(Body::from(body)).unwrap()
-    ).await.unwrap();
+    )
+    .await;
+    let refused = app
+        .clone()
+        .oneshot(
+            Request::post(format!("/api/v1/projects/{project_id}/pipelines"))
+                .header("content-type", "application/json")
+                .header("Idempotency-Key", Uuid::new_v4().to_string())
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
     let replay = app
         .clone()
@@ -9999,7 +10039,11 @@ async fn namespace_git_shares_human_access_without_project_memberships() {
     let schedule = response_json(response).await;
     let schedule_id = schedule["id"].as_str().unwrap();
     space_group_fixture::next(&mut command, DesiredSpaceState::Archived);
-    assert!(space_group_fixture::apply(space_group_fixture::state(&pool), command).await.drained);
+    assert!(
+        space_group_fixture::apply(space_group_fixture::state(&pool), command)
+            .await
+            .drained
+    );
     for (method, path) in [
         ("POST", format!("/api/v1/projects/{project}/schedules")),
         ("PATCH", format!("/api/v1/schedules/{schedule_id}")),
@@ -10070,12 +10114,21 @@ async fn workspace_fixture(
     pool: &sqlx::PgPool,
     namespace: Uuid,
     slug: &str,
-) -> (Uuid, Uuid, pdlc_shared::space_lifecycle::SpaceOwnerCommandV2) {
+) -> (
+    Uuid,
+    Uuid,
+    pdlc_shared::space_lifecycle::SpaceOwnerCommandV2,
+) {
     let group = Uuid::new_v4();
     let repository = Uuid::new_v4();
     let command = space_group_fixture::attach(
-        space_group_fixture::state(pool), namespace, group, slug, "Same project",
-    ).await;
+        space_group_fixture::state(pool),
+        namespace,
+        group,
+        slug,
+        "Same project",
+    )
+    .await;
     sqlx::query("INSERT INTO repositories(id,name,visibility) VALUES($1,$2,'private')")
         .bind(repository)
         .bind(format!("external_{}", repository.simple()))
@@ -10089,8 +10142,7 @@ async fn workspace_fixture(
 #[tokio::test]
 async fn catalog_write_lease_requires_an_active_confirmed_group() {
     let pool = test_pool().await;
-    let (group, repository, _) =
-        workspace_fixture(&pool, Uuid::new_v4(), "write-admission").await;
+    let (group, repository, _) = workspace_fixture(&pool, Uuid::new_v4(), "write-admission").await;
     let state = space_group_fixture::state(&pool);
     for lifecycle in ["active", "archiving", "archived"] {
         sqlx::query("UPDATE forge_space_catalog SET state=$2 WHERE group_id=$1")
@@ -10101,9 +10153,15 @@ async fn catalog_write_lease_requires_an_active_confirmed_group() {
             .unwrap();
         let lease = cicd::repository_catalog::catalog_write_lease(&state, repository).await;
         if lifecycle == "active" {
-            lease.expect("active confirmed group admits the writer").rollback().await.unwrap();
+            lease
+                .expect("active confirmed group admits the writer")
+                .rollback()
+                .await
+                .unwrap();
         } else {
-            let error = lease.err().expect("closed lifecycle must reject admission before any effect");
+            let error = lease
+                .err()
+                .expect("closed lifecycle must reject admission before any effect");
             let response = axum::response::IntoResponse::into_response(error);
             assert_eq!(response.status(), StatusCode::CONFLICT, "{lifecycle}");
             assert_eq!(
@@ -10414,8 +10472,7 @@ async fn deployment_maintenance_follows_owned_execution_and_preserves_manual_his
 async fn delivery_configurations_replay_and_archive_preserve_identity_and_history() {
     let pool = test_pool().await;
     let namespace = Uuid::new_v4();
-    let (_, repository, mut command) =
-        workspace_fixture(&pool, namespace, "delivery-group").await;
+    let (_, repository, mut command) = workspace_fixture(&pool, namespace, "delivery-group").await;
     let app = authenticated_app(pool.clone()).await;
     let operation = Uuid::new_v4();
     let input =
@@ -10488,7 +10545,11 @@ async fn delivery_configurations_replay_and_archive_preserve_identity_and_histor
         StatusCode::CONFLICT
     );
     space_group_fixture::next(&mut command, DesiredSpaceState::Archived);
-    assert!(space_group_fixture::apply(space_group_fixture::state(&pool), command).await.drained);
+    assert!(
+        space_group_fixture::apply(space_group_fixture::state(&pool), command)
+            .await
+            .drained
+    );
     assert_eq!(
         response_json(app.clone().oneshot(create()).await.unwrap()).await,
         a,
@@ -10629,7 +10690,8 @@ async fn corrupted_binding_rejects_repository_configuration_writes() {
         .execute(&pool)
         .await
         .unwrap();
-    let create = || Request::post(format!(
+    let create = || {
+        Request::post(format!(
         "/api/v1/catalog/repositories/{repository}/delivery-configs"
     ))
     .header("content-type", "application/json")
@@ -10637,7 +10699,8 @@ async fn corrupted_binding_rejects_repository_configuration_writes() {
         serde_json::json!({"operation_id":Uuid::new_v4(),"name":"Build","default_branch":"main"})
             .to_string(),
     ))
-    .unwrap();
+    .unwrap()
+    };
     assert_eq!(
         app.clone().oneshot(create()).await.unwrap().status(),
         StatusCode::SERVICE_UNAVAILABLE
@@ -10649,14 +10712,10 @@ async fn corrupted_binding_rejects_repository_configuration_writes() {
         .await
         .unwrap();
     assert_eq!(
-        app.oneshot(create())
-        .await
-        .unwrap()
-        .status(),
+        app.oneshot(create()).await.unwrap().status(),
         StatusCode::OK
     );
 }
-
 
 #[tokio::test]
 async fn legacy_configuration_delete_preserves_history_and_allows_empty_configuration() {

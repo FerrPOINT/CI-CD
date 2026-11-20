@@ -175,17 +175,24 @@ pub async fn verified_repositories(
     if owner.get::<String, _>("state") != "active" {
         return Err(ApiError::forbidden());
     }
-    let repositories = rows.into_iter().filter_map(|row| {
-        row.get::<Option<Uuid>, _>("id").map(|repository_id| SpaceRepositoryItem {
-            forge_instance_id,
-            repository_id,
-            public_name: row.get("public_name"),
-            kind: row.get("kind"),
+    let repositories = rows
+        .into_iter()
+        .filter_map(|row| {
+            row.get::<Option<Uuid>, _>("id")
+                .map(|repository_id| SpaceRepositoryItem {
+                    forge_instance_id,
+                    repository_id,
+                    public_name: row.get("public_name"),
+                    kind: row.get("kind"),
+                })
         })
-    }).collect();
+        .collect();
 
     Ok(Json(SpaceRepositoryPage {
-        space: SpaceRef { registry_instance_id, space_id },
+        space: SpaceRef {
+            registry_instance_id,
+            space_id,
+        },
         repositories,
     }))
 }
@@ -209,7 +216,9 @@ pub async fn verified_repository(
     .map_err(catalog_database_error)?
     .ok_or_else(ApiError::not_found)?;
     let namespace = crate::namespace::confirm_space_owner(
-        row.get("registry_instance_id"), row.get("space_id"), row.get("participant_instance_id"),
+        row.get("registry_instance_id"),
+        row.get("space_id"),
+        row.get("participant_instance_id"),
     )?;
     if row.get::<String, _>("state") != "active"
         || namespace.registry_instance_id != query.registry_instance_id
@@ -218,8 +227,11 @@ pub async fn verified_repository(
         return Err(ApiError::forbidden());
     }
     Ok(Json(VerifiedRepository {
-        namespace, forge_instance_id: crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?,
-        repository_id: id, public_name: row.get("public_name"), kind: row.get("kind"),
+        namespace,
+        forge_instance_id: crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?,
+        repository_id: id,
+        public_name: row.get("public_name"),
+        kind: row.get("kind"),
     }))
 }
 
@@ -990,12 +1002,5 @@ pub async fn pull_action(
     Json(input): Json<crate::pulls::PrAction>,
 ) -> Result<Json<crate::pulls::PullRequest>, ApiError> {
     let storage = storage_by_id(state.pool.as_ref().ok_or_else(ApiError::unavailable)?, id).await?;
-    crate::pulls::act_in_repository(
-        state,
-        storage,
-        number,
-        extensions,
-        input,
-    )
-    .await
+    crate::pulls::act_in_repository(state, storage, number, extensions, input).await
 }
