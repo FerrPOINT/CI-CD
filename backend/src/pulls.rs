@@ -823,7 +823,7 @@ pub(crate) async fn create_pull_request(
 
 pub(crate) async fn create_in_repository(
     state: std::sync::Arc<AppState>,
-    claims: Option<crate::auth::AccessClaims>,
+    claims: Option<cicd_app::auth::AccessClaims>,
     permit: Option<RepositoryWrite>,
     identity: Option<crate::api::authz_mw::VerifiedRequestIdentity>,
     mut input: CreatePullRequest,
