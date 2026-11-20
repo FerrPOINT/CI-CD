@@ -136,7 +136,7 @@ pub async fn task_reader(
     let tracker = Uuid::new_v4();
     let task = Uuid::new_v4();
     let reference = serde_json::json!({"tracker_instance_id":tracker,"task_id":task});
-    let now = chrono::Utc::now().timestamp();
+    let now = sqlx::types::chrono::Utc::now().timestamp();
     let readback = serde_json::json!({
         "space":{"registry_instance_id":registry,"space_id":namespace},
         "project":{"tracker_instance_id":tracker,"project_id":Uuid::new_v4()},
