@@ -92,6 +92,13 @@ pub(crate) async fn read_namespace_task(
     .map_err(|_| unavailable())?
 }
 
+#[derive(serde::Deserialize)]
+pub(super) struct TestedPullRequest {
+    pub repository_id: Uuid,
+    pub pull_request_id: Uuid,
+    pub head_sha: String,
+}
+
 pub(super) async fn read_assignment(
     namespace: &NamespaceRef,
     workspace: &cicd_infra::development_workspace::Workspace,
@@ -102,7 +109,7 @@ pub(super) async fn read_assignment(
     (
         super::assignment::WorkspaceAssignment,
         Option<super::assignment::WorkspacePreparation>,
-        Option<String>,
+        Option<Vec<TestedPullRequest>>,
     ),
     ApiError,
 > {
@@ -137,10 +144,11 @@ pub(super) async fn read_assignment(
         workspace.id,
         access,
     )?;
-    let tested_commit = context["execution"]["tested_candidate_commit"]
-        .as_str()
-        .map(str::to_owned);
-    Ok((assignment, preparation, tested_commit))
+    let tested_pull_requests = serde_json::from_value(
+        context["execution"]["tested_pull_requests"].clone(),
+    )
+    .map_err(|_| unavailable())?;
+    Ok((assignment, preparation, tested_pull_requests))
 }
 
 async fn get(client: &Client, url: Url, token: &str) -> Result<Value, ApiError> {
