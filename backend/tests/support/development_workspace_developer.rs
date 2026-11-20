@@ -794,10 +794,10 @@ async fn child(data: serde_json::Value) {
         "/api/v1/task-pulls?tracker_instance_id={}&task_id={task}",
         id("tracker_instance_id"),
     );
-    let (status, catalog) = http(&app, "GET", &task_pulls, Some(TOKEN), json!(null)).await;
-    assert_eq!(status, StatusCode::OK, "{catalog}");
-    assert_eq!(catalog["total"], 2);
-    let listed = catalog["items"].as_array().unwrap();
+    let (status, task_catalog) = http(&app, "GET", &task_pulls, Some(TOKEN), json!(null)).await;
+    assert_eq!(status, StatusCode::OK, "{task_catalog}");
+    assert_eq!(task_catalog["total"], 2);
+    let listed = task_catalog["items"].as_array().unwrap();
     assert!(listed.iter().any(|item| item["id"] == pull["id"]));
     assert!(listed.iter().any(|item| item["id"] == second_pull["id"]));
     assert_eq!(
@@ -914,9 +914,9 @@ async fn child(data: serde_json::Value) {
     checks::exercise_profile_adoption(&app,&pool,workspace,&data,catalog.path(),begin,binding).await;
     checks::exercise_devops(&app,&pool,workspace,&data,catalog.path(),artifacts.path(),begin).await;
     exercise_automatic_memberships(&app, &pool, &data, &pull).await;
-    let (status, catalog) = http(&app, "GET", &task_pulls, Some(REVIEWER_TOKEN), json!(null)).await;
-    assert_eq!(status, StatusCode::OK, "{catalog}");
-    assert_eq!(catalog["total"], 2);
+    let (status, task_catalog) = http(&app, "GET", &task_pulls, Some(REVIEWER_TOKEN), json!(null)).await;
+    assert_eq!(status, StatusCode::OK, "{task_catalog}");
+    assert_eq!(task_catalog["total"], 2);
 
     let primary_storage: String = sqlx::query_scalar(
         "SELECT storage_name FROM repository_catalog WHERE id=$1",
