@@ -64,6 +64,12 @@ describe("api client errors", () => {
     expect(error.message).toBe("forbidden");
     expect(error.requestId).toBe("11111111-1111-4111-8111-111111111111");
     expect(error.retryAfterSeconds).toBe(12);
+    expect(error.body).toMatchObject({
+      error: {
+        code: "permission_denied",
+        request_id: "11111111-1111-4111-8111-111111111111",
+      },
+    });
     expect(error.details).toEqual([
       { field: "role", code: "requires_admin", message: "admin role required" },
     ]);

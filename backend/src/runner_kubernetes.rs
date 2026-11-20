@@ -598,7 +598,7 @@ async fn publish_build(
     kube: &Config,
     job: &JobRow,
     lease: &EmbeddedJobLease,
-    spec: &crate::domain::image_build::ImageBuildSpec,
+    spec: &cicd_domain::image_build::ImageBuildSpec,
     workspace: &Path,
     registry: &str,
 ) -> anyhow::Result<PathBuf> {
@@ -610,7 +610,7 @@ async fn publish_build(
         .as_str()
         .context("builder digest missing")?;
     ensure!(
-        crate::domain::image_build::valid_image_id(digest),
+        cicd_domain::image_build::valid_image_id(digest),
         "invalid registry digest"
     );
     let repository = registry.rsplit_once(':').context("registry tag missing")?.0;
@@ -634,7 +634,7 @@ async fn publish_build(
             && config["config"]["Labels"]["io.forge.attempt"] == lease.attempt_id.to_string(),
         "registry provenance mismatch"
     );
-    let descriptor = crate::domain::image_build::OciCandidateDescriptor::new(
+    let descriptor = cicd_domain::image_build::OciCandidateDescriptor::new(
         image_id.into(),
         job.commit_sha.clone().context("pin missing")?,
         spec.readable_schema_versions.clone(),

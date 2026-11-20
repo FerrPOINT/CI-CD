@@ -1,7 +1,7 @@
 //! V1 must not gain delivery authority by adding routes or caller-owned JSON.
 use super::tests::fixture;
 use super::*;
-use crate::domain::sdlc_workspace::WorkspaceRole;
+use cicd_domain::sdlc_workspace::WorkspaceRole;
 
 fn devops() -> (TaskCredentialContext, AuthContext, SdlcWorkspaceConfig) {
     let (mut context, mut central, config, _) = fixture();

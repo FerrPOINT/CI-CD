@@ -73,7 +73,7 @@ import {
 } from "@/api/hooks";
 
 import { QueryState } from "@/shared/ui/query-state";
-import { useDebouncedValue } from "@pdlc/ui/lib";
+import { formatBytes, useDebouncedValue } from "@pdlc/ui/lib";
 import type { Release, RepositoryRef } from "@/api/types";
 
 const browserTabs = [
@@ -101,17 +101,6 @@ function formatDate(value: string, locale: string): string {
 function parsePage(value: string | null): number {
   const page = Number(value);
   return Number.isSafeInteger(page) && page > 0 ? page : 1;
-}
-
-function formatBytes(value: number, locale: string): string {
-  const units = ["B", "KiB", "MiB", "GiB"];
-  let amount = Math.max(0, value);
-  let unit = 0;
-  while (amount >= 1024 && unit < units.length - 1) {
-    amount /= 1024;
-    unit += 1;
-  }
-  return `${new Intl.NumberFormat(locale, { maximumFractionDigits: unit === 0 ? 0 : 1 }).format(amount)} ${units[unit]}`;
 }
 
 export function RepositoryBrowserPage({
@@ -762,7 +751,7 @@ function FilePreview({
         {query.data && (
           <ResourceListDescription asChild>
             <span>
-              {formatBytes(query.data.size, i18n.language)} ·{" "}
+              {formatBytes(query.data.size, { locale: i18n.language })} ·{" "}
               {query.data.sha.slice(0, 7)}
             </span>
           </ResourceListDescription>

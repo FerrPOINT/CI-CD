@@ -46,7 +46,7 @@ impl RequiredOwner {
             sqlx::query("INSERT INTO users(id,username,role,enabled,central_sub) VALUES($1,$2,'admin',true,$3)")
                 .bind(local).bind(format!("sync-owner-{local}")).bind(id.to_string()).execute(pool).await.unwrap();
             sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,user_id,scopes) VALUES($1,'Owned fixture',$2,'fixture',$3,ARRAY['api:read','api:write','git:write','ci-cd:read','ci-cd:write'])")
-                .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(token)).bind(local).execute(pool).await.unwrap();
+                .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(token)).bind(local).execute(pool).await.unwrap();
         }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let issuer = format!("http://{}", listener.local_addr().unwrap());

@@ -91,12 +91,12 @@ async fn coordinator_only_private_transport_and_no_store_rejections() {
         .route("/auth/tokens/introspect",get(move|headers:HeaderMap|async move {
             let token=headers.get("authorization").and_then(|v|v.to_str().ok()).unwrap_or("");
             let (subject,role,scopes,expired)=match token {
-                "Bearer sdlc_pat_owner_slow"=>{tokio::time::sleep(std::time::Duration::from_secs(12)).await;(coordinator,"service_account",vec!["ci-cd:identity-lifecycle"],false)},
-                "Bearer sdlc_pat_owner_valid"=>(coordinator,"service_account",vec!["ci-cd:identity-lifecycle"],false),
-                "Bearer sdlc_pat_owner_human"=>(coordinator,"admin",vec!["ci-cd:identity-lifecycle"],false),
-                "Bearer sdlc_pat_owner_unregistered"=>(stranger,"service_account",vec!["ci-cd:identity-lifecycle"],false),
-                "Bearer sdlc_pat_owner_scope"=>(coordinator,"service_account",vec!["ci-cd:write"],false),
-                "Bearer sdlc_pat_owner_expired"=>(coordinator,"service_account",vec!["ci-cd:identity-lifecycle"],true),
+                "Bearer pdlc_pat_owner_slow"=>{tokio::time::sleep(std::time::Duration::from_secs(12)).await;(coordinator,"service_account",vec!["ci-cd:identity-lifecycle"],false)},
+                "Bearer pdlc_pat_owner_valid"=>(coordinator,"service_account",vec!["ci-cd:identity-lifecycle"],false),
+                "Bearer pdlc_pat_owner_human"=>(coordinator,"admin",vec!["ci-cd:identity-lifecycle"],false),
+                "Bearer pdlc_pat_owner_unregistered"=>(stranger,"service_account",vec!["ci-cd:identity-lifecycle"],false),
+                "Bearer pdlc_pat_owner_scope"=>(coordinator,"service_account",vec!["ci-cd:write"],false),
+                "Bearer pdlc_pat_owner_expired"=>(coordinator,"service_account",vec!["ci-cd:identity-lifecycle"],true),
                 _=>return (StatusCode::UNAUTHORIZED,Json(json!({}))),
             };
             let now=chrono::Utc::now();
@@ -129,7 +129,7 @@ async fn coordinator_only_private_transport_and_no_store_rejections() {
             subject: Uuid::new_v4().to_string(),
         },
     };
-    let jwt=jsonwebtoken::encode(&jsonwebtoken::Header::default(),&json!({"iss":request.identity.issuer,"aud":"sdlc","sub":coordinator,"role":"service_account","scope":["ci-cd:identity-lifecycle"],"iat":chrono::Utc::now().timestamp(),"exp":chrono::Utc::now().timestamp()+60}),&jsonwebtoken::EncodingKey::from_secret(b"fixture-unaccepted-jwt-key")).unwrap();
+    let jwt=jsonwebtoken::encode(&jsonwebtoken::Header::default(),&json!({"iss":request.identity.issuer,"aud":"pdlc","sub":coordinator,"role":"service_account","scope":["ci-cd:identity-lifecycle"],"iat":chrono::Utc::now().timestamp(),"exp":chrono::Utc::now().timestamp()+60}),&jsonwebtoken::EncodingKey::from_secret(b"fixture-unaccepted-jwt-key")).unwrap();
     let body = serde_json::to_value(&request).unwrap();
     let path = format!(
         "/api/internal/v1/user-deletions/{}/check",
@@ -137,7 +137,7 @@ async fn coordinator_only_private_transport_and_no_store_rejections() {
     );
     let checks = async move {
         assert_eq!(
-            call(&app, &path, Some("sdlc_pat_owner_slow"), body.clone())
+            call(&app, &path, Some("pdlc_pat_owner_slow"), body.clone())
                 .await
                 .0,
             StatusCode::SERVICE_UNAVAILABLE,
@@ -155,9 +155,9 @@ async fn coordinator_only_private_transport_and_no_store_rejections() {
             StatusCode::UNAUTHORIZED
         );
         for token in [
-            "sdlc_pat_owner_human",
-            "sdlc_pat_owner_unregistered",
-            "sdlc_pat_owner_scope",
+            "pdlc_pat_owner_human",
+            "pdlc_pat_owner_unregistered",
+            "pdlc_pat_owner_scope",
         ] {
             assert_eq!(
                 call(&app, &path, Some(token), body.clone()).await.0,
@@ -166,7 +166,7 @@ async fn coordinator_only_private_transport_and_no_store_rejections() {
             );
         }
         assert_eq!(
-            call(&app, &path, Some("sdlc_pat_owner_expired"), body.clone())
+            call(&app, &path, Some("pdlc_pat_owner_expired"), body.clone())
                 .await
                 .0,
             StatusCode::UNAUTHORIZED
@@ -174,7 +174,7 @@ async fn coordinator_only_private_transport_and_no_store_rejections() {
         let mut foreign = body.clone();
         foreign["identity"]["issuer"] = "https://other.example.test".into();
         assert_eq!(
-            call(&app, &path, Some("sdlc_pat_owner_valid"), foreign)
+            call(&app, &path, Some("pdlc_pat_owner_valid"), foreign)
                 .await
                 .0,
             StatusCode::FORBIDDEN
@@ -182,13 +182,13 @@ async fn coordinator_only_private_transport_and_no_store_rejections() {
         let mut wrong_operation = body.clone();
         wrong_operation["operation_id"] = Uuid::new_v4().to_string().into();
         assert_eq!(
-            call(&app, &path, Some("sdlc_pat_owner_valid"), wrong_operation)
+            call(&app, &path, Some("pdlc_pat_owner_valid"), wrong_operation)
                 .await
                 .0,
             StatusCode::UNPROCESSABLE_ENTITY
         );
         assert_eq!(
-            call(&app, &path, Some("sdlc_pat_owner_valid"), json!({}))
+            call(&app, &path, Some("pdlc_pat_owner_valid"), json!({}))
                 .await
                 .0,
             StatusCode::UNPROCESSABLE_ENTITY
@@ -211,7 +211,7 @@ async fn coordinator_only_private_transport_and_no_store_rejections() {
             StatusCode::PAYLOAD_TOO_LARGE
         );
         assert_eq!(
-            call(&app, &path, Some("sdlc_pat_owner_valid"), body.clone())
+            call(&app, &path, Some("pdlc_pat_owner_valid"), body.clone())
                 .await
                 .0,
             StatusCode::OK
@@ -220,7 +220,7 @@ async fn coordinator_only_private_transport_and_no_store_rejections() {
         let response = call(
             &app,
             &freeze_path,
-            Some("sdlc_pat_owner_valid"),
+            Some("pdlc_pat_owner_valid"),
             body.clone(),
         )
         .await;
@@ -232,7 +232,7 @@ async fn coordinator_only_private_transport_and_no_store_rejections() {
             call(
                 &app,
                 &freeze_path,
-                Some("sdlc_pat_owner_valid"),
+                Some("pdlc_pat_owner_valid"),
                 body.clone()
             )
             .await
@@ -241,7 +241,7 @@ async fn coordinator_only_private_transport_and_no_store_rejections() {
         );
         let release = path.replace("/check", "/release");
         assert_eq!(
-            call(&app, &release, Some("sdlc_pat_owner_valid"), body.clone())
+            call(&app, &release, Some("pdlc_pat_owner_valid"), body.clone())
                 .await
                 .0,
             StatusCode::OK
@@ -250,7 +250,7 @@ async fn coordinator_only_private_transport_and_no_store_rejections() {
             call(
                 &app,
                 &freeze_path,
-                Some("sdlc_pat_owner_valid"),
+                Some("pdlc_pat_owner_valid"),
                 body.clone()
             )
             .await

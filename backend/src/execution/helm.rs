@@ -1,7 +1,7 @@
 //! Persistent Helm releases use a separate operator grant, never normal job rights.
 use super::kubernetes::{Execution, HelmGrant, Scope};
-use crate::domain::helm_deploy::{DeploymentObservation, DeploymentOffer};
 use anyhow::{Context, ensure};
+use cicd_domain::helm_deploy::{DeploymentObservation, DeploymentOffer};
 use std::path::Path;
 
 pub fn command(
@@ -53,7 +53,7 @@ fn observation(
         namespace_uid: grant.namespace_uid,
         release_revision: receipt
             .as_ref()
-            .map(|r: &crate::domain::helm_deploy::DeploymentReceipt| r.release_revision)
+            .map(|r: &cicd_domain::helm_deploy::DeploymentReceipt| r.release_revision)
             .or_else(|| {
                 value["releaseRevision"]
                     .as_i64()

@@ -3,12 +3,12 @@ use crate::{
     api::{ApiError, AppState},
     config::SdlcWorkspaceConfig,
     delegated_credentials::digest,
-    domain::sdlc_workspace::{TaskWorkspaceIntent, WorkspaceRole},
 };
 use axum::http::{HeaderMap, header};
 use chrono::{DateTime, Utc};
+use cicd_domain::sdlc_workspace::{TaskWorkspaceIntent, WorkspaceRole};
 use pdlc_auth_core::AuthContext;
-use pdlc_shared::resource_context::{NamespaceRef, OwnerCommand};
+use pdlc_shared::resource_context::NamespaceRef;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -252,9 +252,7 @@ async fn verify(
     token: &str,
 ) -> Result<crate::git_host::GitDeadline, ApiError> {
     context.validate()?;
-    let (ctx, child_until) = crate::central_auth::try_central_child(token)
-        .await?
-        .ok_or_else(ApiError::forbidden)?;
+    let (ctx, child_until) = crate::central_auth::delegated_central(token).await?;
     identity(&ctx, &state.config.sdlc_workspace, context)?;
     let mut clock = crate::git_host::GitDeadline::native(child_until)?;
     if let Some(owner_clock) = verify_context(state, context).await? {
@@ -298,33 +296,34 @@ async fn verify_context(
 ) -> Result<Option<crate::git_host::GitDeadline>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let mut conn = pool.acquire().await.map_err(ApiError::internal)?;
-    if !cicd_infra::sdlc_workspace::task_project_matches(
+    if !crate::api::sdlc_workspace::task_pipeline::task_project_matches(
         &mut conn,
+        &state.config.sdlc_workspace,
         context.project_id,
         &context.intent,
     )
-    .await
-    .map_err(ApiError::internal)?
+    .await?
     {
         return Err(ApiError::forbidden());
     }
-    let row = sqlx::query("SELECT r.group_id,g.slug||'/'||r.slug AS public_name,b.command,r.storage_name FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id JOIN forge_namespace_bindings b ON b.resource_id=g.id WHERE r.id=$1 AND r.kind='hosted' AND r.ready AND b.state='active'")
-        .bind(context.source.repository_id).fetch_optional(&mut *conn).await.map_err(ApiError::internal)?.ok_or_else(ApiError::forbidden)?;
-    let command: OwnerCommand =
-        serde_json::from_value(row.try_get("command").map_err(ApiError::internal)?)
-            .map_err(|_| ApiError::forbidden())?;
-    crate::namespace::validate_projection(&command)?;
-    if command.namespace != context.source.namespace
-        || command.resource.instance_id != context.source.forge_instance_id
-        || command.resource.resource_id
-            != row
-                .try_get::<Uuid, _>("group_id")
-                .map_err(ApiError::internal)?
-        || command.state != "active"
-        || context.repository
-            != row
-                .try_get::<String, _>("public_name")
-                .map_err(ApiError::internal)?
+    let row = sqlx::query(
+        "SELECT g.slug||'/'||r.slug AS public_name,r.storage_name,c.registry_instance_id,c.space_id,
+                c.command->>'participant_instance_id' AS participant_instance_id
+         FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id
+         JOIN forge_space_catalog c ON c.group_id=g.id
+         WHERE r.id=$1 AND r.kind='hosted' AND r.ready AND c.state='active'",
+    )
+    .bind(context.source.repository_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(ApiError::forbidden)?;
+    let namespace = crate::namespace::confirm_space_owner(
+        row.get("registry_instance_id"), row.get("space_id"), row.get("participant_instance_id"),
+    )?;
+    if namespace != context.source.namespace
+        || crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")? != context.source.forge_instance_id
+        || context.repository != row.get::<String, _>("public_name")
     {
         return Err(ApiError::forbidden());
     }
@@ -396,7 +395,8 @@ async fn verify_context(
             {
                 return Err(ApiError::forbidden());
             }
-            clock = clock.map(|clock| clock.intersect(crate::git_host::GitDeadline::admission(&proof)));
+            clock =
+                clock.map(|clock| clock.intersect(crate::git_host::GitDeadline::admission(&proof)));
         }
     }
     if let Some(clock) = clock {

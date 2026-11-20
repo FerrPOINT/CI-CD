@@ -148,7 +148,7 @@ function AdministrativeRepositoryConfigurations({
           },
         );
       }
-      journal.clear();
+      journal.clear(command);
       form.reset();
       setManagement(null);
     });

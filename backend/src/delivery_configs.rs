@@ -1,8 +1,9 @@
 //! CI configurations retain legacy project IDs; repository identity owns checkout.
-use crate::api::{ApiError, AppState};
+use crate::api::{ApiError, AppState, authz_mw::VerifiedRequestIdentity};
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
+    response::{IntoResponse, Response},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -86,15 +87,15 @@ pub async fn push_decision_for_ref(
 pub async fn configuration_visible(
     pool: &sqlx::PgPool,
     id: Uuid,
-    claims: &crate::auth::AccessClaims,
+    claims: &cicd_app::auth::AccessClaims,
 ) -> Result<bool, ApiError> {
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects p WHERE p.id=$1 AND ($2 OR EXISTS(SELECT 1 FROM project_memberships m WHERE m.project_id=p.id AND m.user_id=$3) OR EXISTS(SELECT 1 FROM tenant_memberships tm JOIN tenants t ON t.id=tm.tenant_id WHERE tm.tenant_id=p.tenant_id AND tm.user_id=$3 AND t.status='active') OR EXISTS(SELECT 1 FROM repository_catalog r JOIN forge_namespace_bindings b ON b.resource_id=r.group_id WHERE r.id=p.repository_id)))").bind(id).bind(claims.role=="admin").bind(claims.sub).fetch_one(pool).await.map_err(ApiError::internal)
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects p WHERE p.id=$1 AND ($2 OR EXISTS(SELECT 1 FROM project_memberships m WHERE m.project_id=p.id AND m.user_id=$3) OR EXISTS(SELECT 1 FROM tenant_memberships tm JOIN tenants t ON t.id=tm.tenant_id WHERE tm.tenant_id=p.tenant_id AND tm.user_id=$3 AND t.status='active') OR EXISTS(SELECT 1 FROM repository_catalog r JOIN forge_space_catalog c ON c.group_id=r.group_id WHERE r.id=p.repository_id)))").bind(id).bind(claims.role=="admin").bind(claims.sub).fetch_one(pool).await.map_err(ApiError::internal)
 }
 #[utoipa::path(get,operation_id="forge_delivery_get",path="/api/v1/delivery-configurations/{id}",tag="delivery-configurations",params(("id"=Uuid,Path)),responses((status=200,body=DeliveryConfig)))]
 pub async fn get(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
-    Extension(claims): Extension<crate::auth::AccessClaims>,
+    Extension(claims): Extension<cicd_app::auth::AccessClaims>,
 ) -> Result<Json<DeliveryConfig>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     if !configuration_visible(pool, id, &claims).await? {
@@ -107,7 +108,7 @@ pub async fn get(
 pub async fn readback(
     State(state): State<Arc<AppState>>,
     Path((id, operation)): Path<(Uuid, Uuid)>,
-    Extension(claims): Extension<crate::auth::AccessClaims>,
+    Extension(claims): Extension<cicd_app::auth::AccessClaims>,
 ) -> Result<Json<DeliveryConfig>, ApiError> {
     let value:serde_json::Value=sqlx::query_scalar("SELECT readback FROM delivery_configuration_operations WHERE operation_id=$1 AND repository_id=$2 AND actor_id=$3").bind(operation).bind(id).bind(claims.sub).fetch_optional(state.pool.as_ref().ok_or_else(ApiError::unavailable)?).await.map_err(ApiError::internal)?.ok_or_else(ApiError::not_found)?;
     Ok(Json(serde_json::from_value(value).map_err(|_| {
@@ -118,24 +119,34 @@ async fn read_configs(
     pool: &sqlx::PgPool,
     repo: Option<Uuid>,
     query: ConfigQuery,
-    claims: Option<&crate::auth::AccessClaims>,
-) -> Result<ConfigPage, ApiError> {
-    let user = claims.map(|c| c.sub);
-    let admin = claims.is_some_and(|c| c.role == "admin");
-    let registry = crate::workspace_projects::catalog_registry()?;
-    if !query.unbound.unwrap_or(false) {
-        crate::workspace_projects::validate_catalog(pool, registry).await?;
-    }
+    identity: &VerifiedRequestIdentity,
+) -> Result<Response, ApiError> {
     if query.registry_instance_id.is_some() != query.namespace_id.is_some() {
         return Err(ApiError::bad_request("invalid_namespace_ref"));
     }
-    let filter = " WHERE ($1::uuid IS NULL OR p.repository_id=$1) AND (NOT $2 OR p.repository_id IS NULL) AND position(lower($3) in lower(p.name))>0 AND ($4 OR EXISTS(SELECT 1 FROM project_memberships m WHERE m.project_id=p.id AND m.user_id=$5) OR EXISTS(SELECT 1 FROM tenant_memberships tm JOIN tenants t ON t.id=tm.tenant_id WHERE tm.tenant_id=p.tenant_id AND tm.user_id=$5 AND t.status='active') OR EXISTS(SELECT 1 FROM repository_catalog r JOIN forge_namespace_bindings b ON b.resource_id=r.group_id WHERE r.id=p.repository_id))";
-    let search = query.search.unwrap_or_default();
+    identity.require_scope("ci-cd:read")?;
+    let user = identity.claims.sub;
+    let admin = identity.claims.role == "admin";
     let unbound = query.unbound.unwrap_or(false);
-    let filter = format!(
-        "{filter} AND ($6::uuid IS NULL OR EXISTS(SELECT 1 FROM repository_catalog rc JOIN forge_namespace_bindings nb ON nb.resource_id=rc.group_id WHERE rc.id=p.repository_id AND nb.registry_instance_id=$6 AND nb.namespace_id=$7)) AND (NOT $8 OR EXISTS(SELECT 1 FROM repository_catalog mr JOIN forge_namespace_bindings mb ON mb.resource_id=mr.group_id JOIN forge_workspace_projects mw ON mw.registry_instance_id=mb.registry_instance_id AND mw.namespace_id=mb.namespace_id WHERE mr.id=p.repository_id)) AND NOT EXISTS(SELECT 1 FROM repository_catalog rc JOIN forge_namespace_bindings nb ON nb.resource_id=rc.group_id WHERE rc.id=p.repository_id AND nb.registry_instance_id<>$9)"
-    );
-    let total = sqlx::query_scalar(&format!("SELECT count(*) FROM projects p{filter}"))
+    let catalog = if unbound { None } else {
+        Some(crate::workspace_spaces::admitted_catalog(pool, identity).await?)
+    };
+    let groups = catalog.as_ref().map_or(&[][..], |scope| scope.groups.as_slice());
+    let search = query.search.unwrap_or_default();
+    let filter = " FROM projects p
+        LEFT JOIN repository_catalog r ON r.id=p.repository_id
+        LEFT JOIN git_groups g ON g.id=r.group_id
+        LEFT JOIN forge_space_catalog c ON c.group_id=g.id
+        WHERE ($1::uuid IS NULL OR p.repository_id=$1)
+          AND (NOT $2 OR p.repository_id IS NULL)
+          AND position(lower($3) in lower(p.name))>0
+          AND (c.group_id=ANY($9::uuid[]) OR (c.group_id IS NULL AND NOT coalesce(g.namespace_managed,false)
+            AND ($4 OR EXISTS(SELECT 1 FROM project_memberships m WHERE m.project_id=p.id AND m.user_id=$5)
+              OR EXISTS(SELECT 1 FROM tenant_memberships tm JOIN tenants t ON t.id=tm.tenant_id
+                        WHERE tm.tenant_id=p.tenant_id AND tm.user_id=$5 AND t.status='active'))))
+          AND ($6::uuid IS NULL OR (c.registry_instance_id=$6 AND c.space_id=$7))
+          AND (NOT $8 OR c.group_id IS NOT NULL)";
+    let total = sqlx::query_scalar(&format!("SELECT count(*){filter}"))
         .bind(repo)
         .bind(unbound)
         .bind(&search)
@@ -144,12 +155,12 @@ async fn read_configs(
         .bind(query.registry_instance_id)
         .bind(query.namespace_id)
         .bind(query.managed.unwrap_or(false))
-        .bind(registry)
+        .bind(groups)
         .fetch_one(pool)
         .await
         .map_err(ApiError::internal)?;
     let sql = format!(
-        "SELECT p.id,p.name,p.repository_id,p.repository_url,p.default_branch,p.max_running_jobs,p.created_at,COALESCE(display_group.slug||'/'||display_repo.slug,display_repo.slug) AS repository_name FROM projects p LEFT JOIN repository_catalog display_repo ON display_repo.id=p.repository_id LEFT JOIN git_groups display_group ON display_group.id=display_repo.group_id{filter} ORDER BY p.name,p.id LIMIT $10 OFFSET $11"
+        "SELECT p.id,p.name,p.repository_id,p.repository_url,p.default_branch,p.max_running_jobs,p.created_at,COALESCE(g.slug||'/'||r.slug,r.slug) AS repository_name{filter} ORDER BY p.name,p.id LIMIT $10 OFFSET $11"
     );
     let items = sqlx::query_as(&sql)
         .bind(repo)
@@ -160,46 +171,47 @@ async fn read_configs(
         .bind(query.registry_instance_id)
         .bind(query.namespace_id)
         .bind(query.managed.unwrap_or(false))
-        .bind(registry)
+        .bind(groups)
         .bind(query.limit.unwrap_or(50).clamp(1, 100))
         .bind(query.offset.unwrap_or(0).max(0))
         .fetch_all(pool)
         .await
         .map_err(ApiError::internal)?;
-    Ok(ConfigPage { items, total })
+    let response = Json(ConfigPage { items, total }).into_response();
+    match catalog {
+        Some(scope) => scope.response(response),
+        None => Ok(response),
+    }
 }
 #[utoipa::path(get,operation_id="forge_delivery_unbound",path="/api/v1/delivery-configurations",tag="delivery-configurations",params(ConfigQuery),responses((status=200,body=ConfigPage)))]
-pub async fn unbound(
+pub(crate) async fn unbound(
     State(state): State<Arc<AppState>>,
-    claims: Option<Extension<crate::auth::AccessClaims>>,
+    Extension(identity): Extension<VerifiedRequestIdentity>,
     Query(query): Query<ConfigQuery>,
-) -> Result<Json<ConfigPage>, ApiError> {
+) -> Result<Response, ApiError> {
     read_configs(
         state.pool.as_ref().ok_or_else(ApiError::unavailable)?,
         None,
         query,
-        claims.as_ref().map(|c| &c.0),
+        &identity,
     )
     .await
-    .map(Json)
 }
 #[utoipa::path(get,operation_id="forge_delivery_list",path="/api/v1/catalog/repositories/{id}/delivery-configs",tag="delivery-configurations",params(("id"=Uuid,Path),ConfigQuery),responses((status=200,body=ConfigPage)))]
-pub async fn list(
+pub(crate) async fn list(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
-    claims: Option<Extension<crate::auth::AccessClaims>>,
+    Extension(identity): Extension<VerifiedRequestIdentity>,
     Query(query): Query<ConfigQuery>,
-) -> Result<Json<ConfigPage>, ApiError> {
+) -> Result<Response, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    read_configs(pool, Some(id), query, claims.as_ref().map(|c| &c.0))
-        .await
-        .map(Json)
+    read_configs(pool, Some(id), query, &identity).await
 }
 #[utoipa::path(post,operation_id="forge_delivery_create",path="/api/v1/catalog/repositories/{id}/delivery-configs",tag="delivery-configurations",params(("id"=Uuid,Path)),request_body=CreateConfig,responses((status=200,body=DeliveryConfig),(status=409,description="Original operation conflict")))]
-pub async fn create(
+pub(crate) async fn create(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
-    Extension(claims): Extension<crate::auth::AccessClaims>,
+    Extension(claims): Extension<cicd_app::auth::AccessClaims>,
     identity: Option<Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
     Json(input): Json<CreateConfig>,
 ) -> Result<Json<DeliveryConfig>, ApiError> {
@@ -213,19 +225,33 @@ pub async fn create(
     }
     let payload = serde_json::to_value(&input)
         .map_err(|_| ApiError::bad_request("invalid_delivery_configuration"))?;
-    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let mut tx = crate::repository_catalog::catalog_write_lease(&state, id).await?;
+    let pool = state.namespace_admission_pool.as_ref().ok_or_else(ApiError::unavailable)?;
+    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,5))")
         .bind(input.operation_id.to_string())
         .execute(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
-    if let Some(row)=sqlx::query("SELECT repository_id,actor_id,payload,configuration_id,readback FROM delivery_configuration_operations WHERE operation_id=$1").bind(input.operation_id).fetch_optional(&mut *tx).await.map_err(ApiError::internal)?{
-  if row.get::<Uuid,_>("repository_id")!=id || row.get::<Uuid,_>("actor_id")!=claims.sub || row.get::<serde_json::Value,_>("payload")!=payload{return Err(ApiError::conflict("delivery_operation_payload_conflict"));}
-  crate::api::projects_routes::enroll_default_agents(&state,&mut tx,row.get("configuration_id"),id,identity.as_ref().map(|value|&value.0)).await?;
-  tx.commit().await.map_err(ApiError::internal)?;
-  return Ok(Json(serde_json::from_value(row.get("readback")).map_err(|_|ApiError::service_unavailable("invalid_delivery_readback"))?));
- }
+    if let Some(row) = sqlx::query(
+        "SELECT repository_id,actor_id,payload,readback FROM delivery_configuration_operations WHERE operation_id=$1",
+    )
+    .bind(input.operation_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?
+    {
+        if row.get::<Uuid, _>("repository_id") != id
+            || row.get::<Uuid, _>("actor_id") != claims.sub
+            || row.get::<serde_json::Value, _>("payload") != payload
+        {
+            return Err(ApiError::conflict("delivery_operation_payload_conflict"));
+        }
+        let readback = serde_json::from_value(row.get("readback"))
+            .map_err(|_| ApiError::service_unavailable("invalid_delivery_readback"))?;
+        tx.commit().await.map_err(ApiError::internal)?;
+        return Ok(Json(readback));
+    }
+    crate::repository_catalog::lock_catalog_write(&mut tx, id).await?;
     let row=sqlx::query("SELECT r.kind,r.external_url,r.slug,g.slug AS group_slug FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id WHERE r.id=$1 AND r.ready").bind(id).fetch_optional(&mut *tx).await.map_err(ApiError::internal)?.ok_or_else(||ApiError::conflict("repository_not_ready_or_attached"))?;
     let url = if row.get::<String, _>("kind") == "external" {
         row.get::<String, _>("external_url")
@@ -238,7 +264,14 @@ pub async fn create(
     let configuration = Uuid::new_v4();
     let result:DeliveryConfig=sqlx::query_as("INSERT INTO projects(id,name,repository_id,repository_url,default_branch) VALUES($1,$2,$3,$4,$5) RETURNING id,name,repository_id,repository_url,default_branch,max_running_jobs,created_at").bind(configuration).bind(input.name.trim()).bind(id).bind(url).bind(input.default_branch.trim()).fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
     sqlx::query("INSERT INTO project_memberships(project_id,user_id,role) VALUES($1,$2,'maintainer') ON CONFLICT DO NOTHING").bind(configuration).bind(claims.sub).execute(&mut *tx).await.map_err(ApiError::internal)?;
-    crate::api::projects_routes::enroll_default_agents(&state,&mut tx,configuration,id,identity.as_ref().map(|value|&value.0)).await?;
+    crate::api::projects_routes::enroll_default_agents(
+        &state,
+        &mut tx,
+        configuration,
+        id,
+        identity.as_ref().map(|value| &value.0),
+    )
+    .await?;
     sqlx::query("INSERT INTO delivery_configuration_operations(operation_id,repository_id,actor_id,payload,configuration_id,readback) VALUES($1,$2,$3,$4,$5,$6)").bind(input.operation_id).bind(id).bind(claims.sub).bind(payload).bind(configuration).bind(serde_json::to_value(&result).map_err(|_|ApiError::bad_request("invalid_delivery_configuration"))?).execute(&mut *tx).await.map_err(ApiError::internal)?;
     tx.commit().await.map_err(ApiError::internal)?;
     Ok(Json(result))

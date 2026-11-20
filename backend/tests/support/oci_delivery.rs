@@ -637,7 +637,7 @@ async fn task_bound_oci_http_requires_current_authority_and_preserves_actual_rol
     use axum::{Json, Router, routing::get};
     use serde_json::{Value, json};
     let mut t = Oci::new().await;
-    t.t.f.request.role = cicd::domain::sdlc_workspace::WorkspaceRole::Developer;
+    t.t.f.request.role = cicd_domain::sdlc_workspace::WorkspaceRole::Developer;
     t.t.f.request.binding.root_task_id = t.t.f.request.binding.task_id;
     let environment = Uuid::new_v4();
     sqlx::query("INSERT INTO environments(id,project_id,name,protected,required_approvals) VALUES($1,$2,'task-oci-nonproduction',false,0)")

@@ -16,7 +16,7 @@ import {
 import { Fragment } from 'react'
 import { queryClient } from '@/shared/query-client'
 import { onTerminalAuthError } from '@/api/client'
-import { ssoNamespace, applySsoSession, endSso, restoreSso, isSsoLoginRequired, isSsoNavigationInterruption, type SsoSession } from '@pdlc/ui/sso'
+import { applySsoSession, endSso, restoreSso, isSsoLoginRequired, isSsoNavigationInterruption, type SsoSession } from '@pdlc/ui/sso'
 import { getPlatformProduct } from '@pdlc/ui/platform'
 import {
   acceptSso as acceptApiSso,
@@ -31,7 +31,6 @@ export type AuthStatus = 'checking' | 'authenticated' | 'anonymous' | 'unavailab
 export const ssoConfig = {
   issuer: import.meta.env.VITE_AUTH_ISSUER ?? 'http://localhost:7701',
   clientId: import.meta.env.VITE_AUTH_CLIENT_ID ?? 'ci-cd',
-  namespace: ssoNamespace(import.meta.env.VITE_AUTH_NAMESPACE),
   callbackPath: `${import.meta.env.BASE_URL}sso/callback`,
 }
 

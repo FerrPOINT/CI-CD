@@ -1204,7 +1204,7 @@ HTTP webhook span фиксирует только hostname и status class, не
 - Существующие pipelines получают `trigger_type = 'legacy'`, `resolved_sha = NULL`; история не подделывается.
 - Старый endpoint `/internal/git-push` остаётся доступен ограниченное время и записывает событие типа `forge.git.push.legacy_received.v1`, но не должен быть основным путём.
 - Каждая миграция проходит backup/restore rehearsal на production-like snapshot.
-- Rollback кода не должен требовать удаления новых таблиц или колонок; schema changes выполняются expand/contract-подходом.
+- Восстановление после смены схемы следует [контракту миграций](contracts/MIGRATION_CONTRACT.md#7-deploy-failure-и-recovery-policy).
 
 ---
 

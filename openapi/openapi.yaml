@@ -680,7 +680,7 @@ paths:
   /api/v1/catalog/repositories/{id}/deployments:
     get:
       tags:
-      - workspace-projects
+      - workspace-spaces
       operationId: forge_workspace_repository_deployments
       parameters:
       - name: id
@@ -810,7 +810,7 @@ paths:
   /api/v1/catalog/repositories/{id}/pipelines:
     get:
       tags:
-      - workspace-projects
+      - workspace-spaces
       operationId: forge_workspace_repository_pipelines
       parameters:
       - name: id
@@ -2971,7 +2971,7 @@ paths:
     post:
       tags:
       - jobs
-      summary: 'Starts a manual (`when: manual`) job — approval gate (GitLab parity).'
+      summary: 'Starts a command job declared with `manual: true` in the current Forge recipe.'
       operationId: start_manual_job
       parameters:
       - name: job_id
@@ -3070,131 +3070,6 @@ paths:
                   $ref: '#/components/schemas/TestReport'
         '413':
           description: test report body exceeds 10 MiB
-  /api/v1/namespace-available-resources:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_namespace_available_resources
-      parameters:
-      - name: limit
-        in: query
-        required: false
-        schema:
-          type:
-          - integer
-          - 'null'
-          format: int64
-      - name: offset
-        in: query
-        required: false
-        schema:
-          type:
-          - integer
-          - 'null'
-          format: int64
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/ResourceCatalogItem'
-  /api/v1/namespace-contexts:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_namespace_contexts
-      parameters:
-      - name: limit
-        in: query
-        required: false
-        schema:
-          type:
-          - integer
-          - 'null'
-          format: int64
-      - name: offset
-        in: query
-        required: false
-        schema:
-          type:
-          - integer
-          - 'null'
-          format: int64
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/ResourceContextSummary'
-  /api/v1/namespace-contexts/{registry}/{namespace}:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_namespace_context
-      parameters:
-      - name: registry
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: namespace
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ResourceContextSummary'
-        '404':
-          description: No confirmed local binding
-  /api/v1/namespace-repositories:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_namespace_repository_catalog
-      parameters:
-      - name: registry_instance_id
-        in: query
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: namespace_id
-        in: query
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: offset
-        in: query
-        required: false
-        schema:
-          type:
-          - integer
-          - 'null'
-          format: int32
-          minimum: 0
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/VerifiedRepository'
   /api/v1/namespace-repositories/{id}:
     get:
       tags:
@@ -3410,126 +3285,6 @@ paths:
           description: ''
         '503':
           description: ''
-  /api/v1/namespace-resources/git_group/{id}:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_namespace_readback
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OwnerReadback'
-        '404':
-          description: Binding not found
-    put:
-      tags:
-      - namespaces
-      operationId: forge_namespace_apply
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/OwnerCommand'
-        required: true
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OwnerReadback'
-        '409':
-          description: Binding/fence conflict
-  /api/v1/namespace-stats/{registry}/{namespace}:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_namespace_stats
-      parameters:
-      - name: registry
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: namespace
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ResourceStats'
-  /api/v1/namespace-task-evidence/{tracker}/{task}:
-    get:
-      tags:
-      - namespaces
-      operationId: forge_task_pull_evidence
-      parameters:
-      - name: tracker
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: task
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: registry_instance_id
-        in: query
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: namespace_id
-        in: query
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: offset
-        in: query
-        required: false
-        schema:
-          type:
-          - integer
-          - 'null'
-          format: int32
-          minimum: 0
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/TaskPullEvidence'
   /api/v1/openapi.json:
     get:
       tags:
@@ -3836,6 +3591,41 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DevelopmentWorkspaceTargets'
+  /api/v1/projects/{project_id}/development-workspace-tracker-projects:
+    get:
+      tags:
+      - development-workspaces
+      operationId: registration_projects
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int64
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int64
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceTrackerProjectPage'
   /api/v1/projects/{project_id}/development-workspaces:
     get:
       tags:
@@ -6552,7 +6342,7 @@ paths:
   /api/v1/workspace-pipelines:
     get:
       tags:
-      - workspace-projects
+      - workspace-spaces
       operationId: forge_workspace_all_pipelines
       parameters:
       - name: limit
@@ -6646,11 +6436,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ExecutionPage'
-  /api/v1/workspace-projects:
+  /api/v1/workspace-spaces:
     get:
       tags:
-      - workspace-projects
-      operationId: forge_workspace_list
+      - workspace-spaces
+      operationId: forge_workspace_space_list
       parameters:
       - name: limit
         in: query
@@ -6742,14 +6532,14 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/WorkspacePage'
+                $ref: '#/components/schemas/WorkspaceSpacePage'
         '503':
-          description: Tracker project catalog unavailable
-  /api/v1/workspace-projects/{registry}/{namespace}:
+          description: Space admission unavailable
+  /api/v1/workspace-spaces/{registry}/{space}:
     get:
       tags:
-      - workspace-projects
-      operationId: forge_workspace_get
+      - workspace-spaces
+      operationId: forge_workspace_space_get
       parameters:
       - name: registry
         in: path
@@ -6757,7 +6547,7 @@ paths:
         schema:
           type: string
           format: uuid
-      - name: namespace
+      - name: space
         in: path
         required: true
         schema:
@@ -6769,11 +6559,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/WorkspaceProject'
-  /api/v1/workspace-projects/{registry}/{namespace}/deployments:
+                $ref: '#/components/schemas/WorkspaceSpace'
+  /api/v1/workspace-spaces/{registry}/{space}/deployments:
     get:
       tags:
-      - workspace-projects
+      - workspace-spaces
       operationId: forge_workspace_deployments
       parameters:
       - name: registry
@@ -6782,7 +6572,7 @@ paths:
         schema:
           type: string
           format: uuid
-      - name: namespace
+      - name: space
         in: path
         required: true
         schema:
@@ -6879,10 +6669,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ExecutionPage'
-  /api/v1/workspace-projects/{registry}/{namespace}/pipelines:
+  /api/v1/workspace-spaces/{registry}/{space}/pipelines:
     get:
       tags:
-      - workspace-projects
+      - workspace-spaces
       operationId: forge_workspace_pipelines
       parameters:
       - name: registry
@@ -6891,7 +6681,7 @@ paths:
         schema:
           type: string
           format: uuid
-      - name: namespace
+      - name: space
         in: path
         required: true
         schema:
@@ -6988,10 +6778,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ExecutionPage'
-  /api/v1/workspace-projects/{registry}/{namespace}/summary:
+  /api/v1/workspace-spaces/{registry}/{space}/summary:
     get:
       tags:
-      - workspace-projects
+      - workspace-spaces
       operationId: forge_workspace_summary
       parameters:
       - name: registry
@@ -7000,7 +6790,7 @@ paths:
         schema:
           type: string
           format: uuid
-      - name: namespace
+      - name: space
         in: path
         required: true
         schema:
@@ -7016,7 +6806,7 @@ paths:
   /api/v1/workspace-summary:
     get:
       tags:
-      - workspace-projects
+      - workspace-spaces
       operationId: forge_workspace_all_summary
       responses:
         '200':
@@ -7025,6 +6815,41 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkspaceSummary'
+  /api/v2/spaces/{registry}/{space}/git-group:
+    put:
+      tags:
+      - spaces-v2
+      operationId: attach_space_git_group
+      parameters:
+      - name: registry
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: space
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GitGroupAttachment'
+        required: true
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResourceRef'
+        '403':
+          description: Registered Forge owner required
+        '409':
+          description: Attachment or revision conflict
   /api/v2/spaces/{registry}/{space}/owner-state:
     get:
       tags:
@@ -7086,6 +6911,90 @@ paths:
           description: Registered service account and exact ci-cd write scope required
         '409':
           description: Original mapping, operation or revision conflict
+  /api/v2/spaces/{registry}/{space}/repositories:
+    get:
+      tags:
+      - spaces-v2
+      operationId: forge_space_repository_catalog
+      parameters:
+      - name: registry
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: space
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpaceRepositoryPage'
+        '403':
+          description: Space unavailable to the registered reader
+  /api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}:
+    get:
+      tags:
+      - spaces-v2
+      operationId: forge_task_pull_evidence
+      parameters:
+      - name: registry
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: space
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: tracker
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: task
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TaskPullEvidence'
   /git/{repo}/git-receive-pack:
     post:
       tags:
@@ -9168,6 +9077,22 @@ components:
           format: int32
           minimum: 0
       additionalProperties: false
+    GitGroupAttachment:
+      type: object
+      required:
+      - group_id
+      - slug
+      - expected_space_revision
+      properties:
+        expected_space_revision:
+          type: integer
+          format: int64
+        group_id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+      additionalProperties: false
     GitPushEvent:
       type: object
       required:
@@ -10254,34 +10179,6 @@ components:
         total:
           type: integer
           format: int64
-    OwnerCommand:
-      type: object
-      required:
-      - schema_version
-      - namespace
-      - resource
-      - operation_id
-      - generation
-      - state
-      properties:
-        create_spec: {}
-        generation:
-          type: integer
-          format: int64
-        namespace:
-          $ref: '#/components/schemas/NamespaceRef'
-        operation_id:
-          type: string
-          format: uuid
-        resource:
-          $ref: '#/components/schemas/ResourceRef'
-        schema_version:
-          type: integer
-          format: int32
-          minimum: 0
-        state:
-          type: string
-      additionalProperties: false
     OwnerDeliverySelection:
       type: object
       required:
@@ -10309,36 +10206,6 @@ components:
       type: string
       enum:
       - deploy
-    OwnerReadback:
-      type: object
-      required:
-      - schema_version
-      - namespace
-      - resource
-      - operation_id
-      - generation
-      - state
-      - drained
-      properties:
-        drained:
-          type: boolean
-        generation:
-          type: integer
-          format: int64
-        namespace:
-          $ref: '#/components/schemas/NamespaceRef'
-        operation_id:
-          type: string
-          format: uuid
-        resource:
-          $ref: '#/components/schemas/ResourceRef'
-        schema_version:
-          type: integer
-          format: int32
-          minimum: 0
-        state:
-          type: string
-      additionalProperties: false
     Pipeline:
       type: object
       required:
@@ -10497,6 +10364,19 @@ components:
         user_id:
           type: string
           format: uuid
+    ProjectRef:
+      type: object
+      required:
+      - tracker_instance_id
+      - project_id
+      properties:
+        project_id:
+          type: string
+          format: uuid
+        tracker_instance_id:
+          type: string
+          format: uuid
+      additionalProperties: false
     PublishedImage:
       type: object
       required:
@@ -10780,6 +10660,7 @@ components:
       - id
       - operation_id
       - catalog_target_id
+      - tracker_project
       - name
       - create
       properties:
@@ -10796,6 +10677,8 @@ components:
         operation_id:
           type: string
           format: uuid
+        tracker_project:
+          $ref: '#/components/schemas/ProjectRef'
       additionalProperties: false
     Release:
       type: object
@@ -11279,33 +11162,6 @@ components:
         replay_of_id:
           type: string
           format: uuid
-    ResourceCatalogItem:
-      type: object
-      required:
-      - resource
-      - label
-      - resource_key
-      properties:
-        label:
-          type: string
-        resource:
-          $ref: '#/components/schemas/ResourceRef'
-        resource_key:
-          type: string
-    ResourceContextSummary:
-      type: object
-      description: Owner-local navigation metadata. Labels and keys are never used as identities.
-      required:
-      - binding
-      - label
-      - resource_key
-      properties:
-        binding:
-          $ref: '#/components/schemas/OwnerReadback'
-        label:
-          type: string
-        resource_key:
-          type: string
     ResourceKind:
       type: string
       enum:
@@ -11328,21 +11184,6 @@ components:
           type: string
           format: uuid
       additionalProperties: false
-    ResourceStats:
-      type: object
-      required:
-      - binding
-      - counters
-      properties:
-        binding:
-          $ref: '#/components/schemas/OwnerReadback'
-        counters:
-          type: object
-          additionalProperties:
-            type: integer
-            format: int64
-          propertyNames:
-            type: string
     RetriedPipelineResult:
       type: object
       required:
@@ -12192,6 +12033,39 @@ components:
           type: string
           format: uuid
       additionalProperties: false
+    SpaceRepositoryItem:
+      type: object
+      required:
+      - forge_instance_id
+      - repository_id
+      - public_name
+      - kind
+      properties:
+        forge_instance_id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+        public_name:
+          type: string
+        repository_id:
+          type: string
+          format: uuid
+      additionalProperties: false
+    SpaceRepositoryPage:
+      type: object
+      description: Forge lists repositories under a single confirmed space, including empty pages.
+      required:
+      - space
+      - repositories
+      properties:
+        repositories:
+          type: array
+          items:
+            $ref: '#/components/schemas/SpaceRepositoryItem'
+        space:
+          $ref: '#/components/schemas/SpaceRef'
+      additionalProperties: false
     Stage:
       type: object
       required:
@@ -12386,7 +12260,7 @@ components:
     TaskPullEvidence:
       type: object
       required:
-      - namespace
+      - space
       - repository
       - pull_request_id
       - number
@@ -12403,8 +12277,6 @@ components:
           type: array
           items:
             type: string
-        namespace:
-          $ref: '#/components/schemas/NamespaceRef'
         number:
           type: integer
           format: int32
@@ -12413,10 +12285,13 @@ components:
           format: uuid
         repository:
           $ref: '#/components/schemas/RepositoryRef'
+        space:
+          $ref: '#/components/schemas/SpaceRef'
         status:
           type: string
         title:
           type: string
+      additionalProperties: false
     TaskRef:
       type: object
       required:
@@ -12432,7 +12307,7 @@ components:
       additionalProperties: false
     TaskTriggerPipeline:
       type: object
-      description: Additive task branch; legacy field types/defaults and ordinary trigger remain unchanged.
+      description: Pipeline trigger request, with optional task admission and delegated credentials.
       properties:
         credential_context:
           oneOf:
@@ -12604,22 +12479,6 @@ components:
           - integer
           - 'null'
           format: int64
-    TriggerPipeline:
-      type: object
-      properties:
-        git_ref:
-          type:
-          - string
-          - 'null'
-        variables:
-          type:
-          - object
-          - 'null'
-          description: Optional run variables; exposed to every job as CICD_VAR_<KEY>.
-          additionalProperties:
-            type: string
-          propertyNames:
-            type: string
     UpdateEnvironment:
       type: object
       properties:
@@ -13141,41 +13000,25 @@ components:
       type: string
       enum:
       - blocked
-    WorkspacePage:
-      type: object
-      required:
-      - items
-      - total
-      properties:
-        items:
-          type: array
-          items:
-            $ref: '#/components/schemas/WorkspaceProject'
-        total:
-          type: integer
-          format: int64
-    WorkspaceProject:
+    WorkspaceRole:
+      type: string
+      enum:
+      - analyst
+      - architect
+      - developer
+      - reviewer
+      - tester
+      - devops
+    WorkspaceSpace:
       type: object
       required:
       - registry_instance_id
-      - namespace_id
-      - tracker_instance_id
-      - tracker_project_id
-      - generation
+      - space_id
+      - slug
       - name
-      - project_key
       - state
-      - observed_at
-      - stale
       - repositories
       properties:
-        generation:
-          type: integer
-          format: int64
-        git_state:
-          type:
-          - string
-          - 'null'
         group_id:
           type:
           - string
@@ -13191,43 +13034,36 @@ components:
           - 'null'
         name:
           type: string
-        namespace_id:
-          type: string
-          format: uuid
-        observed_at:
-          type: string
-          format: date-time
-        project_key:
-          type: string
         registry_instance_id:
           type: string
           format: uuid
         repositories:
           type: integer
           format: int64
-        stale:
-          type: boolean
+        slug:
+          type: string
+        space_id:
+          type: string
+          format: uuid
         state:
           type: string
-        tracker_instance_id:
-          type: string
-          format: uuid
-        tracker_project_id:
-          type: string
-          format: uuid
-    WorkspaceRole:
-      type: string
-      enum:
-      - analyst
-      - architect
-      - developer
-      - reviewer
-      - tester
-      - devops
+    WorkspaceSpacePage:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkspaceSpace'
+        total:
+          type: integer
+          format: int64
     WorkspaceSummary:
       type: object
       required:
-      - projects
+      - spaces
       - repositories
       - configurations
       - queued
@@ -13240,9 +13076,6 @@ components:
         failed:
           type: integer
           format: int64
-        projects:
-          type: integer
-          format: int64
         queued:
           type: integer
           format: int64
@@ -13250,6 +13083,9 @@ components:
           type: integer
           format: int64
         running:
+          type: integer
+          format: int64
+        spaces:
           type: integer
           format: int64
     WorkspaceTaskBinding:
@@ -13304,6 +13140,36 @@ components:
         workflowTaskRef:
           type: string
       additionalProperties: false
+    WorkspaceTrackerProject:
+      type: object
+      required:
+      - project
+      - key
+      - name
+      - archived
+      properties:
+        archived:
+          type: boolean
+        key:
+          type: string
+        name:
+          type: string
+        project:
+          $ref: '#/components/schemas/ProjectRef'
+    WorkspaceTrackerProjectPage:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkspaceTrackerProject'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
 tags:
 - name: health
   description: Liveness/readiness

@@ -105,7 +105,7 @@ async fn owner_failure_response_contains_only_fixed_safe_code() {
 
 #[test]
 fn target_policy_cannot_cross_repository_or_tracker_project() {
-    let binding = crate::domain::sdlc_workspace::WorkspaceTaskBinding {
+    let binding = cicd_domain::sdlc_workspace::WorkspaceTaskBinding {
         tracker_instance_id: Uuid::new_v4().to_string(),
         tracker_project_id: Uuid::new_v4(),
         task_id: Uuid::new_v4(),

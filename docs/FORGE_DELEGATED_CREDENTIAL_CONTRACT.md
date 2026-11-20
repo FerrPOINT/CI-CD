@@ -7,7 +7,8 @@ image build, installation и live issuance не заявлены. Default вык
 ## Producer и private publication
 
 Используется существующий Base `POST /auth/tokens/delegate`, service `ci-cd`.
-Base issuer, SDK, token namespace, max1800s/parent expiry, replay и revoke прежние.
+Выдача Base сохраняет max1800s/parent expiry, token namespace, replay и revoke;
+проверка identity и исходного срока выполняется текущим общим SDK.
 Нового SAT issuer, MCP, controller, очереди или admin fallback нет.
 
 Серверный producer берёт ТОЛЬКО подтверждённые retained/current Fleet/Tracker
@@ -89,22 +90,25 @@ deny/hold; cached grant/server token не подставляется.
 
 ### Lifetime: явная граница
 
-Delegated effect запрашивает постоянный opt-in
-`GET /auth/tokens/introspect?include_lifetime=true` и требует `expires_at` и
-`observed_at` в том же identity response. Последнее поле — свежие
-PostgreSQL-часы issuer.
-Default introspection без query сохраняет четыре legacy поля; обычный Forge
-`try_central` через pinned SDK не запрашивает lifetime и не меняется.
-Pinned SDK не меняется: metadata читает existing Forge central-auth adapter;
-старый Base без этих полей закрывает delegated effect, а не выдаёт бесконечный
-permit. Legacy SAT/human authentication остаются прежними.
+Forge использует один текущий SDK-путь `try_verified_token` для human,
+machine owner и delegated credentials. SDK запрашивает
+`GET /auth/tokens/introspect` и проверяет identity и
+срок из того же ответа Auth. Прежний context-only bridge и ручная HTTP-реализация
+introspection удалены вместе с callers. Транспорт, bounded parsing и clocks
+принадлежат общему SDK; каждый эффект получает свежее подтверждение.
 
-Child deadline вычисляется от начала HTTP-запроса плюс `expires_at - observed_at`;
-transport/decode/DB/Tracker ожидания не продлевают его. Async prepare, spawn и
-publication получают минимум child deadline и прежнего Tracker deadline.
-После Tracker await и commit перед ordinary publication выполняется повторная
-проверка. Идентичность, original fingerprint/context и live revoke проверки
-сохраняются; metadata не разрешает подменить child или assignment.
+Delegated effect требует PAT с конечным исходным `expires_at`. Постоянный root
+с `expires_at=null` не становится child из-за короткого owner/operation proof.
+Срок эффекта берётся из уже проверенного SDK lifetime: transport/decode/DB/Tracker
+ожидания не продлевают его. Ответ со старыми `observed_at`/`expires_at` не выдаёт
+новое окно от момента получения. Лимит выдачи credentials остаётся у Auth;
+дополнительного пересчёта TTL или второго лимита в verifier Forge нет.
+
+Async prepare, spawn и publication используют минимум child deadline и текущего
+подтверждения владельца. После Tracker await и commit перед ordinary publication
+выполняется повторная проверка. Идентичность, original fingerprint/context,
+grant/task binding и live revoke проверки сохраняются; metadata не разрешает
+подменить child или assignment.
 
 Base replay не продлевает expiry. Credential file refresh у caller НЕ заменяет
 child в immutable async journal. Renewal для той же сохранённой command в этом

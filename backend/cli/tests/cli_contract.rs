@@ -115,7 +115,14 @@ fn cli_exposes_platform_resource_mutations() {
 }
 
 #[test]
-fn retired_runner_heartbeat_is_not_a_recognized_command() {
+fn runner_heartbeat_is_absent_from_the_operator_cli() {
+    let help = Command::new(env!("CARGO_BIN_EXE_cicd-cli"))
+        .args(["runner", "--help"])
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    assert!(!String::from_utf8(help.stdout).unwrap().contains("heartbeat"));
+
     let output = Command::new(env!("CARGO_BIN_EXE_cicd-cli"))
         .args([
             "--api-url",

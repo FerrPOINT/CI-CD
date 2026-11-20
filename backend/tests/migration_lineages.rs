@@ -129,6 +129,18 @@ async fn released_lineages_preserve_populated_rows_and_checksums() {
         sqlx::query("INSERT INTO deployments(id,environment_id,pipeline_id,git_ref,status,request_key) VALUES($1,$2,$3,'main','success',$4)")
             .bind(Uuid::new_v4()).bind(environment).bind(pipeline).bind(Uuid::new_v4()).execute(&pool).await.unwrap();
         subset(catalog, historical).run(&pool).await.unwrap();
+        let original_plan: Value = sqlx::query_scalar(
+            "INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,
+                 config_sha256,plan_sha256,raw_config,plan)
+             VALUES($1,'legacy_template','forge-legacy-linear/1','main',
+                 repeat('c',64),repeat('d',64),'retained evidence',
+                 '{\"format\":\"legacy-linear\",\"stages\":[]}'::jsonb)
+             RETURNING to_jsonb(pipeline_plans.*)",
+        )
+        .bind(pipeline)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         let before = rows(&pool).await;
         let history = snapshot(&pool, historical).await;
         // Close the failed-validation connection: SQLx retains its advisory lock on errors.
@@ -142,6 +154,17 @@ async fn released_lineages_preserve_populated_rows_and_checksums() {
         catalog.run(&pool).await.unwrap();
         assert_eq!(snapshot(&pool, historical).await, history);
         assert_eq!(original_columns(rows(&pool).await, &before), before);
+        let (operational_plan_exists, evidence): (bool, Value) = sqlx::query_as(
+            "SELECT EXISTS(SELECT 1 FROM pipeline_plans WHERE pipeline_id=$1),
+                    evidence->'planning_snapshot'
+             FROM audit_log WHERE action='pipeline.plan_retired' AND resource_id=$1",
+        )
+        .bind(pipeline)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(!operational_plan_exists);
+        assert_eq!(evidence, original_plan);
         let applied = snapshot(&pool, i64::MAX).await;
         catalog.run(&pool).await.unwrap();
         assert_eq!(snapshot(&pool, i64::MAX).await, applied);

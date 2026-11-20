@@ -1,6 +1,7 @@
 //! Actual sync HTTP routes under an enforced selected-space policy.
 use super::*;
-use pdlc_shared::{resource_context::*, space_access::SpaceRef, space_lifecycle::*};
+use crate::space_group_fixture as space_fixture;
+use pdlc_shared::space_access::SpaceRef;
 use serde_json::{Value, json};
 
 async fn request(
@@ -75,10 +76,6 @@ pub(super) async fn verify(
         .unwrap()
         .parse()
         .unwrap();
-    let instance: Uuid = std::env::var("CICD_NAMESPACE__INSTANCE_ID")
-        .unwrap()
-        .parse()
-        .unwrap();
     let hidden = Uuid::new_v4();
     sqlx::query("INSERT INTO repositories(id,name) VALUES($1,$2)")
         .bind(hidden)
@@ -94,50 +91,15 @@ pub(super) async fn verify(
             space_id: Uuid::new_v4(),
         };
         let slug = format!("sync-group-{group}");
-        sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Sync admission fixture')")
-            .bind(group)
-            .bind(&slug)
-            .execute(pool)
-            .await
-            .unwrap();
+        space_fixture::attach(
+            space_fixture::state(pool), space.space_id, group, &slug, "Sync admission fixture",
+        ).await;
         sqlx::query("UPDATE repository_catalog SET group_id=$1 WHERE id=$2")
             .bind(group)
             .bind(id)
             .execute(pool)
             .await
             .unwrap();
-        let legacy = OwnerCommand {
-            schema_version: 1,
-            namespace: NamespaceRef {
-                registry_instance_id: registry,
-                namespace_id: space.space_id,
-            },
-            resource: ResourceRef {
-                kind: ResourceKind::GitGroup,
-                instance_id: instance,
-                resource_id: group,
-            },
-            operation_id: Uuid::new_v4(),
-            generation: 1,
-            state: "active".into(),
-            create_spec: None,
-        };
-        sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'active',$4)").bind(group).bind(registry).bind(space.space_id).bind(serde_json::to_value(legacy).unwrap()).execute(pool).await.unwrap();
-        let command = SpaceOwnerCommandV2 {
-            schema_version: 2,
-            space: space.clone(),
-            participant_instance_id: instance,
-            operation_id: Uuid::new_v4(),
-            revision: 1,
-            desired_state: DesiredSpaceState::Active,
-            metadata: SpaceMetadata {
-                slug,
-                name: "Sync admission fixture".into(),
-                description: String::new(),
-                responsible_subject: owner.subject.to_string(),
-            },
-        };
-        sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command) VALUES($1,$2,$3,1,'active',$4,$5)").bind(registry).bind(space.space_id).bind(group).bind(command.operation_id).bind(serde_json::to_value(command).unwrap()).execute(pool).await.unwrap();
         spaces.push(space);
     }
     let mut runtime = config

@@ -1,46 +1,14 @@
 //! Positive namespace filters on the saved-connections endpoint, not the picker.
 use super::*;
-use pdlc_shared::resource_context::{NamespaceRef, OwnerCommand, ResourceKind, ResourceRef};
+use crate::space_group_fixture as space_fixture;
 use std::{collections::BTreeMap, sync::Arc};
 
-async fn group(state: &Arc<cicd::api::AppState>, label: &str) -> OwnerCommand {
-    let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Scoped sync list fixture')")
-        .bind(id)
-        .bind(format!("sync-list-{label}-{}", id.simple()))
-        .execute(state.pool.as_ref().unwrap())
-        .await
-        .unwrap();
-    let command = OwnerCommand {
-        schema_version: 1,
-        namespace: NamespaceRef {
-            registry_instance_id: std::env::var("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")
-                .unwrap()
-                .parse()
-                .unwrap(),
-            namespace_id: Uuid::new_v4(),
-        },
-        resource: ResourceRef {
-            instance_id: std::env::var("CICD_NAMESPACE__INSTANCE_ID")
-                .unwrap()
-                .parse()
-                .unwrap(),
-            kind: ResourceKind::GitGroup,
-            resource_id: id,
-        },
-        operation_id: Uuid::new_v4(),
-        generation: 1,
-        state: "active".into(),
-        create_spec: None,
-    };
-    let _ = cicd::namespace::apply(
-        axum::extract::State(state.clone()),
-        axum::extract::Path(id),
-        axum::Json(command.clone()),
-    )
-    .await
-    .unwrap();
-    command
+async fn group(state: &Arc<cicd::api::AppState>, label: &str) -> (Uuid, Uuid) {
+    let group = Uuid::new_v4();
+    let space = Uuid::new_v4();
+    let slug = format!("sync-list-{label}-{}", group.simple());
+    space_fixture::attach(state.clone(), space, group, &slug, "Scoped sync list fixture").await;
+    (group, space)
 }
 
 async fn page(router: &axum::Router, query: &str) -> serde_json::Value {
@@ -113,7 +81,7 @@ async fn saved_connections_group_filter_preserves_uuid_namespace_and_combined_pa
     let mut named = BTreeMap::new();
     for (index, owner) in [&a, &b].into_iter().enumerate() {
         let group_slug: String = sqlx::query_scalar("SELECT slug FROM git_groups WHERE id=$1")
-            .bind(owner.resource.resource_id)
+            .bind(owner.0)
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -135,7 +103,7 @@ async fn saved_connections_group_filter_preserves_uuid_namespace_and_combined_pa
                 .unwrap();
             sqlx::query("UPDATE repository_catalog SET group_id=$2,slug=$3,ready=true WHERE id=$1")
                 .bind(id)
-                .bind(owner.resource.resource_id)
+                .bind(owner.0)
                 .bind(slug)
                 .execute(&pool)
                 .await
@@ -170,12 +138,12 @@ async fn saved_connections_group_filter_preserves_uuid_namespace_and_combined_pa
             .unwrap();
             expected[index].insert(
                 id,
-                (owner.namespace.namespace_id, format!("{group_slug}/{slug}")),
+                (owner.1, format!("{group_slug}/{slug}")),
             );
             named.insert((index, slug), id);
         }
     }
-    let claims = cicd::auth::AccessClaims {
+    let claims = cicd_app::auth::AccessClaims {
         sub: actor,
         service_account_name: None,
         sid: None,
@@ -199,7 +167,7 @@ async fn saved_connections_group_filter_preserves_uuid_namespace_and_combined_pa
     for (index, owner) in [&a, &b].into_iter().enumerate() {
         let result = page(
             &router,
-            &format!("group_id={}&limit=100", owner.resource.resource_id),
+            &format!("group_id={}&limit=100", owner.0),
         )
         .await;
         assert_eq!(result["total"], expected[index].len());
@@ -209,8 +177,8 @@ async fn saved_connections_group_filter_preserves_uuid_namespace_and_combined_pa
             expected[index].len()
         );
     }
-    let group_a = a.resource.resource_id;
-    let group_b = b.resource.resource_id;
+    let group_a = a.0;
+    let group_b = b.0;
     let middle = page(
         &router,
         &format!("group_id={group_a}&search=ShArEd&limit=1&offset=1"),
@@ -255,7 +223,7 @@ async fn saved_connections_group_filter_preserves_uuid_namespace_and_combined_pa
     );
     assert_eq!(
         active_b["items"][0]["namespace"]["namespace_id"],
-        b.namespace.namespace_id.to_string()
+        b.1.to_string()
     );
     let all_disabled = page(
         &router,

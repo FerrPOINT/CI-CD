@@ -119,7 +119,7 @@ Forge **не является** и не должен развиваться ка
 | REQ-AUD-001 | Audit и отчётность | P1 | **Current verified** | Forge хранит append-only audit entries и показывает базовые агрегаты по успешности и длительности pipeline. Эти данные не заменяют полноценную observability-платформу. |
 | REQ-OBS-003 | Операционная наблюдаемость и восстановление | P1 | **Current verified MVP** | Оператор получает liveness, DB-aware readiness, metrics и локальный scripted backup/restore helper для PostgreSQL, Git и артефактов в Docker Compose. Off-site rsync, retention and a PostgreSQL 17 restore drill are current, as are alert routing and restart policy; encrypted/PITR platform, scheduled drill and full reconciliation evidence remain target. |
 | REQ-UI-001 | Dashboard, CLI и API | P0 | **Current verified** | Основные рабочие сценарии доступны через Dashboard, CLI и API; представления не должны объявлять target- или configuration-only функцию завершённой. |
-| REQ-API-001 | Versioned совместимые контракты | P1 | **Current verified MVP** | Публичные контракты имеют committed OpenAPI 3.1 source of truth, generated frontend DTO, drift gate и backward compatibility diff с base/default branch. Полный cursor/idempotency contract, examples validation и major-version lifecycle остаются target. |
+| REQ-API-001 | Единый актуальный API-контракт | P1 | **Current verified MVP** | Публичные контракты имеют committed OpenAPI 3.1 source of truth, generated frontend DTO, drift gate. Полный cursor/idempotency contract и examples validation остаются target. |
 
 ## 7. Нефункциональные требования
 
@@ -151,7 +151,7 @@ Forge **не является** и не должен развиваться ка
 - **NFR-UX-01** Dashboard работает на desktop и mobile без потери ключевого сценария; управление с клавиатуры, видимый focus и семантические статусы обязательны.
 - **NFR-UX-02** Пользовательские тексты поддерживают русский и английский; машинные идентификаторы и значения контрактов остаются стабильными.
 - **NFR-API-01** CLI не зависит от прямого доступа к базе, filesystem сервера или внутренним implementation details.
-- **NFR-API-02** Изменения публичных контрактов сохраняют обратную совместимость в активной версии либо проходят управляемую versioned migration.
+- **NFR-API-02** Каждый публичный контракт имеет одну активную реализацию. Изменение включает обновление действующих consumers и миграцию затронутых данных.
 
 ## 8. Критерии приёмки по capability
 

@@ -25,7 +25,7 @@ import {
 setPlatformQueryClient(queryClient);
 capturePlatformReturn(import.meta.env.VITE_PLATFORM_ORIGIN);
 
-if (!relaySsoCallback(ssoConfig.namespace, ssoConfig.callbackPath)) {
+if (!relaySsoCallback(ssoConfig.callbackPath)) {
   const root = createRoot(document.getElementById("root")!);
   getPlatformProduct()?.onRetire(() => {
     root.unmount();

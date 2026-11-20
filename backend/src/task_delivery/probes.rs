@@ -1,7 +1,7 @@
 use super::files::sha;
-use crate::domain::task_delivery::{DeliveryProbe, DeliveryStatus, digest};
 use anyhow::ensure;
 use chrono::Utc;
+use cicd_domain::task_delivery::{DeliveryProbe, DeliveryStatus, digest};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 

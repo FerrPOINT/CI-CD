@@ -206,14 +206,10 @@ ALTER DEFAULT PRIVILEGES FOR ROLE forge_owner IN SCHEMA forge
 
 `adopt-legacy` не должен «угадывать» произвольную схему и не должен ставить отметку в `_sqlx_migrations`, если fingerprint не совпал. Несовпадение — блокер с ручным migration plan.
 
-### Типы migration
+### Смена модели хранения
 
-- **Expand:** добавить nullable колонку, новую таблицу, новый индекс `CONCURRENTLY` отдельной non-transactional migration.
-- **Backfill:** идемпотентно заполнять малыми batch; фиксировать progress в `migration_progress`.
-- **Contract:** добавить `NOT NULL`, FK, CHECK и удалить legacy путь только после dual-read/dual-write периода.
-- **Drop:** только после подтверждённого срока совместимости, backup и отсутствия зависимостей.
-
-Для больших индексов применяется migration с `-- no-transaction --` по соглашению SQLx и `CREATE INDEX CONCURRENTLY`; rollback описывается в accompanying runbook.
+Перенос заполненных данных, удаление прежней схемы и переключение приложения
+выполняются по [контракту миграций](contracts/MIGRATION_CONTRACT.md#3-переход-на-актуальную-схему).
 
 ---
 
@@ -805,7 +801,7 @@ Git:
 - Создать `docker-compose.test.yml`, DB fixture и real-DB CI job.
 - Удалить startup DDL только после успешного adoption всех поддерживаемых installations.
 
-**Rollback:** до contract phase приложение временно совместимо с legacy tables; при migration failure deployment останавливается, DB восстанавливается из pre-migration backup, а не «откатывается вручную» неподтверждённым SQL.
+**Rollback** следует [контракту миграций](contracts/MIGRATION_CONTRACT.md#7-deploy-failure-и-recovery-policy).
 
 ## Фаза 2 — PostgreSQL repositories и pagination
 
@@ -814,7 +810,7 @@ Git:
 - Заменить `MAX(sequence)+1` атомарным счётчиком.
 - Перевести API routes по вертикалям через app ports.
 
-**Gate:** existing REST payloads совместимы; real-DB tests покрывают каждую перенесённую вертикаль.
+**Gate** проходит после переключения всех REST consumers и real-DB проверок каждой перенесённой вертикали.
 
 ## Фаза 3 — Git lifecycle
 

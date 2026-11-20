@@ -29,6 +29,13 @@ Caller не передаёт DB credentials, SQL command, Compose, target paths 
 backup/verified/drained boolean. PostgreSQL credentials — только protected env.
 Target topology/roles/sessions проверяются реально; arbitrary shared DB запрещена.
 
+Исполняемые Python helpers проверяются по исходным байтам закреплённого Base
+и загружаются только из переданного `baseSources`. Политикой labels владеет
+`pdlc_operator.config`; его транзитивные imports входят в тот же комплект.
+Удалённые helpers не восстанавливаются ради сборки. Изменение комплекта требует
+согласованного Base pin и новой проверки импорта; прежние receipts сохраняются
+как исторические доказательства, без переписывания.
+
 ## Drain, lease и fencing
 
 Owner machine write ACL проверяется свежо; Forge authorization locks удерживаются
