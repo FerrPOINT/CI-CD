@@ -177,7 +177,7 @@ login-тестами; локальные fixture-проверки не заме�
 
 ## Отдельный UI pin и размещение в Base
 
-`.base-ui-revision` закрепляет frontend Base; `.base-revision` остаётся SDK pin.
+`.base-ui-revision` закрепляет Base UI. Backend использует `.namespace-base-revision`.
 Frontend job CI проверяет UI checkout независимо от backend jobs. Для frontend
 сборки используйте `python scripts/build.py frontend` и соседний UI checkout
 на точном SHA. Совместную пересборку backend и UI с разными pins выполняйте

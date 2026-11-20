@@ -347,7 +347,7 @@ impl StoredCredential {
         intent: &TaskWorkspaceIntent,
     ) -> Result<std::time::Instant, ApiError> {
         self.verify_with(config, secrets, project, intent, |token| async move {
-            crate::central_auth::try_central_child(&token).await
+            crate::central_auth::delegated_central(&token).await
         })
         .await
     }
@@ -362,12 +362,10 @@ impl StoredCredential {
     ) -> Result<std::time::Instant, ApiError>
     where
         F: FnOnce(String) -> Fut,
-        Fut: std::future::Future<
-                Output = Result<Option<(AuthContext, std::time::Instant)>, ApiError>,
-            >,
+        Fut: std::future::Future<Output = Result<(AuthContext, std::time::Instant), ApiError>>,
     {
         let token = self.open(secrets)?;
-        let (central, until) = introspect(token).await?.ok_or_else(ApiError::forbidden)?;
+        let (central, until) = introspect(token).await?;
         let identity = Identity::verified(&central, config)?;
         if identity.subject != self.subject
             || cicd_app::auth::hash_token(&identity.token) != self.fingerprint

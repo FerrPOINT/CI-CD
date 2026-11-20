@@ -314,7 +314,7 @@ async fn async_verifier_reintrospects_same_child_each_time_and_never_uses_cached
                 move |token| async move {
                     calls.fetch_add(1, Ordering::SeqCst);
                     assert_eq!(token, central.token);
-                    Ok(Some(live_child(central)))
+                    Ok(live_child(central))
                 },
             )
             .await
@@ -350,7 +350,7 @@ async fn async_verifier_reintrospects_same_child_each_time_and_never_uses_cached
                 &secrets,
                 context.project_id,
                 &context.intent,
-                move |_| async move { Ok(Some(live_child(changed))) }
+                move |_| async move { Ok(live_child(changed)) }
             )
             .await
             .is_err()
@@ -362,7 +362,7 @@ async fn async_verifier_reintrospects_same_child_each_time_and_never_uses_cached
                 &secrets,
                 context.project_id,
                 &context.intent,
-                |_| async { Ok(None) }
+                |_| async { Err(ApiError::forbidden()) }
             )
             .await
             .is_err()
@@ -501,7 +501,7 @@ async fn expired_revoked_or_replaced_child_cannot_refresh_saved_command_authorit
                 &secrets,
                 context.project_id,
                 &context.intent,
-                move |_| async { Ok(Some(live_child(replacement))) }
+                move |_| async { Ok(live_child(replacement)) }
             )
             .await
             .is_err()
@@ -524,7 +524,7 @@ async fn valid_identity_with_elapsed_child_deadline_cannot_authorize_effects() {
                 &secrets,
                 context.project_id,
                 &context.intent,
-                move |_| async move { Ok(Some((central, expired))) }
+                move |_| async move { Ok((central, expired)) }
             )
             .await
             .is_err()

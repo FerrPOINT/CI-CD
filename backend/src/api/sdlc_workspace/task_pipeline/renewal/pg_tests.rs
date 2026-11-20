@@ -458,10 +458,10 @@ async fn renewal_pg_http_handoff_racing_keys_and_lost_ack() {
                 } else { return Err(StatusCode::UNAUTHORIZED); };
                 let mut metadata = json!({"sub":original.subject,"email":"fixture@example.invalid",
                     "display_name":"Synthetic renewal P","scopes":scopes});
-                if uri.query() == Some("include_lifetime=true") {
-                    let now = Utc::now(); metadata["observed_at"] = json!(now);
-                    metadata["expires_at"] = json!(now + chrono::Duration::seconds(600));
-                } else { assert!(uri.query().is_none()); }
+                assert!(uri.query().is_none());
+                let now = Utc::now(); metadata["observed_at"] = json!(now);
+                metadata["expires_at"] = json!(now + chrono::Duration::seconds(600));
+                metadata["subject_role"] = json!("service_account");
                 Ok(Json(metadata))
             }
         }))

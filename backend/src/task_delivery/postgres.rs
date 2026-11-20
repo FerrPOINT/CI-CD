@@ -38,13 +38,11 @@ const BASE_PG_HELPERS: &[(&str, &[u8])] = &[
     pinned_base_helper!("scripts/platform_runtime.py"),
     pinned_base_helper!("scripts/runner_relay.py"),
     pinned_base_helper!("scripts/platform_messaging.py"),
-    pinned_base_helper!("scripts/platform_namespace.py"),
     pinned_base_helper!("scripts/service_names.py"),
     pinned_base_helper!("scripts/workflow_image_probe.py"),
     pinned_base_helper!("scripts/check_docker_invocations.py"),
     pinned_base_helper!("scripts/_operator_compat.py"),
     pinned_base_helper!("scripts/compose_helpers.py"),
-    pinned_base_helper!("scripts/_platform_namespace_contract.py"),
     pinned_base_helper!("base-operator/src/pdlc_operator/__init__.py"),
     pinned_base_helper!("base-operator/src/pdlc_operator/adapters/__init__.py"),
     pinned_base_helper!("base-operator/src/pdlc_operator/adapters/cli_cohort.py"),
@@ -67,7 +65,6 @@ const BASE_PG_HELPERS: &[(&str, &[u8])] = &[
     pinned_base_helper!("base-operator/src/pdlc_operator/cli.py"),
     pinned_base_helper!("base-operator/src/pdlc_operator/config.py"),
     pinned_base_helper!("base-operator/src/pdlc_operator/errors.py"),
-    pinned_base_helper!("base-operator/src/pdlc_operator/namespace.py"),
     pinned_base_helper!("base-operator/src/pdlc_operator/paths.py"),
     pinned_base_helper!("base-operator/src/pdlc_operator/runtime/__init__.py"),
     pinned_base_helper!("base-operator/src/pdlc_operator/runtime/bootstrap.py"),
@@ -469,7 +466,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn namespace_policy_imports_cannot_change_independently_of_the_pinned_callers() {
+    fn operator_policy_imports_cannot_change_independently_of_the_pinned_callers() {
         struct Fixture(PathBuf);
         impl Drop for Fixture {
             fn drop(&mut self) {

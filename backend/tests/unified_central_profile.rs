@@ -43,6 +43,51 @@ fn application_access(issuer: String, subject: Uuid, role: HumanRole) -> Applica
     }
 }
 
+async fn assert_current_role_for_each_policy_mode(
+    pool: &PgPool,
+    app: &Router,
+    actor: &pdlc_auth_core::service_bridge::VerifiedCentralToken,
+    expected_role: &str,
+    expected_status: axum::http::StatusCode,
+) {
+    use tower::ServiceExt;
+    for required in [None, Some("false"), Some("true")] {
+        unsafe {
+            match required {
+                Some(value) => {
+                    std::env::set_var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_REQUIRED", value)
+                }
+                None => std::env::remove_var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_REQUIRED"),
+            }
+        }
+        let response = app
+            .clone()
+            .oneshot(
+                axum::http::Request::get("/api/v1/runners")
+                    .header("authorization", format!("Bearer {}", actor.context.token))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            expected_status,
+            "application policy mode {required:?} must not grant product administration: {}",
+            String::from_utf8_lossy(&body)
+        );
+        assert_eq!(
+            link_central_user(pool, actor).await.unwrap().role,
+            expected_role,
+            "current Auth role is independent of application policy mode"
+        );
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires owned forge_space_test PostgreSQL and isolated test process"]
 async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expired_identity() {
@@ -76,7 +121,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     cicd::migrations().await.unwrap().run(&pool).await.unwrap();
     let profile = Arc::new(RwLock::new(Profile {
         subject: Uuid::new_v4(),
-        role: "member".into(),
+        role: "user".into(),
         expires_in: 300,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     }));
@@ -88,10 +133,11 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     let runner_owner = Uuid::new_v4();
     let router = Router::new()
         .route("/oidc/jwks", get(|| async { Json(serde_json::json!({"keys": []})) }))
-        .route("/auth/tokens/introspect", get(move |headers: axum::http::HeaderMap| {
+        .route("/auth/tokens/introspect", get(move |uri: axum::http::Uri, headers: axum::http::HeaderMap| {
             let profile = expected.read().unwrap().clone();
             let issuer = issuer.clone();
             async move {
+                assert!(uri.query().is_none(), "one current introspection contract");
                 assert_eq!(headers["authorization"], "Bearer pdlc_pat_fixture_product_roles");
                 let observed_at = chrono::Utc::now();
                 let access = (profile.role != "service_account").then(|| {
@@ -129,6 +175,12 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
         std::env::set_var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_REQUIRED", "true");
         std::env::set_var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_READER_TOKEN", OWNER_READER_TOKEN);
     }
+    profile.write().unwrap().role = "member".into();
+    assert!(
+        try_verified_central("pdlc_pat_fixture_product_roles").await.is_err(),
+        "retired owner role must not authenticate as a current human"
+    );
+    profile.write().unwrap().role = "user".into();
     let actor = try_verified_central("pdlc_pat_fixture_product_roles")
         .await
         .unwrap()
@@ -136,6 +188,11 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     let central = profile.read().unwrap().subject;
     let local = Uuid::new_v4();
     sqlx::query("INSERT INTO users(id,username,role,enabled,central_sub) VALUES($1,'Preserved user','viewer',true,$2)").bind(local).bind(central.to_string()).execute(&pool).await.unwrap();
+    let role_app = cicd::api::app_with_git_and_auth_secret(
+        Some(pool.clone()),
+        cicd::git_host::GitConfig::default(),
+        Some("fixture-current-role-secret".into()),
+    );
     for role in ["viewer", "developer", "maintainer", "admin"] {
         sqlx::query("UPDATE users SET role=$1 WHERE id=$2")
             .bind(role)
@@ -147,6 +204,14 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
             sqlx::query("INSERT INTO forge_confirmed_user_roles(user_id,role,provenance) VALUES($1,$2,'Explicit native role fixture') ON CONFLICT(user_id) DO UPDATE SET role=EXCLUDED.role")
                 .bind(local).bind(role).execute(&pool).await.unwrap();
         }
+        assert_current_role_for_each_policy_mode(
+            &pool,
+            &role_app,
+            &actor,
+            "user",
+            axum::http::StatusCode::FORBIDDEN,
+        )
+        .await;
         let claims = link_central_user(&pool, &actor).await.unwrap();
         assert_eq!(
             claims.sub, local,
@@ -226,6 +291,14 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
         .await
         .unwrap()
         .unwrap();
+    assert_current_role_for_each_policy_mode(
+        &pool,
+        &role_app,
+        &platform_admin,
+        "admin",
+        axum::http::StatusCode::OK,
+    )
+    .await;
     assert_eq!(
         link_central_user(&pool, &platform_admin)
             .await
@@ -263,7 +336,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     let fresh = Uuid::new_v4();
     *profile.write().unwrap() = Profile {
         subject: fresh,
-        role: "member".into(),
+        role: "user".into(),
         expires_in: 300,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     };
@@ -279,7 +352,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     let expired = Uuid::new_v4();
     *profile.write().unwrap() = Profile {
         subject: expired,
-        role: "member".into(),
+        role: "user".into(),
         expires_in: 2,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     };
@@ -298,7 +371,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     let waiting_subject = Uuid::new_v4();
     *profile.write().unwrap() = Profile {
         subject: waiting_subject,
-        role: "member".into(),
+        role: "user".into(),
         expires_in: 2,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     };

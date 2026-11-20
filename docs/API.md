@@ -198,9 +198,8 @@ task-trigger/task-workspace readback. Legacy SAT и default auth не меняю
 Git/delivery/admin права child закрыты. Exact scope/wire и private async custody:
 [delegated task credential](FORGE_DELEGATED_CREDENTIAL_CONTRACT.md).
 Async effect permit ограничен минимумом authoritative child expiry из additive
-Base introspection metadata (только `include_lifetime=true`) и current Tracker
-lease; отсутствие metadata закрывает delegated effects без изменения SDK/SAT
-или продления исходного child.
+Base introspection metadata и current Tracker authority; отсутствие metadata
+закрывает delegated effects без продления исходного child.
 Rust/PG qualification и installation этого slice не заявлены.
 
 Отдельная source-проверка сохраняет обычный catalog GET/JSON и использует тот же
@@ -796,6 +795,10 @@ curl -sS http://127.0.0.1:22801/api/v1/readiness
 Auth enforcement включается только если задан непустой `CICD_AUTH_SECRET`. Access token — JWT HS256 на 15 минут, содержит `sessions.id` и `users.token_version`, а protected API на каждом запросе проверяет активную session, enabled user, текущую роль и token version из БД. Refresh token хранится hash-ом в `sessions`, rotate-ится через `/auth/refresh` и отзывается через `/auth/logout`. Browser flow получает refresh token в `HttpOnly; SameSite=Lax` cookie `forge_refresh` и CSRF companion cookie `forge_csrf`; `/auth/refresh` и `/auth/logout` с cookie требуют совпадающий `X-CSRF-Token`. Rotation/reuse сериализуются по session family; повторное использование уже заменённого refresh token отзывает всю family и один раз инвалидирует ранее выданные access JWT через `users.token_version`. Body `refresh_token` остаётся совместимым для CLI/API clients и legacy dashboard migration. PAT `cicd_...` принимается как Bearer token при включённом enforcement; новые PAT в auth-mode требуют `project_id`, имеют явные scopes и срок действия.
 
 #### POST /api/v1/auth/login
+
+Маршрут принимает локальные учётные данные Forge в режиме standalone.
+При настроенном `CICD_AUTH__CENTRAL_JWKS_URI` он возвращает 403.
+Платформенный браузерный вход выполняет Central Auth.
 
 **Request body:**
 ```json

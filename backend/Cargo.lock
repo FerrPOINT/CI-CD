@@ -1764,7 +1764,6 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
- "pdlc-shared",
  "tokio",
  "tower",
  "tracing",

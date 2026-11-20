@@ -161,6 +161,8 @@ struct Peer {
     context: GitContext,
     readback: Value,
     child_subject: String,
+    child_observed_offset_secs: i64,
+    child_persistent: bool,
     apps: Vec<&'static str>,
     expires_ms: i64,
     unavailable: bool,
@@ -182,9 +184,14 @@ async fn introspect(State(peer): State<Arc<RwLock<Peer>>>, headers: HeaderMap) -
         headers["authorization"].to_str().unwrap(),
         format!("Bearer {}", child_token(&p.context))
     );
-    let now = Utc::now();
+    let now = Utc::now() + chrono::Duration::seconds(p.child_observed_offset_secs);
+    let expires = if p.child_persistent {
+        Value::Null
+    } else {
+        json!(now + chrono::Duration::seconds(30))
+    };
     Json(
-        json!({"sub":p.child_subject,"email":"native-child@example.test","scopes":["ci-cd:read","ci-cd:write",p.context.grant().unwrap()],"observed_at":now,"expires_at":now+chrono::Duration::seconds(30)}),
+        json!({"sub":p.child_subject,"subject_role":"service_account","email":"native-child@example.test","scopes":["ci-cd:read","ci-cd:write",p.context.grant().unwrap()],"observed_at":now,"expires_at":expires}),
     )
 }
 async fn owner(
@@ -374,6 +381,8 @@ async fn current_owner_admits_native_child_without_borrowing_human_or_unrestrict
         context: context.clone(),
         readback,
         child_subject: actor.user_id,
+        child_observed_offset_secs: 0,
+        child_persistent: false,
         apps: vec!["ci-cd", "task-tracker", "fleet-control"],
         expires_ms: 30000,
         unavailable: false,
@@ -443,6 +452,21 @@ async fn current_owner_admits_native_child_without_borrowing_human_or_unrestrict
             .unwrap()
             .status()
     }
+    assert_eq!(discover(&http, &endpoint, &context).await, StatusCode::OK);
+    peer.write().unwrap().child_observed_offset_secs = -90;
+    assert_eq!(
+        discover(&http, &endpoint, &context).await,
+        StatusCode::UNAUTHORIZED,
+        "a stale Auth response must not renew the expired original credential"
+    );
+    peer.write().unwrap().child_observed_offset_secs = 0;
+    peer.write().unwrap().child_persistent = true;
+    assert_eq!(
+        discover(&http, &endpoint, &context).await,
+        StatusCode::FORBIDDEN,
+        "a persistent root cannot become a finite task credential"
+    );
+    peer.write().unwrap().child_persistent = false;
     assert_eq!(discover(&http, &endpoint, &context).await, StatusCode::OK);
     peer.write().unwrap().apps = vec!["ci-cd", "task-tracker"];
     assert_eq!(

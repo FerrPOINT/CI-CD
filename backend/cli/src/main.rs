@@ -666,23 +666,21 @@ struct ApiClient {
 
 impl ApiClient {
     fn new(api_url: String, token: Option<String>, timeout: Duration) -> anyhow::Result<Self> {
-        // The shared transport trims explicit tokens and can fall back from an
-        // empty token. Redact both original and effective credential forms.
+        let transport = CoreApiClient::new(
+            &format!("{}/api/v1", api_url.trim_end_matches('/')),
+            token.as_deref(),
+            timeout,
+        )?;
         let secrets = token
-            .clone()
             .into_iter()
-            .chain(pdlc_cli_core::platform_env("API_TOKEN")?)
+            .chain([transport.bearer_token().to_owned()])
             .flat_map(|value| [value.trim().to_owned(), value])
             .filter(|value| !value.is_empty())
             .collect();
         Ok(Self {
             secrets,
             request_timeout: timeout,
-            transport: CoreApiClient::new(
-                &format!("{}/api/v1", api_url.trim_end_matches('/')),
-                token.as_deref(),
-                timeout,
-            )?,
+            transport,
         })
     }
 

@@ -630,6 +630,26 @@ async fn effective_transport_token_is_redacted() {
     }
 }
 
+#[tokio::test]
+async fn former_shared_token_does_not_authorize_a_request() {
+    let server = Server::start(vec![(200, json!([]))]).await;
+    let url = server.url.clone();
+    let output = tokio::task::spawn_blocking(move || {
+        Command::new(env!("CARGO_BIN_EXE_cicd-cli"))
+            .env("SDLC_API_TOKEN", "former-token")
+            .env_remove("PDLC_API_TOKEN")
+            .env_remove("CICD_API_TOKEN")
+            .args(["--api-url", &url, "project", "list"])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("PDLC_API_TOKEN"));
+    assert!(server.requests().is_empty());
+}
+
 fn workspace_lookup() -> Value {
     json!({"requestHash":"a".repeat(64),
         "taskId":"00000000-0000-4000-8000-000000000001",

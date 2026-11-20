@@ -53,6 +53,7 @@ class DeliveryPinPreflightTests(unittest.TestCase):
         script = (ROOT / "scripts/verify-task-delivery.ps1").read_text(encoding="utf-8")
         source_hashes = script.split("function SourceHashes", 1)[1].split("$before = SourceHashes", 1)[0]
         self.assertIn("$hashes['CI-CD/' + $selectedPinName]", source_hashes)
+        self.assertNotIn("'.base-revision'", source_hashes)
 
     def test_source_hashes_include_the_selected_pin_even_when_untracked(self):
         script = (ROOT / "scripts/verify-task-delivery.ps1").read_text(encoding="utf-8")
