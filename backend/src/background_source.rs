@@ -452,13 +452,15 @@ mod tests {
         let (received, mut observations) = tokio::sync::mpsc::channel(3);
         let router = Router::new().route(
             "/internal/background/v1/runs/{run}/sources",
-            post(move |Path(run): Path<Uuid>, Json(read): Json<SourceObservation>| {
-                let received = received.clone();
-                async move {
-                    received.send((run, read)).await.unwrap();
-                    StatusCode::OK
-                }
-            }),
+            post(
+                move |Path(run): Path<Uuid>, Json(read): Json<SourceObservation>| {
+                    let received = received.clone();
+                    async move {
+                        received.send((run, read)).await.unwrap();
+                        StatusCode::OK
+                    }
+                },
+            ),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let root =
@@ -479,7 +481,11 @@ mod tests {
             branch: "refs/heads/main".into(),
             sha: "a".repeat(40),
         };
-        for (content, expected) in [(None, false), (Some(""), false), (Some("source bytes"), true)] {
+        for (content, expected) in [
+            (None, false),
+            (Some(""), false),
+            (Some("source bytes"), true),
+        ] {
             reader.record(run_id, &source, content).await.unwrap();
             let (run, read) = observations.recv().await.unwrap();
             assert_eq!(run, run_id);
