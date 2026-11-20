@@ -367,6 +367,10 @@ Opt-in settings: `CICD_DEVELOPMENT_WORKSPACE_CATALOG_ROOT`,
 и приложение проекта не могут менять каталог. Creator имеет отдельные права;
 обычный lifecycle использует namespace-scoped RBAC без create/cluster-admin.
 
+HTTP-адрес репозитория в профиле допускается только на Git origin установленного
+Forge (`CICD_NAMESPACE__PUBLIC_GIT_ORIGIN`). Адрес не содержит credentials,
+query или fragment.
+
 Явный профиль `services: []` не объявляет приложение или Helm release. При
 регистрации такого source-only workspace Forge сохраняет проверки target UUID
 и замороженного runtime hash; Base сверяет реальный namespace UID и пустой
