@@ -694,6 +694,9 @@ async fn child(data: serde_json::Value) {
     assert_eq!(auxiliary_head, format!("{auxiliary_commit}\tHEAD"));
     let push_primary = ["push", "origin", &format!("HEAD:{candidate}")];
     assert!(!git_output(checkout, Some(workspace), &push_primary).await.status.success());
+    let push = git_output(checkout, Some(workspace), &["push", &auxiliary_url, &format!("HEAD:{candidate}")]).await;
+    assert!(!push.status.success(), "workspace credentials allowed a push to an unprepared source");
+    assert!(git(checkout, Some(workspace), &["ls-remote", &auxiliary_url, &candidate]).await.is_empty());
     checks::exercise(&app, &pool, workspace, &data, binding, auxiliary_commit, None).await;
     let pipeline_count: i64 = sqlx::query_scalar("SELECT count(*) FROM pipelines WHERE project_id=$1")
         .bind(project).fetch_one(&pool).await.unwrap();
@@ -703,9 +706,6 @@ async fn child(data: serde_json::Value) {
     assert!(remote.starts_with(&head));
     let denied = git_output(checkout, Some(workspace), &["push", "origin", "HEAD:refs/heads/foreign"]).await;
     assert!(!denied.status.success(), "foreign branch was accepted");
-    let push = git_output(checkout, Some(workspace), &["push", &auxiliary_url, &format!("HEAD:{candidate}")]).await;
-    assert!(!push.status.success(), "workspace credentials allowed a push to an unprepared source");
-    assert!(git(checkout, Some(workspace), &["ls-remote", &auxiliary_url, &candidate]).await.is_empty());
     let pulls = format!("/api/v1/catalog/repositories/{}/pulls", id("repository_id"));
     let (status, pull) = http(
         &app,
