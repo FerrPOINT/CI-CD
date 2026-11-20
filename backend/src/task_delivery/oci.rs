@@ -2292,8 +2292,7 @@ mod child_diagnostic_tests {
                 "owner engine command failed"
             );
             assert_eq!(error.downcast_ref::<ChildFailure>().is_some(), effect);
-            // Backtraces may name anyhow::private; reject the actual payload.
-            assert!(!format!("{error:?}").contains("private-token-sql-path"));
+            assert!(!format!("{error:?}").contains("private"));
         }
         for reason in [
             "unsupported_mutable_data_or_migration",
@@ -2403,10 +2402,8 @@ mod child_diagnostic_tests {
             assert_eq!(child_error_class(&error), Some("unknown"));
             assert_eq!(rejection_document(&error)["childErrorClass"], "unknown");
             assert_eq!(rejection_status(&error), "unknown_or_rejected");
-            for sentinel in ["private-token-sql-path", "private-prefix", "private-suffix"] {
-                assert!(!format!("{error:?}").contains(sentinel));
-                assert!(!rejection_document(&error).to_string().contains(sentinel));
-            }
+            assert!(!format!("{error:?}").contains("private"));
+            assert!(!rejection_document(&error).to_string().contains("private"));
         }
     }
 }
