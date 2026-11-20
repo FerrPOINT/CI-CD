@@ -704,7 +704,7 @@ async fn child(data: serde_json::Value) {
     let denied = git_output(checkout, Some(workspace), &["push", "origin", "HEAD:refs/heads/foreign"]).await;
     assert!(!denied.status.success(), "foreign branch was accepted");
     let push = git_output(checkout, Some(workspace), &["push", &auxiliary_url, &format!("HEAD:{candidate}")]).await;
-    assert!(!push.status.success(), "workspace credentials allowed a push to the additional repository");
+    assert!(!push.status.success(), "workspace credentials allowed a push to an unprepared source");
     assert!(git(checkout, Some(workspace), &["ls-remote", &auxiliary_url, &candidate]).await.is_empty());
     let pulls = format!("/api/v1/catalog/repositories/{}/pulls", id("repository_id"));
     let (status, pull) = http(
@@ -761,10 +761,22 @@ async fn child(data: serde_json::Value) {
     let foreign = git_output(checkout, Some(workspace), &["ls-remote", &foreign_url, "HEAD"]).await;
     assert!(!foreign.status.success(), "workspace credentials read a repository from another group");
     checks::exercise(&app, &pool, workspace, &data, binding, &head, Some("unit")).await;
-    let auxiliary_project = Uuid::new_v4();
-    sqlx::query("INSERT INTO projects(id,name,repository_url,repository_id) VALUES($1,$2,$3,$4)")
-        .bind(auxiliary_project).bind(format!("Secondary source {auxiliary_project}"))
-        .bind(&auxiliary_url).bind(auxiliary).execute(&pool).await.unwrap();
+    let (status, metadata) = http(
+        &app, "GET", &format!("/api/v1/catalog/repositories/{auxiliary}"), Some(TOKEN), json!(null),
+    ).await;
+    assert_eq!(status, StatusCode::OK, "{metadata}");
+    assert_eq!(metadata["id"], auxiliary.to_string());
+    let (status, environments) = http(
+        &app, "GET", &format!("/api/v1/projects/{project}/environments"), Some(TOKEN), json!(null),
+    ).await;
+    assert_eq!(status, StatusCode::OK, "{environments}");
+    assert!(environments.as_array().unwrap().iter().any(|item| item["project_id"] == project.to_string()));
+    assert_eq!(http(
+        &app, "GET", &format!("/api/v1/projects/{}/environments", Uuid::new_v4()), Some(TOKEN), json!(null),
+    ).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(http(
+        &app, "GET", &format!("/api/v1/catalog/repositories/{foreign_repo}"), Some(TOKEN), json!(null),
+    ).await.0, StatusCode::FORBIDDEN);
     let auxiliary_checkout = checkout.with_file_name("second-repository");
     git(checkout, None, &["clone", bare.to_str().unwrap(), auxiliary_checkout.to_str().unwrap()]).await;
     std::fs::write(auxiliary_checkout.join("change.md"), "Second repository change\n").unwrap();
@@ -772,9 +784,6 @@ async fn child(data: serde_json::Value) {
     git(&auxiliary_checkout, None, &["-c","user.email=fixture@example.invalid","-c","user.name=Fixture",
         "commit","-m","Change the second repository"]).await;
     let push_args = ["push", auxiliary_url.as_str(), &format!("HEAD:{candidate}")];
-    assert!(!git_output(&auxiliary_checkout, Some(workspace), &push_args).await.status.success());
-    assert_eq!(http(&app, "POST", &format!("/api/v1/projects/{auxiliary_project}/memberships"),
-        Some(PROJECT_OWNER), json!({"user_id":actor,"role":"developer"})).await.0, StatusCode::OK);
     git(&auxiliary_checkout, Some(workspace), &push_args).await;
     let (status, second_pull) = http(&app, "POST",
         &format!("/api/v1/catalog/repositories/{auxiliary}/pulls"), Some(TOKEN),
@@ -891,10 +900,6 @@ async fn child(data: serde_json::Value) {
     checks::exercise_profile_adoption(&app,&pool,workspace,&data,catalog.path(),begin,binding).await;
     checks::exercise_devops(&app,&pool,workspace,&data,catalog.path(),artifacts.path(),begin).await;
     exercise_automatic_memberships(&app, &pool, &data, &pull).await;
-    let (status, devops) = http(&app, "GET", "/api/v1/auth/principal", Some(DEVOPS_TOKEN), json!(null)).await;
-    assert_eq!(status, StatusCode::OK, "{devops}");
-    assert_eq!(http(&app, "POST", &format!("/api/v1/projects/{auxiliary_project}/memberships"),
-        Some(PROJECT_OWNER), json!({"user_id":devops["sub"],"role":"developer"})).await.0, StatusCode::OK);
 
     let primary_storage: String = sqlx::query_scalar(
         "SELECT storage_name FROM repository_catalog WHERE id=$1",
