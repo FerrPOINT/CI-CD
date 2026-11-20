@@ -1047,6 +1047,53 @@ mod tests {
     }
 
     #[test]
+    fn embedded_runner_enabled_defaults_to_true_and_parses_boolish_values() {
+        let name = "CICD_EMBEDDED_RUNNER_ENABLED";
+        for (value, expected) in [
+            (None, true),
+            (Some(" "), true),
+            (Some("true"), true),
+            (Some("1"), true),
+            (Some("false"), false),
+            (Some("off"), false),
+        ] {
+            assert_eq!(
+                bool_from_env(name, value.map(str::to_owned), true).unwrap(),
+                expected
+            );
+        }
+        assert!(bool_from_env(name, Some("maybe".into()), true).is_err());
+    }
+
+    #[test]
+    fn runner_queue_timeout_defaults_to_one_day_and_can_be_disabled() {
+        assert_eq!(
+            runner_queue_timeout_seconds_from_env(None).unwrap(),
+            Some(DEFAULT_RUNNER_QUEUE_TIMEOUT_SECONDS)
+        );
+        assert_eq!(
+            runner_queue_timeout_seconds_from_env(Some(" ".to_string())).unwrap(),
+            Some(DEFAULT_RUNNER_QUEUE_TIMEOUT_SECONDS)
+        );
+        assert_eq!(
+            runner_queue_timeout_seconds_from_env(Some("0".to_string())).unwrap(),
+            None
+        );
+        assert_eq!(
+            runner_queue_timeout_seconds_from_env(Some("900".to_string())).unwrap(),
+            Some(900)
+        );
+        assert!(runner_queue_timeout_seconds_from_env(Some("-1".to_string())).is_err());
+        assert!(
+            runner_queue_timeout_seconds_from_env(Some(
+                (MAX_RUNNER_QUEUE_TIMEOUT_SECONDS + 1).to_string()
+            ))
+            .is_err()
+        );
+        assert!(runner_queue_timeout_seconds_from_env(Some("oops".to_string())).is_err());
+    }
+
+    #[test]
     fn runtime_config_rejects_dangerous_or_invalid_values() {
         for (name, value) in [
             ("CICD_SDLC_WORKSPACE_SUBJECT", "not-uuid"),

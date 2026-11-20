@@ -41,10 +41,6 @@ pub fn routes() -> Router<Arc<AppState>> {
             axum::routing::delete(delete_runner),
         )
         .route(
-            "/api/v1/runners/{runner_id}/heartbeat",
-            post(runner_heartbeat),
-        )
-        .route(
             "/api/v1/projects/{project_id}/secrets",
             get(list_secrets).post(create_secret),
         )
@@ -240,12 +236,6 @@ async fn register_runner(
     .await?;
     tx.commit().await.map_err(ApiError::internal)?;
     Ok(Json(runner))
-}
-#[utoipa::path(post, path = "/api/v1/runners/{runner_id}/heartbeat", tag = "runners", params(("runner_id" = Uuid, Path)), responses((status = 410, description = "Legacy heartbeat is disabled; use the credential-authenticated runner protocol")))]
-async fn runner_heartbeat() -> Result<StatusCode, ApiError> {
-    Err(ApiError::gone(
-        "legacy heartbeat is disabled; use /api/v1/runner/heartbeat",
-    ))
 }
 #[utoipa::path(delete, path = "/api/v1/runners/{runner_id}", tag = "runners", params(("runner_id" = Uuid, Path)), responses((status = 200), (status = 404)))]
 async fn delete_runner(

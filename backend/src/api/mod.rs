@@ -159,7 +159,7 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::api::jobs_routes::list_logs, crate::api::jobs_routes::list_logs_page,
         crate::api::jobs_routes::append_log,
         crate::platform::list_runners, crate::platform::register_runner,
-        crate::platform::runner_heartbeat, crate::platform::delete_runner,
+        crate::platform::delete_runner,
         crate::runner_protocol::register_runner_protocol,
         crate::runner_protocol::runner_protocol_heartbeat,
         crate::runner_protocol::poll_runner_work, crate::runner_protocol::ack_runner_lease,
@@ -376,7 +376,7 @@ async fn metrics(State(state): State<std::sync::Arc<AppState>>) -> impl IntoResp
     // K6.1: refresh state gauges from the database before rendering so a
     // scrape reflects current pipeline/job/runner reality.
     if let Some(pool) = state.pool.as_ref() {
-        crate::metrics::refresh_state_gauges(pool).await;
+        crate::metrics::refresh_state_gauges(pool, state.config.runner.embedded_enabled).await;
     }
 
     (

@@ -82,7 +82,10 @@ fn cli_exposes_pagination_on_list_commands() {
 #[test]
 fn cli_exposes_platform_resource_mutations() {
     let runner_commands = cli_help(&["runner", "--help"]);
-    assert_contains(&runner_commands, "heartbeat");
+    for command in ["list", "register", "delete"] {
+        assert_contains(&runner_commands, command);
+    }
+    assert!(!runner_commands.contains("heartbeat"));
     let runner = cli_help(&["runner", "register", "--help"]);
     assert_contains(&runner, "--tag");
 
