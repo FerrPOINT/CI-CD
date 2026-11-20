@@ -27,19 +27,10 @@ Source candidate: [общий read admission Git-браузера и PR](adr/003
 в отчёте задачи. Это source candidate, не установленная политика и не готовность
 всего serving cohort.
 
-Opt-in source-only [own-task candidate Git](OWN_TASK_CANDIDATE_GIT.md) проверяет
-confirmed source/current Developer и exact OID CAS через native hooks. Только
-этот child-вариант подавляет post-receive auto-pipeline; обычный human/SAT поток
-ниже не меняется. Qualification/installation не заявлены.
-CLI `repository push-candidate`, включая `--readback`, использует только private
-Git child/context до общего API-клиента, без global-token fallback. Durable
-single-attempt marker и правило unknown outcome → readback-only не изменены.
-Новый собственный checkout получает nonhuman local author defaults только для
-отсутствующих effective `user.name`/`user.email`; global/explicit identity и
-существующие checkout/rework сохраняются. Это не новый principal или grant.
-Task-only hooks используют `/api/v1/internal/task-git-check`, не legacy
-`/api/v1/internal/git-push`. Последний сохраняет свой object contract и отвергает
-`task_candidate` до обычной pipeline обработки.
+Developer использует [Git управляемого workspace](DEVELOPMENT_WORKSPACES.md)
+с исходной machine identity, текущим назначением и точным candidate ref.
+Native hooks повторяют admission перед изменением ref; callback не запускает
+pipeline. Человеческий Git использует обычные правила репозитория.
 
 Удаление repository с immutable SDLC workspace operation history возвращает409;
 owner FK RESTRICT сохраняет DB identity, bare repository и workspace. Проверка
@@ -99,6 +90,11 @@ curl -fsS -X POST http://127.0.0.1:22801/api/v1/repositories \
 поэтому первый push в `main` сразу делает обычный clone работоспособным без
 ручной настройки default branch на сервере.
 
+API просмотра использует выбранный Git ref; при отсутствии параметра —
+`HEAD` bare-репозитория. Если он не разрешается, API возвращает ошибку.
+Другие ветки не подставляются автоматически; корректный символический
+или detached HEAD остаётся источником данных.
+
 ### Git URL
 
 ```bash
@@ -133,7 +129,15 @@ curl -fsS -X POST http://127.0.0.1:22801/api/v1/projects \
   }'
 ```
 
-Каждый созданный репозиторий получает executable `hooks/post-receive`. Hook отправляет storage identity, pushed ref, `old_rev` и `new_rev` на internal endpoint. Backend разрешает stable repository UUID по однозначному alias и читает явную push policy: одна CI-конфигурация либо «Отключён». Совпадение URL tail и выбор первой конфигурации не используются. `project_id` по-прежнему обозначает CI-конфигурацию.
+Hook передаёт обязательные `repository_id`, `ref_name` и `new_rev`.
+UUID принадлежит каталогу и включается в hook при создании репозитория
+и при штатном обновлении hooks. Имя/storage не являются входом callback.
+Обработчик читает текущее storage по UUID один раз и создаёт pipeline на точном
+SHA. Нативный receive owner передаёт уже разрешённую идентичность напрямую.
+Прежние payload по имени и без SHA отклоняются, общего union/fallback нет.
+Исходные квитанции повторных push сохраняют свои ключи и pipeline ID.
+Явная push policy выбирает одну CI-конфигурацию либо «Отключён».
+
 
 Повтор того же hook event с тем же `repository/ref_name/new_rev` сохраняет исходное push-решение в `repository_push_operations`, включая отключённый запуск. Изменение policy не перенаправляет повтор на другую конфигурацию. `pipeline_triggers` возвращает существующий `pipeline_id` для исходного запуска. Удаление ref (`new_rev` из нулей) не запускает pipeline.
 
@@ -166,7 +170,6 @@ pipeline и публикует результат через native source verif
 | Переменная | Default | Назначение |
 |---|---|---|
 | `CICD_GIT_ROOT` | `/var/lib/forge/git` | Корень bare-репозиториев в backend container |
-| `CICD_GIT_TOKEN` | empty | Legacy shared token Smart HTTP. Empty отключает shared bypass; без `CICD_AUTH_SECRET` это допустимо только для local development |
 | `CICD_GIT_INTERNAL_TOKEN` | empty | Токен для `post-receive -> internal endpoint`; empty допустим только для isolated local development |
 
 Данные репозиториев находятся в named volume `cicd_git_repos`, независимом от PostgreSQL volume. Удаление проекта не удаляет репозиторий; удаление репозитория через API удаляет и строку БД, и bare directory.
@@ -181,7 +184,6 @@ Git Smart HTTP различает read и write:
 
 - `git-upload-pack` для repository с `visibility = public` доступен без credential.
 - Private `git-upload-pack` и любой `git-receive-pack` требуют credential.
-- Legacy `CICD_GIT_TOKEN` остаётся operator bypass для совместимости.
 - При непустом `CICD_AUTH_SECRET` можно передать JWT/PAT пользователя: `viewer+` читает связанный project repository, `developer+` может push, `admin` имеет bypass. PAT дополнительно должен иметь `git:read` для fetch/clone или `git:write` для push и, если задан `project_id`, совпадать со связанным проектом. Для центрального PAT исходное подтверждение Auth и scopes сохраняются отдельно от локальных claims: отсутствие локального `api_tokens.id` не означает browser session. Срок повторно проверяется после асинхронной ACL-проверки; scope не заменяет подтверждённую роль.
   Private proof сохраняет исходный срок также на native advertisement/RPC,
   owner lock wait и body handoff; private, no-store запрещает кешировать
@@ -203,14 +205,18 @@ Git Smart HTTP различает read и write:
 Smart HTTP receive использует native `pre-receive` до изменения refs: прямые
 update/delete default branch или точного имени из `protected_branches`
 любой связанной CI-конфигурации запрещают весь push. Изменение этих branches
-проходит через существующий PR merge gate. Только admin либо существующий
-операторский `CICD_GIT_TOKEN` может впервые создать один default ref в
+проходит через существующий PR merge gate. Только admin с проверенным JWT/PAT
+может впервые создать один default ref в
 репозитории без любых refs, с нулевым old OID. Service account, developer,
 read-only и foreign-project credentials не получают bootstrap. Mixed push,
 создание другого protected ref, повторный update и delete запрещены и оператору.
 Custom hooks могут отказать первичной публикации. Task branches продолжают
 работать по прежним ACL/scopes.
 Новый task-bound credential не выдаётся, `git:write` остаётся repository-wide.
+
+Smart HTTP получает UUID и имя хранилища из проверки доступа. Объявление
+refs и native Git используют это имя. Lease и блокировка обновления refs
+используют UUID того же репозитория запроса.
 
 Guard создаётся внутри bare repository на его Git volume, не в `/tmp`.
 Временный private `core.hooksPath` делегирует executable custom hooks исходного
@@ -221,17 +227,18 @@ effective hook directory с прежними argv/stdin. Repo hooks и Git confi
 guard directory; при неизвестном writer outcome он сохраняется. Подробности:
 [ADR-0028](adr/0028-git-sat-native-receive-policy.md).
 
-Если используется legacy `CICD_GIT_TOKEN`, Git HTTP принимает один из вариантов:
+Обычный Git-клиент передаёт JWT/PAT как пароль Basic auth через credential
+helper либо интерактивный запрос; raw HTTP может использовать Bearer.
+Токен в URL не сохраняется. Общее поле `CICD_GIT_TOKEN` удалено: при наличии
+переменной backend отказывает в запуске с безопасной ошибкой. Удалите её из
+конфигурации и используйте существующего пользователя с JWT/PAT и нужными
+Git scopes. Общий секрет не переносится в персональную учётную запись и
+не создаёт новые полномочия.
 
-```bash
-# Basic auth: username произвольный, password = token или JWT/PAT
-git clone http://any-user:<TOKEN>@host/git/platform-core.git
-
-# Или для raw HTTP запросов
-curl -H "x-git-token: <TOKEN>" ...
-```
-
-В trusted local development без `CICD_AUTH_SECRET` и без `CICD_GIT_TOKEN` проверка отключена. Нельзя запускать shared/public Git endpoint в таком режиме.
+В isolated trusted-local development без `CICD_AUTH_SECRET` проверка
+личности отключена; этот режим не предназначен для shared/public endpoint
+и не даёт bootstrap защищённого ref. Штатный bootstrap использует admin
+через тот же resolver, что остальные Git-операции.
 
 `CICD_GIT_INTERNAL_TOKEN` ведёт себя так же строго по границе окружения: пустое значение отключает проверку только для trusted-local hook traffic, shared deployment обязан задать уникальный токен. Устаревшее значение `forge-internal-dev-token` отклоняется при старте backend.
 
@@ -281,7 +288,7 @@ Git-группы назначенного проекта. Forge при кажд�
 сессию и назначение. Push с этими данными разрешён только в ветку задачи
 назначенного репозитория.
 
-Git Group, стабильный repository UUID, aliases и archive admission описаны в [Namespace](NAMESPACE.md) и [ADR 0023](adr/0023-namespace-repository-identity.md). Старые bare paths и clone URLs сохраняются; отсутствующее storage требует восстановления исходных данных.
+Git Group, стабильный repository UUID, единственное публичное имя и archive admission описаны в [Namespace](NAMESPACE.md) и [ADR 0023](adr/0023-namespace-repository-identity.md). Bare paths сохраняются. Clone URL после подключения к группе меняется на текущий group/slug из каталога, прежний flat адрес возвращает 404. Отсутствующее storage требует восстановления исходных данных.
 
 ## Внешняя синхронизация
 
@@ -394,6 +401,9 @@ unknown outcome с exact ref readback; старый callback не публику
 
 
 ## Текущий допуск владельца task Git
+
+CLI передаёт Fleet и Git только делегированные PAT формата `pdlc_pat_`.
+Авторизацию и срок проверяет сервис, который принимает вызов.
 
 При обязательной application policy Task Git V1 дополнительно проверяет
 текущие ci-cd/task-tracker/fleet-control владельца, подтверждённого readback

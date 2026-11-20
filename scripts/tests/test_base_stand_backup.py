@@ -18,8 +18,8 @@ class BaseStandBackupTests(unittest.TestCase):
             runner.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$RECEIPT\"\n")
             runner.chmod(0o700)
             env=dict(os.environ,PATH=str(path)+os.pathsep+os.environ['PATH'],
-                SDLC_TASK='backup-test-owner',SDLC_WORKSPACE_DIR=str(path),SDLC_PROJECT=project,SDLC_DOCKER_CONTEXT='selected',
-                SDLC_SIGNING_KEY=str(path/'preserved.pem'),RECEIPT=str(path/'args'))
+                PDLC_TASK='backup-test-owner',PDLC_WORKSPACE_DIR=str(path),PDLC_PROJECT=project,PDLC_DOCKER_CONTEXT='selected',
+                PDLC_SIGNING_KEY=str(path/'preserved.pem'),RECEIPT=str(path/'args'))
             if missing:
                 env.pop(missing)
             result=subprocess.run(['bash',str(ROOT/'scripts/backup-stand.sh'),
@@ -39,8 +39,8 @@ class BaseStandBackupTests(unittest.TestCase):
         self.assertEqual(args,[])
 
     def test_missing_required_environment_does_not_invoke_backup(self):
-        for name in ('SDLC_TASK','SDLC_WORKSPACE_DIR','SDLC_PROJECT',
-                     'SDLC_DOCKER_CONTEXT','SDLC_SIGNING_KEY'):
+        for name in ('PDLC_TASK','PDLC_WORKSPACE_DIR','PDLC_PROJECT',
+                     'PDLC_DOCKER_CONTEXT','PDLC_SIGNING_KEY'):
             with self.subTest(name=name):
                 code,args=self.invoke('sdlc2',missing=name)
                 self.assertNotEqual(code,0)

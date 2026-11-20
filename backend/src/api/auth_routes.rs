@@ -11,53 +11,17 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use std::sync::Arc;
 use uuid::Uuid;
 
-#[utoipa::path(post, path="/api/v1/auth/login", tag="auth", request_body=crate::auth::LoginRequest, responses((status=200, body=crate::auth::TokenPair), (status=401)))]
+#[utoipa::path(post, path="/api/v1/auth/login", tag="auth", request_body=cicd_app::auth::LoginRequest, responses((status=200, body=cicd_app::auth::TokenPair), (status=401)))]
 pub(crate) async fn auth_login(
     State(state): State<Arc<AppState>>,
-    Json(input): Json<crate::auth::LoginRequest>,
-) -> Result<(HeaderMap, Json<crate::auth::TokenPair>), ApiError> {
+    Json(input): Json<cicd_app::auth::LoginRequest>,
+) -> Result<(HeaderMap, Json<cicd_app::auth::TokenPair>), ApiError> {
     if std::env::var_os("CICD_AUTH__CENTRAL_JWKS_URI").is_some() {
         return Err(ApiError::forbidden());
     }
-    use crate::auth::*;
+    use cicd_app::auth::*;
     crate::metrics::LOGIN_ATTEMPTS_TOTAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let pool = pool(&state)?;
-    // This bridge remains available only in legacy deployments where central
-    // browser SSO is not configured.
-    if let Some(pair) = crate::central_auth::try_login(&input.username, &input.password).await {
-        if let Some(central) = crate::central_auth::try_verified_central(&pair.access_token).await?
-        {
-            let claims = crate::central_auth::link_central_user(pool, &central).await?; // shadow user ensured
-            // Issue a local refresh session so the browser survives access-token
-            // expiry (the central token itself has no refresh cookie here).
-            let refresh = new_refresh_token();
-            let csrf = new_csrf_token();
-            let csrf_hash = hash_token(&csrf);
-            let session_id =
-                create_session_with_csrf(pool, claims.sub, &hash_token(&refresh), Some(&csrf_hash))
-                    .await
-                    .map_err(ApiError::from)?;
-            let mut out = issue_access_with_secret_version(
-                claims.sub,
-                &claims.role,
-                session_id,
-                claims.ver,
-                auth_secret(&state)?,
-            )
-            .map_err(|_| ApiError::unauthorized())?;
-            out.refresh_token = refresh.clone();
-            let _ = audit_user(
-                pool,
-                "auth.login_success",
-                "user",
-                claims.sub,
-                Some(input.username.trim()),
-                claims.sub,
-            )
-            .await;
-            return Ok((auth_cookie_headers(&state, &refresh, &csrf), Json(out)));
-        }
-    }
     let row = sqlx::query_as::<_, (Uuid, String, bool, i64, String)>(
         "SELECT u.id, u.role, u.enabled, u.token_version, c.password_hash FROM users u \
          JOIN user_credentials c ON c.user_id = u.id WHERE u.username = $1",
@@ -108,16 +72,16 @@ pub(crate) async fn auth_login(
     Ok((auth_cookie_headers(&state, &refresh, &csrf), Json(pair)))
 }
 
-#[utoipa::path(post, path="/api/v1/auth/refresh", tag="auth", request_body=crate::auth::RefreshRequest, responses((status=200, body=crate::auth::TokenPair), (status=401)))]
+#[utoipa::path(post, path="/api/v1/auth/refresh", tag="auth", request_body=cicd_app::auth::RefreshRequest, responses((status=200, body=cicd_app::auth::TokenPair), (status=401)))]
 pub(crate) async fn auth_refresh(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(input): Json<crate::auth::RefreshRequest>,
-) -> Result<(HeaderMap, Json<crate::auth::TokenPair>), ApiError> {
+    Json(input): Json<cicd_app::auth::RefreshRequest>,
+) -> Result<(HeaderMap, Json<cicd_app::auth::TokenPair>), ApiError> {
     if std::env::var_os("CICD_AUTH__CENTRAL_JWKS_URI").is_some() {
         return Err(ApiError::unauthorized());
     }
-    use crate::auth::*;
+    use cicd_app::auth::*;
     let pool = pool(&state)?;
     let credential = refresh_credential(&headers, &input.refresh_token)?;
     let csrf_hash = credential
@@ -146,13 +110,13 @@ pub(crate) async fn auth_refresh(
     ))
 }
 
-#[utoipa::path(post, path="/api/v1/auth/logout", tag="auth", request_body=crate::auth::LogoutRequest, responses((status=200, body=crate::auth::LogoutResponse)))]
+#[utoipa::path(post, path="/api/v1/auth/logout", tag="auth", request_body=cicd_app::auth::LogoutRequest, responses((status=200, body=cicd_app::auth::LogoutResponse)))]
 pub(crate) async fn auth_logout(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(input): Json<crate::auth::LogoutRequest>,
-) -> Result<(HeaderMap, Json<crate::auth::LogoutResponse>), ApiError> {
-    use crate::auth::*;
+    Json(input): Json<cicd_app::auth::LogoutRequest>,
+) -> Result<(HeaderMap, Json<cicd_app::auth::LogoutResponse>), ApiError> {
+    use cicd_app::auth::*;
     let Some(credential) = logout_credential(&headers, &input.refresh_token)? else {
         return Ok((
             clear_auth_cookie_headers(&state),
@@ -258,7 +222,7 @@ fn auth_cookie_headers(state: &AppState, refresh_token: &str, csrf_token: &str) 
             refresh_token,
             "/api/v1/auth",
             true,
-            crate::auth::REFRESH_TTL_DAYS * 24 * 60 * 60,
+            cicd_app::auth::REFRESH_TTL_DAYS * 24 * 60 * 60,
             state.config.http.auth_cookie_secure,
         ))
         .expect("refresh cookie contains only safe ASCII"),
@@ -270,7 +234,7 @@ fn auth_cookie_headers(state: &AppState, refresh_token: &str, csrf_token: &str) 
             csrf_token,
             "/",
             false,
-            crate::auth::REFRESH_TTL_DAYS * 24 * 60 * 60,
+            cicd_app::auth::REFRESH_TTL_DAYS * 24 * 60 * 60,
             state.config.http.auth_cookie_secure,
         ))
         .expect("csrf cookie contains only safe ASCII"),

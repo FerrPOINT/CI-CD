@@ -18,16 +18,16 @@ async fn central_personal_tokens_preserve_git_scopes_on_bearer_and_basic() {
             .route("/auth/tokens/introspect", axum::routing::get(|headers: HeaderMap| async move {
                 let token = headers["authorization"].to_str().unwrap();
                 let scopes = match token {
-                    "Bearer sdlc_pat_git_reader" => vec!["ci-cd:read"],
-                    "Bearer sdlc_pat_git_writer" => vec!["ci-cd:write"],
-                    "Bearer sdlc_pat_other_service" => vec!["wiki:read"],
-                    "Bearer sdlc_pat_git_full" => vec!["ci-cd:read", "ci-cd:write"],
-                    "Bearer sdlc_pat_empty" => vec![],
+                    "Bearer pdlc_pat_git_reader" => vec!["ci-cd:read"],
+                    "Bearer pdlc_pat_git_writer" => vec!["ci-cd:write"],
+                    "Bearer pdlc_pat_other_service" => vec!["wiki:read"],
+                    "Bearer pdlc_pat_git_full" => vec!["ci-cd:read", "ci-cd:write"],
+                    "Bearer pdlc_pat_empty" => vec![],
                     _ => return (StatusCode::UNAUTHORIZED, axum::Json(serde_json::json!({}))),
                 };
                 let subject = match token {
-                    "Bearer sdlc_pat_other_service" => "00000000-0000-4000-8000-000000000095",
-                    "Bearer sdlc_pat_empty" => "00000000-0000-4000-8000-000000000096",
+                    "Bearer pdlc_pat_other_service" => "00000000-0000-4000-8000-000000000095",
+                    "Bearer pdlc_pat_empty" => "00000000-0000-4000-8000-000000000096",
                     _ => SUBJECT,
                 };
                 (StatusCode::OK, axum::Json(serde_json::json!({"sub":subject,
@@ -149,11 +149,11 @@ async fn central_personal_tokens_preserve_git_scopes_on_bearer_and_basic() {
     // The same developer membership permits writes. Only the credential's service
     // scope differs, so a 403 cannot be explained by an unrelated role failure.
     for (token, read, write) in [
-        ("sdlc_pat_git_reader", true, false),
-        ("sdlc_pat_git_writer", false, true),
-        ("sdlc_pat_other_service", false, false),
-        ("sdlc_pat_empty", false, false),
-        ("sdlc_pat_git_full", true, true),
+        ("pdlc_pat_git_reader", true, false),
+        ("pdlc_pat_git_writer", false, true),
+        ("pdlc_pat_other_service", false, false),
+        ("pdlc_pat_empty", false, false),
+        ("pdlc_pat_git_full", true, true),
     ] {
         for basic in [false, true] {
             let authorization = if basic {
@@ -216,7 +216,7 @@ async fn central_personal_tokens_preserve_git_scopes_on_bearer_and_basic() {
             }
         }
     }
-    for (token, writable) in [("sdlc_pat_git_reader", false), ("sdlc_pat_git_full", true)] {
+    for (token, writable) in [("pdlc_pat_git_reader", false), ("pdlc_pat_git_full", true)] {
         let response = router
             .clone()
             .oneshot(
@@ -235,11 +235,11 @@ async fn central_personal_tokens_preserve_git_scopes_on_bearer_and_basic() {
     }
     // REST reads/writes use the same PAT service capabilities, even for an admin.
     for (token, read, write) in [
-        ("sdlc_pat_git_reader", true, false),
-        ("sdlc_pat_git_writer", false, true),
-        ("sdlc_pat_other_service", false, false),
-        ("sdlc_pat_empty", false, false),
-        ("sdlc_pat_git_full", true, true),
+        ("pdlc_pat_git_reader", true, false),
+        ("pdlc_pat_git_writer", false, true),
+        ("pdlc_pat_other_service", false, false),
+        ("pdlc_pat_empty", false, false),
+        ("pdlc_pat_git_full", true, true),
     ] {
         for (method, allowed) in [("GET", read), ("POST", write)] {
             let response = router.clone().oneshot(Request::builder()
@@ -269,7 +269,7 @@ async fn central_personal_tokens_preserve_git_scopes_on_bearer_and_basic() {
         "unrelated/empty PATs must be rejected before JIT"
     );
     // Human login scopes describe the session, not personal-token capabilities.
-    let mut verified = cicd::central_auth::try_verified_central("sdlc_pat_git_full")
+    let mut verified = cicd::central_auth::try_verified_central("pdlc_pat_git_full")
         .await
         .unwrap()
         .unwrap();

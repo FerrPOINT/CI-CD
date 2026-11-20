@@ -94,7 +94,7 @@ async fn authenticated_actor(app: &axum::Router, pool: &sqlx::PgPool) -> (Header
         .expect("insert policy test user");
     sqlx::query("INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)")
         .bind(user_id)
-        .bind(cicd::auth::hash_password(&password).expect("hash policy test password"))
+        .bind(cicd_app::auth::hash_password(&password).expect("hash policy test password"))
         .execute(pool)
         .await
         .expect("insert policy test credential");

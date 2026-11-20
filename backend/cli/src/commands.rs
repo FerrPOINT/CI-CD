@@ -1,4 +1,5 @@
-use super::{ApiClient, support};
+use super::ApiClient;
+use pdlc_cli_core::response;
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
@@ -151,7 +152,7 @@ async fn workspace(api: &ApiClient, command: WorkspaceCommand) -> Result<Value> 
             )
         }
     };
-    let raw = support::read_text(&file)?;
+    let raw = pdlc_cli_core::command::read_text(&file)?;
     if raw.len() > 16 * 1024 {
         bail!("Workspace JSON превышает лимит16KiB");
     }
@@ -162,7 +163,7 @@ async fn workspace(api: &ApiClient, command: WorkspaceCommand) -> Result<Value> 
         .ok_or_else(|| anyhow::anyhow!("Ожидается workspace JSON object"))?;
     if post {
         // Authority and typed request validation remain server-owned. Never synthesize keys/fences.
-        return api.json(api.post(&path).json(&body)).await;
+        return api.json(api.post(&path)?.json(&body)).await;
     }
     let fields = [
         "requestHash",
@@ -199,32 +200,6 @@ pub enum RepositoryCommand {
     Get {
         #[arg(long)]
         id: uuid::Uuid,
-    },
-    /// Prepare an own-task checkout using the private run-bound Fleet request child.
-    PrepareCheckout {
-        #[arg(long)]
-        access_file: std::path::PathBuf,
-        #[arg(long)]
-        checkout: std::path::PathBuf,
-    },
-    /// Prepare an exact candidate CAS after a real local commit; does not push.
-    PrepareCandidate {
-        #[arg(long)]
-        access_file: std::path::PathBuf,
-        #[arg(long)]
-        checkout: std::path::PathBuf,
-        #[arg(long)]
-        old_oid: String,
-    },
-    PushCandidate {
-        #[arg(long)]
-        context_file: std::path::PathBuf,
-        #[arg(long)]
-        child_token_file: std::path::PathBuf,
-        #[arg(long)]
-        checkout: std::path::PathBuf,
-        #[arg(long)]
-        readback: bool,
     },
     List,
     Create {
@@ -422,11 +397,10 @@ pub async fn execute(api: &ApiClient, command: WorkCommand) -> Result<Value> {
     match command {
         WorkCommand::Workspace { command } => workspace(api, command).await,
         WorkCommand::Repository {command}=>match command {
-            RepositoryCommand::Get {id}=>api.json(api.get(&format!("/catalog/repositories/{id}"))).await,
-            RepositoryCommand::PrepareCheckout {..}|RepositoryCommand::PrepareCandidate {..}|RepositoryCommand::PushCandidate {..}=>bail!("Task Git requires private child dispatch"),
-            RepositoryCommand::List=>api.json(api.get("/repositories")).await,
-            RepositoryCommand::Create {name,visibility}=>api.json(api.post("/repositories").json(&json!({"name":name,"visibility":visibility}))).await,
-            RepositoryCommand::Delete {name}=>api.json(api.delete(&format!("/repositories/{}",enc(&name)))).await,
+            RepositoryCommand::Get {id}=>api.json(api.get(&format!("/catalog/repositories/{id}"))?).await,
+            RepositoryCommand::List=>api.json(api.get("/repositories")?).await,
+            RepositoryCommand::Create {name,visibility}=>api.json(api.post("/repositories")?.json(&json!({"name":name,"visibility":visibility}))).await,
+            RepositoryCommand::Delete {name}=>api.json(api.delete(&format!("/repositories/{}",enc(&name)))?).await,
             RepositoryCommand::Refs {repo,page,kind}=>{let mut pairs=page.pairs();pairs.push(("kind",kind));api.json(api.get_segments(&["repos",&repo,"refs"],&pairs)?).await},
             RepositoryCommand::Commits {repo,branch,limit,offset}=>api.json(api.get_segments(&["repos",&repo,"commits"],&[("branch",branch),("limit",limit.map(|v|v.to_string())),("offset",offset.map(|v|v.to_string()))])?).await,
             RepositoryCommand::Tree {repo,git_ref,path,page}=>{let mut pairs=page.pairs();pairs.extend([("ref",git_ref),("path",path)]);api.json(api.get_segments(&["repos",&repo,"tree"],&pairs)?).await},
@@ -439,7 +413,7 @@ pub async fn execute(api: &ApiClient, command: WorkCommand) -> Result<Value> {
                 let mut all=Vec::new();let mut offset=0u64;
                 let mut seen=std::collections::BTreeSet::new();
                 loop {
-                    let page=api.json(api.get("/task-pulls").query(&json!({"tracker_instance_id":tracker_instance_id,"task_id":task_id,"offset":offset,"limit":100}))).await?;
+                    let page=api.json(api.get("/task-pulls")?.query(&json!({"tracker_instance_id":tracker_instance_id,"task_id":task_id,"offset":offset,"limit":100}))).await?;
                     let items=page["items"].as_array().ok_or_else(||anyhow::anyhow!("Некорректная страница PR"))?;
                     let total=page["total"].as_u64().ok_or_else(||anyhow::anyhow!("Нет размера каталога PR"))?;
                     if items.is_empty(){
@@ -455,7 +429,7 @@ pub async fn execute(api: &ApiClient, command: WorkCommand) -> Result<Value> {
                 }
                 Ok(json!({"items":all}))
             },
-            PrCommand::ReviewContext{repository_id,number}=>api.json(api.get(&format!("/catalog/repositories/{repository_id}/pulls/{number}/review-context"))).await,
+            PrCommand::ReviewContext{repository_id,number}=>api.json(api.get(&format!("/catalog/repositories/{repository_id}/pulls/{number}/review-context"))?).await,
             PrCommand::Checks{repository_id,number,head_sha,page}=>{
                 let mut pairs=page.pairs();pairs.push(("head_sha",Some(head_sha)));
                 get(api,&format!("/catalog/repositories/{repository_id}/pulls/{number}/checks"),pairs).await
@@ -465,19 +439,19 @@ pub async fn execute(api: &ApiClient, command: WorkCommand) -> Result<Value> {
                 get(api,&format!("/catalog/repositories/{repository_id}/pulls/{number}/comments"),pairs).await
             },
             PrCommand::Comment{repository_id,number,from_file}=>{
-                let body:Value=serde_json::from_str(&support::read_text(&from_file)?)?;
-                api.json(api.post(&format!("/catalog/repositories/{repository_id}/pulls/{number}/comments")).json(&body)).await
+                let body:Value=serde_json::from_str(&pdlc_cli_core::command::read_text(&from_file)?)?;
+                api.json(api.post(&format!("/catalog/repositories/{repository_id}/pulls/{number}/comments"))?.json(&body)).await
             },
             PrCommand::Patch{repository_id,number,base_sha,head_sha,path,output}=>{
-                let mut request=api.get(&format!("/catalog/repositories/{repository_id}/pulls/{number}/patch"))
+                let mut request=api.get(&format!("/catalog/repositories/{repository_id}/pulls/{number}/patch"))?
                     .query(&[("base_sha",base_sha),("head_sha",head_sha)]);
                 if let Some(path)=path {request=request.query(&[("path",path)]);}
                 let bytes=api.download(request).await?;
-                support::save_download(&output,&bytes,false)?;
+                pdlc_cli_core::command::save_download(&output,&bytes,false)?;
                 Ok(json!({"output":output,"bytes":bytes.len()}))
             },
             PrCommand::LinkTask{repository_id,number,tracker_instance_id,task_id,primary}=>api.json(api.post(
-                &format!("/catalog/repositories/{repository_id}/pulls/{number}/tasks")).json(&json!({"tracker_instance_id":tracker_instance_id,"task_id":task_id,"primary":primary}))).await,
+                &format!("/catalog/repositories/{repository_id}/pulls/{number}/tasks"))?.json(&json!({"tracker_instance_id":tracker_instance_id,"task_id":task_id,"primary":primary}))).await,
             PrCommand::List { repo, page, status } => {
                 let mut pairs = page.pairs();
                 pairs.push(("status", status));
@@ -505,7 +479,7 @@ pub async fn execute(api: &ApiClient, command: WorkCommand) -> Result<Value> {
                     "title": title,
                     "source_branch": source_branch,
                     "target_branch": target_branch,
-                    "description": support::text_input(description, from_file)?,
+                    "description": pdlc_cli_core::command::text_input(description, from_file)?,
                 })))
                 .await
             }
@@ -530,7 +504,7 @@ pub async fn wait_pipeline(
         let wait_limited = deadline <= http_deadline;
         let request_deadline = std::cmp::min(deadline, http_deadline);
         let request = api
-            .get(&format!("/pipelines/{}", enc(id)))
+            .get(&format!("/pipelines/{}", enc(id)))?
             .timeout(request_deadline.saturating_duration_since(now));
         let result = tokio::time::timeout_at(request_deadline, api.json(request)).await;
         if tokio::time::Instant::now() >= request_deadline {
@@ -571,7 +545,7 @@ pub async fn wait_pipeline(
 }
 
 fn pipeline_timeout(wait_limited: bool) -> anyhow::Error {
-    support::ApiFailure {
+    response::ApiFailure {
         status: None,
         code: Some(
             if wait_limited {

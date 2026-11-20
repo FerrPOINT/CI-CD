@@ -64,7 +64,7 @@ Current assignment/run/chat/machine/lease/fence проверяются отде�
 Developer credential не используется как live DevOps authority.
 
 Повторные guards на existing static/OCI effect boundaries используют fresh Auth
-`include_lifetime=true`, прежний source130 current Tracker/native verifier,
+`GET /auth/tokens/introspect`, прежний source130 current Tracker/native verifier,
 fresh accepted Developer result, exact retained artifact и owner environment/policy.
 Permit ограничен minimum child/Tracker deadline, также после await/commit.
 Business Tracker30s не меняется. Missing/revoked/expired/superseded/unavailable,

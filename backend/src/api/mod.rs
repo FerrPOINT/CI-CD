@@ -54,28 +54,10 @@ pub struct AppState {
 type ApiResult<T> = Result<Json<T>, ApiError>;
 const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 const READINESS_TIMEOUT: Duration = Duration::from_secs(2);
-const LEGACY_PIPELINE_PLAN_PARSER_VERSION: &str = "forge-legacy-linear/1";
 const V1_PIPELINE_PLAN_PARSER_VERSION: &str = "forge-dsl/1.0.0";
 pub(super) const AUTH_REFRESH_COOKIE: &str = "forge_refresh";
 pub(super) const AUTH_CSRF_COOKIE: &str = "forge_csrf";
 pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
-const LEGACY_TEMPLATE_CONFIG: &str = r#"stages:
-  - name: build
-    jobs:
-      - name: checkout
-        image: alpine/git:latest
-        command: git fetch --all
-  - name: test
-    jobs:
-      - name: unit-tests
-        image: rust:1.86
-        command: cargo test
-  - name: deploy
-    jobs:
-      - name: deploy
-        image: alpine:3.21
-        command: echo deploy
-"#;
 pub(crate) const PIPELINE_TRIGGER_SOURCE_API: &str = "api";
 pub(crate) const PIPELINE_TRIGGER_SOURCE_GIT_PUSH: &str = "git-push";
 pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
@@ -95,6 +77,7 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
     paths(
         crate::development_workspaces::list,
         crate::development_workspaces::profiles,
+        crate::development_workspaces::registration_projects,
         crate::development_workspaces::detail,
         crate::development_workspaces::register,
         crate::development_workspaces::submit,
@@ -106,27 +89,27 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::repository_sync::start, crate::repository_sync::runs,
         crate::repository_sync::run, crate::repository_sync::refs,
         crate::repository_sync::get_schedule, crate::repository_sync::save_schedule,
-        crate::workspace_projects::all_pipelines,
-        crate::workspace_projects::all_summary,
+        crate::workspace_spaces::all_pipelines,
+        crate::workspace_spaces::all_summary,
         crate::repository_catalog::all,
         crate::space_admission::human_window,
         crate::delivery_configs::readback,
-        crate::workspace_projects::list,
-        crate::workspace_projects::get,
-        crate::workspace_projects::summary,
-        crate::workspace_projects::pipelines,
-        crate::workspace_projects::deployments,
-        crate::workspace_projects::repository_pipelines,
-        crate::workspace_projects::repository_deployments,
+        crate::workspace_spaces::list,
+        crate::workspace_spaces::get,
+        crate::workspace_spaces::summary,
+        crate::workspace_spaces::pipelines,
+        crate::workspace_spaces::deployments,
+        crate::workspace_spaces::repository_pipelines,
+        crate::workspace_spaces::repository_deployments,
         crate::delivery_configs::unbound,
         crate::delivery_configs::get,
         crate::delivery_configs::list,
         crate::delivery_configs::create,
         crate::delivery_configs::push_get,
         crate::delivery_configs::push_put,
-        crate::namespace::apply,
         crate::space_owner::apply,
         crate::space_owner::readback,
+        crate::space_owner::attach_group,
         crate::task_links::link,
         crate::task_links::list,
         crate::task_links::evidence,
@@ -137,11 +120,6 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::pull_comments::review_context,
         crate::pull_comments::patch,
         crate::pull_comments::checks,
-        crate::namespace::available_resources,
-        crate::namespace::stats,
-        crate::namespace::contexts,
-        crate::namespace::context,
-        crate::namespace::readback,
         crate::repository_catalog::verified_repository,
         crate::repository_catalog::verified_repository_source,
         crate::registered_devops_evidence::readback,
@@ -236,7 +214,6 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::git_host::delete_repository,
         crate::git_host::git_info_refs, crate::git_host::git_service_endpoint,
         crate::git_host::git_receive_pack_openapi, crate::git_host::internal_git_push,
-        crate::task_git::callback,
         crate::development_workspaces::machine_git::callback,
         crate::pulls::list_refs, crate::pulls::list_tree, crate::pulls::get_blob,
         crate::pulls::list_tags, crate::pulls::list_commits, crate::pulls::compare_refs,
@@ -268,38 +245,37 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::repository_sync::RunPage,crate::repository_sync::RefPage,
         cicd_domain::repository_sync::Schedule,cicd_domain::repository_sync::SaveSchedule,
         crate::repository_sync::ScheduleStatus,
-        crate::domain::sdlc_workspace::WorkspaceOperationRequest,
-        crate::domain::sdlc_workspace::WorkspaceTaskBinding,
-        crate::domain::sdlc_workspace::TaskWorkspaceIntent,
+        cicd_domain::sdlc_workspace::WorkspaceOperationRequest,
+        cicd_domain::sdlc_workspace::WorkspaceTaskBinding,
+        cicd_domain::sdlc_workspace::TaskWorkspaceIntent,
         crate::delegated_credentials::TaskCredentialContext,
         sdlc_workspace::task_pipeline::renewal::RenewalRequest,
         crate::delegated_credentials::custody::RenewalReadback,
-        crate::task_git::SourceBinding, crate::task_git::GitContext,
-        crate::task_git::CandidateCheck, crate::task_git::CandidateCheckReadback,
-        crate::domain::sdlc_workspace::WorkspaceOperationReceipt,
-        crate::domain::sdlc_workspace::WorkspaceOperationReadback,
-        crate::domain::sdlc_workspace::WorkspaceOperationLookup,
-        crate::domain::sdlc_workspace::CandidateEvidenceReadback,
-        crate::domain::sdlc_workspace::CandidateArtifactEvidence,
-        crate::domain::task_delivery::DeliveryCommand,
-        crate::domain::task_delivery::DeliveryAction,
-        crate::domain::task_delivery::DeliveryManifest,
-        crate::domain::task_delivery::DeliveryReceipt,
-        crate::domain::task_delivery::DeliveryReadback,
+        crate::development_workspaces::machine_git::CandidateCheckReadback,
+        cicd_domain::sdlc_workspace::WorkspaceOperationReceipt,
+        cicd_domain::sdlc_workspace::WorkspaceOperationReadback,
+        cicd_domain::sdlc_workspace::WorkspaceOperationLookup,
+        cicd_domain::sdlc_workspace::CandidateEvidenceReadback,
+        cicd_domain::sdlc_workspace::CandidateArtifactEvidence,
+        cicd_domain::task_delivery::DeliveryCommand,
+        cicd_domain::task_delivery::DeliveryAction,
+        cicd_domain::task_delivery::DeliveryManifest,
+        cicd_domain::task_delivery::DeliveryReceipt,
+        cicd_domain::task_delivery::DeliveryReadback,
         crate::task_delivery::TaskDeliveryReadback,
         crate::task_delivery::oci::Receipt,
         crate::task_delivery::oci::Readback,
-        crate::domain::task_delivery::DeliveryStatus,
-        crate::domain::task_delivery::DeliveryProbe,
-        crate::domain::sdlc_workspace::WorkspaceRole,
-        crate::domain::sdlc_workspace::WorkspaceAccess,
-        crate::domain::sdlc_workspace::WorkspaceOperationStatus,
-        crate::domain::sdlc_workspace::WorkspaceOperationBlocker,
-        crate::auth::LoginRequest, crate::auth::LogoutRequest, crate::auth::LogoutResponse, crate::auth::RefreshRequest, crate::auth::TokenPair,
+        cicd_domain::task_delivery::DeliveryStatus,
+        cicd_domain::task_delivery::DeliveryProbe,
+        cicd_domain::sdlc_workspace::WorkspaceRole,
+        cicd_domain::sdlc_workspace::WorkspaceAccess,
+        cicd_domain::sdlc_workspace::WorkspaceOperationStatus,
+        cicd_domain::sdlc_workspace::WorkspaceOperationBlocker,
+        cicd_app::auth::LoginRequest, cicd_app::auth::LogoutRequest, cicd_app::auth::LogoutResponse, cicd_app::auth::RefreshRequest, cicd_app::auth::TokenPair,
         dto::Project, dto::CreateProject, projects_routes::UpdateProject, dto::ProjectMembership, dto::ProjectMembershipInput,
         crate::api::readiness::Readiness,
         crate::api::readiness::MigrationReadiness,
-        dto::TriggerPipeline, pipelines_routes::TaskTriggerPipeline, dto::Pipeline, dto::Stage, dto::Job,
+        pipelines_routes::TaskTriggerPipeline, dto::Pipeline, dto::Stage, dto::Job,
         dto::PipelineDetail, dto::PipelinePlan, dto::StageDetail, jobs_routes::JobAttempt, jobs_routes::JobLog, jobs_routes::JobLogPage, jobs_routes::ChangeStatus, jobs_routes::AppendLog,
         jobs_routes::CanceledPipelineResult, jobs_routes::RetriedPipelineResult, jobs_routes::ManualJobStartResult,
         pipelines_routes::Release, pipelines_routes::CreateRelease, pipelines_routes::TestReport,
@@ -555,14 +531,14 @@ impl ApiError {
     }
 }
 
-impl From<crate::auth::AuthError> for ApiError {
-    fn from(error: crate::auth::AuthError) -> Self {
+impl From<cicd_app::auth::AuthError> for ApiError {
+    fn from(error: cicd_app::auth::AuthError) -> Self {
         match error {
-            crate::auth::AuthError::InvalidCredentials
-            | crate::auth::AuthError::Expired
-            | crate::auth::AuthError::Invalid
-            | crate::auth::AuthError::NotConfigured => ApiError::unauthorized(),
-            crate::auth::AuthError::Db(e) => ApiError::internal(e),
+            cicd_app::auth::AuthError::InvalidCredentials
+            | cicd_app::auth::AuthError::Expired
+            | cicd_app::auth::AuthError::Invalid
+            | cicd_app::auth::AuthError::NotConfigured => ApiError::unauthorized(),
+            cicd_app::auth::AuthError::Db(e) => ApiError::internal(e),
         }
     }
 }
@@ -656,6 +632,61 @@ mod tests {
     use utoipa::OpenApi;
 
     use super::*;
+
+    #[tokio::test]
+    async fn retired_namespace_readers_are_absent_from_router_and_openapi() {
+        let app = app_with_auth_secret(None, None);
+        let document = ApiDoc::openapi();
+        let space = Uuid::nil();
+        for (schema_path, request_path) in [
+            (
+                "/api/v1/namespace-available-resources",
+                "/api/v1/namespace-available-resources".to_string(),
+            ),
+            (
+                "/api/v1/namespace-resources/git_group/{id}",
+                format!("/api/v1/namespace-resources/git_group/{space}"),
+            ),
+            (
+                "/api/v1/namespace-contexts",
+                "/api/v1/namespace-contexts".to_string(),
+            ),
+            (
+                "/api/v1/namespace-contexts/{registry}/{namespace}",
+                format!("/api/v1/namespace-contexts/{space}/{space}"),
+            ),
+            (
+                "/api/v1/namespace-stats/{registry}/{namespace}",
+                format!("/api/v1/namespace-stats/{space}/{space}"),
+            ),
+            (
+                "/api/v1/namespace-repositories",
+                "/api/v1/namespace-repositories".to_string(),
+            ),
+            (
+                "/api/v1/namespace-task-evidence/{tracker}/{task}",
+                format!("/api/v1/namespace-task-evidence/{space}/{space}"),
+            ),
+        ] {
+            assert!(!document.paths.paths.contains_key(schema_path));
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::get(request_path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        }
+        assert!(
+            document
+                .paths
+                .paths
+                .contains_key("/api/v1/workspace-spaces/{registry}/{space}")
+        );
+    }
 
     #[test]
     fn credential_renewal_routes_have_distinct_generated_operations_and_schemas() {
@@ -802,7 +833,7 @@ mod tests {
 
     #[test]
     fn pat_scopes_are_enforced_by_method() {
-        let claims = crate::auth::AccessClaims {
+        let claims = cicd_app::auth::AccessClaims {
             service_account_name: None,
             sub: Uuid::new_v4(),
             sid: None,
@@ -835,10 +866,6 @@ mod tests {
                 .expect("internal hook limit")
                 .class,
             "internal-git-push"
-        );
-        assert_eq!(
-            rate_limit_rule(&Method::POST, "/api/v1/internal/task-git-check"),
-            rate_limit_rule(&Method::POST, "/api/v1/internal/git-push")
         );
         assert_eq!(
             rate_limit_rule(

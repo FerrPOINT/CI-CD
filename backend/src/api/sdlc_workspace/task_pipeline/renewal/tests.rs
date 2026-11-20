@@ -1,6 +1,6 @@
 use super::*;
-use crate::domain::sdlc_workspace::WorkspaceRole;
 use axum::http::StatusCode;
+use cicd_domain::sdlc_workspace::WorkspaceRole;
 
 pub(super) fn fixture() -> (
     StoredCredential,
@@ -39,7 +39,7 @@ pub(super) fn fixture() -> (
         .into(),
         role: None,
         session_id: None,
-        token: format!("sdlc_pat_{}", "a".repeat(43)),
+        token: format!("pdlc_pat_{}", "a".repeat(43)),
     };
     let stored = Identity::verified(&central, &config)
         .unwrap()
@@ -53,13 +53,13 @@ fn request(stored: &StoredCredential) -> RenewalRequest {
         renewal_key: "credential:successor:1".into(),
         predecessor_fingerprint: stored.fingerprint.clone(),
         credential_context: stored.context.clone(),
-        replacement_token: format!("sdlc_pat_{}", "b".repeat(43)),
+        replacement_token: format!("pdlc_pat_{}", "b".repeat(43)),
     }
 }
 
 fn root(child: &AuthContext) -> AuthContext {
     let mut root = child.clone();
-    root.token = format!("sdlc_pat_{}", "r".repeat(43));
+    root.token = format!("pdlc_pat_{}", "r".repeat(43));
     root.scopes = ["ci-cd:read".into(), "ci-cd:write".into()].into();
     root
 }
@@ -217,12 +217,12 @@ fn renewal_request_is_strict_bounded_and_does_not_accept_bearer_ambiguity() {
     assert!(bearer(&headers).is_err());
     headers.append(
         "authorization",
-        "Bearer sdlc_pat_fixture_parent".parse().unwrap(),
+        "Bearer pdlc_pat_fixture_parent".parse().unwrap(),
     );
     assert!(bearer(&headers).is_ok());
     headers.append(
         "authorization",
-        "Bearer sdlc_pat_other_parent".parse().unwrap(),
+        "Bearer pdlc_pat_other_parent".parse().unwrap(),
     );
     assert!(bearer(&headers).is_err());
 }
@@ -410,7 +410,7 @@ async fn renewal_pg_successors_are_cas_immutable_and_do_not_change_business_cust
         let wire = serde_json::to_string(&receipt).unwrap();
         assert!(!wire.contains(&child.token));
         assert!(!wire.contains("encrypted_child"));
-        child.token = format!("sdlc_pat_{}", "c".repeat(43));
+        child.token = format!("pdlc_pat_{}", "c".repeat(43));
         let second = replacement(
             &child,
             &config,

@@ -28,6 +28,7 @@ import {
   type WorkspaceCommand,
   type OperationRequest,
   type RegisterWorkspace,
+  type WorkspaceTrackerProject,
 } from "@/api/development-workspaces";
 import { useNamespaceRef } from "@/widgets/namespace-context";
 
@@ -267,6 +268,14 @@ function Registration({
     retry: false,
   });
   const [target, setTarget] = useState("");
+  const [trackerProject, setTrackerProject] = useState<WorkspaceTrackerProject>();
+  const [projectOffset, setProjectOffset] = useState(0);
+  const projects = useQuery({
+    queryKey: keys.trackerProjects(project, projectOffset),
+    enabled: targets.data?.can_register === true,
+    queryFn: ({ signal }) => service.trackerProjects(project, projectOffset, signal),
+    retry: false,
+  });
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -274,15 +283,18 @@ function Registration({
   const [pendingRequest, setPendingRequest] =
     useState<RegisterWorkspace | null>(null);
   const choice = targets.data?.items.find((item) => item.id === target);
+  const canSubmit = targets.data?.can_register === true &&
+    (pendingRequest !== null || Boolean(choice && trackerProject && name.trim() && projects.isSuccess));
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (busy || !choice || !name.trim()) return;
+    if (busy || !canSubmit || !choice || !trackerProject) return;
     setBusy(true);
     setError("");
     const request = pending.current ?? {
       id: crypto.randomUUID(),
       operation_id: crypto.randomUUID(),
       catalog_target_id: target,
+      tracker_project: trackerProject.project,
       name: name.trim(),
       create: choice.kind === "template",
     };
@@ -329,6 +341,30 @@ function Registration({
               label: `${item.name} · ${item.kind === "existing" ? "подключить" : "создать"}`,
             }))}
           />
+          {targets.data.can_register && (
+            <SearchableSelect
+              id="workspace-tracker-project"
+              label="Проект Tracker"
+              placeholder="Выберите проект"
+              value={trackerProject?.project.project_id ?? ""}
+              selectedLabel={trackerProject && `${trackerProject.key} · ${trackerProject.name}`}
+              options={(projects.data?.items ?? []).map((item) => ({
+                value: item.project.project_id,
+                label: `${item.key} · ${item.name}${item.archived ? " · В архиве" : ""}`,
+                disabled: item.archived,
+              }))}
+              offset={projectOffset}
+              onPage={setProjectOffset}
+              pageSize={20}
+              total={projects.data?.total ?? 0}
+              loading={projects.isFetching}
+              error={projects.isError ? message(projects.error) : undefined}
+              onRetry={() => void projects.refetch()}
+              disabled={busy || !!pendingRequest}
+              onChange={(value) => setTrackerProject(projects.data?.items.find((item) =>
+                item.project.project_id === value && !item.archived))}
+            />
+          )}
           <Label htmlFor="workspace-name">Название окружения</Label>
           <Input
             id="workspace-name"
@@ -339,9 +375,7 @@ function Registration({
           />
           <Button
             type="submit"
-            disabled={
-              busy || !choice || !name.trim() || !targets.data.can_register
-            }
+            disabled={busy || !canSubmit}
             title={targets.data.denied_reason ?? undefined}
           >
             {busy

@@ -61,7 +61,7 @@ async fn scope(pool: &PgPool, storage: &str) -> (Uuid, Uuid, Uuid) {
             id
         }
     };
-    let binding: Option<(Uuid,Uuid)> = sqlx::query_as("SELECT registry_instance_id,namespace_id FROM forge_namespace_bindings WHERE resource_id=$1")
+    let binding: Option<(Uuid,Uuid)> = sqlx::query_as("SELECT registry_instance_id,space_id FROM forge_space_catalog WHERE group_id=$1")
         .bind(group).fetch_optional(pool).await.unwrap();
     let (registry, namespace) = if let Some(binding) = binding {
         binding
@@ -75,14 +75,29 @@ async fn scope(pool: &PgPool, storage: &str) -> (Uuid, Uuid, Uuid) {
             .map(|v| v.parse::<Uuid>().unwrap())
             .unwrap_or(Uuid::from_u128(0x10000000000040008000000000000002));
         let namespace = Uuid::new_v4();
-        let command = serde_json::json!({"schema_version":1,"namespace":{"registry_instance_id":registry,"namespace_id":namespace},
-            "resource":{"instance_id":instance,"resource_id":group,"kind":"git_group"},
-            "operation_id":Uuid::new_v4(),"generation":1,"state":"active"});
-        sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'active',$4)")
-            .bind(group).bind(registry).bind(namespace).bind(command).execute(pool).await.unwrap();
+        let operation = Uuid::new_v4();
+        let slug: String = sqlx::query_scalar("SELECT slug FROM git_groups WHERE id=$1")
+            .bind(group).fetch_one(pool).await.unwrap();
+        let space = serde_json::json!({"registry_instance_id":registry,"space_id":namespace});
+        let command = serde_json::json!({"schema_version":2,"space":space,
+            "participant_instance_id":instance,"operation_id":operation,"revision":1,"desired_state":"active",
+            "metadata":{"slug":slug,"name":"PR fixture","description":"","responsible_subject":"pr-fixture"}});
+        let receipt = serde_json::json!({"schema_version":2,"space":space,
+            "participant_instance_id":instance,"operation_id":operation,"revision":1,"state":"active","drained":true,
+            "local_resource":{"instance_id":instance,"resource_id":group,"kind":"git_group"}});
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command)
+                     VALUES($1,$2,$3,1,'active',$4,$5)")
+            .bind(registry).bind(namespace).bind(group).bind(operation).bind(&command)
+            .execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO forge_space_owner_operations(operation_id,registry_instance_id,space_id,revision,command,readback,owner_issuer,owner_subject)
+                     VALUES($1,$2,$3,1,$4,$5,'https://auth.example.test','pr-fixture')")
+            .bind(operation).bind(registry).bind(namespace).bind(command).bind(receipt)
+            .execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
         (registry, namespace)
     };
-    let instance: Uuid = sqlx::query_scalar("SELECT (command#>>'{resource,instance_id}')::uuid FROM forge_namespace_bindings WHERE resource_id=$1")
+    let instance: Uuid = sqlx::query_scalar("SELECT (command->>'participant_instance_id')::uuid FROM forge_space_catalog WHERE group_id=$1")
         .bind(group).fetch_one(pool).await.unwrap();
     // Namespace admission fixtures run serially/in isolated processes, as their
     // existing Central/namespace environment configuration already requires.
@@ -116,17 +131,23 @@ pub async fn task_reader(
 ) {
     use std::io::Write;
     let (repository, registry, namespace) = scope(pool, storage).await;
-    let instance: Uuid = sqlx::query_scalar("SELECT (b.command#>>'{resource,instance_id}')::uuid FROM forge_namespace_bindings b JOIN repository_catalog r ON r.group_id=b.resource_id WHERE r.id=$1")
+    let instance: Uuid = sqlx::query_scalar("SELECT (b.command->>'participant_instance_id')::uuid FROM forge_space_catalog b JOIN repository_catalog r ON r.group_id=b.group_id WHERE r.id=$1")
         .bind(repository).fetch_one(pool).await.unwrap();
     let tracker = Uuid::new_v4();
     let task = Uuid::new_v4();
     let reference = serde_json::json!({"tracker_instance_id":tracker,"task_id":task});
-    let readback = serde_json::json!({"schema_version":1,"namespace":{"registry_instance_id":registry,"namespace_id":namespace},"tracker_instance_id":tracker,"task_id":task,"task_key":"FIXTURE-1","state":"active"});
+    let now = sqlx::types::chrono::Utc::now().timestamp();
+    let readback = serde_json::json!({
+        "space":{"registry_instance_id":registry,"space_id":namespace},
+        "project":{"tracker_instance_id":tracker,"project_id":Uuid::new_v4()},
+        "task":reference,"task_key":"FIXTURE-1","links_revision":1,"lifecycle_revision":1,"archived":false,
+        "validity":{"observed_at":now,"valid_until":now+60}
+    });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let router = axum::Router::new().route(
-        &format!("/api/v1/namespace-tasks/{task}"),
-        axum::routing::get(move || {
+        "/api/v2/project-contexts/readback",
+        axum::routing::post(move || {
             let readback = readback.clone();
             async move { axum::Json(readback) }
         }),

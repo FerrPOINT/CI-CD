@@ -70,7 +70,7 @@ export function AttachRepository({
         `/catalog/repositories/${command.repository}/group`,
         { method: "PUT", body: JSON.stringify(command.command) },
       );
-      journal.clear();
+      journal.clear(command);
       setRepository("");
       setSlug("");
       onAttached?.();
@@ -99,7 +99,7 @@ export function AttachRepository({
           />
           <Prose asChild>
             <p>
-            История Git, номера PR и прежний clone URL сохраняются.
+            История Git и номера PR сохраняются. Clone URL изменится на адрес внутри проекта; обновите Git remote.
           </p>
           </Prose>
           {available.isError ? (

@@ -1,9 +1,8 @@
 //! Pipelines + trigger + config parser vertical (ADR-0012).
 
-use super::dto::{Pipeline, PipelineDetail, TriggerPipeline};
+use super::dto::{Pipeline, PipelineDetail};
 use super::{
-    ApiError, ApiResult, AppState, IDEMPOTENCY_KEY_HEADER, LEGACY_PIPELINE_PLAN_PARSER_VERSION,
-    LEGACY_TEMPLATE_CONFIG, PIPELINE_TRIGGER_SOURCE_API, PageParams,
+    ApiError, ApiResult, AppState, IDEMPOTENCY_KEY_HEADER, PIPELINE_TRIGGER_SOURCE_API, PageParams,
     V1_PIPELINE_PLAN_PARSER_VERSION, pipeline_detail, pool,
 };
 use axum::extract::{Path, State};
@@ -18,7 +17,7 @@ use std::path::Path as FsPath;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Additive task branch; legacy field types/defaults and ordinary trigger remain unchanged.
+/// Pipeline trigger request, with optional task admission and delegated credentials.
 #[derive(Deserialize, utoipa::ToSchema)]
 pub(crate) struct TaskTriggerPipeline {
     git_ref: Option<String>,
@@ -26,7 +25,7 @@ pub(crate) struct TaskTriggerPipeline {
     #[serde(default)]
     variables: Option<BTreeMap<String, String>>,
     #[serde(default)]
-    task_intent: Option<crate::domain::sdlc_workspace::TaskWorkspaceIntent>,
+    task_intent: Option<cicd_domain::sdlc_workspace::TaskWorkspaceIntent>,
     #[serde(default)]
     credential_context: Option<crate::delegated_credentials::TaskCredentialContext>,
 }
@@ -46,7 +45,7 @@ pub(crate) async fn trigger_pipeline(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
     headers: HeaderMap,
-    claims: Option<Extension<crate::auth::AccessClaims>>,
+    claims: Option<Extension<cicd_app::auth::AccessClaims>>,
     child: Option<Extension<crate::delegated_credentials::Identity>>,
     Json(input): Json<TaskTriggerPipeline>,
 ) -> Result<(HeaderMap, Json<PipelineDetail>), ApiError> {
@@ -58,7 +57,7 @@ pub(crate) async fn trigger_pipeline(
         task_intent,
         credential_context,
     } = input;
-    let legacy = TriggerPipeline { git_ref, variables };
+    let variables = variables.unwrap_or_default();
     let submission = match task_intent {
         Some(intent) => {
             if idempotency_key.is_none() {
@@ -70,8 +69,8 @@ pub(crate) async fn trigger_pipeline(
                 (Some(Extension(identity)), None, Some(context)) => {
                     context.bind_trigger(
                         idempotency_key.as_deref().ok_or_else(ApiError::forbidden)?,
-                        legacy.git_ref.as_deref(),
-                        &legacy.variables.clone().unwrap_or_default(),
+                        git_ref.as_deref(),
+                        &variables,
                     )?;
                     super::sdlc_workspace::task_pipeline::admit_delegated(
                         &state, &identity, project_id, intent, context,
@@ -92,13 +91,12 @@ pub(crate) async fn trigger_pipeline(
             None
         }
     };
-    let git_ref = legacy.git_ref.unwrap_or_else(|| "main".into());
+    let git_ref = git_ref.unwrap_or_else(|| "main".into());
     let outcome = create_pipeline_bound(
         pool,
         project_id,
         git_ref,
-        serde_json::to_value(legacy.variables.unwrap_or_default())
-            .unwrap_or_else(|_| serde_json::json!({})),
+        json!(variables),
         PIPELINE_TRIGGER_SOURCE_API,
         idempotency_key.as_deref(),
         &state.config.git.root,
@@ -227,128 +225,13 @@ async fn create_pipeline_bound(
             return Err(ApiError::bad_request("invalid_push_commit"));
         }
         Some(
-            resolve_commit_sha(
-                storage_name.as_deref(),
-                &format!("{sha}^{{commit}}"),
-                git_root,
-            )
+            resolve_commit_sha(storage_name.as_deref(), sha, git_root)
             .await
             .ok_or_else(|| ApiError::conflict("push_commit_unavailable"))?,
         )
     } else {
         resolve_commit_sha(storage_name.as_deref(), &git_ref, git_root).await
     };
-    let config_ref = commit_sha.as_deref().unwrap_or(&git_ref);
-    let publication = if source == "deployment-approval" {
-        let operation = variables
-            .get("deployment_id")
-            .and_then(Value::as_str)
-            .and_then(|value| Uuid::parse_str(value).ok());
-        sqlx::query_as::<_, (Uuid, Uuid, String, Value)>(
-            "SELECT d.environment_id,d.source_pipeline_id,d.git_ref,d.publication_target
-             FROM deployments d JOIN environments e ON e.id=d.environment_id
-             WHERE d.id=$1 AND e.project_id=$2 AND e.purpose='stand'
-             AND d.source_pipeline_id IS NOT NULL AND d.status='pending'",
-        )
-        .bind(operation)
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(ApiError::internal)?
-    } else {
-        None
-    };
-    let rollback_config = if matches!(source, "deployment-rollback" | "deployment-approval")
-        && variables
-            .get("rollback_of_deployment_id")
-            .is_some_and(|value| !value.is_null())
-    {
-        let operation = variables
-            .get("deployment_id")
-            .and_then(Value::as_str)
-            .and_then(|value| Uuid::parse_str(value).ok());
-        sqlx::query_scalar::<_, String>(
-            "SELECT pp.raw_config FROM deployments d JOIN environments e ON e.id=d.environment_id
-             JOIN deployments previous ON previous.id=d.rollback_of_id AND previous.environment_id=e.id
-             JOIN pipeline_plans pp ON pp.pipeline_id=previous.pipeline_id
-             WHERE d.id=$1 AND e.project_id=$2 AND previous.runtime_input IS NOT NULL
-             AND previous.runtime_phase='finished' AND previous.status='success'",
-        ).bind(operation).bind(project_id).fetch_optional(pool).await.map_err(ApiError::internal)?
-    } else {
-        None
-    };
-    let (config_source, raw_config) = if let Some((environment, publication_id, sha, target)) =
-        publication
-    {
-        if commit_sha.as_deref() != Some(sha.as_str()) {
-            return Err(ApiError::conflict(
-                "Stand release commit differs from its approved input",
-            ));
-        }
-        let target: crate::domain::helm_deploy::KubernetesTarget =
-            serde_json::from_value(target)
-                .map_err(|_| ApiError::conflict("Invalid stand target"))?;
-        target.validate().map_err(ApiError::conflict)?;
-        let recipe = json!({"version":1,"jobs":{"deploy":{"helm_deploy":{
-            "environment_id":environment,"source_pipeline_id":publication_id,
-            "images":target.publication_images,"receipt_artifact":".forge-output/release-receipt.json"
-        }}}});
-        ("repository", recipe.to_string())
-    } else if let Some(recipe) = rollback_config {
-        ("repository", recipe)
-    } else if let Some(recipe) = workspace_recipe {
-        ("development_workspace", recipe.to_owned())
-    } else {
-        match read_local_forge_ci_config(storage_name.as_deref(), config_ref, git_root).await {
-            Some(raw_config) => ("repository", raw_config),
-            None => ("legacy_template", LEGACY_TEMPLATE_CONFIG.to_string()),
-        }
-    };
-    let mut parsed_config =
-        parse_pipeline_config(Some(&raw_config)).map_err(ApiError::bad_request)?;
-    if matches!(source, "deployment-rollback" | "deployment-approval")
-        && variables
-            .get("rollback_of_deployment_id")
-            .is_some_and(|v| !v.is_null())
-    {
-        let operation = variables
-            .get("deployment_id")
-            .and_then(|v| v.as_str())
-            .and_then(|v| Uuid::parse_str(v).ok())
-            .ok_or_else(|| ApiError::conflict("Rollback operation identity missing"))?;
-        let target:Option<Uuid>=sqlx::query_scalar(
-            "SELECT d.environment_id FROM deployments d JOIN environments e ON e.id=d.environment_id
-             JOIN deployments previous ON previous.id=d.rollback_of_id AND previous.environment_id=e.id
-             WHERE d.id=$1 AND e.project_id=$2 AND previous.runtime_input IS NOT NULL
-             AND previous.runtime_phase='finished' AND previous.status='success'")
-            .bind(operation).bind(project_id).fetch_optional(pool).await.map_err(ApiError::internal)?;
-        if let Some(environment) = target {
-            parsed_config
-                .helm_rollback_only(environment)
-                .map_err(ApiError::conflict)?;
-        }
-    }
-    if (parsed_config.has_image_build() || parsed_config.has_workspace_deploy()) && task.is_none() {
-        return Err(ApiError::bad_request(
-            "image_build/workspace_deploy доступны только для авторизованного task pipeline",
-        ));
-    }
-    if parsed_config.has_workspace_deploy()
-        && task.is_some_and(|submission| {
-            submission.intent.role != crate::domain::sdlc_workspace::WorkspaceRole::Devops
-        })
-    {
-        return Err(ApiError::bad_request(
-            "workspace_deploy требует текущий DevOps task intent",
-        ));
-    }
-    let plan_snapshot = build_pipeline_plan_snapshot(
-        &git_ref,
-        commit_sha.as_deref(),
-        config_source,
-        raw_config,
-        &parsed_config,
-    );
     let fingerprint = crate::delegated_credentials::trigger_fingerprint(
         task_trigger_fingerprint(&git_ref, &variables, task.map(|s| (s.subject, &s.intent))),
         task.and_then(|s| s.delegated.as_ref()),
@@ -405,7 +288,9 @@ async fn create_pipeline_bound(
                 )
                 .await?;
                 if until.is_some_and(|until| std::time::Instant::now() >= until) {
-                    return Err(ApiError::conflict("Current admission expired during replay"));
+                    return Err(ApiError::conflict(
+                        "Current admission expired during replay",
+                    ));
                 }
             }
             crate::pipeline_authority::replay(&mut tx, pipeline_id, human_origin).await?;
@@ -434,6 +319,115 @@ async fn create_pipeline_bound(
         }
     }
 
+    let publication = if source == "deployment-approval" {
+        let operation = variables
+            .get("deployment_id")
+            .and_then(Value::as_str)
+            .and_then(|value| Uuid::parse_str(value).ok());
+        sqlx::query_as::<_, (Uuid, Uuid, String, Value)>(
+            "SELECT d.environment_id,d.source_pipeline_id,d.git_ref,d.publication_target
+             FROM deployments d JOIN environments e ON e.id=d.environment_id
+             WHERE d.id=$1 AND e.project_id=$2 AND e.purpose='stand'
+             AND d.source_pipeline_id IS NOT NULL AND d.status='pending'",
+        )
+        .bind(operation)
+        .bind(project_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?
+    } else {
+        None
+    };
+    let rollback_config = if matches!(source, "deployment-rollback" | "deployment-approval")
+        && variables
+            .get("rollback_of_deployment_id")
+            .is_some_and(|value| !value.is_null())
+    {
+        let operation = variables
+            .get("deployment_id")
+            .and_then(Value::as_str)
+            .and_then(|value| Uuid::parse_str(value).ok());
+        sqlx::query_scalar::<_, String>(
+            "SELECT pp.raw_config FROM deployments d JOIN environments e ON e.id=d.environment_id
+             JOIN deployments previous ON previous.id=d.rollback_of_id AND previous.environment_id=e.id
+             JOIN pipeline_plans pp ON pp.pipeline_id=previous.pipeline_id
+             WHERE d.id=$1 AND e.project_id=$2 AND previous.runtime_input IS NOT NULL
+             AND previous.runtime_phase='finished' AND previous.status='success'",
+        ).bind(operation).bind(project_id).fetch_optional(&mut *tx).await.map_err(ApiError::internal)?
+    } else {
+        None
+    };
+    let (config_source, raw_config) = if let Some((environment, publication_id, sha, target)) =
+        publication
+    {
+        if commit_sha.as_deref() != Some(sha.as_str()) {
+            return Err(ApiError::conflict(
+                "Stand release commit differs from its approved input",
+            ));
+        }
+        let target: cicd_domain::helm_deploy::KubernetesTarget = serde_json::from_value(target)
+            .map_err(|_| ApiError::conflict("Invalid stand target"))?;
+        target.validate().map_err(ApiError::conflict)?;
+        let recipe = json!({"version":1,"jobs":{"deploy":{"helm_deploy":{
+            "environment_id":environment,"source_pipeline_id":publication_id,
+            "images":target.publication_images,"receipt_artifact":".forge-output/release-receipt.json"
+        }}}});
+        ("repository", recipe.to_string())
+    } else if let Some(recipe) = rollback_config {
+        ("repository", recipe)
+    } else if let Some(recipe) = workspace_recipe {
+        ("development_workspace", recipe.to_owned())
+    } else {
+        let sha = commit_sha.as_deref()
+            .ok_or_else(|| ApiError::conflict("Pipeline recipe requires a resolved local commit"))?;
+        let recipe = read_local_forge_ci_config(storage_name.as_deref(), sha, git_root).await?;
+        ("repository", recipe)
+    };
+    let mut parsed_config =
+        parse_pipeline_config(Some(&raw_config)).map_err(ApiError::bad_request)?;
+    if matches!(source, "deployment-rollback" | "deployment-approval")
+        && variables
+            .get("rollback_of_deployment_id")
+            .is_some_and(|v| !v.is_null())
+    {
+        let operation = variables
+            .get("deployment_id")
+            .and_then(|v| v.as_str())
+            .and_then(|v| Uuid::parse_str(v).ok())
+            .ok_or_else(|| ApiError::conflict("Rollback operation identity missing"))?;
+        let target:Option<Uuid>=sqlx::query_scalar(
+            "SELECT d.environment_id FROM deployments d JOIN environments e ON e.id=d.environment_id
+             JOIN deployments previous ON previous.id=d.rollback_of_id AND previous.environment_id=e.id
+             WHERE d.id=$1 AND e.project_id=$2 AND previous.runtime_input IS NOT NULL
+             AND previous.runtime_phase='finished' AND previous.status='success'")
+            .bind(operation).bind(project_id).fetch_optional(&mut *tx).await.map_err(ApiError::internal)?;
+        if let Some(environment) = target {
+            parsed_config
+                .helm_rollback_only(environment)
+                .map_err(ApiError::conflict)?;
+        }
+    }
+    if (parsed_config.has_image_build() || parsed_config.has_workspace_deploy()) && task.is_none() {
+        return Err(ApiError::bad_request(
+            "image_build/workspace_deploy доступны только для авторизованного task pipeline",
+        ));
+    }
+    if parsed_config.has_workspace_deploy()
+        && task.is_some_and(|submission| {
+            submission.intent.role != cicd_domain::sdlc_workspace::WorkspaceRole::Devops
+        })
+    {
+        return Err(ApiError::bad_request(
+            "workspace_deploy требует текущий DevOps task intent",
+        ));
+    }
+    let plan_snapshot = build_pipeline_plan_snapshot(
+        &git_ref,
+        commit_sha.as_deref(),
+        config_source,
+        raw_config,
+        &parsed_config,
+    );
     let task_until = if let Some(task) = task {
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
             .bind(format!(
@@ -461,8 +455,7 @@ async fn create_pipeline_bound(
         if conflict {
             return Err(ApiError::conflict("Task operation key уже занят"));
         }
-        super::sdlc_workspace::task_pipeline::verify_submission(&mut tx, project_id, task)
-            .await?
+        super::sdlc_workspace::task_pipeline::verify_submission(&mut tx, project_id, task).await?
     } else {
         None
     };
@@ -617,7 +610,7 @@ fn pipeline_trigger_fingerprint(git_ref: &str, variables: &serde_json::Value) ->
 fn task_trigger_fingerprint(
     git_ref: &str,
     variables: &serde_json::Value,
-    task: Option<(Uuid, &crate::domain::sdlc_workspace::TaskWorkspaceIntent)>,
+    task: Option<(Uuid, &cicd_domain::sdlc_workspace::TaskWorkspaceIntent)>,
 ) -> String {
     let legacy = pipeline_trigger_fingerprint(git_ref, variables);
     match task {
@@ -662,52 +655,38 @@ mod task_trigger_tests {
     }
 
     #[test]
-    fn task_trigger_legacy_fields_preserve_decode_and_default_parity() {
-        for value in [
-            serde_json::json!({}),
-            serde_json::json!({"git_ref":null,"variables":null}),
-            serde_json::json!({"git_ref":"main","variables":{"CHECK":"yes"}}),
-            serde_json::json!({"git_ref":"","variables":{},"unrelated":true}),
-            serde_json::json!({"git_ref":"refs/heads/ветка","variables":{"TEXT":"значение"},"task_intent":null}),
-            serde_json::json!({"git_ref":42}),
-            serde_json::json!({"variables":[]}),
-            serde_json::json!({"variables":{"CHECK":42}}),
-            serde_json::json!([]),
-        ] {
-            let typed = serde_json::from_value::<TaskTriggerPipeline>(value.clone());
-            let original = serde_json::from_value::<TriggerPipeline>(value);
-            assert_eq!(typed.is_ok(), original.is_ok());
-            if let (Ok(typed), Ok(original)) = (typed, original) {
-                assert!(typed.task_intent.is_none());
-                let legacy = TriggerPipeline {
-                    git_ref: typed.git_ref,
-                    variables: typed.variables,
-                };
-                assert_eq!(legacy.git_ref, original.git_ref);
-                assert_eq!(legacy.variables, original.variables);
-            }
+    fn trigger_input_decodes_optional_fields_and_rejects_wrong_types() {
+        for value in [json!({}), json!({"git_ref":null,"variables":null})] {
+            let input = serde_json::from_value::<TaskTriggerPipeline>(value).unwrap();
+            assert!(input.git_ref.is_none());
+            assert!(input.variables.is_none());
+        }
+        let input = serde_json::from_value::<TaskTriggerPipeline>(json!({
+            "git_ref":"refs/heads/ветка", "variables":{"TEXT":"значение"}, "task_intent":null
+        })).unwrap();
+        assert_eq!(input.git_ref.as_deref(), Some("refs/heads/ветка"));
+        assert_eq!(input.variables.unwrap().get("TEXT").map(String::as_str), Some("значение"));
+        for value in [json!({"git_ref":42}), json!({"variables":{"CHECK":42}})] {
+            assert!(serde_json::from_value::<TaskTriggerPipeline>(value).is_err());
         }
     }
 
     #[test]
-    fn task_trigger_schema_has_object_root_and_exact_legacy_properties() {
+    fn trigger_schema_has_one_object_shape_with_optional_fields() {
         #[derive(utoipa::OpenApi)]
-        #[openapi(components(schemas(TaskTriggerPipeline, TriggerPipeline)))]
+        #[openapi(components(schemas(TaskTriggerPipeline)))]
         struct Contract;
         let document = serde_json::to_value(<Contract as utoipa::OpenApi>::openapi()).unwrap();
         let schemas = &document["components"]["schemas"];
         let typed = &schemas["TaskTriggerPipeline"];
-        let original = &schemas["TriggerPipeline"];
         assert_eq!(typed["type"], "object");
         assert!(typed.get("allOf").is_none());
-        for field in ["git_ref", "variables"] {
-            assert!(original["properties"].get(field).is_some());
-            assert_eq!(typed["properties"][field], original["properties"][field]);
+        assert!(typed.get("required").is_none());
+        let properties = typed["properties"].as_object().unwrap();
+        assert_eq!(properties.len(), 4);
+        for field in ["git_ref", "variables", "task_intent", "credential_context"] {
+            assert!(properties.contains_key(field), "missing {field}");
         }
-        assert_eq!(typed.get("required"), original.get("required"));
-        assert_eq!(typed["properties"].as_object().unwrap().len(), 4);
-        assert!(typed["properties"].get("task_intent").is_some());
-        assert!(typed["properties"].get("credential_context").is_some());
     }
 
     #[test]
@@ -728,7 +707,7 @@ mod task_trigger_tests {
 
     #[test]
     fn task_fingerprint_binds_subject_and_original_intent_without_changing_legacy() {
-        use crate::domain::sdlc_workspace::*;
+        use cicd_domain::sdlc_workspace::*;
         let task = Uuid::new_v4();
         let intent = TaskWorkspaceIntent {
             operation_key: "prepare:original".into(),
@@ -792,29 +771,19 @@ mod task_trigger_tests {
 #[derive(Debug)]
 struct ParsedPipelineConfig {
     stages: Vec<CiStage>,
-    plan: ParsedPipelinePlan,
-}
-
-#[derive(Debug)]
-enum ParsedPipelinePlan {
-    Legacy,
-    V1(V1PlanData),
+    plan: V1PlanData,
 }
 
 impl ParsedPipelineConfig {
     fn has_workspace_deploy(&self) -> bool {
-        matches!(&self.plan, ParsedPipelinePlan::V1(plan)
-            if plan.jobs.iter().any(|job|job.workspace_deploy.is_some()))
+        self.plan.jobs.iter().any(|job| job.workspace_deploy.is_some())
     }
     fn has_image_build(&self) -> bool {
-        matches!(&self.plan, ParsedPipelinePlan::V1(plan)
-            if plan.jobs.iter().any(|job| job.image_build.is_some()))
+        self.plan.jobs.iter().any(|job| job.image_build.is_some())
     }
 
     fn helm_rollback_only(&mut self, environment: Uuid) -> Result<(), String> {
-        let ParsedPipelinePlan::V1(plan) = &mut self.plan else {
-            return Err("Qualified Helm rollback requires its original typed pipeline".into());
-        };
+        let plan = &mut self.plan;
         let selected: Vec<_> = plan
             .jobs
             .iter()
@@ -851,12 +820,6 @@ impl ParsedPipelineConfig {
         Ok(())
     }
 
-    fn parser_version(&self) -> &'static str {
-        match self.plan {
-            ParsedPipelinePlan::Legacy => LEGACY_PIPELINE_PLAN_PARSER_VERSION,
-            ParsedPipelinePlan::V1(_) => V1_PIPELINE_PLAN_PARSER_VERSION,
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -871,44 +834,8 @@ struct PipelinePlanSnapshot {
     plan: serde_json::Value,
 }
 
-#[derive(Debug, Serialize)]
-struct LegacyExecutionPlan {
-    format: &'static str,
-    parser_version: &'static str,
-    config_source: &'static str,
-    git_ref: String,
-    resolved_commit_sha: Option<String>,
-    stages: Vec<LegacyPlanStage>,
-    dependencies: Vec<LegacyPlanDependency>,
-}
-
-#[derive(Debug, Serialize)]
-struct LegacyPlanStage {
-    name: String,
-    position: i32,
-    jobs: Vec<LegacyPlanJob>,
-}
-
-#[derive(Debug, Serialize)]
-struct LegacyPlanJob {
-    key: String,
-    name: String,
-    stage: String,
-    stage_position: i32,
-    position: i32,
-    image: String,
-    command: String,
-    required_tags: Vec<String>,
-    required_secrets: Vec<String>,
-    artifact_paths: Vec<String>,
-    timeout_seconds: Option<i32>,
-    allow_failure: bool,
-    manual: bool,
-    needs: Vec<String>,
-}
-
 #[derive(Clone, Debug, Serialize)]
-struct LegacyPlanDependency {
+struct PlanDependency {
     from: String,
     to: String,
 }
@@ -916,7 +843,7 @@ struct LegacyPlanDependency {
 #[derive(Debug)]
 struct V1PlanData {
     jobs: Vec<V1PlanJob>,
-    dependencies: Vec<LegacyPlanDependency>,
+    dependencies: Vec<PlanDependency>,
 }
 
 #[derive(Debug, Serialize)]
@@ -928,7 +855,7 @@ struct V1ExecutionPlan {
     git_ref: String,
     resolved_commit_sha: Option<String>,
     jobs: Vec<V1PlanJob>,
-    dependencies: Vec<LegacyPlanDependency>,
+    dependencies: Vec<PlanDependency>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -945,13 +872,14 @@ struct V1PlanJob {
     artifact_paths: Vec<String>,
     timeout_seconds: Option<i32>,
     allow_failure: bool,
+    manual: bool,
     needs: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    image_build: Option<crate::domain::image_build::ImageBuildSpec>,
+    image_build: Option<cicd_domain::image_build::ImageBuildSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    image_publish: Option<crate::domain::image_publish::ImagePublishSpec>,
+    image_publish: Option<cicd_domain::image_publish::ImagePublishSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    helm_deploy: Option<crate::domain::helm_deploy::HelmDeploySpec>,
+    helm_deploy: Option<cicd_domain::helm_deploy::HelmDeploySpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     workspace_deploy: Option<WorkspaceDeploySpec>,
 }
@@ -963,23 +891,10 @@ fn build_pipeline_plan_snapshot(
     raw_config: String,
     parsed_config: &ParsedPipelineConfig,
 ) -> PipelinePlanSnapshot {
-    let parser_version = parsed_config.parser_version();
-    let plan = match &parsed_config.plan {
-        ParsedPipelinePlan::Legacy => serde_json::to_value(build_legacy_execution_plan(
-            git_ref,
-            resolved_commit_sha,
-            config_source,
-            &parsed_config.stages,
-        ))
-        .expect("serialize legacy execution plan"),
-        ParsedPipelinePlan::V1(v1_plan) => serde_json::to_value(build_v1_execution_plan(
-            git_ref,
-            resolved_commit_sha,
-            config_source,
-            v1_plan,
-        ))
-        .expect("serialize v1 execution plan"),
-    };
+    let parser_version = V1_PIPELINE_PLAN_PARSER_VERSION;
+    let plan = serde_json::to_value(build_v1_execution_plan(
+        git_ref, resolved_commit_sha, config_source, &parsed_config.plan,
+    )).expect("serialize execution plan");
     let plan_bytes = serde_json::to_vec(&plan).expect("serialize execution plan value");
     PipelinePlanSnapshot {
         config_source,
@@ -990,67 +905,6 @@ fn build_pipeline_plan_snapshot(
         plan_sha256: sha256_hex(&plan_bytes),
         raw_config,
         plan,
-    }
-}
-
-fn build_legacy_execution_plan(
-    git_ref: &str,
-    resolved_commit_sha: Option<&str>,
-    config_source: &'static str,
-    stages: &[CiStage],
-) -> LegacyExecutionPlan {
-    let mut planned_stages = Vec::with_capacity(stages.len());
-    let mut dependencies = Vec::new();
-    let mut previous_stage_keys: Vec<String> = Vec::new();
-
-    for (stage_position, stage) in stages.iter().enumerate() {
-        let stage_position = stage_position as i32;
-        let mut current_stage_keys = Vec::with_capacity(stage.jobs.len());
-        let mut planned_jobs = Vec::with_capacity(stage.jobs.len());
-        for (job_position, job) in stage.jobs.iter().enumerate() {
-            let job_position = job_position as i32;
-            let key = format!("stage-{stage_position}/job-{job_position}");
-            let needs = previous_stage_keys.clone();
-            for predecessor in &needs {
-                dependencies.push(LegacyPlanDependency {
-                    from: predecessor.clone(),
-                    to: key.clone(),
-                });
-            }
-            current_stage_keys.push(key.clone());
-            planned_jobs.push(LegacyPlanJob {
-                key,
-                name: job.name.clone(),
-                stage: stage.name.clone(),
-                stage_position,
-                position: job_position,
-                image: job.image.clone(),
-                command: job.command.clone(),
-                required_tags: job.required_tags.clone(),
-                required_secrets: job.required_secrets.clone(),
-                artifact_paths: job.artifact_paths.clone(),
-                timeout_seconds: job.timeout_seconds,
-                allow_failure: job.allow_failure,
-                manual: job.manual,
-                needs,
-            });
-        }
-        previous_stage_keys = current_stage_keys;
-        planned_stages.push(LegacyPlanStage {
-            name: stage.name.clone(),
-            position: stage_position,
-            jobs: planned_jobs,
-        });
-    }
-
-    LegacyExecutionPlan {
-        format: "legacy-linear",
-        parser_version: LEGACY_PIPELINE_PLAN_PARSER_VERSION,
-        config_source,
-        git_ref: git_ref.to_string(),
-        resolved_commit_sha: resolved_commit_sha.map(ToOwned::to_owned),
-        stages: planned_stages,
-        dependencies,
     }
 }
 
@@ -1090,30 +944,27 @@ struct CiJob {
     manual: bool,
 }
 
-/// Reads `.forge-ci.yml` from an already-pushed local bare repository.
-/// External URLs deliberately use the template: cloning during post-receive
-/// could wait on the same Smart HTTP request that is still completing.
+/// Reads the required recipe from the resolved commit in a local bare repository.
 async fn read_local_forge_ci_config(
     storage_name: Option<&str>,
-    git_ref: &str,
+    commit: &str,
     git_root: &FsPath,
-) -> Option<String> {
-    let name = crate::git_host::validate_repo_name(storage_name?).ok()?;
+) -> Result<String, ApiError> {
+    let name = storage_name
+        .and_then(|name| crate::git_host::validate_repo_name(name).ok())
+        .ok_or_else(|| ApiError::conflict("Pipeline recipe requires a local repository"))?;
     let bare_path = git_root.join(format!("{name}.git"));
-    if !bare_path.is_dir() {
-        return None;
-    }
-
     let output = tokio::process::Command::new("git")
         .arg(format!("--git-dir={}", bare_path.display()))
-        .args(["show", &format!("{git_ref}:.forge-ci.yml")])
+        .args(["show", &format!("{commit}:.forge-ci.yml")])
         .output()
         .await
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        .map_err(|_| ApiError::service_unavailable("Git recipe read unavailable"))?;
+    if !output.status.success() {
+        return Err(ApiError::conflict("Required .forge-ci.yml is unavailable at the selected commit"));
+    }
+    String::from_utf8(output.stdout)
+        .map_err(|_| ApiError::bad_request(".forge-ci.yml must be UTF-8"))
 }
 
 /// Resolves a ref to a commit sha in the local bare repo (best-effort).
@@ -1129,28 +980,16 @@ async fn resolve_commit_sha(
     }
     let output = tokio::process::Command::new("git")
         .arg(format!("--git-dir={}", bare_path.display()))
-        .args(["rev-parse", git_ref])
+        .args(["rev-parse", "--verify", "--end-of-options", &format!("{git_ref}^{{commit}}")])
         .output()
         .await
         .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
-/// Parses `.forge-ci.yml`:
-/// ```yaml
-/// stages:
-///   - name: build
-///     jobs:
-///       - name: compile
-///         image: rust:1.86
-///         command: cargo build --release
-/// ```
-#[cfg(test)]
-fn parse_forge_ci(raw: Option<&str>) -> Result<Vec<CiStage>, String> {
-    Ok(parse_pipeline_config(raw)?.stages)
+    if !output.status.success() {
+        return None;
+    }
+    let sha = std::str::from_utf8(&output.stdout).ok()?.trim();
+    (matches!(sha.len(), 40 | 64) && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| sha.to_owned())
 }
 
 fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -1159,126 +998,6 @@ where
     T: serde::Deserialize<'de>,
 {
     T::deserialize(deserializer).map(Some)
-}
-
-fn parse_pipeline_config(raw: Option<&str>) -> Result<ParsedPipelineConfig, String> {
-    let Some(raw) = raw else {
-        return Ok(ParsedPipelineConfig {
-            stages: default_pipeline(),
-            plan: ParsedPipelinePlan::Legacy,
-        });
-    };
-    if raw.len() > 1024 * 1024 {
-        return Err(".forge-ci.yml must be no larger than 1 MiB".into());
-    }
-
-    let root: serde_yaml::Value =
-        serde_yaml::from_str(raw).map_err(|error| format!("invalid .forge-ci.yml: {error}"))?;
-    let has_version = match root {
-        serde_yaml::Value::Mapping(mapping) => {
-            mapping.contains_key(serde_yaml::Value::String("version".into()))
-        }
-        _ => return Err(".forge-ci.yml must be a YAML object".into()),
-    };
-    if has_version {
-        parse_v1_pipeline_config(raw)
-    } else {
-        parse_legacy_pipeline_config(raw)
-    }
-}
-
-fn parse_legacy_pipeline_config(raw: &str) -> Result<ParsedPipelineConfig, String> {
-    #[derive(serde::Deserialize)]
-    struct YamlJob {
-        name: String,
-        #[serde(default = "default_image")]
-        image: String,
-        command: String,
-        #[serde(default, deserialize_with = "deserialize_present")]
-        image_publish: Option<serde_yaml::Value>,
-        #[serde(default, deserialize_with = "deserialize_present")]
-        helm_deploy: Option<serde_yaml::Value>,
-        #[serde(default, deserialize_with = "deserialize_workspace_deploy")]
-        workspace_deploy: Option<WorkspaceDeploySpec>,
-        /// e.g. "30s", "5m", "1h" — default 1h.
-        #[serde(default)]
-        timeout: Option<String>,
-        /// Job failure does not fail the stage/pipeline.
-        #[serde(default)]
-        allow_failure: bool,
-        /// Waits for an explicit start (approval gate).
-        #[serde(default)]
-        when: Option<String>,
-    }
-    #[derive(serde::Deserialize)]
-    struct YamlStage {
-        name: String,
-        #[serde(default)]
-        jobs: Vec<YamlJob>,
-    }
-    #[derive(serde::Deserialize)]
-    struct YamlConfig {
-        #[serde(default)]
-        stages: Vec<YamlStage>,
-    }
-    fn default_image() -> String {
-        "alpine:3.21".into()
-    }
-
-    let parsed: YamlConfig =
-        serde_yaml::from_str(raw).map_err(|error| format!("invalid .forge-ci.yml: {error}"))?;
-    if parsed
-        .stages
-        .iter()
-        .flat_map(|stage| &stage.jobs)
-        .any(|job| {
-            job.workspace_deploy.is_some()
-                || job.image_publish.is_some()
-                || job.helm_deploy.is_some()
-        })
-    {
-        return Err("workspace_deploy execution is unavailable in legacy jobs; typed image/deploy declarations require version: 1".into());
-    }
-    let mut stages: Vec<CiStage> = parsed
-        .stages
-        .into_iter()
-        .enumerate()
-        .map(|(stage_index, stage)| {
-            let jobs = stage
-                .jobs
-                .into_iter()
-                .enumerate()
-                .map(|(job_index, job)| {
-                    let timeout_seconds = parse_timeout(
-                        &format!("stages[{stage_index}].jobs[{job_index}].timeout"),
-                        job.timeout.as_deref(),
-                    )?;
-                    Ok(CiJob {
-                        name: job.name,
-                        image: job.image,
-                        command: job.command,
-                        required_tags: Vec::new(),
-                        required_secrets: Vec::new(),
-                        artifact_paths: Vec::new(),
-                        timeout_seconds,
-                        allow_failure: job.allow_failure,
-                        manual: job.when.as_deref() == Some("manual"),
-                    })
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            Ok(CiStage {
-                name: stage.name,
-                jobs,
-            })
-        })
-        .collect::<Result<_, String>>()?;
-    // Drop stages without jobs (nothing to execute).
-    stages.retain(|stage| !stage.jobs.is_empty());
-    validate_ci_stages(&stages)?;
-    Ok(ParsedPipelineConfig {
-        stages,
-        plan: ParsedPipelinePlan::Legacy,
-    })
 }
 
 #[derive(Clone, Debug)]
@@ -1291,10 +1010,11 @@ struct NormalizedV1Job {
     artifact_paths: Vec<String>,
     timeout_seconds: Option<i32>,
     allow_failure: bool,
+    manual: bool,
     needs: Vec<String>,
-    image_build: Option<crate::domain::image_build::ImageBuildSpec>,
-    image_publish: Option<crate::domain::image_publish::ImagePublishSpec>,
-    helm_deploy: Option<crate::domain::helm_deploy::HelmDeploySpec>,
+    image_build: Option<cicd_domain::image_build::ImageBuildSpec>,
+    image_publish: Option<cicd_domain::image_publish::ImagePublishSpec>,
+    helm_deploy: Option<cicd_domain::helm_deploy::HelmDeploySpec>,
     workspace_deploy: Option<WorkspaceDeploySpec>,
 }
 
@@ -1307,8 +1027,8 @@ struct WorkspaceDeploySpec {
 
 impl WorkspaceDeploySpec {
     fn validate(&self) -> Result<(), String> {
-        if !crate::domain::image_build::valid_relative_path(&self.compose, false)
-            || !crate::domain::image_build::valid_relative_path(&self.images_manifest, false)
+        if !cicd_domain::image_build::valid_relative_path(&self.compose, false)
+            || !cicd_domain::image_build::valid_relative_path(&self.images_manifest, false)
             || self.compose == self.images_manifest
         {
             return Err("workspace_deploy requires distinct portable relative files".into());
@@ -1326,7 +1046,11 @@ where
     <WorkspaceDeploySpec as serde::Deserialize>::deserialize(deserializer).map(Some)
 }
 
-fn parse_v1_pipeline_config(raw: &str) -> Result<ParsedPipelineConfig, String> {
+fn parse_pipeline_config(raw: Option<&str>) -> Result<ParsedPipelineConfig, String> {
+    let raw = raw.ok_or("Required .forge-ci.yml is missing")?;
+    if raw.len() > 1024 * 1024 {
+        return Err(".forge-ci.yml must be no larger than 1 MiB".into());
+    }
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct YamlV1Config {
@@ -1353,11 +1077,11 @@ fn parse_v1_pipeline_config(raw: &str) -> Result<ParsedPipelineConfig, String> {
         image: Option<String>,
         #[serde(default)]
         commands: Vec<String>,
-        image_build: Option<crate::domain::image_build::ImageBuildSpec>,
+        image_build: Option<cicd_domain::image_build::ImageBuildSpec>,
         #[serde(default, deserialize_with = "deserialize_present")]
-        image_publish: Option<crate::domain::image_publish::ImagePublishSpec>,
+        image_publish: Option<cicd_domain::image_publish::ImagePublishSpec>,
         #[serde(default, deserialize_with = "deserialize_present")]
-        helm_deploy: Option<crate::domain::helm_deploy::HelmDeploySpec>,
+        helm_deploy: Option<cicd_domain::helm_deploy::HelmDeploySpec>,
         #[serde(default, deserialize_with = "deserialize_workspace_deploy")]
         workspace_deploy: Option<WorkspaceDeploySpec>,
         timeout: Option<String>,
@@ -1368,6 +1092,8 @@ fn parse_v1_pipeline_config(raw: &str) -> Result<ParsedPipelineConfig, String> {
         artifacts: Option<YamlV1Artifacts>,
         #[serde(default)]
         allow_failure: bool,
+        #[serde(default)]
+        manual: bool,
     }
 
     #[derive(serde::Deserialize)]
@@ -1405,6 +1131,16 @@ fn parse_v1_pipeline_config(raw: &str) -> Result<ParsedPipelineConfig, String> {
         if !is_valid_v1_job_key(&key) {
             return Err(format!(
                 ".forge-ci.yml v1 job key '{key}' must match ^[a-zA-Z][a-zA-Z0-9_.-]{{0,62}}$"
+            ));
+        }
+        if job.manual
+            && (job.image_build.is_some()
+                || job.image_publish.is_some()
+                || job.helm_deploy.is_some()
+                || job.workspace_deploy.is_some())
+        {
+            return Err(format!(
+                ".forge-ci.yml v1 job '{key}': manual is supported for command jobs only"
             ));
         }
         if let Some(deployment) = &job.workspace_deploy {
@@ -1572,6 +1308,7 @@ fn parse_v1_pipeline_config(raw: &str) -> Result<ParsedPipelineConfig, String> {
                 artifact_paths,
                 timeout_seconds,
                 allow_failure: job.allow_failure,
+                manual: job.manual,
                 needs,
                 helm_deploy: job.helm_deploy,
                 image_publish: job.image_publish,
@@ -1658,7 +1395,7 @@ fn parse_v1_pipeline_config(raw: &str) -> Result<ParsedPipelineConfig, String> {
                 artifact_paths: job.artifact_paths.clone(),
                 timeout_seconds: job.timeout_seconds,
                 allow_failure: job.allow_failure,
-                manual: false,
+                manual: job.manual,
             });
             plan_jobs.push(V1PlanJob {
                 key: job.key,
@@ -1673,6 +1410,7 @@ fn parse_v1_pipeline_config(raw: &str) -> Result<ParsedPipelineConfig, String> {
                 artifact_paths: job.artifact_paths,
                 timeout_seconds: job.timeout_seconds,
                 allow_failure: job.allow_failure,
+                manual: job.manual,
                 needs: job.needs,
                 helm_deploy: job.helm_deploy,
                 image_publish: job.image_publish,
@@ -1690,7 +1428,7 @@ fn parse_v1_pipeline_config(raw: &str) -> Result<ParsedPipelineConfig, String> {
     let mut dependencies = Vec::with_capacity(edge_count);
     for job in &plan_jobs {
         for need in &job.needs {
-            dependencies.push(LegacyPlanDependency {
+            dependencies.push(PlanDependency {
                 from: need.clone(),
                 to: job.key.clone(),
             });
@@ -1699,10 +1437,10 @@ fn parse_v1_pipeline_config(raw: &str) -> Result<ParsedPipelineConfig, String> {
 
     Ok(ParsedPipelineConfig {
         stages,
-        plan: ParsedPipelinePlan::V1(V1PlanData {
+        plan: V1PlanData {
             jobs: plan_jobs,
             dependencies,
-        }),
+        },
     })
 }
 
@@ -1888,14 +1626,15 @@ mod image_build_parser_tests {
     }
 
     #[test]
-    fn ordinary_v1_plan_keeps_its_existing_fields_and_shell_sentinel_is_not_an_action() {
+    fn ordinary_v1_plan_keeps_current_fields_and_shell_sentinel_is_not_an_action() {
         let raw = "version: 1\njobs:\n  test:\n    commands: [forge:image-build]\n";
         let parsed = parse_pipeline_config(Some(raw)).unwrap();
         assert!(!parsed.has_image_build());
         let snapshot =
             build_pipeline_plan_snapshot("main", None, "repository", raw.into(), &parsed);
         let job = snapshot.plan["jobs"][0].as_object().unwrap();
-        assert_eq!(job.len(), 13);
+        assert_eq!(job.len(), 14);
+        assert_eq!(job["manual"], false);
         assert!(!job.contains_key("image_build"));
         assert_eq!(job["command"], "set -e\nforge:image-build");
         assert_eq!(job["image"], "alpine:3.21");
@@ -1940,33 +1679,8 @@ fn compute_v1_job_levels(
     Ok(levels)
 }
 
-fn parse_timeout(field: &str, raw: Option<&str>) -> Result<Option<i32>, String> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    let invalid = || {
-        format!(
-            ".forge-ci.yml {field}: требуется положительная длительность в секундах, минутах или часах"
-        )
-    };
-    let raw = raw.trim();
-    let (value, unit) = raw.split_at(raw.find(|c: char| !c.is_ascii_digit()).unwrap_or(raw.len()));
-    let value: i32 = value.parse().map_err(|_| invalid())?;
-    if value <= 0 {
-        return Err(invalid());
-    }
-    let seconds = match unit.trim() {
-        "s" | "sec" | "secs" | "" => Some(value),
-        "m" | "min" | "mins" => value.checked_mul(60),
-        "h" | "hour" | "hours" => value.checked_mul(3600),
-        _ => None,
-    }
-    .ok_or_else(invalid)?;
-    Ok(Some(seconds))
-}
-
 fn parse_v1_timeout(field: &str, raw: Option<&str>) -> Result<Option<i32>, String> {
-    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+    let Some(raw) = raw.map(str::trim) else {
         return Ok(None);
     };
     let digit_count = raw
@@ -2118,53 +1832,6 @@ fn is_valid_v1_job_key(key: &str) -> bool {
         })
 }
 
-fn default_pipeline() -> Vec<CiStage> {
-    vec![
-        CiStage {
-            name: "build".into(),
-            jobs: vec![CiJob {
-                name: "checkout".into(),
-                image: "alpine/git:latest".into(),
-                command: "git fetch --all".into(),
-                required_tags: Vec::new(),
-                required_secrets: Vec::new(),
-                artifact_paths: Vec::new(),
-                timeout_seconds: None,
-                allow_failure: false,
-                manual: false,
-            }],
-        },
-        CiStage {
-            name: "test".into(),
-            jobs: vec![CiJob {
-                name: "unit-tests".into(),
-                image: "rust:1.86".into(),
-                command: "cargo test".into(),
-                required_tags: Vec::new(),
-                required_secrets: Vec::new(),
-                artifact_paths: Vec::new(),
-                timeout_seconds: None,
-                allow_failure: false,
-                manual: false,
-            }],
-        },
-        CiStage {
-            name: "deploy".into(),
-            jobs: vec![CiJob {
-                name: "deploy".into(),
-                image: "alpine:3.21".into(),
-                required_tags: Vec::new(),
-                required_secrets: Vec::new(),
-                artifact_paths: Vec::new(),
-                timeout_seconds: None,
-                allow_failure: false,
-                manual: false,
-                command: "echo deploy".into(),
-            }],
-        },
-    ]
-}
-
 fn validate_ci_stages(stages: &[CiStage]) -> Result<(), String> {
     if stages.is_empty() {
         return Err(".forge-ci.yml must define at least one stage".into());
@@ -2265,7 +1932,7 @@ pub(crate) async fn list_releases(
 pub(crate) async fn create_release(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(repo): axum::extract::Path<String>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     Json(input): Json<CreateRelease>,
 ) -> ApiResult<Release> {
     let refs = claims
@@ -2569,7 +2236,7 @@ pub(crate) async fn get_pipeline(
     State(state): State<Arc<AppState>>,
     Path(pipeline_id): Path<Uuid>,
     child: Option<Extension<crate::delegated_credentials::Identity>>,
-    claims: Option<Extension<crate::auth::AccessClaims>>,
+    claims: Option<Extension<cicd_app::auth::AccessClaims>>,
 ) -> Result<axum::response::Response, ApiError> {
     use axum::response::IntoResponse;
     if let Some(Extension(identity)) = child {
@@ -2596,114 +2263,6 @@ pub(crate) async fn get_pipeline(
 mod tests {
     use super::*;
     use crate::api::projects_routes::default_project_role;
-
-    #[test]
-    fn parses_execution_controls() {
-        let stages = parse_forge_ci(Some(
-            r#"
-stages:
-  - name: build
-    jobs:
-      - name: compile
-        command: make
-        timeout: 30s
-      - name: lint
-        command: make lint
-        allow_failure: true
-  - name: deploy
-    jobs:
-      - name: prod
-        command: ./deploy.sh
-        when: manual
-"#,
-        ))
-        .expect("valid configuration");
-        assert_eq!(stages[0].jobs[0].timeout_seconds, Some(30));
-        assert!(!stages[0].jobs[0].allow_failure);
-        assert!(stages[0].jobs[1].allow_failure);
-        assert!(stages[1].jobs[0].manual);
-        assert_eq!(stages[1].jobs[0].timeout_seconds, None);
-    }
-
-    #[test]
-    fn timeout_units_parse() {
-        // parse_timeout lives inside parse_forge_ci; verify via full config.
-        let stages = parse_forge_ci(Some(
-            "stages:\n  - name: a\n    jobs:\n      - name: j\n        command: x\n        timeout: 5m\n",
-        ))
-        .expect("valid");
-        assert_eq!(stages[0].jobs[0].timeout_seconds, Some(300));
-    }
-
-    #[test]
-    fn legacy_timeout_preserves_missing_units_and_whitespace() {
-        for (timeout, expected) in [
-            (None, None),
-            (Some("30"), Some(30)),
-            (Some("30s"), Some(30)),
-            (Some("30sec"), Some(30)),
-            (Some("30secs"), Some(30)),
-            (Some("5m"), Some(300)),
-            (Some("5min"), Some(300)),
-            (Some("5mins"), Some(300)),
-            (Some("2h"), Some(7200)),
-            (Some("2hour"), Some(7200)),
-            (Some("2hours"), Some(7200)),
-            (Some(" \t5 mins \n"), Some(300)),
-            (Some("25h"), Some(90_000)),
-            (Some("2147483647s"), Some(i32::MAX)),
-        ] {
-            let mut job = serde_json::json!({"name":"job", "command":"echo ok"});
-            if let Some(timeout) = timeout {
-                job["timeout"] = serde_json::json!(timeout);
-            }
-            let raw = serde_yaml::to_string(&serde_json::json!({
-                "stages":[{"name":"stage", "jobs":[job]}]
-            }))
-            .unwrap();
-            let stages = parse_forge_ci(Some(&raw)).expect("valid legacy duration");
-            assert_eq!(stages[0].jobs[0].timeout_seconds, expected);
-        }
-    }
-
-    #[test]
-    fn legacy_timeout_rejects_invalid_values_with_only_schema_path() {
-        for timeout in [
-            "",
-            " \t\n",
-            "private-duration-value",
-            "0",
-            "0s",
-            "0m",
-            "-1s",
-            "1d",
-            "1.5h",
-            "2147483648s",
-            "35791395m",
-            "596524h",
-            "999999999999999999999999999999999s",
-        ] {
-            let raw = serde_yaml::to_string(&serde_json::json!({"stages":[
-                {"name":"first", "jobs":[{"name":"first", "command":"echo ok"}]},
-                {"name":"private-stage-name", "jobs":[
-                    {"name":"first", "command":"echo ok"},
-                    {"name":"private-job-name", "command":"echo ok", "timeout":timeout}
-                ]}
-            ]}))
-            .unwrap();
-            let error = match parse_forge_ci(Some(&raw)) {
-                Err(error) => error,
-                Ok(_) => panic!("invalid duration must be rejected"),
-            };
-            assert_eq!(
-                error,
-                ".forge-ci.yml stages[1].jobs[1].timeout: требуется положительная длительность в секундах, минутах или часах"
-            );
-            assert!(!error.contains("private-stage-name"));
-            assert!(!error.contains("private-job-name"));
-            assert!(!error.contains("private-duration-value"));
-        }
-    }
 
     #[test]
     fn parse_junit_extracts_suite_names_and_counts() {
@@ -2743,55 +2302,16 @@ stages:
     }
 
     #[test]
-    fn parses_multiple_jobs_and_normalizes_optional_values() {
-        let stages = parse_forge_ci(Some(
-            r#"
-stages:
-  - name: build
-    jobs:
-      - name: compile
-        image: rust:1.86
-        command: cargo build --release
-      - name: lint
-        command: cargo fmt --check
-  - name: test
-    jobs:
-      - name: unit
-        image: rust:1.86
-        command: cargo test
-"#,
-        ))
-        .expect("valid configuration");
-
-        assert_eq!(stages.len(), 2);
-        assert_eq!(stages[0].name, "build");
-        assert_eq!(stages[0].jobs.len(), 2);
-        assert_eq!(stages[0].jobs[1].image, "alpine:3.21");
-        assert_eq!(stages[1].jobs[0].command, "cargo test");
-    }
-
-    #[test]
-    fn uses_the_template_only_when_no_configuration_was_found() {
-        let stages = parse_forge_ci(None).expect("missing config uses template");
-
-        assert_eq!(
-            stages
-                .iter()
-                .map(|stage| stage.name.as_str())
-                .collect::<Vec<_>>(),
-            ["build", "test", "deploy"]
-        );
-    }
-
-    #[test]
-    fn rejects_invalid_or_empty_configuration_instead_of_deploying_the_template() {
+    fn rejects_missing_and_retired_recipes() {
+        assert_eq!(parse_pipeline_config(None).unwrap_err(), "Required .forge-ci.yml is missing");
         for source in [
+            "version: 1\njobs:\n  compile:\n    commands: [make]\n    timeout: ''",
             "stages: []",
             "stages:\n  - name: build\n    jobs: []",
             "stages:\n  - name: build\n    jobs:\n      - name: compile\n        command: ''",
             "stages:\n  - name: build\n    jobs:\n      - name: compile\n        image: ../unsafe\n        command: echo nope",
         ] {
-            assert!(parse_forge_ci(Some(source)).is_err(), "{source}");
+            assert!(parse_pipeline_config(Some(source)).is_err(), "{source}");
         }
     }
 
@@ -2812,6 +2332,7 @@ jobs:
     commands:
       - cargo fmt --check
     allow_failure: true
+    manual: true
   test:
     needs: [build, lint]
     image: rust:1.86
@@ -2827,7 +2348,13 @@ jobs:
         ))
         .expect("valid v1 configuration");
 
-        assert_eq!(parsed.parser_version(), "forge-dsl/1.0.0");
+        assert!(!parsed.stages[0].jobs[0].manual);
+        assert!(parsed.stages[0].jobs[1].manual);
+        let snapshot = build_pipeline_plan_snapshot(
+            "main", Some("abc123"), "repository", String::new(), &parsed,
+        );
+        assert_eq!(snapshot.plan["jobs"][0]["manual"], false);
+        assert_eq!(snapshot.plan["jobs"][1]["manual"], true);
         assert_eq!(
             parsed
                 .stages
@@ -3068,12 +2595,8 @@ jobs:
         assert_eq!(rollback.stages.len(), 1);
         assert_eq!(rollback.stages[0].jobs.len(), 1);
         assert_eq!(rollback.stages[0].jobs[0].command, "forge:helm-deploy");
-        if let ParsedPipelinePlan::V1(plan) = rollback.plan {
-            assert!(plan.jobs[0].needs.is_empty());
-            assert!(plan.dependencies.is_empty());
-        } else {
-            panic!("typed rollback required");
-        }
+        assert!(rollback.plan.jobs[0].needs.is_empty());
+        assert!(rollback.plan.dependencies.is_empty());
         // Renaming both ends is a legitimate neighboring configuration.
         assert!(
             parse_pipeline_config(Some(&source.replace("out/image.json", "out/renamed.json")))
@@ -3111,37 +2634,5 @@ jobs:
         ] {
             assert!(parse_pipeline_config(Some(source)).is_err(), "{source}");
         }
-    }
-
-    #[test]
-    fn legacy_pipeline_plan_is_deterministic_and_records_stage_edges() {
-        let parsed = ParsedPipelineConfig {
-            stages: default_pipeline(),
-            plan: ParsedPipelinePlan::Legacy,
-        };
-        let first = build_pipeline_plan_snapshot(
-            "main",
-            Some("abc123"),
-            "legacy_template",
-            LEGACY_TEMPLATE_CONFIG.to_string(),
-            &parsed,
-        );
-        let second = build_pipeline_plan_snapshot(
-            "main",
-            Some("abc123"),
-            "legacy_template",
-            LEGACY_TEMPLATE_CONFIG.to_string(),
-            &parsed,
-        );
-
-        assert_eq!(first.plan_sha256, second.plan_sha256);
-        assert_eq!(first.config_sha256, second.config_sha256);
-        assert_eq!(first.plan["format"], "legacy-linear");
-        assert_eq!(first.plan["stages"].as_array().unwrap().len(), 3);
-        assert_eq!(first.plan["dependencies"].as_array().unwrap().len(), 2);
-        assert_eq!(first.plan["dependencies"][0]["from"], "stage-0/job-0");
-        assert_eq!(first.plan["dependencies"][0]["to"], "stage-1/job-0");
-        assert_eq!(first.plan["dependencies"][1]["from"], "stage-1/job-0");
-        assert_eq!(first.plan["dependencies"][1]["to"], "stage-2/job-0");
     }
 }

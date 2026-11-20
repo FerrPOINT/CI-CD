@@ -1,7 +1,7 @@
 //! Pure immutable-plan/row projection tests. No DB/task authority, Docker or credentials.
 use super::{ImageBuildPlan, JobRow, planned_image_build};
-use crate::domain::image_build::ImageBuildSpec;
 use axum::http::StatusCode;
+use cicd_domain::image_build::ImageBuildSpec;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;

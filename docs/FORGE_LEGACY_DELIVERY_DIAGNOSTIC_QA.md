@@ -28,8 +28,9 @@ locked/offline registry и отдельная PG17. SHA задан до compile 
 
 - `9948d5e` main содержит diagnostics из worker `019c044` без смысловых отличий.
 - Исходники Forge и Base экспортировать из immutable Git SHA, без dirty файлов,
-  `.local`, `target` и credentials. Base SHA брать из `.namespace-base-revision`
-  того же Forge export; ожидаемый сейчас `33ce7042a7617db59285390a67b191e3ae738dbf`.
+  `.local`, `target` и credentials. Для текущего кандидата Base SHA брать только
+  из `.base-revision` того же Forge export. Исторические receipts ниже не
+  квалифицируют новый SDK или source.
 - `FORGE_SOURCE_SHA` задаётся до Cargo: `option_env!` захватывает его при компиляции
   integration test. При запуске сохранить ту же переменную. Runtime-only env не
   привязывает уже собранный test binary к исходникам. Сценарий отвергает mismatch,

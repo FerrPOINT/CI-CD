@@ -39,13 +39,6 @@ pub(crate) struct ProjectMembershipInput {
     pub(crate) role: String,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-pub(crate) struct TriggerPipeline {
-    pub(crate) git_ref: Option<String>,
-    /// Optional run variables; exposed to every job as CICD_VAR_<KEY>.
-    #[serde(default)]
-    pub(crate) variables: Option<std::collections::BTreeMap<String, String>>,
-}
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
 pub(crate) struct Pipeline {
     pub(crate) id: Uuid,

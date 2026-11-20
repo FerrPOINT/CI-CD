@@ -46,7 +46,7 @@ async fn profile_default_and_explicit_configuration_precedence() {
             .env_remove("CICD_API_URL")
             .env_remove("CICD_API_TOKEN")
             .env_remove("CICD_OUTPUT")
-            .env_remove("SDLC_API_TOKEN")
+            .env_remove("PDLC_API_TOKEN")
             .args(["--output", "json", "repository", "list"])
             .output()
             .unwrap()
@@ -150,7 +150,7 @@ impl Server {
             let mut child = Command::new(env!("CARGO_BIN_EXE_cicd-cli"))
                 .args(["--api-url", &url, "--token", "fixture-token"])
                 .args(args)
-                .env_remove("SDLC_API_TOKEN")
+                .env_remove("PDLC_API_TOKEN")
                 .env_remove("CICD_PROFILE")
                 .env_remove("WIKI_TOKEN")
                 .env_remove("TASKTRACKER_TOKEN")
@@ -207,6 +207,7 @@ async fn record(State(state): State<Arc<TestState>>, req: Request<Body>) -> Resp
     Response::builder()
         .status(StatusCode::from_u16(status).unwrap())
         .header("content-type", "application/json")
+        .header("x-request-id", "req-fixture")
         .body(Body::from(bytes))
         .unwrap()
 }
@@ -491,7 +492,11 @@ async fn wait_polls_until_success() {
 }
 #[tokio::test]
 async fn secret_stdin_redaction_and_artifact_no_clobber() {
-    let server=Server::start(vec![(409,json!({"error":{"code":"CONFLICT","message":"sensitive-value fixture-token","request_id":"req-fixture"}}))]).await;
+    let server = Server::start(vec![(
+        409,
+        json!({"error":{"code":"CONFLICT","message":"sensitive-value fixture-token"}}),
+    )])
+    .await;
     let failed = server
         .run(
             &[
@@ -510,6 +515,8 @@ async fn secret_stdin_redaction_and_artifact_no_clobber() {
         )
         .await;
     assert_eq!(failed.status.code(), Some(2));
+    let error: Value = serde_json::from_slice(&failed.stderr).unwrap();
+    assert_eq!(error["error"]["request_id"], "req-fixture");
     assert!(!String::from_utf8_lossy(&failed.stderr).contains("sensitive-value"));
     assert!(!String::from_utf8_lossy(&failed.stderr).contains("fixture-token"));
     assert_eq!(
@@ -602,7 +609,7 @@ async fn effective_transport_token_is_redacted() {
                     "project",
                     "list",
                 ])
-                .env("SDLC_API_TOKEN", "shared-fixture-token")
+                .env("PDLC_API_TOKEN", "shared-fixture-token")
                 .env_remove("CICD_PROFILE")
                 .env_remove("CICD_API_TOKEN")
                 .env_remove("TASKTRACKER_TOKEN")
@@ -621,6 +628,26 @@ async fn effective_transport_token_is_redacted() {
             Some(format!("Bearer {expected}").as_str())
         );
     }
+}
+
+#[tokio::test]
+async fn former_shared_token_does_not_authorize_a_request() {
+    let server = Server::start(vec![(200, json!([]))]).await;
+    let url = server.url.clone();
+    let output = tokio::task::spawn_blocking(move || {
+        Command::new(env!("CARGO_BIN_EXE_cicd-cli"))
+            .env("SDLC_API_TOKEN", "former-token")
+            .env_remove("PDLC_API_TOKEN")
+            .env_remove("CICD_API_TOKEN")
+            .args(["--api-url", &url, "project", "list"])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("PDLC_API_TOKEN"));
+    assert!(server.requests().is_empty());
 }
 
 fn workspace_lookup() -> Value {

@@ -443,20 +443,28 @@ async fn global_schedule_preserves_archived_and_disabled_connections() {
         .bind(group).bind(format!("project-{}", group.simple())).execute(&pool).await.unwrap();
     let registry = Uuid::new_v4();
     let namespace = Uuid::new_v4();
-    let mut binding = serde_json::json!({"schema_version":1,"namespace":{"registry_instance_id":registry,"namespace_id":namespace},"resource":{"instance_id":Uuid::new_v4(),"kind":"git_group","resource_id":group},"operation_id":Uuid::new_v4(),"generation":1,"state":"active","create_spec":null});
-    sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'active',$4)")
-        .bind(group).bind(registry).bind(namespace).bind(&binding).execute(&pool).await.unwrap();
+    let operation = Uuid::new_v4();
+    let mut binding = serde_json::json!({
+        "schema_version":2, "space":{"registry_instance_id":registry,"space_id":namespace},
+        "participant_instance_id":Uuid::new_v4(), "operation_id":operation,
+        "revision":1, "desired_state":"active",
+        "metadata":{"slug":"schedule-space","name":"Archived project","description":"",
+                    "responsible_subject":"schedule-owner"}
+    });
+    sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command) VALUES($1,$2,$3,1,'active',$4,$5)")
+        .bind(registry).bind(namespace).bind(group).bind(operation).bind(&binding).execute(&pool).await.unwrap();
     sqlx::query("UPDATE repository_catalog SET group_id=$2 WHERE id=$1")
         .bind(archived)
         .bind(group)
         .execute(&pool)
         .await
         .unwrap();
-    binding["state"] = serde_json::json!("archived");
-    binding["generation"] = serde_json::json!(2);
-    binding["operation_id"] = serde_json::json!(Uuid::new_v4());
-    sqlx::query("UPDATE forge_namespace_bindings SET state='archived',generation=2,command=$2 WHERE resource_id=$1")
-        .bind(group).bind(binding).execute(&pool).await.unwrap();
+    let operation = Uuid::new_v4();
+    binding["desired_state"] = serde_json::json!("archived");
+    binding["revision"] = serde_json::json!(2);
+    binding["operation_id"] = serde_json::json!(operation);
+    sqlx::query("UPDATE forge_space_catalog SET state='archived',revision=2,operation_id=$2,command=$3 WHERE group_id=$1")
+        .bind(group).bind(operation).bind(binding).execute(&pool).await.unwrap();
     let before: Vec<(Uuid, Option<chrono::DateTime<chrono::Utc>>)> =
         sqlx::query_as("SELECT id,next_check_at FROM repository_sync_connections ORDER BY id")
             .fetch_all(&pool)

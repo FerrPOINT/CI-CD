@@ -8,17 +8,12 @@ fn namespace_owner_and_reader_routes_never_grant_human_roles() {
     for (method, path, expected) in [
         (
             "PUT",
-            "/api/v1/namespace-resources/git_group/018f3c59-38f6-7c2a-bc55-081eb78cbf17",
+            "/api/v2/spaces/018f3c59-38f6-7c2a-bc55-081eb78cbf17/018f3c59-38f6-7c2a-bc55-081eb78cbf18/git-group",
             RouteAccess::NamespaceOwner,
         ),
         (
             "GET",
-            "/api/v1/namespace-resources/git_group/018f3c59-38f6-7c2a-bc55-081eb78cbf17",
-            RouteAccess::NamespaceOwner,
-        ),
-        (
-            "GET",
-            "/api/v1/namespace-repositories",
+            "/api/v2/spaces/018f3c59-38f6-7c2a-bc55-081eb78cbf17/018f3c59-38f6-7c2a-bc55-081eb78cbf18/repositories",
             RouteAccess::NamespaceReader,
         ),
         (
@@ -38,17 +33,12 @@ fn namespace_owner_and_reader_routes_never_grant_human_roles() {
         ),
         (
             "POST",
-            "/api/v1/internal/task-git-check",
-            RouteAccess::System,
-        ),
-        (
-            "POST",
             "/api/v1/internal/development-workspace-git-check",
             RouteAccess::System,
         ),
         (
             "GET",
-            "/api/v1/namespace-task-evidence/018f3c59-38f6-7c2a-bc55-081eb78cbf17/018f3c59-38f6-7c2a-bc55-081eb78cbf18",
+            "/api/v2/spaces/018f3c59-38f6-7c2a-bc55-081eb78cbf17/018f3c59-38f6-7c2a-bc55-081eb78cbf18/task-evidence/018f3c59-38f6-7c2a-bc55-081eb78cbf17/018f3c59-38f6-7c2a-bc55-081eb78cbf18",
             RouteAccess::NamespaceReader,
         ),
     ] {
@@ -74,27 +64,27 @@ fn namespace_owner_and_reader_routes_never_grant_human_roles() {
 }
 
 #[test]
-fn legacy_operations_keep_object_contracts_and_new_routes_are_explicit() {
+fn git_and_repository_operations_have_explicit_object_contracts() {
     let doc = serde_json::to_value(<ApiDoc as utoipa::OpenApi>::openapi()).unwrap();
     let paths = &doc["paths"];
     let schemas = &doc["components"]["schemas"];
-    let legacy_push = &paths["/api/v1/internal/git-push"]["post"]["requestBody"]["content"]["application/json"]
+    let ordinary_push = &paths["/api/v1/internal/git-push"]["post"]["requestBody"]["content"]["application/json"]
         ["schema"];
     assert_eq!(
-        legacy_push,
+        ordinary_push,
         &serde_json::json!({"$ref":"#/components/schemas/GitPushEvent"})
     );
-    let legacy_read = &paths["/api/v1/namespace-repositories/{id}"]["get"]["responses"]["200"]["content"]
-        ["application/json"]["schema"];
+    let repository_read = &paths["/api/v1/namespace-repositories/{id}"]["get"]["responses"]["200"]
+        ["content"]["application/json"]["schema"];
     assert_eq!(
-        legacy_read,
+        repository_read,
         &serde_json::json!({"$ref":"#/components/schemas/VerifiedRepository"})
     );
     for name in [
         "GitPushEvent",
         "VerifiedRepository",
         "VerifiedSource",
-        "CandidateCheck",
+        "DevelopmentWorkspaceGitCheck",
         "CandidateCheckReadback",
     ] {
         assert_eq!(schemas[name]["type"], "object", "{name}");
@@ -103,7 +93,8 @@ fn legacy_operations_keep_object_contracts_and_new_routes_are_explicit() {
         }
     }
     for (schema, field) in [
-        ("GitPushEvent", "repository"),
+        ("GitPushEvent", "repository_id"),
+        ("GitPushEvent", "new_rev"),
         ("GitPushEvent", "ref_name"),
         ("VerifiedRepository", "kind"),
     ] {
@@ -122,10 +113,10 @@ fn legacy_operations_keep_object_contracts_and_new_routes_are_explicit() {
     let parameters = source["parameters"].as_array().unwrap();
     assert!(parameters.iter().any(|p| p["name"] == "base_ref" && p["required"] == true));
     assert!(parameters.iter().all(|p| p["name"] != "base_commit"));
-    let task = &paths["/api/v1/internal/task-git-check"]["post"];
+    let task = &paths["/api/v1/internal/development-workspace-git-check"]["post"];
     assert_eq!(
         task["requestBody"]["content"]["application/json"]["schema"]["$ref"],
-        "#/components/schemas/CandidateCheck"
+        "#/components/schemas/DevelopmentWorkspaceGitCheck"
     );
     assert_eq!(
         task["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],

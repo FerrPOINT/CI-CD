@@ -1,7 +1,8 @@
 //! Opt-in namespace/Git interleavings using the real owner handler and OS workers.
 use super::*;
 use cicd_app::repository_sync::Store;
-use pdlc_shared::resource_context::{NamespaceRef, OwnerCommand, ResourceKind, ResourceRef};
+use crate::space_group_fixture as space_fixture;
+use pdlc_shared::space_lifecycle::{DesiredSpaceState, SpaceOwnerCommandV2};
 use std::{os::unix::fs::PermissionsExt, time::Duration};
 
 struct OwnedGitGate(PathBuf);
@@ -33,90 +34,36 @@ impl Drop for OwnedGitGate {
 
 struct Namespace {
     state: Arc<cicd::api::AppState>,
-    command: OwnerCommand,
+    group: Uuid,
+    command: SpaceOwnerCommandV2,
 }
 
 impl Namespace {
     async fn attach(f: &Live) -> Self {
-        let instance = std::env::var("CICD_NAMESPACE__INSTANCE_ID")
-            .expect("namespace instance fixture configured")
-            .parse()
-            .unwrap();
-        let registry = std::env::var("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")
-            .expect("namespace registry fixture configured")
-            .parse()
-            .unwrap();
         let group = Uuid::new_v4();
-        sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Sync archive QA')")
-            .bind(group)
-            .bind(format!("archive-{}", group.simple()))
-            .execute(&f.pool)
-            .await
-            .unwrap();
-        let config = cicd::config::RuntimeConfig::from_env_source(|_| None, false).unwrap();
-        let state = Arc::new(cicd::api::AppState {
-            pool: Some(f.pool.clone()),
-            namespace_admission_pool: Some(f.pool.clone()),
-            auth_secret: None,
-            git: config.git.to_git_config(),
-            config,
-            running_jobs: None,
-            rate_limiter: Arc::new(cicd::rate_limit::RateLimiter::default()),
-        });
-        let command = OwnerCommand {
-            schema_version: 1,
-            namespace: NamespaceRef {
-                registry_instance_id: registry,
-                namespace_id: Uuid::new_v4(),
-            },
-            resource: ResourceRef {
-                instance_id: instance,
-                kind: ResourceKind::GitGroup,
-                resource_id: group,
-            },
-            operation_id: Uuid::new_v4(),
-            generation: 1,
-            state: "active".into(),
-            create_spec: None,
-        };
-        // Exercise production lifecycle validation and locks, not direct state UPDATE.
-        apply(state.clone(), command.clone()).await;
+        let slug = format!("archive-{}", group.simple());
+        let state = space_fixture::state(&f.pool);
+        let command = space_fixture::attach(state.clone(), Uuid::new_v4(), group, &slug, "Sync archive QA").await;
         sqlx::query("UPDATE repository_catalog SET group_id=$2 WHERE id=$1")
             .bind(f.repository)
             .bind(group)
             .execute(&f.pool)
             .await
             .unwrap();
-        Self { state, command }
+        Self { state, group, command }
     }
 
-    fn next(&mut self, lifecycle: &str) -> OwnerCommand {
-        self.command.generation += 1;
-        self.command.operation_id = Uuid::new_v4();
-        self.command.state = lifecycle.into();
-        self.command.clone()
-    }
-
-    async fn change(&mut self, lifecycle: &str) {
-        let command = self.next(lifecycle);
-        apply(self.state.clone(), command).await;
+    async fn change(&mut self, lifecycle: DesiredSpaceState) {
+        space_fixture::next(&mut self.command, lifecycle);
+        space_fixture::apply(self.state.clone(), self.command.clone()).await;
     }
 
     fn archive(&mut self) -> tokio::task::JoinHandle<()> {
         let state = self.state.clone();
-        let command = self.next("archived");
-        tokio::spawn(async move { apply(state, command).await })
+        space_fixture::next(&mut self.command, DesiredSpaceState::Archived);
+        let command = self.command.clone();
+        tokio::spawn(async move { space_fixture::apply(state, command).await; })
     }
-}
-
-async fn apply(state: Arc<cicd::api::AppState>, command: OwnerCommand) {
-    let _ = cicd::namespace::apply(
-        axum::extract::State(state),
-        axum::extract::Path(command.resource.resource_id),
-        axum::Json(command),
-    )
-    .await
-    .unwrap_or_else(|_| panic!("production namespace owner apply must succeed"));
 }
 
 async fn worker(f: &Live, path: &Path) -> tokio::process::Child {
@@ -185,7 +132,7 @@ async fn gate_reached(control: &Path, worker: &mut tokio::process::Child) {
 }
 
 async fn lifecycle(f: &Live, group: Uuid) -> String {
-    sqlx::query_scalar("SELECT state FROM forge_namespace_bindings WHERE resource_id=$1")
+    sqlx::query_scalar("SELECT state FROM forge_space_catalog WHERE group_id=$1")
         .bind(group)
         .fetch_one(&f.pool)
         .await
@@ -204,7 +151,7 @@ async fn waiting_archive(f: &Live, namespace: &Namespace) {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND mode='ExclusiveLock' AND NOT granted AND classid::bigint=((hashtextextended($1,0)>>32)&4294967295) AND objid::bigint=(hashtextextended($1,0)&4294967295))")
-                .bind(namespace.command.resource.resource_id.to_string())
+                .bind(namespace.group.to_string())
                 .fetch_one(&f.pool).await.unwrap();
             if waiting { break; }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -312,7 +259,7 @@ async fn namespace_admission_connection_loss_during_gated_push_prevents_archived
     gate_reached(&control, &mut child).await;
     f.ref_result(run.id, &name, "planned").await;
     assert_eq!(lines(&control, "effects"), 0);
-    let group = namespace.command.resource.resource_id.to_string();
+    let group = namespace.group.to_string();
     let pids: Vec<i32> = sqlx::query_scalar("SELECT DISTINCT l.pid FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE a.datid=(SELECT oid FROM pg_database WHERE datname=current_database()) AND a.pid<>pg_backend_pid() AND l.locktype='advisory' AND l.mode='ShareLock' AND l.granted AND l.classid::bigint=((hashtextextended($1,0)>>32)&4294967295) AND l.objid::bigint=(hashtextextended($1,0)&4294967295)")
         .bind(&group).fetch_all(&f.pool).await.unwrap();
     assert_eq!(
@@ -325,9 +272,9 @@ async fn namespace_admission_connection_loss_during_gated_push_prevents_archived
     let terminated: Option<bool> = sqlx::query_scalar("SELECT pg_terminate_backend(a.pid) FROM pg_stat_activity a WHERE a.pid=$1 AND a.datid=(SELECT oid FROM pg_database WHERE datname=current_database()) AND a.pid<>pg_backend_pid() AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=a.pid AND l.locktype='advisory' AND l.mode='ShareLock' AND l.granted AND l.classid::bigint=((hashtextextended($2,0)>>32)&4294967295) AND l.objid::bigint=(hashtextextended($2,0)&4294967295))")
         .bind(pid).bind(&group).fetch_optional(&f.pool).await.unwrap();
     assert_eq!(terminated, Some(true));
-    namespace.change("archived").await;
+    namespace.change(DesiredSpaceState::Archived).await;
     assert_eq!(
-        lifecycle(&f, namespace.command.resource.resource_id).await,
+        lifecycle(&f, namespace.group).await,
         "archived"
     );
     let stopped_without_release = canceled_gate(&control).await;
@@ -549,7 +496,7 @@ exec /usr/bin/git "$@"
     f.same(&name, &sha).await;
     f.ref_result(run.id, &name, "planned").await;
     assert_eq!(lines(&control, "effects"), 1);
-    let group = namespace.command.resource.resource_id.to_string();
+    let group = namespace.group.to_string();
     let pids: Vec<i32> = sqlx::query_scalar("SELECT DISTINCT l.pid FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE a.datid=(SELECT oid FROM pg_database WHERE datname=current_database()) AND a.pid<>pg_backend_pid() AND l.locktype='advisory' AND l.mode='ShareLock' AND l.granted AND l.classid::bigint=((hashtextextended($1,0)>>32)&4294967295) AND l.objid::bigint=(hashtextextended($1,0)&4294967295)")
         .bind(&group).fetch_all(&f.pool).await.unwrap();
     assert_eq!(
@@ -561,7 +508,7 @@ exec /usr/bin/git "$@"
     let terminated: Option<bool> = sqlx::query_scalar("SELECT pg_terminate_backend(a.pid) FROM pg_stat_activity a WHERE a.pid=$1 AND a.datid=(SELECT oid FROM pg_database WHERE datname=current_database()) AND a.pid<>pg_backend_pid() AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=a.pid AND l.locktype='advisory' AND l.mode='ShareLock' AND l.granted AND l.classid::bigint=((hashtextextended($2,0)>>32)&4294967295) AND l.objid::bigint=(hashtextextended($2,0)&4294967295))")
         .bind(pid).bind(&group).fetch_optional(&f.pool).await.unwrap();
     assert_eq!(terminated, Some(true));
-    namespace.change("archived").await;
+    namespace.change(DesiredSpaceState::Archived).await;
     assert!(
         canceled_gate(&control).await,
         "admission monitor stops accepted-push acknowledgment process without external worker kill or gate release"
@@ -622,7 +569,7 @@ exec /usr/bin/git "$@"
     f.ref_result(run.id, &name, "applied").await;
     f.same(&name, &sha).await;
     assert_eq!(
-        lifecycle(&f, namespace.command.resource.resource_id).await,
+        lifecycle(&f, namespace.group).await,
         "archived"
     );
     let mut after = f.remote.as_ref().unwrap().refs(true).await.unwrap();
@@ -681,7 +628,7 @@ async fn archive_wins_selected_run_admission_and_unarchive_resumes_same_run() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }).await.expect("selected worker reached repository admission lock");
-    namespace.change("archived").await;
+    namespace.change(DesiredSpaceState::Archived).await;
     fence.commit().await.unwrap();
     // Quiesce the selected process, then independently verify durable paused state.
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -711,7 +658,7 @@ async fn archive_wins_selected_run_admission_and_unarchive_resumes_same_run() {
         f.request("GET", "/runs", None, None).await.0,
         StatusCode::OK
     );
-    namespace.change("active").await;
+    namespace.change(DesiredSpaceState::Active).await;
     assert_eq!(f.completed(run.id).await.state, "success");
     f.same(&name, &sha).await;
     f.ref_result(run.id, &name, "applied").await;
@@ -1007,7 +954,7 @@ exec /usr/bin/git "$@"
     assert_eq!(after["last_run"]["id"], run.id.to_string());
     assert_eq!(f.store.runs(f.repository, 20, 0).await.unwrap().1, 1);
     assert_eq!(
-        lifecycle(&f, namespace.command.resource.resource_id).await,
+        lifecycle(&f, namespace.group).await,
         "active"
     );
     stop(&mut child).await;
@@ -1068,7 +1015,7 @@ exec /usr/bin/git "$@"
     waiting_archive(&f, &namespace).await;
     assert!(!archive.is_finished());
     assert_eq!(
-        lifecycle(&f, namespace.command.resource.resource_id).await,
+        lifecycle(&f, namespace.group).await,
         "active"
     );
     if phase == "push" {
@@ -1083,7 +1030,7 @@ exec /usr/bin/git "$@"
         .unwrap()
         .unwrap();
     assert_eq!(
-        lifecycle(&f, namespace.command.resource.resource_id).await,
+        lifecycle(&f, namespace.group).await,
         "archived"
     );
     f.same(&name, &sha).await;
@@ -1095,7 +1042,7 @@ exec /usr/bin/git "$@"
             .0,
         StatusCode::CONFLICT
     );
-    namespace.change("active").await;
+    namespace.change(DesiredSpaceState::Active).await;
     let replay = queue(&f).await;
     assert_eq!(f.completed(replay.id).await.state, "success");
     f.ref_result(replay.id, &name, "unchanged").await;
@@ -1181,7 +1128,7 @@ exec /usr/bin/git "$@"
     .unwrap();
     stop(&mut first).await;
     // The dead worker's DB lease is released; the live orphan retains the OS guard.
-    namespace.change("archived").await;
+    namespace.change(DesiredSpaceState::Archived).await;
     sqlx::query(
         "UPDATE repository_sync_runs SET lease_until=now()-interval '1 second' WHERE id=$1",
     )
@@ -1258,7 +1205,7 @@ exec /usr/bin/git "$@"
             .0,
         StatusCode::CONFLICT
     );
-    namespace.change("active").await;
+    namespace.change(DesiredSpaceState::Active).await;
     let resumed = queue(&f).await;
     assert_eq!(f.completed(resumed.id).await.state, "success");
     f.same(&pending, &sha).await;

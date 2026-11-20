@@ -1,5 +1,7 @@
 //! Real HTTP/Git regression; no Docker, pipeline dispatch or credential protocol.
 use super::*;
+use crate::space_group_fixture as space_fixture;
+use pdlc_shared::space_lifecycle::DesiredSpaceState;
 use std::{fs, path::Path, process::Command};
 
 struct Directory(std::path::PathBuf);
@@ -146,14 +148,13 @@ async fn git_sat_project_scope_and_native_receive_protect_refs_without_bypassing
             Uuid::new_v4().simple()
         );
         sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,principal_type,service_account_id,project_id,scopes,expires_at) VALUES($1,'git-fixture',$2,'synthetic-only','service_account',$3,$4,$5,now()+interval '1 day')")
-            .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(&token)).bind(account).bind(bound).bind(scopes).execute(&pool).await.unwrap();
+            .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(&token)).bind(account).bind(bound).bind(scopes).execute(&pool).await.unwrap();
         tokens.push(token);
     }
     let app = cicd::api::app_with_git_and_auth_secret(
         Some(pool.clone()),
         cicd::git_host::GitConfig {
             root: root.clone(),
-            token: None,
             internal_token: None,
         },
         Some(format!("synthetic-secret-{account}")),
@@ -228,7 +229,7 @@ async fn git_sat_project_scope_and_native_receive_protect_refs_without_bypassing
         Uuid::new_v4().simple()
     );
     sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,principal_type,service_account_id,project_id,scopes) VALUES($1,'empty-sat',$2,'synthetic-only','service_account',$3,$4,ARRAY['git:read','git:write'])")
-        .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(&empty_sat)).bind(account).bind(empty_project).execute(&pool).await.unwrap();
+        .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(&empty_sat)).bind(account).bind(empty_project).execute(&pool).await.unwrap();
     let mut human_tokens = Vec::new();
     for (role, bound, scopes) in [
         ("admin", empty_project, vec!["git:read", "git:write"]),
@@ -254,7 +255,7 @@ async fn git_sat_project_scope_and_native_receive_protect_refs_without_bypassing
             Uuid::new_v4().simple()
         );
         sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,user_id,project_id,scopes) VALUES($1,'empty-human',$2,'synthetic-only',$3,$4,$5)")
-            .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(&token)).bind(user).bind(bound).bind(scopes).execute(&pool).await.unwrap();
+            .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(&token)).bind(user).bind(bound).bind(scopes).execute(&pool).await.unwrap();
         human_tokens.push(token);
     }
     let original = git(&source, &["--git-dir", bare.to_str().unwrap(), "show-ref"]).stdout;
@@ -415,9 +416,9 @@ struct ReceiveRace {
     bare: std::path::PathBuf,
     entered: std::path::PathBuf,
     release: std::path::PathBuf,
-    name: String,
+    public_name: String,
     group: Uuid,
-    command: pdlc_shared::resource_context::OwnerCommand,
+    command: pdlc_shared::space_lifecycle::SpaceOwnerCommandV2,
     pool: sqlx::PgPool,
     admission: sqlx::PgPool,
     app: axum::Router,
@@ -480,7 +481,7 @@ impl ReceiveRace {
             Uuid::new_v4().simple()
         );
         sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,principal_type,service_account_id,project_id,scopes) VALUES($1,'receive-race',$2,'synthetic-only','service_account',$3,$4,ARRAY['git:read','git:write'])")
-            .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(&sat)).bind(account).bind(project).execute(&pool).await.unwrap();
+            .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(&sat)).bind(account).bind(project).execute(&pool).await.unwrap();
         let user = Uuid::new_v4();
         sqlx::query("INSERT INTO users(id,username,role) VALUES($1,$2,'admin')")
             .bind(user)
@@ -494,7 +495,7 @@ impl ReceiveRace {
             Uuid::new_v4().simple()
         );
         sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,user_id,project_id,scopes) VALUES($1,'receive-bootstrap',$2,'synthetic-only',$3,$4,ARRAY['git:read','git:write'])")
-            .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(&admin)).bind(user).bind(project).execute(&pool).await.unwrap();
+            .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(&admin)).bind(user).bind(project).execute(&pool).await.unwrap();
         let bare = root.join(format!("{name}.git"));
         assert!(
             git(
@@ -525,7 +526,6 @@ impl ReceiveRace {
         .unwrap();
         let git_config = cicd::git_host::GitConfig {
             root: root.clone(),
-            token: None,
             internal_token: None,
         };
         let secret = format!("synthetic-race-{repository}");
@@ -552,14 +552,17 @@ impl ReceiveRace {
         // route supplies a trusted synthetic owner; central-auth is not under test.
         let app = axum::Router::new()
             .route(
-                "/git/{repo}/info/refs",
-                axum::routing::get(cicd::git_host::git_info_refs),
+                "/git/{group}/{repo}/info/refs",
+                axum::routing::get(cicd::git_host::canonical_info_refs),
             )
             .route(
-                "/git/{repo}/git-receive-pack",
-                axum::routing::post(cicd::git_host::git_service_endpoint),
+                "/git/{group}/{repo}/git-receive-pack",
+                axum::routing::post(cicd::git_host::canonical_service),
             )
-            .route("/archive/{id}", axum::routing::put(cicd::namespace::apply))
+            .route(
+                "/api/v2/spaces/{registry}/{space}/owner-state",
+                axum::routing::put(cicd::space_owner::apply).layer(axum::Extension(space_fixture::authority())),
+            )
             .with_state(state);
         Self {
             root,
@@ -567,7 +570,7 @@ impl ReceiveRace {
             bare,
             entered,
             release,
-            name,
+            public_name: format!("{slug}/receive-race"),
             group,
             command,
             pool,
@@ -654,7 +657,7 @@ async fn cancelled_http_receive_keeps_native_child_and_namespace_lease_until_exi
     let url = format!(
         "http://{}/git/{}.git",
         listener.local_addr().unwrap(),
-        fixture.name
+        fixture.public_name
     );
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
@@ -725,7 +728,7 @@ async fn concurrent_bootstrap_and_receive_finish_around_waiting_namespace_archiv
     let url = format!(
         "http://{}/git/{}.git",
         listener.local_addr().unwrap(),
-        fixture.name
+        fixture.public_name
     );
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
@@ -739,10 +742,11 @@ async fn concurrent_bootstrap_and_receive_finish_around_waiting_namespace_archiv
     fixture.native_entered().await;
     while requests_rx.try_recv().is_ok() {}
     let mut command = fixture.command.clone();
-    command.generation += 1;
-    command.operation_id = Uuid::new_v4();
-    command.state = "archived".into();
-    let request = Request::put(format!("/archive/{}", fixture.group))
+    space_fixture::next(&mut command, DesiredSpaceState::Archived);
+    let request = Request::put(format!(
+        "/api/v2/spaces/{}/{}/owner-state",
+        command.space.registry_instance_id, command.space.space_id,
+    ))
         .header("content-type", "application/json")
         .body(Body::from(serde_json::to_vec(&command).unwrap()))
         .unwrap();
@@ -807,7 +811,7 @@ async fn concurrent_bootstrap_and_receive_finish_around_waiting_namespace_archiv
         b"refs/heads/main\n"
     );
     let state: String =
-        sqlx::query_scalar("SELECT state FROM forge_namespace_bindings WHERE resource_id=$1")
+        sqlx::query_scalar("SELECT state FROM forge_space_catalog WHERE group_id=$1")
             .bind(fixture.group)
             .fetch_one(&fixture.pool)
             .await
@@ -855,19 +859,16 @@ async fn namespace_write_lease_covers_receive_policy_and_hook_preparation() {
         .execute(&mut *blocker)
         .await
         .unwrap();
-    let token = format!("synthetic-git-{}", Uuid::new_v4());
-    let app = cicd::api::app_with_git_and_auth_secret(
-        Some(pool.clone()),
+    let app = authenticated_app_with_git(
+        pool.clone(),
         cicd::git_host::GitConfig {
             root: root.clone(),
-            token: Some(token.clone()),
             internal_token: None,
         },
-        Some("synthetic-auth-secret".into()),
-    );
+    )
+    .await;
     let request = Request::post(format!("/git/{name}.git/git-receive-pack"))
         .header("content-type", "application/x-git-receive-pack-request")
-        .header("x-git-token", token)
         .body(Body::from("0000"))
         .unwrap();
     let receive = tokio::spawn(async move { app.oneshot(request).await.unwrap() });

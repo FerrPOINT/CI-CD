@@ -14,7 +14,7 @@
 
 Workspace сохраняет identity, исходники, инструменты, данные и конфигурацию
 между сессиями. Выключение завершает вычислительную часть. Завершение задачи
-или сессии не удаляет окружение. Прежние TaskWorkspace/CI workspace API сохраняются.
+или сессии не удаляет окружение. Независимые CI workspace API принадлежат своему pipeline-контракту.
 
 `development_workspaces.project_id` — delivery configuration Forge; реальные
 `tracker_instance_id/tracker_project_id` хранятся отдельно. Репозиторий и
@@ -42,17 +42,33 @@ Space/application proof и подготовки Tracker продолжают о�
 
 Адаптер постоянной machine identity добавлен в исходники; его локальная
 квалификация, поставка и настоящий initial/rework учитываются отдельно.
-Он использует те же API и `cicd-cli dev-workspace`. Старые task-workspace API
-и legacy delegated credentials сохраняют свой отдельный протокол.
+Он использует текущие API и `cicd-cli dev-workspace`.
 
 Developer получает Central PAT со scopes `ci-cd:read` / `ci-cd:write` и явное
 членство в нужной конфигурации Forge. Локальный профиль сохраняет тип
 `service_account`; он не становится human administrator. Собственное назначение
-проверяется через существующий registered namespace reader Tracker с
-`include_execution=true`: текущие configured-cli-v1 Development/Rework,
-project/task, agent, machine subject, assignment/execution UUID,
-версия назначения и подтверждённые исходники. Tracker также перепроверяет
-актуальный доступ назначенного исполнителя к проекту.
+проверяется через `POST /api/v2/project-contexts/execution` у Tracker по точным
+SpaceRef, ProjectRef и TaskRef. Forge подтверждает текущую стадию configured-cli-v1,
+исполнителя, assignment/execution UUID, версию назначения и исходники рабочей
+конфигурации. Tracker также перепроверяет актуальный доступ исполнителя к проекту.
+При открытии сессии Forge выбирает пространство из текущей связи репозитория
+и Git-группы. Tracker подтверждает задачу в этом пространстве и в проекте,
+сохранённом в конфигурации окружения. Сведения каталога для навигации в этой
+проверке не участвуют. Задача и назначение сверяются при сохранении сессии.
+Наблюдение исходников с `development_workspace_id` подтверждает сохранённый
+проект в точном пространстве через текущее чтение Tracker. Архив проекта
+прерывает наблюдение до чтения Git.
+
+При регистрации сопровождающий выбирает проект Tracker в пространстве
+репозитория. Forge читает варианты через `POST /api/v2/project-contexts/query`
+с подтверждённым допуском исходного пользователя. Список доступен на
+`GET /api/v1/projects/{project_id}/development-workspace-tracker-projects`
+с `limit` и `offset`. Зарегистрируйте сервисную учётную запись Forge для
+Tracker с точным `task-tracker:read` в `TT_SPACES__CONTEXT_READER_SUBJECTS`
+для списка и `TT_NAMESPACE__READER_SUBJECTS` для проверки выбранной связи.
+Запрос регистрации содержит `tracker_project` с `tracker_instance_id` и
+`project_id`. Forge проверяет точную действующую связь у Tracker и сохраняет
+UUID. Повтор с другим проектом конфликтует с исходной регистрацией.
 Текущее назначение в `Ready` разрешает открыть сессию, читать Git и подтвердить
 подготовку точного SHA только при `execution.workspace_preparation_authorized=true`.
 Отсутствующее или false поле закрывает подготовку; прежний timestamp не заменяет
@@ -145,8 +161,7 @@ CLI сохраняет его постоянное окружение и доб�
 
 Git username выбирает окружение, но не является identity или разрешением.
 Workspace hooks используют отдельный внутренний callback
-`/internal/development-workspace-git-check`; прежний `/internal/task-git-check`
-сохраняет свой request contract и не принимает workspace credential.
+`/internal/development-workspace-git-check`.
 Сервер требует PAT текущего владельца живой сессии и заново читает назначение.
 Push допускает один fast-forward ref — `candidate_ref` из Tracker source binding,
 с сохранённым base ancestor. Проверка повторяется в native pre-receive и
@@ -334,6 +349,8 @@ deployment offer. Машинная сессия Developer не разрешае�
 export CICD_API_URL=https://pdlc.acm-ai.ru/forge
 cicd-cli dev-workspace list --project "$ConfigurationId"
 cicd-cli dev-workspace profiles --project "$ConfigurationId"
+cicd-cli dev-workspace tracker-projects --project "$ConfigurationId"
+cicd-cli dev-workspace register --project "$ConfigurationId" --workspace "$WorkspaceId" --operation-id "$RegisterId" --target "$TargetId" --name "$WorkspaceName" --tracker-instance-id "$TrackerInstanceId" --tracker-project-id "$TrackerProjectId"
 cicd-cli dev-workspace show --workspace "$WorkspaceId"
 cicd-cli dev-workspace begin-session --workspace "$WorkspaceId" --operation-id "$BeginId" --expected-version "$Version" --task R1-7
 cicd-cli dev-workspace prepare --workspace "$WorkspaceId" --operation-id "$PrepareId" --expected-version "$Version" --root "$LocalRoot" --source "r1=$Commit"

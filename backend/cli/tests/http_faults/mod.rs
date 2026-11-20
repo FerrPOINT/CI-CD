@@ -86,7 +86,7 @@ impl FaultServer {
                 .env_remove("CICD_PROFILE")
                 .env_remove("CICD_OUTPUT")
                 .env_remove("CICD_TIMEOUT_SECONDS")
-                .env_remove("SDLC_API_TOKEN");
+                .env_remove("PDLC_API_TOKEN");
             if let Some(value) = timeout_env {
                 command.env("CICD_TIMEOUT_SECONDS", value);
             }

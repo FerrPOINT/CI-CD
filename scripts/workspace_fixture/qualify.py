@@ -43,7 +43,7 @@ output = root / projects[1]
 output.mkdir(parents=True)
 data = {name: str(uuid.uuid4()) for name in ['workspace','target','repository','environment','profile',
     'project','registry','namespace','tracker','tracker_project','task','actor','other_actor',
-    'session','other_session','group','marker','forge_instance','binding_operation']}
+    'session','other_session','group','marker','forge_instance']}
 data.update(target_project=projects[0],candidate=assembled['candidate'],auth_secret='synthetic-'+uuid.uuid4().hex)
 selected_windows = (args.r1_source, args.windows_cli_receipt, args.test_python)
 windows_helper = all(value is not None for value in selected_windows)

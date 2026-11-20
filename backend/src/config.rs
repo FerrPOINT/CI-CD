@@ -17,23 +17,27 @@ const TEST_DATABASE_URL: &str = "postgresql://cicd-test-placeholder";
 
 /// Parse a CICD_ROLES value ("api,worker,runner"). Empty input means
 /// "all roles" (single-process local compose behaviour).
-pub fn parse_roles(raw: &str) -> Vec<&'static str> {
+pub fn parse_roles(raw: &str) -> Result<Vec<&'static str>, ConfigError> {
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let invalid = || ConfigError::invalid("CICD_ROLES", "expected api, worker or runner roles");
     let mut roles = Vec::new();
     for part in raw.split(',').map(str::trim).filter(|p| !p.is_empty()) {
         let role = match part.to_ascii_lowercase().as_str() {
             "api" => "api",
             "worker" => "worker",
             "runner" => "runner",
-            other => {
-                tracing::warn!(role = other, "unknown CICD_ROLES entry ignored");
-                continue;
-            }
+            _ => return Err(invalid()),
         };
         if !roles.contains(&role) {
             roles.push(role);
         }
     }
-    roles
+    if roles.is_empty() {
+        return Err(invalid());
+    }
+    Ok(roles)
 }
 
 #[cfg(test)]
@@ -42,22 +46,24 @@ mod role_tests {
 
     #[test]
     fn empty_means_all_roles() {
-        assert!(parse_roles("").is_empty());
-        assert!(parse_roles("  ").is_empty());
+        assert!(parse_roles("").unwrap().is_empty());
+        assert!(parse_roles("  ").unwrap().is_empty());
     }
 
     #[test]
     fn parses_and_dedupes_known_roles() {
-        assert_eq!(parse_roles("api,worker"), vec!["api", "worker"]);
+        assert_eq!(parse_roles("api,worker").unwrap(), vec!["api", "worker"]);
         assert_eq!(
-            parse_roles("worker, worker ,runner"),
+            parse_roles("worker, WORKER ,runner").unwrap(),
             vec!["worker", "runner"]
         );
     }
 
     #[test]
-    fn unknown_roles_are_ignored() {
-        assert_eq!(parse_roles("api,queen"), vec!["api"]);
+    fn invalid_roles_are_rejected() {
+        for value in ["queen", "api,queen", ", ,"] {
+            assert_eq!(parse_roles(value).unwrap_err().variable, "CICD_ROLES");
+        }
     }
 }
 
@@ -242,6 +248,30 @@ pub struct SdlcWorkspaceConfig {
     pub local_delivery_kind: LocalDeliveryKind,
     pub tracker_read_url: Option<String>,
     pub tracker_read_token: Option<String>,
+    pub tracker_owner: TrackerOwnerConfig,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrackerOwnerConfig {
+    pub registry_instance_id: Option<uuid::Uuid>,
+    pub tracker_instance_id: Option<uuid::Uuid>,
+    pub origin: Option<String>,
+    pub token_file: Option<PathBuf>,
+}
+
+impl TrackerOwnerConfig {
+    pub(crate) fn from_source(mut get: impl FnMut(&str) -> Option<String>) -> Self {
+        let parse_id = |value: Option<String>| {
+            value.and_then(|value| value.parse::<uuid::Uuid>().ok())
+                .filter(|id| !id.is_nil())
+        };
+        Self {
+            registry_instance_id: parse_id(get("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")),
+            tracker_instance_id: parse_id(get("CICD_NAMESPACE__TRACKER_INSTANCE_ID")),
+            origin: get("CICD_NAMESPACE__TRACKER_URL"),
+            token_file: get("CICD_NAMESPACE__TRACKER_TOKEN_FILE").map(PathBuf::from),
+        }
+    }
 }
 
 impl std::fmt::Debug for SdlcWorkspaceConfig {
@@ -358,7 +388,6 @@ pub struct HttpConfig {
 #[derive(Clone, PartialEq, Eq)]
 pub struct GitRuntimeConfig {
     pub root: PathBuf,
-    pub token: Option<String>,
     pub internal_token: Option<String>,
 }
 
@@ -423,6 +452,12 @@ impl RuntimeConfig {
     where
         F: FnMut(&str) -> Option<String>,
     {
+        if get("CICD_GIT_TOKEN").is_some() {
+            return Err(ConfigError::invalid(
+                "CICD_GIT_TOKEN",
+                "no longer supported; use authenticated Git JWT/PAT credentials",
+            ));
+        }
         let database_url = match optional_trimmed(get("CICD_DATABASE_URL")) {
             Some(value) => value,
             None if require_database_url => {
@@ -442,7 +477,6 @@ impl RuntimeConfig {
         };
         let git = GitRuntimeConfig {
             root: path_from_env(get("CICD_GIT_ROOT"), PathBuf::from(DEFAULT_GIT_ROOT)),
-            token: optional_secret_value(get("CICD_GIT_TOKEN")),
             internal_token: git_internal_token_from_env(get("CICD_GIT_INTERNAL_TOKEN"))?,
         };
         let artifacts = artifacts_config_from_source(&mut get)?;
@@ -527,6 +561,7 @@ impl RuntimeConfig {
                 local_delivery_kind: LocalDeliveryKind::from_env(get("CICD_LOCAL_DELIVERY_KIND"))?,
                 tracker_read_url: optional_trimmed(get("CICD_TASK_TRACKER_URL")),
                 tracker_read_token: optional_secret_value(get("CICD_TASK_TRACKER_READ_TOKEN")),
+                tracker_owner: TrackerOwnerConfig::from_source(&mut get),
                 local_delivery_root: optional_trimmed(get("CICD_LOCAL_DELIVERY_ROOT"))
                     .map(PathBuf::from),
                 local_delivery_policy: optional_trimmed(get("CICD_LOCAL_DELIVERY_POLICY"))
@@ -574,7 +609,6 @@ impl RuntimeConfig {
             },
             git: GitRuntimeConfig {
                 root: crate::git_host::GitConfig::default().root,
-                token: None,
                 internal_token: None,
             },
             artifacts: ArtifactsConfig {
@@ -603,7 +637,6 @@ impl RuntimeConfig {
     pub fn with_git_config(mut self, git: crate::git_host::GitConfig) -> Self {
         self.git = GitRuntimeConfig {
             root: git.root,
-            token: git.token,
             internal_token: git.internal_token,
         };
         self
@@ -619,7 +652,6 @@ impl GitRuntimeConfig {
     pub fn to_git_config(&self) -> crate::git_host::GitConfig {
         crate::git_host::GitConfig {
             root: self.root.clone(),
-            token: self.token.clone(),
             internal_token: self.internal_token.clone(),
         }
     }
@@ -649,7 +681,6 @@ impl fmt::Debug for GitRuntimeConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GitRuntimeConfig")
             .field("root", &self.root)
-            .field("token", &redacted(self.token.as_ref()))
             .field("internal_token", &redacted(self.internal_token.as_ref()))
             .finish()
     }
@@ -966,7 +997,6 @@ mod tests {
                 "CICD_CORS_ALLOWED_ORIGINS" => Some(" https://ci.example ".into()),
                 "CICD_AUTH_COOKIE_SECURE" => Some(" yes ".into()),
                 "CICD_GIT_ROOT" => Some(" ./git ".into()),
-                "CICD_GIT_TOKEN" => Some(" git-token ".into()),
                 "CICD_GIT_INTERNAL_TOKEN" => Some(" internal-token ".into()),
                 "CICD_ARTIFACTS_DIR" => Some(" ./artifacts ".into()),
                 "CICD_ARTIFACT_RETENTION_DAYS" => Some(" 45 ".into()),
@@ -996,7 +1026,6 @@ mod tests {
         );
         assert!(config.http.auth_cookie_secure);
         assert_eq!(config.git.root, PathBuf::from("./git"));
-        assert_eq!(config.git.token.as_deref(), Some("git-token"));
         assert_eq!(config.git.internal_token.as_deref(), Some("internal-token"));
         assert_eq!(config.artifacts.root, PathBuf::from("./artifacts"));
         assert_eq!(config.artifacts.retention_days, 45);

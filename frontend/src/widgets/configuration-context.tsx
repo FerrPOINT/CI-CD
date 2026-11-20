@@ -16,6 +16,7 @@ import { api } from "@/api/client";
 import {
   useWorkspace,
   workspaceKey,
+  workspaceLocation,
   workspacePath,
   type Configuration,
 } from "@/api/workspaces";
@@ -72,23 +73,24 @@ export function ConfigurationContext({
     return <ErrorState message="Конфигурация недоступна." />;
   if (config.isPending || (config.data.repository_id && repository.isPending))
     return <LoadingState message="Загружаем конфигурацию…" />;
+  const space = project.data ? workspaceLocation(project.data) : null;
   return (
     <div className="space-y-4">
       <nav
         aria-label="Контекст CI-конфигурации"
         className="flex flex-wrap items-center gap-2 text-sm"
       >
-        {project.data && (
+        {project.data && space && (
           <>
-            <ProjectAvatar projectKey={project.data.project_key} size="xs" />
+            <ProjectAvatar projectKey={project.data.slug} size="xs" />
             <TextLink asChild>
               <Link
                 to={withNamespaceLocation(
-                  workspacePath(project.data),
-                  project.data,
+                  workspacePath(space),
+                  space,
                 )}
               >
-                {project.data.name} · {project.data.project_key}
+                {project.data.name} · {project.data.slug}
               </Link>
             </TextLink>
             <span>/</span>

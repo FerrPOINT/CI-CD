@@ -1,5 +1,4 @@
 pub mod api;
-pub mod auth;
 pub mod authz;
 #[cfg(test)]
 mod authz_route_coverage;
@@ -41,7 +40,6 @@ pub async fn migrations_from_path(
 pub(crate) mod candidate_evidence;
 pub mod delivery_configs;
 pub mod development_workspaces;
-pub mod domain;
 pub mod execution;
 pub mod git_host;
 pub mod namespace;
@@ -58,14 +56,12 @@ pub(crate) mod runner_image_build;
 pub mod runner_protocol;
 pub mod runner_workspace;
 pub(crate) mod space_admission;
-pub(crate) mod space_owner;
+pub mod space_owner;
 pub mod store;
 pub mod task_delivery;
-pub mod task_git;
 pub mod task_links;
 pub(crate) mod task_owner;
-pub mod workspace_projects;
-
-pub use cicd_domain as domain_types;
+pub mod workspace_spaces;
 
 pub(crate) mod deployment_runtime;
+mod execution_plan;

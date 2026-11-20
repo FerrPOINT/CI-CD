@@ -148,37 +148,11 @@ TanStack Query hooks не должны полностью генерироват
 | Correlation | Ответы содержат `X-Request-Id`; клиент может передать `X-Request-Id`, иначе сервер генерирует его. |
 | Security | В OpenAPI явно указывается security scheme и requirement каждой операции. Исключения: liveness, readiness, version metadata и при необходимости metrics endpoint в отдельной network zone. |
 
-### 5.3 Версионирование и совместимость
+### 5.3 Изменение контракта
 
-`/api/v1` остаётся активной версией до реально несовместимого изменения.
-
-В рамках одной версии разрешено:
-
-- добавить endpoint;
-- добавить optional request field;
-- добавить response field;
-- добавить новый optional filter;
-- добавить новый enum value при documented fallback-политике;
-- исправить явно ошибочную реализацию без изменения documented semantics.
-
-В рамках одной версии запрещено:
-
-- удалить или переименовать поле;
-- сделать optional field required;
-- изменить тип, формат или смысл существующего поля;
-- изменить ошибку/статус так, что клиент меняет ветку поведения;
-- заменить error envelope;
-- сделать незашищённый endpoint защищённым без периода migration/deprecation.
-
-Для breaking changes создаётся `/api/v2`; `v1` и `v2` работают параллельно не менее шести месяцев. У deprecated endpoints:
-
-- есть `deprecated: true` в OpenAPI;
-- есть replacement в описании операции;
-- добавляется `Sunset` header по RFC 8594;
-- CLI печатает предупреждение в `stderr`;
-- usage метрика и structured log позволяют проверить фактическое потребление.
-
-CI сравнивает текущий bundled contract с contract из default branch через `oasdiff` или эквивалент. Breaking change допустим только при одновременном добавлении нового versioned path и migration guide.
+Порядок обновления API описан в [HTTP API contract](contracts/API_CONTRACT.md#3-изменение-контракта).
+Поставка включает согласованное переключение вызывающего кода, миграцию
+затронутых данных и удаление заменённых операций.
 
 ### 5.4 Единый error envelope
 

@@ -51,7 +51,7 @@ async fn delegated_task_credential_variant_preserves_sat_fks_and_immutable_custo
         ("subject", json!(Uuid::nil())),
         ("fingerprint", json!("invalid")),
         ("context", json!({})),
-        ("encrypted_child", json!("sdlc_pat_raw")),
+        ("encrypted_child", json!("pdlc_pat_raw")),
     ] {
         let mut invalid = credential.clone();
         invalid[field] = value;
@@ -373,7 +373,7 @@ async fn task_pipeline_original_custody_cas_receipt_locator_and_cleanup_are_reta
         .await
         .unwrap();
     sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,project_id,scopes,principal_type,service_account_id,expires_at) VALUES($1,'foreign-workspace',$2,'qa-only',$3,ARRAY['api:read'],'service_account',$4,now()+interval '5 minutes')")
-        .bind(foreign_token_id).bind(cicd::auth::hash_token(&foreign_token))
+        .bind(foreign_token_id).bind(cicd_app::auth::hash_token(&foreign_token))
         .bind(foreign_project).bind(foreign_subject).execute(&f.pool).await.unwrap();
     let (status, _) = call(&f.app, "GET", &url, &foreign_token, String::new()).await;
     assert_eq!(status, StatusCode::FORBIDDEN);

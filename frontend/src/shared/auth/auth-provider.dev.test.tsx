@@ -36,10 +36,8 @@ describe.each(['/', '/forge/'])('deployment-owned SSO client below %s', (basePat
   it.each([
     { configured: undefined, expected: 'ci-cd' },
     { configured: 'ci-cd-dev', expected: 'ci-cd-dev' },
-    { configured: 'ci-cd-dev', expected: 'ci-cd-dev', namespace: 'pdlc' },
-  ])('restores SSO with $expected', async ({ configured, expected, namespace }) => {
+  ])('restores SSO with $expected', async ({ configured, expected }) => {
     vi.stubEnv('VITE_AUTH_CLIENT_ID', configured)
-    vi.stubEnv('VITE_AUTH_NAMESPACE', namespace)
     const { AuthProvider } = await import('./auth-provider')
     render(
       <AuthProvider>
@@ -50,7 +48,6 @@ describe.each(['/', '/forge/'])('deployment-owned SSO client below %s', (basePat
       expect(sso.restoreSso).toHaveBeenCalledWith({
         issuer: 'http://localhost:8701',
         clientId: expected,
-        namespace: namespace ?? 'sdlc',
         callbackPath: `${basePath}sso/callback`,
       }),
     )
@@ -74,7 +71,6 @@ describe.each(['/', '/forge/'])('deployment-owned SSO client below %s', (basePat
       expect(sso.endSso).toHaveBeenCalledWith({
         issuer: 'http://localhost:8701',
         clientId: 'ci-cd-dev',
-        namespace: 'sdlc',
         callbackPath: `${basePath}sso/callback`,
       }),
     )
