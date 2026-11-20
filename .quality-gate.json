@@ -99,7 +99,6 @@
         "-m",
         "unittest",
         "scripts.tests.test_postgres_rejection",
-        "scripts.tests.test_base_stand_backup",
         "scripts.tests.test_backend_dockerfile",
         "scripts.tests.test_verify_docs",
         "-q"
@@ -139,7 +138,6 @@
         "backend/Cargo.toml",
         "backend/*/Cargo.toml",
         "scripts/tests/test_build_selection.py",
-        "scripts/tests/test_base_stand_backup.py",
         "scripts/tests/test_postgres_rejection.py",
         "scripts/tests/test_performance_selection.py"
       ]

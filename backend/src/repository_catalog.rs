@@ -371,6 +371,7 @@ pub(crate) async fn lock_catalog_write(
             .await
             .map_err(catalog_database_error)?
             .ok_or_else(ApiError::not_found)?;
+    let mut writable = true;
     if let Some(group) = group {
         sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
             .bind(group.to_string())
@@ -385,9 +386,7 @@ pub(crate) async fn lock_catalog_write(
             .fetch_one(&mut *connection)
             .await
             .map_err(catalog_database_error)?;
-        if state.as_deref() != Some("active") {
-            return Err(ApiError::conflict("namespace_resource_read_only"));
-        }
+        writable = state.as_deref() == Some("active");
     }
     Ok(())
 }

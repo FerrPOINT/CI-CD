@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Base owns canonical/legacy environment resolution.
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../services-base/scripts" && pwd)/platform-namespace.sh"
 : "${PDLC_WORKSPACE_DIR:?Select the source workspace}"
 : "${PDLC_DOCKER_CONTEXT:?Select the Docker context}"
 : "${PDLC_TASK:?Set the task owner}"
