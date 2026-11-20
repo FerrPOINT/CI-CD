@@ -312,7 +312,7 @@ pub(crate) async fn authenticate(
     })
 }
 
-async fn repository_access(
+pub(super) async fn repository_access(
     pool: &PgPool,
     actor: Uuid,
     repository: Uuid,
@@ -347,11 +347,38 @@ pub(crate) async fn lock_repository(
     Ok(clock)
 }
 
-pub(crate) async fn authorize_merge(
+pub(crate) struct MergeSession {
+    pub(crate) clock: GitDeadline,
+    workspace: Workspace,
+    assignment: WorkspaceAssignment,
+    namespace: pdlc_shared::resource_context::NamespaceRef,
+}
+
+impl MergeSession {
+    pub(crate) async fn tested_head(&self, pr: &crate::pulls::PullRequest) -> Result<String, ApiError> {
+        let (assignment, _, candidate) = tracker::read_assignment(
+            &self.namespace,
+            &self.workspace,
+            self.assignment.task_id,
+            self.assignment.machine_subject,
+            AssignmentAccess::Active,
+        )
+        .await?;
+        assignment.require_same(&self.assignment)?;
+        candidate
+            .and_then(|pulls| pulls.into_iter().find(|pull| {
+                pull.pull_request_id == pr.id && Some(pull.repository_id) == pr.repository_id
+            }))
+            .map(|pull| pull.head_sha)
+            .ok_or_else(ApiError::forbidden)
+    }
+}
+
+pub(crate) async fn lock_merge_session(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     pr: &crate::pulls::PullRequest,
     identity: &VerifiedRequestIdentity,
-) -> Result<(GitDeadline, String), ApiError> {
+) -> Result<MergeSession, ApiError> {
     let verified = identity.central.as_ref().ok_or_else(ApiError::forbidden)?;
     let subject = require_token(verified, true)?;
     let (Some(repository), Some(task), Some(tracker)) =
@@ -362,14 +389,19 @@ pub(crate) async fn authorize_merge(
     let id: Uuid = sqlx::query_scalar(
         "SELECT w.id FROM development_workspaces w
          JOIN development_workspace_sessions s ON s.workspace_id=w.id
-         JOIN projects p ON p.id=w.project_id AND p.repository_id=w.repository_id
+         JOIN repository_catalog primary_repo ON primary_repo.id=w.repository_id
+         JOIN repository_catalog target_repo ON target_repo.id=$1 AND target_repo.group_id=primary_repo.group_id
+         JOIN projects p ON p.repository_id=target_repo.id
          JOIN project_memberships m ON m.project_id=p.id AND m.user_id=s.actor_id
          JOIN users u ON u.id=s.actor_id
-         WHERE w.repository_id=$1 AND w.tracker_instance_id=$2 AND s.task_id=$3
+         WHERE w.tracker_instance_id=$2 AND s.task_id=$3
+           AND ((w.repository_id=$1 AND w.project_id=p.id)
+             OR (w.repository_id<>$1 AND p.default_branch=$7 AND s.sources=w.sources
+               AND s.sources @> jsonb_build_array(jsonb_build_object('repository_id',$1::uuid))))
            AND s.actor_id=$4 AND s.owner_subject=$5 AND s.ended_at IS NULL
            AND w.retired_at IS NULL AND m.role IN ('developer','maintainer')
            AND u.enabled AND u.role='service_account' AND u.central_sub=$6
-         FOR SHARE OF w,s,p,m,u",
+         FOR SHARE OF w,s,p,m,u,target_repo",
     )
     .bind(repository)
     .bind(tracker)
@@ -377,6 +409,7 @@ pub(crate) async fn authorize_merge(
     .bind(identity.claims.sub)
     .bind(subject)
     .bind(subject.to_string())
+    .bind(pr.target_branch.strip_prefix("refs/heads/").unwrap_or(&pr.target_branch))
     .fetch_optional(&mut **tx)
     .await
     .map_err(ApiError::internal)?
@@ -387,25 +420,16 @@ pub(crate) async fn authorize_merge(
     let (source, target) = (branch_ref(&pr.source_branch), branch_ref(&pr.target_branch));
     if saved.stage != "Deployment"
         || saved.source["candidate_ref"].as_str() != Some(source.as_str())
-        || saved.source["base_ref"].as_str() != Some(target.as_str())
+        || (workspace.repository_id == repository
+            && saved.source["base_ref"].as_str() != Some(target.as_str()))
     {
         return Err(ApiError::forbidden());
     }
     let group = catalog::project_source_group(&mut **tx, repository).await?;
     group.require_tracker_project(&workspace)?;
-    let (assignment, _, candidate) = tracker::read_assignment(
-        &group.namespace,
-        &workspace,
-        task,
-        subject,
-        AssignmentAccess::Active,
-    )
-    .await?;
-    assignment.require_same(&saved)?;
-    let candidate = candidate.ok_or_else(ApiError::forbidden)?;
     let clock = GitDeadline::identity(verified);
     clock.bind_commit_clock(tx).await?;
-    Ok((clock, candidate))
+    Ok(MergeSession { clock, workspace, assignment: saved, namespace: group.namespace })
 }
 
 fn branch_ref(branch: &str) -> String {
