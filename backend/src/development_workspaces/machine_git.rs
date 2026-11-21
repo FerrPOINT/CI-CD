@@ -385,12 +385,16 @@ pub(crate) fn install(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    pub(crate) fn authorization(source: serde_json::Value, deadline: GitDeadline) -> Authorization {
+    pub(crate) fn authorization(
+        source: serde_json::Value,
+        deadline: GitDeadline,
+        prepared_commit: &str,
+    ) -> Authorization {
         Authorization {
             source,
             deadline,
             sealed: Some("synthetic-server-ciphertext".into()),
-            prepared_commit: Some("a".repeat(40)),
+            prepared_commit: Some(prepared_commit.into()),
         }
     }
     #[test]

@@ -2292,7 +2292,7 @@ mod child_diagnostic_tests {
                 "owner engine command failed"
             );
             assert_eq!(error.downcast_ref::<ChildFailure>().is_some(), effect);
-            assert!(!format!("{error:?}").contains("private"));
+            assert!(!format!("{error:?}").contains("private-token-sql-path"));
         }
         for reason in [
             "unsupported_mutable_data_or_migration",

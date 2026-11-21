@@ -300,6 +300,7 @@ mod tests {
                         crate::development_workspaces::machine_git::tests::authorization(
                             serde_json::to_value(&f.authorization.context.source).unwrap(),
                             f.authorization.deadline,
+                            &f.authorization.context.intent.source_commit,
                         );
                     crate::development_workspaces::machine_git::install(
                         &f.hooks,
