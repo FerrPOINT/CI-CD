@@ -285,7 +285,9 @@ pub async fn enqueue(
     if let WorkspaceAction::AdoptProfile { catalog_target_id } = action {
         let target = &execution_plan["profileAdoption"]["target"];
         if target["id"] != catalog_target_id.to_string() || !target["profile"].is_object() {
-            return Err(Error::Conflict("workspace_profile_adoption_snapshot_invalid"));
+            return Err(Error::Conflict(
+                "workspace_profile_adoption_snapshot_invalid",
+            ));
         }
         sqlx::query("UPDATE development_workspaces SET catalog_target_id=$2,profile_id=$3,profile=$4,
             profile_hash=$5,catalog_hash=$6,preparation='unprepared',local_preparation='{}' WHERE id=$1")

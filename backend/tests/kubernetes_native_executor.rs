@@ -547,8 +547,11 @@ impl Attempt {
                 && volumes.iter().any(|v| v["name"] == "workspace"
                     && v["persistentVolumeClaim"]["claimName"] == c.workspace_claim)
                 && volumes.iter().any(|v| v["name"] == "tmp"
-                    && v["emptyDir"].get("medium").is_none_or(|medium|medium=="")
-                    && quantity(&v["emptyDir"]["sizeLimit"],false).is_ok_and(|size|size==c.resources.ephemeral_storage_bytes)),
+                    && v["emptyDir"]
+                        .get("medium")
+                        .is_none_or(|medium| medium == "")
+                    && quantity(&v["emptyDir"]["sizeLimit"], false)
+                        .is_ok_and(|size| size == c.resources.ephemeral_storage_bytes)),
             "native volume boundary mismatch"
         );
         ensure!(

@@ -144,10 +144,9 @@ pub(super) async fn read_assignment(
         workspace.id,
         access,
     )?;
-    let tested_pull_requests = serde_json::from_value(
-        context["execution"]["tested_pull_requests"].clone(),
-    )
-    .map_err(|_| unavailable())?;
+    let tested_pull_requests =
+        serde_json::from_value(context["execution"]["tested_pull_requests"].clone())
+            .map_err(|_| unavailable())?;
     Ok((assignment, preparation, tested_pull_requests))
 }
 

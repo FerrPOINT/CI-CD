@@ -250,7 +250,6 @@ async fn native_missing_branch_has_no_head_tag_fallback() {
         .await
         .is_err()
     );
-
 }
 
 #[tokio::test]

@@ -71,7 +71,9 @@ async fn owner_auth(mut req: Request, next: Next) -> Result<Response, ApiError> 
     {
         return Err(ApiError::forbidden());
     }
-    let validity = verified.confirmation_validity().map_err(|_| ApiError::unauthorized())?;
+    let validity = verified
+        .confirmation_validity()
+        .map_err(|_| ApiError::unauthorized())?;
     let mut proof = SpaceOwnerAuthority::confirmed(
         CentralIdentity {
             issuer: verified.issuer,

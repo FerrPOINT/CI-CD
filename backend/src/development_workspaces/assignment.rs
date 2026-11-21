@@ -65,7 +65,9 @@ impl WorkspaceAssignment {
         let assignment = &execution["assignment"];
         let source = &execution["source_binding"];
         let preparation = if execution["status"] == "InProgress"
-            || (access == AssignmentAccess::Preparing && execution["stage"] == "Deployment" && execution["status"] == "Ready")
+            || (access == AssignmentAccess::Preparing
+                && execution["stage"] == "Deployment"
+                && execution["status"] == "Ready")
             || (access == AssignmentAccess::Reading && execution["status"] == "Completed")
         {
             None
@@ -75,12 +77,18 @@ impl WorkspaceAssignment {
         ) && execution["status"] == "Ready"
         {
             if !matches!(execution["stage"].as_str(), Some("Development" | "Rework"))
-                || execution["workspace_preparation_authorized"] != true {
+                || execution["workspace_preparation_authorized"] != true
+            {
                 return Err(denied());
             }
             let commit = if execution["stage"] == "Rework" {
-                Some(execution["workspace_preparation_commit"]
-                    .as_str().filter(|sha| commit_sha(sha)).ok_or_else(denied)?.to_owned())
+                Some(
+                    execution["workspace_preparation_commit"]
+                        .as_str()
+                        .filter(|sha| commit_sha(sha))
+                        .ok_or_else(denied)?
+                        .to_owned(),
+                )
             } else {
                 None
             };
@@ -96,7 +104,10 @@ impl WorkspaceAssignment {
             || context["state"] != "active"
             || execution["interaction_protocol"] != "configured-cli-v1"
             || execution["root_task_id"] != task.to_string()
-            || !matches!(execution["stage"].as_str(), Some("Development" | "Rework" | "Deployment"))
+            || !matches!(
+                execution["stage"].as_str(),
+                Some("Development" | "Rework" | "Deployment")
+            )
             || assignment["machine_subject"] != subject.to_string()
             || subject.is_nil()
             || task.is_nil()
@@ -152,24 +163,44 @@ impl WorkspaceAssignment {
         matches!(self.stage.as_str(), "Development" | "Rework")
     }
 
-    pub(super) fn require_action(&self, action: &WorkspaceAction, profile: &Value) -> Result<(), ApiError> {
+    pub(super) fn require_action(
+        &self,
+        action: &WorkspaceAction,
+        profile: &Value,
+    ) -> Result<(), ApiError> {
         let allowed = match action {
-            WorkspaceAction::Check { recipe, source_pipeline_id, .. } => profile["checks"]
-                .as_array().is_some_and(|checks| checks.iter().any(|check| {
-                    check["key"] == *recipe && if self.is_developer() {
-                        source_pipeline_id.is_none() && check["requiresRuntime"] == false
-                            && (check["executor"] == "forge" || (check["executor"] == "forge-build"
-                                && check["kind"] == "build" && check.get("commands").is_none()))
-                    } else {
-                        self.stage == "Deployment" && source_pipeline_id.is_some_and(|id| !id.is_nil())
-                            && check["executor"] == "forge-delivery"
-                    }
-                })),
-            WorkspaceAction::BeginSession { .. } | WorkspaceAction::EndSession { .. } => self.is_developer() || self.stage == "Deployment",
+            WorkspaceAction::Check {
+                recipe,
+                source_pipeline_id,
+                ..
+            } => profile["checks"].as_array().is_some_and(|checks| {
+                checks.iter().any(|check| {
+                    check["key"] == *recipe
+                        && if self.is_developer() {
+                            source_pipeline_id.is_none()
+                                && check["requiresRuntime"] == false
+                                && (check["executor"] == "forge"
+                                    || (check["executor"] == "forge-build"
+                                        && check["kind"] == "build"
+                                        && check.get("commands").is_none()))
+                        } else {
+                            self.stage == "Deployment"
+                                && source_pipeline_id.is_some_and(|id| !id.is_nil())
+                                && check["executor"] == "forge-delivery"
+                        }
+                })
+            }),
+            WorkspaceAction::BeginSession { .. } | WorkspaceAction::EndSession { .. } => {
+                self.is_developer() || self.stage == "Deployment"
+            }
             WorkspaceAction::Prepare { .. } => self.is_developer(),
             _ => false,
         };
-        if allowed { Ok(()) } else { Err(ApiError::forbidden()) }
+        if allowed {
+            Ok(())
+        } else {
+            Err(ApiError::forbidden())
+        }
     }
 
     pub(super) fn require_same(&self, saved: &Self) -> Result<(), ApiError> {
@@ -299,22 +330,28 @@ mod tests {
             )
         };
         assert!(read_preparation(&reserved).is_err());
-        assert!(WorkspaceAssignment::read(
-            &reserved,
-            &namespace,
-            tracker,
-            project,
-            task,
-            actor,
-            repository,
-            workspace,
-            AssignmentAccess::OwnedSession(Uuid::new_v4()),
-        ).is_err());
+        assert!(
+            WorkspaceAssignment::read(
+                &reserved,
+                &namespace,
+                tracker,
+                project,
+                task,
+                actor,
+                repository,
+                workspace,
+                AssignmentAccess::OwnedSession(Uuid::new_v4()),
+            )
+            .is_err()
+        );
         reserved["execution"]["workspace_preparation_expires_at"] =
             json!(chrono::Utc::now() + chrono::Duration::seconds(30));
         reserved["execution"]["workspace_preparation_commit"] = json!("a".repeat(40));
         assert!(read(&reserved).is_err());
-        assert!(read_preparation(&reserved).is_err(), "an old expiry is not authorization");
+        assert!(
+            read_preparation(&reserved).is_err(),
+            "an old expiry is not authorization"
+        );
         reserved["execution"]["workspace_preparation_authorized"] = json!(true);
         reserved["execution"]["workspace_preparation_expires_at"] = Value::Null;
         let (preparing, deadline) = read_preparation(&reserved).unwrap();
@@ -322,7 +359,10 @@ mod tests {
         assert!(deadline.is_some());
         reserved["execution"]["workspace_preparation_expires_at"] =
             json!(chrono::Utc::now() - chrono::Duration::seconds(1));
-        assert!(read_preparation(&reserved).is_ok(), "historical expiry is not an ownership deadline");
+        assert!(
+            read_preparation(&reserved).is_ok(),
+            "historical expiry is not an ownership deadline"
+        );
         reserved["execution"]["workspace_preparation_authorized"] = json!(false);
         assert!(read_preparation(&reserved).is_err());
         for (pointer, value) in [
@@ -405,50 +445,145 @@ mod tests {
 
     #[test]
     fn deployment_assignment_uses_its_own_session_and_only_published_delivery_checks() {
-        let namespace = NamespaceRef { registry_instance_id:Uuid::new_v4(), namespace_id:Uuid::new_v4() };
-        let (tracker, project, task, actor, repository, workspace) =
-            (Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4());
-        let mut value = context(&namespace,tracker,project,task,actor,repository,workspace);
-        let developer = WorkspaceAssignment::read(&value,&namespace,tracker,project,task,actor,repository,workspace,AssignmentAccess::Active).unwrap().0;
+        let namespace = NamespaceRef {
+            registry_instance_id: Uuid::new_v4(),
+            namespace_id: Uuid::new_v4(),
+        };
+        let (tracker, project, task, actor, repository, workspace) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        let mut value = context(
+            &namespace, tracker, project, task, actor, repository, workspace,
+        );
+        let developer = WorkspaceAssignment::read(
+            &value,
+            &namespace,
+            tracker,
+            project,
+            task,
+            actor,
+            repository,
+            workspace,
+            AssignmentAccess::Active,
+        )
+        .unwrap()
+        .0;
         value["execution"]["stage"] = json!("Deployment");
-        let read = |value: &Value, access| WorkspaceAssignment::read(value,&namespace,tracker,project,task,actor,repository,workspace,access);
-        let deployment = read(&value,AssignmentAccess::Active).unwrap().0;
+        let read = |value: &Value, access| {
+            WorkspaceAssignment::read(
+                value, &namespace, tracker, project, task, actor, repository, workspace, access,
+            )
+        };
+        let deployment = read(&value, AssignmentAccess::Active).unwrap().0;
         assert!(!deployment.is_developer());
         assert!(deployment.require_same(&developer).is_err());
         let profile = json!({"checks":[{"key":"unit","executor":"forge","requiresRuntime":false},
             {"key":"release","executor":"forge-delivery","requiresRuntime":true},
             {"key":"publish","kind":"build","executor":"forge-build","requiresRuntime":false}]});
-        let release = WorkspaceAction::Check {recipe:"release".into(),source_commit:"a".repeat(40),source_pipeline_id:Some(Uuid::new_v4())};
-        assert!(deployment.require_action(&release,&profile).is_ok());
-        assert!(developer.require_action(&release,&profile).is_err());
-        let publication = WorkspaceAction::Check {recipe:"publish".into(),source_commit:"a".repeat(40),source_pipeline_id:None};
-        assert!(developer.require_action(&publication,&profile).is_ok());
-        assert!(deployment.require_action(&publication,&profile).is_err());
-        let mut runtime_profile = profile.clone(); runtime_profile["checks"][2]["requiresRuntime"] = json!(true);
-        assert!(developer.require_action(&publication,&runtime_profile).is_err());
-        for (recipe, source_pipeline_id) in [("release",None),("release",Some(Uuid::nil())),("unit",None),("unit",Some(Uuid::new_v4())),("unknown",Some(Uuid::new_v4()))] {
-            assert!(deployment.require_action(&WorkspaceAction::Check {recipe:recipe.into(),source_commit:"a".repeat(40),source_pipeline_id},&profile).is_err());
+        let release = WorkspaceAction::Check {
+            recipe: "release".into(),
+            source_commit: "a".repeat(40),
+            source_pipeline_id: Some(Uuid::new_v4()),
+        };
+        assert!(deployment.require_action(&release, &profile).is_ok());
+        assert!(developer.require_action(&release, &profile).is_err());
+        let publication = WorkspaceAction::Check {
+            recipe: "publish".into(),
+            source_commit: "a".repeat(40),
+            source_pipeline_id: None,
+        };
+        assert!(developer.require_action(&publication, &profile).is_ok());
+        assert!(deployment.require_action(&publication, &profile).is_err());
+        let mut runtime_profile = profile.clone();
+        runtime_profile["checks"][2]["requiresRuntime"] = json!(true);
+        assert!(
+            developer
+                .require_action(&publication, &runtime_profile)
+                .is_err()
+        );
+        for (recipe, source_pipeline_id) in [
+            ("release", None),
+            ("release", Some(Uuid::nil())),
+            ("unit", None),
+            ("unit", Some(Uuid::new_v4())),
+            ("unknown", Some(Uuid::new_v4())),
+        ] {
+            assert!(
+                deployment
+                    .require_action(
+                        &WorkspaceAction::Check {
+                            recipe: recipe.into(),
+                            source_commit: "a".repeat(40),
+                            source_pipeline_id
+                        },
+                        &profile
+                    )
+                    .is_err()
+            );
         }
-        assert!(deployment.require_action(&WorkspaceAction::BeginSession{task:task.to_string()},&profile).is_ok());
-        assert!(deployment.require_action(&WorkspaceAction::Start{},&profile).is_err());
-        for (pointer, replacement) in [("/execution/assignment/machine_subject",json!(Uuid::new_v4())),
-            ("/execution/source_binding/development_workspace_id",json!(Uuid::new_v4())),
-            ("/execution/source_binding/repository_id",json!(Uuid::new_v4()))] {
-            let mut foreign=value.clone(); *foreign.pointer_mut(pointer).unwrap()=replacement;
-            assert!(read(&foreign,AssignmentAccess::Active).is_err());
+        assert!(
+            deployment
+                .require_action(
+                    &WorkspaceAction::BeginSession {
+                        task: task.to_string()
+                    },
+                    &profile
+                )
+                .is_ok()
+        );
+        assert!(
+            deployment
+                .require_action(&WorkspaceAction::Start {}, &profile)
+                .is_err()
+        );
+        for (pointer, replacement) in [
+            (
+                "/execution/assignment/machine_subject",
+                json!(Uuid::new_v4()),
+            ),
+            (
+                "/execution/source_binding/development_workspace_id",
+                json!(Uuid::new_v4()),
+            ),
+            (
+                "/execution/source_binding/repository_id",
+                json!(Uuid::new_v4()),
+            ),
+        ] {
+            let mut foreign = value.clone();
+            *foreign.pointer_mut(pointer).unwrap() = replacement;
+            assert!(read(&foreign, AssignmentAccess::Active).is_err());
         }
-        value["execution"]["status"]=json!("Completed");
-        assert!(read(&value,AssignmentAccess::Active).is_err());
-        assert!(read(&value,AssignmentAccess::Reading).is_ok());
-        value["execution"]["status"]=json!("Ready");
-        assert!(read(&value,AssignmentAccess::Preparing).unwrap().1.is_none(), "DevOps BeginSession has no Developer preparation grant");
-        value["execution"]["workspace_preparation_authorized"]=json!(true);
-        value["execution"]["workspace_preparation_commit"]=json!("a".repeat(40));
-        assert!(read(&value,AssignmentAccess::Preparing).is_ok());
-        assert!(read(&value,AssignmentAccess::Active).is_err());
-        let prepare=WorkspaceAction::Prepare { sources:vec![], local:cicd_domain::development_workspace::LocalPreparation {
-            machine_id:Uuid::new_v4(),profile_hash:"a".repeat(64),repositories:vec![],tools:vec![] } };
-        assert!(deployment.require_action(&prepare,&profile).is_err());
+        value["execution"]["status"] = json!("Completed");
+        assert!(read(&value, AssignmentAccess::Active).is_err());
+        assert!(read(&value, AssignmentAccess::Reading).is_ok());
+        value["execution"]["status"] = json!("Ready");
+        assert!(
+            read(&value, AssignmentAccess::Preparing)
+                .unwrap()
+                .1
+                .is_none(),
+            "DevOps BeginSession has no Developer preparation grant"
+        );
+        value["execution"]["workspace_preparation_authorized"] = json!(true);
+        value["execution"]["workspace_preparation_commit"] = json!("a".repeat(40));
+        assert!(read(&value, AssignmentAccess::Preparing).is_ok());
+        assert!(read(&value, AssignmentAccess::Active).is_err());
+        let prepare = WorkspaceAction::Prepare {
+            sources: vec![],
+            local: cicd_domain::development_workspace::LocalPreparation {
+                machine_id: Uuid::new_v4(),
+                profile_hash: "a".repeat(64),
+                repositories: vec![],
+                tools: vec![],
+            },
+        };
+        assert!(deployment.require_action(&prepare, &profile).is_err());
     }
 
     #[test]
@@ -458,19 +593,43 @@ mod tests {
             namespace_id: Uuid::new_v4(),
         };
         let (tracker, project, task, actor, repository, workspace) = (
-            Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(),
-            Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
         );
-        let mut value = context(&namespace, tracker, project, task, actor, repository, workspace);
+        let mut value = context(
+            &namespace, tracker, project, task, actor, repository, workspace,
+        );
         let developer = WorkspaceAssignment::read(
-            &value, &namespace, tracker, project, task, actor, repository, workspace,
+            &value,
+            &namespace,
+            tracker,
+            project,
+            task,
+            actor,
+            repository,
+            workspace,
             AssignmentAccess::Active,
-        ).unwrap().0;
+        )
+        .unwrap()
+        .0;
         value["execution"]["stage"] = json!("Deployment");
         let deployment = WorkspaceAssignment::read(
-            &value, &namespace, tracker, project, task, actor, repository, workspace,
+            &value,
+            &namespace,
+            tracker,
+            project,
+            task,
+            actor,
+            repository,
+            workspace,
             AssignmentAccess::Active,
-        ).unwrap().0;
+        )
+        .unwrap()
+        .0;
         for recipe in ["application-acceptance", "checkout-verification"] {
             let check = WorkspaceAction::Check {
                 recipe: recipe.into(),
@@ -488,8 +647,16 @@ mod tests {
                 source_commit: "a".repeat(40),
                 source_pipeline_id: Some(Uuid::new_v4()),
             };
-            assert!(deployment.require_action(&with_publication, &profile).is_err());
-            assert!(developer.require_action(&with_publication, &profile).is_err());
+            assert!(
+                deployment
+                    .require_action(&with_publication, &profile)
+                    .is_err()
+            );
+            assert!(
+                developer
+                    .require_action(&with_publication, &profile)
+                    .is_err()
+            );
         }
     }
 

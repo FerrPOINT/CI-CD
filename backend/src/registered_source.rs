@@ -40,9 +40,7 @@ impl RepositoryQuery {
                 reference: self.base_ref.clone(),
             })
         } else {
-            Err(ApiError::bad_request(
-                "Нужна полная ветка base_ref",
-            ))
+            Err(ApiError::bad_request("Нужна полная ветка base_ref"))
         }
     }
     pub fn namespace(&self) -> NamespaceRef {
@@ -219,10 +217,7 @@ async fn git_line(path: &Path, args: &[&str]) -> Result<String, ApiError> {
     result
 }
 
-async fn native_source(
-    path: &Path,
-    expected: &ExpectedSource,
-) -> Result<String, ApiError> {
+async fn native_source(path: &Path, expected: &ExpectedSource) -> Result<String, ApiError> {
     if !full_branch(&expected.reference) {
         return Err(ApiError::bad_request("Недопустимый источник Git"));
     }

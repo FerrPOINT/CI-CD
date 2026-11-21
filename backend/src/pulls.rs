@@ -1252,7 +1252,8 @@ async fn pr_action_owned(
                     return Err(ApiError::conflict("pull request is not open"));
                 }
                 if let Some(identity) = &native {
-                    let session = machine::lock_merge_session(&mut transaction, &pr, identity, &path).await?;
+                    let session =
+                        machine::lock_merge_session(&mut transaction, &pr, identity, &path).await?;
                     let current_candidate = session.tested_head(&pr).await?;
                     if current_candidate != source.oid {
                         return Err(ApiError::conflict(

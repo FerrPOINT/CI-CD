@@ -34,12 +34,18 @@ pub(crate) async fn workspace_changed(
     use broadcast::error::RecvError;
     loop {
         match changes.recv().await {
-            Ok(Some(change)) if change.workspace_id != workspace_id
-                || operation_id.is_some_and(|id| id != change.operation_id) => continue,
+            Ok(Some(change))
+                if change.workspace_id != workspace_id
+                    || operation_id.is_some_and(|id| id != change.operation_id) =>
+            {
+                continue;
+            }
             Ok(_) | Err(RecvError::Lagged(_)) => return Ok(()),
-            Err(RecvError::Closed) => return Err(crate::api::ApiError::service_unavailable(
-                "workspace_operation_events_unavailable",
-            )),
+            Err(RecvError::Closed) => {
+                return Err(crate::api::ApiError::service_unavailable(
+                    "workspace_operation_events_unavailable",
+                ));
+            }
         }
     }
 }
@@ -111,7 +117,9 @@ async fn runner_work_listener_loop(pool: PgPool, mut listener: Option<PgListener
 
 async fn connect_runner_work_listener(pool: &PgPool) -> Result<PgListener, sqlx::Error> {
     let mut listener = PgListener::connect_with(pool).await?;
-    listener.listen_all([RUNNER_WORK_CHANNEL, WORKSPACE_OPERATION_CHANNEL]).await?;
+    listener
+        .listen_all([RUNNER_WORK_CHANNEL, WORKSPACE_OPERATION_CHANNEL])
+        .await?;
     tracing::info!(
         channel = RUNNER_WORK_CHANNEL,
         "runner work notification listener started"
@@ -122,15 +130,21 @@ async fn connect_runner_work_listener(pool: &PgPool) -> Result<PgListener, sqlx:
 async fn listen_runner_work_notifications(mut listener: PgListener) -> Result<(), sqlx::Error> {
     loop {
         let Some(notification) = listener.try_recv().await? else {
-            return Err(sqlx::Error::Protocol("dispatch notification connection ended".into()));
+            return Err(sqlx::Error::Protocol(
+                "dispatch notification connection ended".into(),
+            ));
         };
         match notification.channel() {
             RUNNER_WORK_CHANNEL => notify_runner_work_available(),
             WORKSPACE_OPERATION_CHANNEL => {
                 if let Some((workspace, operation)) = notification.payload().split_once(':')
-                    && let (Ok(workspace_id), Ok(operation_id)) = (Uuid::parse_str(workspace), Uuid::parse_str(operation))
+                    && let (Ok(workspace_id), Ok(operation_id)) =
+                        (Uuid::parse_str(workspace), Uuid::parse_str(operation))
                 {
-                    let _ = workspace_operations().send(Some(WorkspaceChange { workspace_id, operation_id }));
+                    let _ = workspace_operations().send(Some(WorkspaceChange {
+                        workspace_id,
+                        operation_id,
+                    }));
                 }
             }
             _ => {}
@@ -152,22 +166,41 @@ mod tests {
         let (sender, mut changes) = broadcast::channel(8);
         let workspace = Uuid::new_v4();
         let original = Uuid::new_v4();
-        sender.send(Some(WorkspaceChange {
-            workspace_id: Uuid::new_v4(),
-            operation_id: original,
-        })).unwrap();
-        sender.send(Some(WorkspaceChange {
-            workspace_id: workspace,
-            operation_id: Uuid::new_v4(),
-        })).unwrap();
-        assert!(tokio::time::timeout(Duration::from_millis(10),
-            workspace_changed(&mut changes, workspace, Some(original))).await.is_err());
+        sender
+            .send(Some(WorkspaceChange {
+                workspace_id: Uuid::new_v4(),
+                operation_id: original,
+            }))
+            .unwrap();
+        sender
+            .send(Some(WorkspaceChange {
+                workspace_id: workspace,
+                operation_id: Uuid::new_v4(),
+            }))
+            .unwrap();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(10),
+                workspace_changed(&mut changes, workspace, Some(original))
+            )
+            .await
+            .is_err()
+        );
 
-        sender.send(Some(WorkspaceChange { workspace_id: workspace, operation_id: original })).unwrap();
-        workspace_changed(&mut changes, workspace, Some(original)).await.unwrap();
+        sender
+            .send(Some(WorkspaceChange {
+                workspace_id: workspace,
+                operation_id: original,
+            }))
+            .unwrap();
+        workspace_changed(&mut changes, workspace, Some(original))
+            .await
+            .unwrap();
 
         sender.send(None).unwrap();
-        workspace_changed(&mut changes, workspace, None).await.unwrap();
+        workspace_changed(&mut changes, workspace, None)
+            .await
+            .unwrap();
     }
 
     #[test]

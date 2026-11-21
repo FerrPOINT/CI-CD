@@ -416,7 +416,10 @@ mod tests {
             }
             assert!(f.push(&[&f.candidate()]).status.success());
             let candidate = f.authorization.context.source.candidate_ref.clone();
-            let forced = format!("{}:{candidate}", f.authorization.context.intent.source_commit);
+            let forced = format!(
+                "{}:{candidate}",
+                f.authorization.context.intent.source_commit
+            );
             assert!(!f.push(&["--force", &forced]).status.success());
             assert_eq!(
                 f.reference(&candidate).as_deref(),
