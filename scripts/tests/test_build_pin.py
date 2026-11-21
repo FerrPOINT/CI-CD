@@ -52,62 +52,30 @@ class BuildPinTests(unittest.TestCase):
         self.assertEqual(
             self.invoke(
                 ["frontend"],
-                {
-                    ".base-ui-revision": "1" * 40,
-                    ".namespace-base-revision": "2" * 40,
-                    ".base-revision": "3" * 40,
-                },
+                {".base-ui-revision": "1" * 40, ".base-revision": "3" * 40},
             ),
             ".base-ui-revision",
         )
 
-    def test_backend_keeps_namespace_sdk_pin(self):
+    def test_backend_uses_the_base_sdk_pin(self):
         self.assertEqual(
             self.invoke(
                 ["backend"],
-                {
-                    ".base-ui-revision": "1" * 40,
-                    ".namespace-base-revision": "2" * 40,
-                    ".base-revision": "3" * 40,
-                },
-            ),
-            ".namespace-base-revision",
-        )
-
-    def test_legacy_frontend_falls_back_to_namespace_pin(self):
-        self.assertEqual(
-            self.invoke(
-                ["frontend"],
-                {".namespace-base-revision": "2" * 40, ".base-revision": "3" * 40},
-            ),
-            ".namespace-base-revision",
-        )
-
-    def test_ui_pin_does_not_require_namespace_pin(self):
-        self.assertEqual(
-            self.invoke(
-                ["frontend"],
                 {".base-ui-revision": "1" * 40, ".base-revision": "3" * 40},
-                dev_compose=True,
-            ),
-            ".base-ui-revision",
-        )
-
-    def test_backend_without_namespace_keeps_legacy_pin(self):
-        self.assertEqual(
-            self.invoke(
-                ["backend"], {".base-ui-revision": "1" * 40, ".base-revision": "3" * 40}
             ),
             ".base-revision",
         )
 
-    def test_frontend_without_new_pins_keeps_legacy_pin(self):
+    def test_ui_pin_supports_the_development_compose_file(self):
         self.assertEqual(
-            self.invoke(["frontend"], {".base-revision": "3" * 40}), ".base-revision"
+            self.invoke(
+                ["frontend"], {".base-ui-revision": "1" * 40}, dev_compose=True
+            ),
+            ".base-ui-revision",
         )
 
     def test_verification_failure_never_starts_docker_build(self):
-        self.invoke(["frontend"], {".base-ui-revision": "1" * 40}, reject=True)
+        self.invoke(["backend"], {".base-revision": "3" * 40}, reject=True)
 
 
 if __name__ == "__main__":

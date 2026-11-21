@@ -12,7 +12,7 @@ SDLC API/scopes/roles/workflow IDs сохраняются как предмет�
 
 ## Воспроизводимые зависимости
 
-Rust crates `pdlc-*` подключаются из соседнего Base по `.namespace-base-revision`; `.base-revision` сохраняет совместимый fallback. Оба SDK pin в данном комплекте совпадают, но не зависят от skills/catalog pin.
+Сборка и проверка Rust crates `pdlc-*` используют соседний Base на SHA из `.base-revision`. Версии UI и skills/catalog закреплены отдельно.
 
 React импортирует публичный API `@pdlc/ui`; library source расположен в `base-modules/ui`. Из frontend используйте `pnpm exec pdlc-ui search "выбор ресурса"`, затем `show SearchableSelect` и `example SearchableSelect`. CLI не требует Storybook или сети.
 
