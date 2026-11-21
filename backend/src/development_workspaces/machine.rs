@@ -333,11 +333,8 @@ async fn repository_membership(
 ) -> Result<(), ApiError> {
     let select = "SELECT p.id FROM repository_catalog r
         LEFT JOIN git_groups g ON g.id=r.group_id
-        LEFT JOIN forge_namespace_bindings b ON b.resource_id=g.id
-        LEFT JOIN forge_workspace_projects w USING (registry_instance_id,namespace_id)
         JOIN repository_catalog source ON CASE WHEN g.namespace_managed THEN
-            source.group_id=g.id AND r.ready AND b.state='active' AND w.state='active'
-            AND forge_effective_group_state(g.id)='active'
+            source.group_id=g.id AND r.ready AND forge_effective_group_state(g.id)='active'
         ELSE source.id=r.id END
         JOIN projects p ON p.repository_id=source.id
         JOIN project_memberships m ON m.project_id=p.id

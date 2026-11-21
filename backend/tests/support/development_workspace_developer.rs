@@ -750,7 +750,8 @@ async fn child(data: serde_json::Value) {
     let auxiliary_head = git(checkout, Some(workspace), &["ls-remote", &auxiliary_url, "HEAD"]).await;
     assert_eq!(auxiliary_head, format!("{auxiliary_commit}\tHEAD"));
     let push_primary = ["push", "origin", &format!("HEAD:{candidate}")];
-    assert!(!git_output(checkout, Some(workspace), &push_primary).await.status.success());
+    // A newly available repository does not invalidate an already prepared source.
+    assert!(git_output(checkout, Some(workspace), &push_primary).await.status.success());
     let push = git_output(checkout, Some(workspace), &["push", &auxiliary_url, &format!("HEAD:{candidate}")]).await;
     assert!(!push.status.success(), "workspace credentials allowed a push to an unprepared source");
     assert!(git(checkout, Some(workspace), &["ls-remote", &auxiliary_url, &candidate]).await.is_empty());
@@ -1175,14 +1176,25 @@ async fn exercise_automatic_memberships(app: &Router, pool: &PgPool, data: &Valu
     let foreign_operation = Uuid::new_v4();
     let mut foreign_input = input.clone();
     foreign_input["operation_id"] = json!(foreign_operation);
-    let (status, denied) = http(app, "POST", &format!("/api/v1/catalog/repositories/{foreign_repository}/delivery-configs"),
-        Some(PROJECT_OWNER), foreign_input).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{denied}");
-    assert!(denied.to_string().contains("default_agent_project_binding_required"), "{denied}");
+    let foreign_create = format!("/api/v1/catalog/repositories/{foreign_repository}/delivery-configs");
+    // Ordinary users cannot create configurations in a neighboring space.
+    assert_eq!(http(app, "POST", &foreign_create, Some(OTHER_HUMAN), foreign_input.clone()).await.0,
+        StatusCode::FORBIDDEN);
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM delivery_configuration_operations WHERE operation_id=$1")
         .bind(foreign_operation).fetch_one(pool).await.unwrap(), 0);
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM projects WHERE repository_id=$1")
         .bind(foreign_repository).fetch_one(pool).await.unwrap(), 0);
+    // Current administrators may configure any active space. A retired Tracker
+    // project projection must not impose an additional enrollment restriction.
+    let (status, created) = http(app, "POST", &foreign_create, Some(PROJECT_OWNER), foreign_input).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let neighboring_configuration: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+    for (actor, _, profession) in &actors {
+        assert_eq!(sqlx::query_scalar::<_,String>(
+            "SELECT role FROM project_memberships WHERE project_id=$1 AND user_id=$2")
+            .bind(neighboring_configuration).bind(actor).fetch_one(pool).await.unwrap(),
+            if *profession == "reviewer" { "viewer" } else { "developer" });
+    }
     assert_eq!(sqlx::query_scalar::<_,Value>("SELECT command FROM forge_space_catalog WHERE group_id=$1")
         .bind(group).fetch_one(pool).await.unwrap(), command);
     assert_eq!(sqlx::query_scalar::<_,Uuid>("SELECT repository_id FROM projects WHERE id=$1")
