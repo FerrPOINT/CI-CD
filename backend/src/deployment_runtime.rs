@@ -602,7 +602,8 @@ pub(crate) async fn workspace_observation(
     if spec.source_pipeline_id != Some(source_pipeline) { return Err(unavailable()); }
     let raw = serde_json::to_string(recipe).map_err(|_| unavailable())?;
     let hash = format!("{:x}", Sha256::digest(raw.as_bytes()));
-    let rows: Vec<(Uuid, Uuid, Uuid, Uuid, Value, Value, Value, String)> = sqlx::query_as(
+    type ObservationRow = (Uuid, Uuid, Uuid, Uuid, Value, Value, Value, String);
+    let rows: Vec<ObservationRow> = sqlx::query_as(
         "SELECT d.id,d.environment_id,a.id,j.id,d.runtime_input,d.runtime_receipt,pp.plan,pp.plan_sha256
          FROM development_workspace_operations o
          JOIN development_workspaces w ON w.id=o.workspace_id
