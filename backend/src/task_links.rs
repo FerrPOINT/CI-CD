@@ -279,42 +279,58 @@ pub async fn task_pulls(
         crate::space_admission::catalog_read(pool, identity).await?
     };
     let groups = admission.as_ref().map(|scope| scope.groups.clone());
-    if let Some(actor) = native_actor {
-        // A Reviewer must not mistake a filtered subset for the task's full PR set.
-        let incomplete: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pull_task_links l JOIN pull_requests p ON p.id=l.pull_request_id WHERE l.tracker_instance_id=$1 AND l.task_id=$2 AND NOT EXISTS(SELECT 1 FROM projects fp JOIN project_memberships m ON m.project_id=fp.id JOIN users u ON u.id=m.user_id WHERE fp.repository_id=p.repository_id AND m.user_id=$3 AND u.enabled AND u.role='service_account'))")
-            .bind(query.tracker_instance_id).bind(query.task_id).bind(actor).fetch_one(pool).await.map_err(ApiError::internal)?;
-        if incomplete {
-            return Err(ApiError::forbidden());
-        }
-    }
     let limit = query.limit.unwrap_or(50).clamp(1, 100);
     let offset = query.offset.unwrap_or(0);
     if !(0..=i64::from(u32::MAX)).contains(&offset) {
         return Err(ApiError::bad_request("invalid_offset"));
     }
-    let filter = "FROM pull_requests p JOIN repository_catalog r ON r.id=p.repository_id WHERE EXISTS(SELECT 1 FROM pull_task_links l WHERE l.pull_request_id=p.id AND l.tracker_instance_id=$1 AND l.task_id=$2) AND ($3::uuid[] IS NULL OR r.group_id=ANY($3)) AND ($4::uuid IS NULL OR EXISTS(SELECT 1 FROM projects fp WHERE fp.id=$4 AND fp.repository_id=p.repository_id)) AND ($5::uuid IS NULL OR EXISTS(SELECT 1 FROM projects fp JOIN project_memberships m ON m.project_id=fp.id JOIN users u ON u.id=m.user_id WHERE fp.repository_id=p.repository_id AND m.user_id=$5 AND u.enabled AND u.role='service_account'))";
+    let mut read = pool.begin().await.map_err(ApiError::internal)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *read)
+        .await
+        .map_err(ApiError::internal)?;
+    if let Some(actor) = native_actor {
+        // A machine reader must see every linked PR, even when a repository has no CI config.
+        // Use the same snapshot for authorization, count and page contents.
+        let repositories: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT DISTINCT p.repository_id FROM pull_task_links l
+             JOIN pull_requests p ON p.id=l.pull_request_id
+             WHERE l.tracker_instance_id=$1 AND l.task_id=$2",
+        )
+        .bind(query.tracker_instance_id)
+        .bind(query.task_id)
+        .fetch_all(&mut *read)
+        .await
+        .map_err(ApiError::internal)?;
+        for repository in repositories {
+            crate::development_workspaces::machine::repository_access(
+                &mut *read, actor, repository, false,
+            )
+            .await?;
+        }
+    }
+    let filter = "FROM pull_requests p JOIN repository_catalog r ON r.id=p.repository_id WHERE EXISTS(SELECT 1 FROM pull_task_links l WHERE l.pull_request_id=p.id AND l.tracker_instance_id=$1 AND l.task_id=$2) AND ($3::uuid[] IS NULL OR r.group_id=ANY($3)) AND ($4::uuid IS NULL OR EXISTS(SELECT 1 FROM projects fp WHERE fp.id=$4 AND fp.repository_id=p.repository_id))";
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {filter}"))
         .bind(query.tracker_instance_id)
         .bind(query.task_id)
         .bind(&groups)
         .bind(claims.token_project_id)
-        .bind(native_actor)
-        .fetch_one(pool)
+        .fetch_one(&mut *read)
         .await
         .map_err(ApiError::internal)?;
     let items = sqlx::query_as::<_, crate::pulls::PullRequest>(&format!(
-        "SELECT p.id,p.repository_name,p.repository_id,p.number,p.title,p.description,p.source_branch,p.target_branch,p.status,p.created_by,p.created_at,p.updated_at,p.merged_at,p.merge_commit_sha,p.primary_tracker_instance_id,p.primary_task_id {filter} ORDER BY p.id LIMIT $6 OFFSET $7"
+        "SELECT p.id,p.repository_name,p.repository_id,p.number,p.title,p.description,p.source_branch,p.target_branch,p.status,p.created_by,p.created_at,p.updated_at,p.merged_at,p.merge_commit_sha,p.primary_tracker_instance_id,p.primary_task_id {filter} ORDER BY p.id LIMIT $5 OFFSET $6"
     ))
     .bind(query.tracker_instance_id)
     .bind(query.task_id)
     .bind(&groups)
     .bind(claims.token_project_id)
-    .bind(native_actor)
     .bind(limit)
     .bind(offset)
-    .fetch_all(pool)
+    .fetch_all(&mut *read)
     .await
     .map_err(ApiError::internal)?;
+    read.commit().await.map_err(ApiError::internal)?;
     let response = Json(crate::pulls::PullRequestPage {
         items,
         total,

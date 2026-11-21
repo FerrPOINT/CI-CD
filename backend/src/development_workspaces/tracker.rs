@@ -110,7 +110,7 @@ pub(super) async fn read_assignment(
     (
         super::assignment::WorkspaceAssignment,
         Option<super::assignment::WorkspacePreparation>,
-        Option<String>,
+        Option<Vec<pdlc_shared::task_delivery::DeliveryPullRequest>>,
     ),
     ApiError,
 > {
@@ -147,10 +147,11 @@ pub(super) async fn read_assignment(
         workspace.id,
         access,
     )?;
-    let tested_commit = context["execution"]["tested_candidate_commit"]
-        .as_str()
-        .map(str::to_owned);
-    Ok((assignment, preparation, tested_commit))
+    let tested_pull_requests = serde_json::from_value(
+        context["execution"]["tested_pull_requests"].clone(),
+    )
+    .map_err(|_| unavailable())?;
+    Ok((assignment, preparation, tested_pull_requests))
 }
 
 async fn read_reply(request: reqwest::RequestBuilder, token: &str) -> Result<Value, ApiError> {

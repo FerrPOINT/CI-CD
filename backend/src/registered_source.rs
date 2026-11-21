@@ -218,6 +218,10 @@ async fn native_source(
     if git_line(path, &["cat-file", "-t", &snapshot.oid]).await? != "commit" {
         return Err(unavailable());
     }
+    default_branch(path).await
+}
+
+pub(crate) async fn default_branch(path: &Path) -> Result<String, ApiError> {
     let default = git_line(path, &["symbolic-ref", "--quiet", "HEAD"]).await?;
     if !full_branch(&default) {
         return Err(unavailable());

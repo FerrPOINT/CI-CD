@@ -990,7 +990,9 @@ pub(crate) async fn act_in_repository(
         .get::<crate::api::authz_mw::VerifiedRequestIdentity>()
         .filter(|identity| machine::principal(identity))
         .cloned();
-    if native.is_some() && input.action != "merge" {
+    if (native.is_some() && input.action != "merge")
+        || (claims.is_some_and(|claims| claims.role == "service_account") && native.is_none())
+    {
         return Err(ApiError::forbidden());
     }
     let application_clock = match (authority, claims) {
@@ -1047,7 +1049,11 @@ async fn pr_action_owned(
     let _namespace_lease = crate::repository_catalog::write_lease(&state, &repo).await?;
     let name = crate::git_host::validate_repo_name(&repo).map_err(ApiError::bad_request)?;
     let path = state.git.root.join(format!("{name}.git"));
-    let write = RepositoryWrite::for_repository(pool, &repo, permit).await?;
+    let write = if native.is_some() {
+        None
+    } else {
+        RepositoryWrite::for_repository(pool, &repo, permit).await?
+    };
     // Merge owns the repository before taking SQL locks, including across the intent commit.
     let mutation_guard = if input.action == "merge" {
         let repository_id: Uuid =
@@ -1081,23 +1087,23 @@ async fn pr_action_owned(
     .map_err(ApiError::internal)?
     .ok_or_else(ApiError::not_found)?;
 
-    let machine_candidate = if let Some(identity) = &native {
-        let (clock, candidate) = machine::authorize_merge(&mut transaction, &pr, identity).await?;
-        Some((clock, candidate))
+    let machine_session = if let Some(identity) = &native {
+        Some(machine::lock_merge_session(&mut transaction, &pr, identity, &path).await?)
     } else {
         None
     };
-    require_write(write.as_ref())?;
+    if machine_session.is_none() {
+        require_write(write.as_ref())?;
+    }
     if let Some(attempt) = cicd_infra::pull_merge::active(&mut transaction, pr.id)
         .await
         .map_err(ApiError::internal)?
     {
         if input.action == "merge" {
-            if machine_candidate
-                .as_ref()
-                .is_some_and(|(_, candidate)| *candidate != attempt.source_oid)
-            {
-                return Err(merge_unconfirmed());
+            if let Some(session) = machine_session.as_ref() {
+                if session.tested_head(&pr).await? != attempt.source_oid {
+                    return Err(merge_unconfirmed());
+                }
             }
             let result = recover_merge(
                 &state,
@@ -1120,8 +1126,8 @@ async fn pr_action_owned(
     }
     match input.action.as_str() {
         "merge" => {
-            let owner =
-                crate::pipeline_authority::require_creation(false)?.map(|origin| origin.subject());
+            let owner = crate::pipeline_authority::require_creation(machine_session.is_some())?
+                .map(|origin| origin.subject());
             let mutation_guard = mutation_guard.as_ref().ok_or_else(ApiError::forbidden)?;
             let repository_id = pr.repository_id.ok_or_else(merge_unconfirmed)?;
             if pr.status != "open" {
@@ -1129,19 +1135,11 @@ async fn pr_action_owned(
             }
             let target = branch_snapshot(&path, &pr.target_branch).await?;
             let source = branch_snapshot(&path, &pr.source_branch).await?;
-            let application_clock = match (application_clock, machine_candidate.as_ref()) {
-                (Some(clock), Some((machine_clock, _))) => Some(clock.intersect(*machine_clock)),
-                (None, Some((machine_clock, _))) => Some(*machine_clock),
+            let application_clock = match (application_clock, machine_session.as_ref()) {
+                (Some(clock), Some(session)) => Some(clock.intersect(session.clock)),
+                (None, Some(session)) => Some(session.clock),
                 (clock, None) => clock,
             };
-            if machine_candidate
-                .as_ref()
-                .is_some_and(|(_, candidate)| *candidate != source.oid)
-            {
-                return Err(ApiError::conflict(
-                    "Головной коммит PR отличается от проверенного кандидата",
-                ));
-            }
             if target.reference == source.reference {
                 return Err(ApiError::bad_request(
                     "Исходная и целевая ветки должны различаться",
@@ -1199,7 +1197,7 @@ async fn pr_action_owned(
                 .next()
                 .unwrap_or("")
                 .to_string();
-            if machine_candidate.is_some() {
+            if machine_session.is_some() {
                 let source_tree = crate::git_host::pr_output(
                     &state,
                     &path,
@@ -1291,30 +1289,43 @@ async fn pr_action_owned(
                 .map_err(|_| merge_unconfirmed())?;
 
             // Restore role/lifecycle SQL locks using the original fixed proof before any ref effect.
-            let mut transaction = pool.begin().await.map_err(|_| merge_unconfirmed())?;
-            if let Some(clock) = application_clock {
-                clock.bind_commit_clock(&mut transaction).await?;
-            }
-            if let Some(permit) = write.as_ref() {
-                permit.lock(&mut transaction).await?;
-            }
-            let current: String =
-                sqlx::query_scalar("SELECT status FROM pull_requests WHERE id=$1 FOR UPDATE")
-                    .bind(pr.id)
-                    .fetch_one(&mut *transaction)
-                    .await
-                    .map_err(|_| merge_unconfirmed())?;
-            if current != "open" {
-                return Err(merge_unconfirmed());
-            }
-            if let Some(identity) = &native {
-                let (_, current_candidate) =
-                    machine::authorize_merge(&mut transaction, &pr, identity).await?;
-                if current_candidate != source.oid {
-                    return Err(merge_unconfirmed());
+            let admission = async {
+                let mut transaction = pool.begin().await.map_err(ApiError::internal)?;
+                if let Some(clock) = application_clock {
+                    clock.bind_commit_clock(&mut transaction).await?;
                 }
+                if let Some(permit) = write.as_ref() {
+                    permit.lock(&mut transaction).await?;
+                }
+                let current: String =
+                    sqlx::query_scalar("SELECT status FROM pull_requests WHERE id=$1 FOR UPDATE")
+                        .bind(pr.id)
+                        .fetch_one(&mut *transaction)
+                        .await
+                        .map_err(ApiError::internal)?;
+                if current != "open" {
+                    return Err(ApiError::conflict("pull request is not open"));
+                }
+                if let Some(identity) = &native {
+                    let session = machine::lock_merge_session(&mut transaction, &pr, identity, &path).await?;
+                    let current_candidate = session.tested_head(&pr).await?;
+                    if current_candidate != source.oid {
+                        return Err(ApiError::conflict(
+                            "Головной коммит PR отличается от проверенного кандидата",
+                        ));
+                    }
+                }
+                require_write(write.as_ref())?;
+                Ok(transaction)
             }
-            require_write(write.as_ref())?;
+            .await;
+            let transaction = match admission {
+                Ok(transaction) => transaction,
+                Err(error) => {
+                    reject_merge(pool, attempt.id).await?;
+                    return Err(error);
+                }
+            };
             if let Err(error) = publish_merge(
                 &path,
                 &source,
@@ -1335,13 +1346,8 @@ async fn pr_action_owned(
             {
                 // Only the native owner's definite pre-publication rejection permits a new attempt.
                 if error.status == axum::http::StatusCode::CONFLICT {
-                    cicd_infra::pull_merge::finish(&mut transaction, attempt.id, false)
-                        .await
-                        .map_err(|_| merge_unconfirmed())?;
-                    transaction
-                        .commit()
-                        .await
-                        .map_err(|_| merge_unconfirmed())?;
+                    drop(transaction);
+                    reject_merge(pool, attempt.id).await?;
                 }
                 return Err(error);
             }
@@ -1556,6 +1562,15 @@ pub(crate) async fn branch_snapshot(
         reference,
         oid,
     })
+}
+
+async fn reject_merge(pool: &sqlx::PgPool, attempt: Uuid) -> Result<(), ApiError> {
+    // The repository guard still belongs to the caller. Settling its intent does not require
+    // an actor proof that may have expired or been revoked before publication.
+    let mut connection = pool.acquire().await.map_err(|_| merge_unconfirmed())?;
+    cicd_infra::pull_merge::finish(&mut connection, attempt, false)
+        .await
+        .map_err(|_| merge_unconfirmed())
 }
 
 fn merge_unconfirmed() -> ApiError {

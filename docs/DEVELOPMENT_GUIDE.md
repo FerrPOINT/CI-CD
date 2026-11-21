@@ -2,7 +2,7 @@
 
 ## Kubernetes baseline и миграции
 
-[ADR-0042](adr/0042-native-main-migration-lineages.md) описывает объединённый baseline,
+[ADR-0042](adr/0042-production-migration-chain.md) описывает объединённый baseline,
 выбор SQLx history и запрет подмены checksums. Проверки native executor:
 [disposable qualification](KUBERNETES_EXECUTOR_NATIVE_TEST.md),
 [server canary](KUBERNETES_SERVER_CANARY.md),

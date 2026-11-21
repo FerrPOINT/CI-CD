@@ -34,6 +34,7 @@ struct Owner {
     other_human: Uuid,
     revoked: bool,
     persistent: bool,
+    revoke_merge_assignment: bool,
 }
 
 fn current_application_access(subject: Uuid, role: &str, headers: &HeaderMap) -> Value {
@@ -133,6 +134,7 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
         other_human: Uuid::new_v4(),
         revoked: false,
         persistent: true,
+        revoke_merge_assignment: false,
         context: json!({
         "relation":{
             "space":{"registry_instance_id":registry,"space_id":namespace["namespace_id"]},
@@ -215,6 +217,9 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
                 "project":context["relation"]["project"],"task":context["relation"]["task"]}));
             let now=chrono::Utc::now().timestamp();
             context["relation"]["validity"] = json!({"observed_at":now,"valid_until":now+60});
+            if owner.read().unwrap().revoke_merge_assignment {
+                context["execution"]["assignment"]["version"]=json!(2);
+            }
             Json(context)
         }))
         .route("/fixture",post(|State(owner):State<Arc<RwLock<Owner>>>,Json(mode):Json<String>|async move {
@@ -235,11 +240,16 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
                     owner.context["execution"]["assignment"]["execution_id"]=json!(Uuid::new_v4());
                 },
                 "deployment_running"=>owner.context["execution"]["status"]=json!("InProgress"),
+                "revoke_before_merge_publication"=>owner.revoke_merge_assignment=true,
+                "restore_merge_assignment"=>owner.revoke_merge_assignment=false,
                 "revoked"=>owner.revoked=true,
                 "dated"=>owner.persistent=false,
                 "persistent"=>owner.persistent=true,
                 _=>panic!("unknown fixture mode"),
             }
+            StatusCode::NO_CONTENT
+        })).route("/fixture/tested-candidate",post(|State(owner):State<Arc<RwLock<Owner>>>,Json(pulls):Json<Value>|async move {
+            owner.write().unwrap().context["execution"]["tested_pull_requests"]=pulls;
             StatusCode::NO_CONTENT
         })).with_state(owner.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -315,6 +325,10 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
 }
 
 async fn child(data: serde_json::Value) {
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::ERROR)
+        .with_test_writer()
+        .try_init();
     let id = |key: &str| data[key].as_str().unwrap().parse::<Uuid>().unwrap();
     let workspace = id("workspace");
     let project = id("project");
@@ -735,9 +749,20 @@ async fn child(data: serde_json::Value) {
     assert_eq!(binding["clone_url"], auxiliary_url);
     let auxiliary_head = git(checkout, Some(workspace), &["ls-remote", &auxiliary_url, "HEAD"]).await;
     assert_eq!(auxiliary_head, format!("{auxiliary_commit}\tHEAD"));
+    let push_primary = ["push", "origin", &format!("HEAD:{candidate}")];
+    assert!(!git_output(checkout, Some(workspace), &push_primary).await.status.success());
     let push = git_output(checkout, Some(workspace), &["push", &auxiliary_url, &format!("HEAD:{candidate}")]).await;
-    assert!(!push.status.success(), "workspace credentials allowed a push to the additional repository");
+    assert!(!push.status.success(), "workspace credentials allowed a push to an unprepared source");
     assert!(git(checkout, Some(workspace), &["ls-remote", &auxiliary_url, &candidate]).await.is_empty());
+    checks::exercise(&app, &pool, workspace, &data, binding, auxiliary_commit, None).await;
+    let pipeline_count: i64 = sqlx::query_scalar("SELECT count(*) FROM pipelines WHERE project_id=$1")
+        .bind(project).fetch_one(&pool).await.unwrap();
+    git(checkout, Some(workspace), &push_primary).await;
+    let head = git(checkout, None, &["rev-parse", "HEAD"]).await;
+    let remote = git(checkout, Some(workspace), &["ls-remote", "origin", &candidate]).await;
+    assert!(remote.starts_with(&head));
+    let denied = git_output(checkout, Some(workspace), &["push", "origin", "HEAD:refs/heads/foreign"]).await;
+    assert!(!denied.status.success(), "foreign branch was accepted");
     let pulls = format!("/api/v1/catalog/repositories/{}/pulls", id("repository_id"));
     let (status, pull) = http(
         &app,
@@ -771,7 +796,7 @@ async fn child(data: serde_json::Value) {
         .await
         .unwrap();
     assert_eq!(
-        pipelines, 0,
+        pipelines, pipeline_count,
         "Developer Git must not invoke ordinary delivery"
     );
     let foreign_group = Uuid::new_v4();
@@ -790,7 +815,50 @@ async fn child(data: serde_json::Value) {
     let foreign_url = auxiliary_url.replace(&alias, &foreign_alias);
     let foreign = git_output(checkout, Some(workspace), &["ls-remote", &foreign_url, "HEAD"]).await;
     assert!(!foreign.status.success(), "workspace credentials read a repository from another group");
-    checks::exercise(&app, &pool, workspace, &data, binding, "unit").await;
+    checks::exercise(&app, &pool, workspace, &data, binding, &head, Some("unit")).await;
+    let (status, metadata) = http(
+        &app, "GET", &format!("/api/v1/catalog/repositories/{auxiliary}"), Some(TOKEN), json!(null),
+    ).await;
+    assert_eq!(status, StatusCode::OK, "{metadata}");
+    assert_eq!(metadata["id"], auxiliary.to_string());
+    let (status, environments) = http(
+        &app, "GET", &format!("/api/v1/projects/{project}/environments"), Some(TOKEN), json!(null),
+    ).await;
+    assert_eq!(status, StatusCode::OK, "{environments}");
+    assert!(environments.as_array().unwrap().iter().any(|item| item["project_id"] == project.to_string()));
+    assert_eq!(http(
+        &app, "GET", &format!("/api/v1/projects/{}/environments", Uuid::new_v4()), Some(TOKEN), json!(null),
+    ).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(http(
+        &app, "GET", &format!("/api/v1/catalog/repositories/{foreign_repo}"), Some(TOKEN), json!(null),
+    ).await.0, StatusCode::FORBIDDEN);
+    let auxiliary_checkout = checkout.with_file_name("second-repository");
+    git(checkout, None, &["clone", bare.to_str().unwrap(), auxiliary_checkout.to_str().unwrap()]).await;
+    std::fs::write(auxiliary_checkout.join("change.md"), "Second repository change\n").unwrap();
+    git(&auxiliary_checkout, None, &["add", "change.md"]).await;
+    git(&auxiliary_checkout, None, &["-c","user.email=fixture@example.invalid","-c","user.name=Fixture",
+        "commit","-m","Change the second repository"]).await;
+    let push_args = ["push", auxiliary_url.as_str(), &format!("HEAD:{candidate}")];
+    git(&auxiliary_checkout, Some(workspace), &push_args).await;
+    let (status, second_pull) = http(&app, "POST",
+        &format!("/api/v1/catalog/repositories/{auxiliary}/pulls"), Some(TOKEN),
+        json!({"title":"Second repository","source_branch":candidate,"target_branch":"main",
+        "primary_task":{"tracker_instance_id":id("tracker_instance_id"),"task_id":task}})).await;
+    assert_eq!(status, StatusCode::OK, "{second_pull}");
+    let task_pulls = format!(
+        "/api/v1/task-pulls?tracker_instance_id={}&task_id={task}",
+        id("tracker_instance_id"),
+    );
+    let (status, task_catalog) = http(&app, "GET", &task_pulls, Some(TOKEN), json!(null)).await;
+    assert_eq!(status, StatusCode::OK, "{task_catalog}");
+    assert_eq!(task_catalog["total"], 2);
+    let listed = task_catalog["items"].as_array().unwrap();
+    assert!(listed.iter().any(|item| item["id"] == pull["id"]));
+    assert!(listed.iter().any(|item| item["id"] == second_pull["id"]));
+    assert_eq!(
+        http(&app, "GET", &task_pulls, Some(REVIEWER_TOKEN), json!(null)).await.0,
+        StatusCode::FORBIDDEN
+    );
     checks::exercise_publication(&app, &pool, workspace, &data, catalog.path()).await;
     let version: i64 = sqlx::query_scalar("SELECT version FROM development_workspaces WHERE id=$1")
         .bind(workspace)
@@ -912,6 +980,82 @@ async fn child(data: serde_json::Value) {
     checks::exercise_profile_adoption(&app,&pool,workspace,&data,catalog.path(),begin,binding).await;
     checks::exercise_devops(&app,&pool,workspace,&data,catalog.path(),artifacts.path(),begin).await;
     exercise_automatic_memberships(&app, &pool, &data, &pull).await;
+    let (status, task_catalog) = http(&app, "GET", &task_pulls, Some(REVIEWER_TOKEN), json!(null)).await;
+    assert_eq!(status, StatusCode::OK, "{task_catalog}");
+    assert_eq!(task_catalog["total"], 2);
+
+    let primary_storage: String = sqlx::query_scalar(
+        "SELECT storage_name FROM repository_catalog WHERE id=$1",
+    )
+    .bind(id("repository_id"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let primary_bare = bare.with_file_name(format!("{primary_storage}.git"));
+    let before = git(&primary_bare, None, &["rev-parse", "refs/heads/main"]).await;
+    let tested_head = git(&primary_bare, None, &["rev-parse", &candidate]).await;
+    let second_head = git(&bare, None, &["rev-parse", &candidate]).await;
+    let accepted_pulls = json!([
+        {"repository_id":pull["repository_id"],"pull_request_id":pull["id"],"head_sha":tested_head},
+        {"repository_id":second_pull["repository_id"],"pull_request_id":second_pull["id"],"head_sha":second_head},
+    ]);
+    client
+        .post(format!("{control}/tested-candidate"))
+        .json(&accepted_pulls)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    for mode in ["restore", "revoke_before_merge_publication"] {
+        client.post(&control).json(mode).send().await.unwrap().error_for_status().unwrap();
+    }
+    let action = format!("{pulls}/{}/action", pull["number"]);
+    let pull_id: Uuid = pull["id"].as_str().unwrap().parse().unwrap();
+    let attempts = || {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT state,merge_oid FROM pull_request_merge_attempts WHERE pull_request_id=$1 ORDER BY created_at",
+        )
+        .bind(pull_id)
+    };
+    let (status, denied) = http(&app, "POST", &action, Some(DEVOPS_TOKEN), json!({"action":"merge"})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+    assert_eq!(git(&primary_bare, None, &["rev-parse", "refs/heads/main"]).await, before);
+    let rejected = attempts().fetch_all(&pool).await.unwrap();
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0].0, "rejected");
+
+    client.post(&control).json("restore_merge_assignment").send().await.unwrap().error_for_status().unwrap();
+    let (status, merged) = http(&app, "POST", &action, Some(DEVOPS_TOKEN), json!({"action":"merge"})).await;
+    assert_eq!(status, StatusCode::OK, "{merged}");
+    assert_eq!(merged["status"], "merged");
+    assert_eq!(git(&primary_bare, None, &["rev-parse", "refs/heads/main"]).await, merged["merge_commit_sha"].as_str().unwrap());
+    let (status, replay) = http(&app, "POST", &action, Some(DEVOPS_TOKEN), json!({"action":"merge"})).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay, merged);
+    let settled = attempts().fetch_all(&pool).await.unwrap();
+    assert_eq!(settled.len(), 2);
+    assert_eq!(settled[0], rejected[0]);
+    assert_eq!(settled[1].0, "confirmed");
+    assert_eq!(settled[1].1, merged["merge_commit_sha"].as_str().unwrap());
+
+    let second_action = format!("/api/v1/catalog/repositories/{auxiliary}/pulls/{}/action",
+        second_pull["number"]);
+    let second_before = git(&bare, None, &["rev-parse","refs/heads/main"]).await;
+    let mut wrong_pull = accepted_pulls.clone();
+    wrong_pull[1]["pull_request_id"] = json!(Uuid::new_v4());
+    client.post(format!("{control}/tested-candidate")).json(&wrong_pull).send().await
+        .unwrap().error_for_status().unwrap();
+    assert_eq!(http(&app, "POST", &second_action, Some(DEVOPS_TOKEN), json!({"action":"merge"})).await.0,
+        StatusCode::FORBIDDEN);
+    assert_eq!(git(&bare, None, &["rev-parse","refs/heads/main"]).await, second_before);
+    client.post(format!("{control}/tested-candidate")).json(&accepted_pulls).send().await
+        .unwrap().error_for_status().unwrap();
+    let (status, second_merged) = http(&app, "POST", &second_action, Some(DEVOPS_TOKEN), json!({"action":"merge"})).await;
+    assert_eq!(status, StatusCode::OK, "{second_merged}");
+    assert_eq!(second_merged["status"], "merged");
+    assert_eq!(attempts().fetch_all(&pool).await.unwrap(), settled);
+
     assert_eq!(http(&app,"DELETE",&format!("{memberships}/{actor}"),Some(TOKEN),json!(null)).await.0,StatusCode::FORBIDDEN);
     let (status, removed) = http(&app,"DELETE",&format!("{memberships}/{actor}"),Some(PROJECT_OWNER),json!(null)).await;
     assert_eq!(status,StatusCode::OK,"{removed}");

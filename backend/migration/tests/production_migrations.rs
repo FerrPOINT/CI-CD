@@ -1,5 +1,4 @@
-//! Qualify both released SQLx histories on independent populated databases.
-#![cfg(feature = "integration")]
+//! Upgrade the confirmed production prefix without rewriting facts or checksums.
 use serde_json::Value;
 use sqlx::{
     PgPool,
@@ -7,6 +6,9 @@ use sqlx::{
 };
 use std::{borrow::Cow, path::Path, str::FromStr};
 use uuid::Uuid;
+
+#[path = "../catalog.rs"]
+mod catalog;
 
 fn subset(catalog: &sqlx::migrate::Migrator, maximum: i64) -> sqlx::migrate::Migrator {
     sqlx::migrate::Migrator {
@@ -47,37 +49,15 @@ fn original_columns(mut observed: Value, original: &Value) -> Value {
 }
 
 #[tokio::test]
-async fn released_lineages_preserve_populated_rows_and_checksums() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let output = std::env::temp_dir().join(format!("forge-lineage-{}", Uuid::new_v4()));
-    assert!(
-        std::process::Command::new("python3")
-            .arg(root.join("../scripts/migration_lineages.py"))
-            .arg("--backend")
-            .arg(root)
-            .arg("--output")
-            .arg(&output)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let main = cicd::migrations_from_path(&root.join("migrations"))
+#[ignore = "requires explicit disposable CICD_TEST_DATABASE_URL"]
+async fn production_prefix_preserves_populated_rows_and_checksums() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let catalog = catalog::load(&root.join("migrations"))
         .await
         .unwrap();
-    let native = cicd::migrations_from_path(&output).await.unwrap();
-    let reviewer_output = output.with_extension("reviewer-v1");
-    assert!(
-        std::process::Command::new("python3")
-            .arg(root.join("../scripts/migration_lineages.py"))
-            .arg("--backend")
-            .arg(root)
-            .args(["--lineage", "reviewer-v1", "--output"])
-            .arg(&reviewer_output)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let reviewer = cicd::migrations_from_path(&reviewer_output).await.unwrap();
+    let historical = 118;
+    let mut altered = subset(&catalog, historical);
+    altered.migrations.to_mut()[0].checksum = Cow::Owned(vec![0; 48]);
     let url =
         std::env::var("CICD_TEST_DATABASE_URL").expect("explicit disposable PostgreSQL required");
     let options = PgConnectOptions::from_str(&url).unwrap();
@@ -91,12 +71,7 @@ async fn released_lineages_preserve_populated_rows_and_checksums() {
         .connect(&url)
         .await
         .unwrap();
-    for (catalog, wrong, historical) in [
-        (&main, &native, 107),
-        (&native, &main, 99),
-        (&reviewer, &main, 116),
-    ] {
-        let name = format!("forge_test_lineage_{}", Uuid::new_v4().simple());
+        let name = format!("forge_test_production_{}", Uuid::new_v4().simple());
         sqlx::query(&format!("CREATE DATABASE {name}"))
             .execute(&admin)
             .await
@@ -106,11 +81,11 @@ async fn released_lineages_preserve_populated_rows_and_checksums() {
             .connect_with(options.clone().database(&name))
             .await
             .unwrap();
-        subset(catalog, 95).run(&pool).await.unwrap();
+        subset(&catalog, 95).run(&pool).await.unwrap();
         let project = Uuid::new_v4();
         let environment = Uuid::new_v4();
         let pipeline = Uuid::new_v4();
-        sqlx::query("INSERT INTO projects(id,name,repository_url) VALUES($1,'retained-lineage','https://example.test/source.git')")
+        sqlx::query("INSERT INTO projects(id,name,repository_url) VALUES($1,'retained-production','https://example.test/source.git')")
             .bind(project).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO environments(id,project_id,name) VALUES($1,$2,'retained')")
             .bind(environment)
@@ -128,7 +103,7 @@ async fn released_lineages_preserve_populated_rows_and_checksums() {
         .unwrap();
         sqlx::query("INSERT INTO deployments(id,environment_id,pipeline_id,git_ref,status,request_key) VALUES($1,$2,$3,'main','success',$4)")
             .bind(Uuid::new_v4()).bind(environment).bind(pipeline).bind(Uuid::new_v4()).execute(&pool).await.unwrap();
-        subset(catalog, historical).run(&pool).await.unwrap();
+        subset(&catalog, historical).run(&pool).await.unwrap();
         let original_plan: Value = sqlx::query_scalar(
             "INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,
                  config_sha256,plan_sha256,raw_config,plan)
@@ -146,8 +121,8 @@ async fn released_lineages_preserve_populated_rows_and_checksums() {
         // Close the failed-validation connection: SQLx retains its advisory lock on errors.
         let mut connection = pool.acquire().await.unwrap();
         assert!(
-            wrong.run_direct(&mut *connection).await.is_err(),
-            "opposite released lineage must be rejected"
+            altered.run_direct(&mut *connection).await.is_err(),
+            "an altered published checksum must be rejected"
         );
         connection.close().await.unwrap();
         assert_eq!(snapshot(&pool, historical).await, history);
@@ -174,8 +149,5 @@ async fn released_lineages_preserve_populated_rows_and_checksums() {
             .execute(&admin)
             .await
             .unwrap();
-    }
     admin.close().await;
-    std::fs::remove_dir_all(output).unwrap();
-    std::fs::remove_dir_all(reviewer_output).unwrap();
 }

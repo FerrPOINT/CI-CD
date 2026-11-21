@@ -133,23 +133,30 @@ pub(crate) fn target(state: &AppState, id: Uuid) -> Result<TargetChoice, ApiErro
             return Err(ApiError::conflict("workspace_public_origin_invalid"));
         }
     }
+    let public_git_origin = crate::repository_catalog::public_git_origin().ok();
     for repository in &choice.repositories {
         if repository.checkout_path.is_some() {
             return Err(ApiError::conflict("workspace_catalog_checkout_path_reserved"));
         }
         let url = reqwest::Url::parse(&repository.clone_url)
             .map_err(|_| ApiError::conflict("workspace_clone_url_invalid"))?;
-        if repository.repository_id.is_nil()
-            || !matches!(url.scheme(), "https" | "ssh")
-            || url.password().is_some()
-            || !(url.username().is_empty() || url.scheme() == "ssh" && url.username() == "git")
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
+        if repository.repository_id.is_nil() || !valid_clone_url(&url, public_git_origin.as_ref()) {
             return Err(ApiError::conflict("workspace_clone_url_invalid"));
         }
     }
     Ok(choice)
+}
+
+fn valid_clone_url(url: &reqwest::Url, public_git_origin: Option<&reqwest::Url>) -> bool {
+    let allowed_transport = matches!(url.scheme(), "https" | "ssh")
+        || url.scheme() == "http"
+            && public_git_origin.is_some_and(|origin| origin.origin() == url.origin());
+    allowed_transport
+        && url.has_host()
+        && url.password().is_none()
+        && (url.username().is_empty() || url.scheme() == "ssh" && url.username() == "git")
+        && url.query().is_none()
+        && url.fragment().is_none()
 }
 
 pub(super) struct ProjectSourceGroup {
@@ -683,7 +690,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{checkout_sources, delivery_environment, runtime_path, validate_adoption, validate_developer_checks, validate_recipe, SourceRepository, TargetChoice};
+    use super::{
+        SourceRepository, TargetChoice, checkout_sources, delivery_environment, runtime_path,
+        valid_clone_url, validate_adoption, validate_developer_checks, validate_recipe,
+    };
     use serde_json::{json, Value};
     use std::path::Path;
     use uuid::Uuid;
@@ -711,6 +721,30 @@ mod tests {
         assert!(delivery_environment(&multiple).is_err());
         assert_eq!(delivery_environment(&json!({"pipeline":{"jobs":{"prepare":{"commands":["check"]}}}})).unwrap(), None);
         assert_eq!(delivery_environment(&json!({"baseResourceTarget":{}})).unwrap(), None);
+    }
+
+    #[test]
+    fn catalog_http_sources_use_only_the_installed_git_origin() {
+        let parse = |raw| reqwest::Url::parse(raw).unwrap();
+        let installed = parse("http://localhost:7711");
+        let local = parse("http://localhost:7711/git/shop/admin.git");
+        assert!(valid_clone_url(&local, Some(&installed)));
+        assert!(!valid_clone_url(&local, None));
+        for raw in [
+            "http://localhost:7712/git/shop/admin.git",
+            "http://foreign.example/git/shop/admin.git",
+            "http://git@localhost:7711/git/shop/admin.git",
+            "http://localhost:7711/git/shop/admin.git?token=example",
+            "http://localhost:7711/git/shop/admin.git#main",
+        ] {
+            assert!(!valid_clone_url(&parse(raw), Some(&installed)), "{raw}");
+        }
+        for raw in [
+            "https://forge.example/git/shop/admin.git",
+            "ssh://git@forge.example/shop/admin.git",
+        ] {
+            assert!(valid_clone_url(&parse(raw), None), "{raw}");
+        }
     }
 
     #[test]

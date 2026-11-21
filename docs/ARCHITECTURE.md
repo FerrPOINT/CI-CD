@@ -21,7 +21,7 @@ Developer в Ready требуется явный `workspace_preparation_authoriz
 собственные CI `job_leases` сохраняются; искусственный долгий deadline не выдаётся.
 Это source-контракт; совместная установка и живая приёмка учитываются отдельно.
 
-Установленные native Kubernetes execution/image publication/Helm delivery включаются в main вместе с его актуальными admission и human-owner проверками. Развилка SQLx histories и транзакционная граница merge/CI: [ADR-0042](adr/0042-native-main-migration-lineages.md). Общий binary не означает автоматическую установку или принятие workspace API.
+Установленные native Kubernetes execution/image publication/Helm delivery включаются в main вместе с его актуальными admission и human-owner проверками. Развилка SQLx histories и транзакционная граница merge/CI: [ADR-0042](adr/0042-production-migration-chain.md). Общий binary не означает автоматическую установку или принятие workspace API.
 
 Допуск синхронизаций, effective Space lifecycle, восстановление credentials и
 сохранённый владелец CI: [ADR-0041](adr/0041-sync-admission-and-automation-owner.md).

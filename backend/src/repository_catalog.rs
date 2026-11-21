@@ -457,7 +457,7 @@ pub async fn local_storage_for_project(
         .map(Some)
         .map_err(ApiError::bad_request)
 }
-pub fn public_git_url(group: &str, slug: &str) -> Result<String, ApiError> {
+pub(crate) fn public_git_origin() -> Result<reqwest::Url, ApiError> {
     let raw = std::env::var("CICD_NAMESPACE__PUBLIC_GIT_ORIGIN")
         .map_err(|_| ApiError::service_unavailable("public_git_origin_not_configured"))?;
     let origin = reqwest::Url::parse(&raw)
@@ -472,7 +472,11 @@ pub fn public_git_url(group: &str, slug: &str) -> Result<String, ApiError> {
     {
         return Err(ApiError::service_unavailable("invalid_public_git_origin"));
     }
-    origin
+    Ok(origin)
+}
+
+pub fn public_git_url(group: &str, slug: &str) -> Result<String, ApiError> {
+    public_git_origin()?
         .join(&format!("git/{group}/{slug}.git"))
         .map(|url| url.to_string())
         .map_err(|_| ApiError::service_unavailable("invalid_public_git_origin"))

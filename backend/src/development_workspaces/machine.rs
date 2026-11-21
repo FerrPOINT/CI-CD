@@ -150,7 +150,7 @@ fn target(method: &str, path: &str) -> Option<Target> {
         [
             "projects",
             id,
-            "development-workspaces" | "development-workspace-profiles",
+            "development-workspaces" | "development-workspace-profiles" | "environments",
         ] if method == "GET" => Some(Target::Project(canonical(id)?)),
         ["development-workspaces", id] if method == "GET" => {
             Some(Target::Workspace(canonical(id)?))
@@ -313,19 +313,56 @@ pub(crate) async fn authenticate(
     })
 }
 
-async fn repository_access(
-    pool: &PgPool,
+pub(crate) async fn repository_access(
+    database: impl PgExecutor<'_>,
     actor: Uuid,
     repository: Uuid,
     write: bool,
 ) -> Result<(), ApiError> {
-    let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects p JOIN project_memberships m ON m.project_id=p.id JOIN users u ON u.id=m.user_id WHERE p.repository_id=$1 AND m.user_id=$2 AND u.enabled AND u.role='service_account' AND (NOT $3 OR m.role IN ('developer','maintainer')))")
-        .bind(repository).bind(actor).bind(write).fetch_one(pool).await.map_err(ApiError::internal)?;
-    if allowed {
-        Ok(())
+    repository_membership(database, repository, actor, write, None).await
+}
+
+// The Git group is the owner of repositories in an installed Tracker project.
+// A delivery configuration belongs to just one repository and is optional.
+async fn repository_membership(
+    db: impl PgExecutor<'_>,
+    repository: Uuid,
+    actor: Uuid,
+    write: bool,
+    commit_subject: Option<Uuid>,
+) -> Result<(), ApiError> {
+    let select = "SELECT p.id FROM repository_catalog r
+        LEFT JOIN git_groups g ON g.id=r.group_id
+        LEFT JOIN forge_namespace_bindings b ON b.resource_id=g.id
+        LEFT JOIN forge_workspace_projects w USING (registry_instance_id,namespace_id)
+        JOIN repository_catalog source ON CASE WHEN g.namespace_managed THEN
+            source.group_id=g.id AND r.ready AND b.state='active' AND w.state='active'
+            AND forge_effective_group_state(g.id)='active'
+        ELSE source.id=r.id END
+        JOIN projects p ON p.repository_id=source.id
+        JOIN project_memberships m ON m.project_id=p.id
+        JOIN users u ON u.id=m.user_id
+        WHERE r.id=$1 AND m.user_id=$2 AND u.enabled AND u.role='service_account'
+          AND (NOT $3 OR m.role IN ('developer','maintainer'))
+          AND ($4::text IS NULL OR u.central_sub=$4)
+        ORDER BY p.id LIMIT 1";
+    let statement;
+    let query = if commit_subject.is_some() {
+        statement = format!("{select} FOR SHARE OF r,source,p,m,u");
+        statement.as_str()
     } else {
-        Err(ApiError::forbidden())
-    }
+        select
+    };
+    sqlx::query_scalar::<_, Uuid>(query)
+        .bind(repository)
+        .bind(actor)
+        .bind(write)
+        .bind(commit_subject.map(|id| id.to_string()))
+        .fetch_optional(db)
+        .await
+        .map_err(ApiError::internal)?
+        .map(|_| ())
+        .ok_or_else(ApiError::forbidden)
 }
 
 /// Reuse native identity, project membership and the original request clock at COMMIT.
@@ -338,21 +375,51 @@ pub(crate) async fn lock_repository(
 ) -> Result<GitDeadline, ApiError> {
     let verified = identity.central.as_ref().ok_or_else(ApiError::forbidden)?;
     let subject = require_token(verified, true)?;
-    let projects: Vec<Uuid> = sqlx::query_scalar("SELECT p.id FROM projects p JOIN repository_catalog r ON r.id=p.repository_id JOIN project_memberships m ON m.project_id=p.id JOIN users u ON u.id=m.user_id WHERE r.storage_name=$1 AND m.user_id=$2 AND (NOT $4 OR m.role IN ('developer','maintainer')) AND u.role='service_account' AND u.enabled AND u.central_sub=$3 FOR SHARE OF p,m,u")
-        .bind(storage).bind(identity.claims.sub).bind(subject.to_string()).bind(code_write).fetch_all(&mut **tx).await.map_err(ApiError::internal)?;
-    if projects.is_empty() {
-        return Err(ApiError::forbidden());
-    }
+    let repository = sqlx::query_scalar("SELECT id FROM repository_catalog WHERE storage_name=$1")
+        .bind(storage)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(ApiError::forbidden)?;
+    repository_membership(&mut **tx, repository, identity.claims.sub, code_write, Some(subject)).await?;
     let clock = GitDeadline::identity(verified);
     clock.bind_commit_clock(tx).await?;
     Ok(clock)
 }
 
-pub(crate) async fn authorize_merge(
+pub(crate) struct MergeSession {
+    pub(crate) clock: GitDeadline,
+    workspace: Workspace,
+    assignment: WorkspaceAssignment,
+    space: pdlc_shared::space_access::SpaceRef,
+}
+
+impl MergeSession {
+    pub(crate) async fn tested_head(&self, pr: &crate::pulls::PullRequest) -> Result<String, ApiError> {
+        let (assignment, _, candidate) = tracker::read_assignment(
+            &self.space,
+            &self.workspace,
+            self.assignment.task_id,
+            self.assignment.machine_subject,
+            AssignmentAccess::Active,
+        )
+        .await?;
+        assignment.require_same(&self.assignment)?;
+        candidate
+            .and_then(|pulls| pulls.into_iter().find(|pull| {
+                pull.pull_request_id == pr.id && Some(pull.repository_id) == pr.repository_id
+            }))
+            .map(|pull| pull.head_sha)
+            .ok_or_else(ApiError::forbidden)
+    }
+}
+
+pub(crate) async fn lock_merge_session(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     pr: &crate::pulls::PullRequest,
     identity: &VerifiedRequestIdentity,
-) -> Result<(GitDeadline, String), ApiError> {
+    repository_path: &std::path::Path,
+) -> Result<MergeSession, ApiError> {
     let verified = identity.central.as_ref().ok_or_else(ApiError::forbidden)?;
     let subject = require_token(verified, true)?;
     let (Some(repository), Some(task), Some(tracker)) =
@@ -363,14 +430,18 @@ pub(crate) async fn authorize_merge(
     let id: Uuid = sqlx::query_scalar(
         "SELECT w.id FROM development_workspaces w
          JOIN development_workspace_sessions s ON s.workspace_id=w.id
-         JOIN projects p ON p.id=w.project_id AND p.repository_id=w.repository_id
-         JOIN project_memberships m ON m.project_id=p.id AND m.user_id=s.actor_id
+         JOIN repository_catalog primary_repo ON primary_repo.id=w.repository_id
+         JOIN repository_catalog target_repo ON target_repo.id=$1 AND target_repo.group_id=primary_repo.group_id
+         JOIN project_memberships m ON m.project_id=w.project_id AND m.user_id=s.actor_id
          JOIN users u ON u.id=s.actor_id
-         WHERE w.repository_id=$1 AND w.tracker_instance_id=$2 AND s.task_id=$3
+         WHERE w.tracker_instance_id=$2 AND s.task_id=$3
+           AND (w.repository_id=$1
+             OR (s.sources=w.sources
+               AND s.sources @> jsonb_build_array(jsonb_build_object('repository_id',$1::uuid))))
            AND s.actor_id=$4 AND s.owner_subject=$5 AND s.ended_at IS NULL
            AND w.retired_at IS NULL AND m.role IN ('developer','maintainer')
            AND u.enabled AND u.role='service_account' AND u.central_sub=$6
-         FOR SHARE OF w,s,p,m,u",
+         FOR SHARE OF w,s,m,u,target_repo",
     )
     .bind(repository)
     .bind(tracker)
@@ -386,26 +457,21 @@ pub(crate) async fn authorize_merge(
     let saved =
         owned_session_assignment(tx, &workspace, identity.claims.sub, subject, None).await?;
     let (source, target) = (branch_ref(&pr.source_branch), branch_ref(&pr.target_branch));
+    let target_matches = if workspace.repository_id == repository {
+        saved.source["base_ref"].as_str() == Some(target.as_str())
+    } else {
+        crate::registered_source::default_branch(repository_path).await? == target
+    };
     if saved.stage != "Deployment"
         || saved.source["candidate_ref"].as_str() != Some(source.as_str())
-        || saved.source["base_ref"].as_str() != Some(target.as_str())
+        || !target_matches
     {
         return Err(ApiError::forbidden());
     }
     let group = catalog::project_source_group(&mut **tx, repository).await?;
-    let (assignment, _, candidate) = tracker::read_assignment(
-        &group.space,
-        &workspace,
-        task,
-        subject,
-        AssignmentAccess::Active,
-    )
-    .await?;
-    assignment.require_same(&saved)?;
-    let candidate = candidate.ok_or_else(ApiError::forbidden)?;
     let clock = GitDeadline::identity(verified);
     clock.bind_commit_clock(tx).await?;
-    Ok((clock, candidate))
+    Ok(MergeSession { clock, workspace, assignment: saved, space: group.space })
 }
 
 fn branch_ref(branch: &str) -> String {
@@ -1059,6 +1125,15 @@ mod tests {
         let mut mixed = plan.clone();
         mixed["pipeline"]["jobs"]["deploy"] = json!({"helm_deploy":{}});
         assert!(require_pipeline(&action, &mixed, &profile).is_err());
+    }
+
+    #[test]
+    fn environment_list_uses_existing_project_read_access() {
+        let project = Uuid::new_v4();
+        let path = format!("/api/v1/projects/{project}/environments");
+        assert!(matches!(target("GET", &path), Some(Target::Project(id)) if id == project));
+        assert!(!handles("POST", &path));
+        assert!(!handles("GET", "/api/v1/projects/invalid/environments"));
     }
 
     #[test]

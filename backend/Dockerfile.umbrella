@@ -100,12 +100,6 @@ COPY --from=build /app/target/release/forge-runner /usr/local/bin/forge-runner
 COPY --from=build /app/target/release/forge-quiesce /usr/local/bin/forge-quiesce
 COPY --from=build --chmod=0755 /app/target/release/cicd-migrate /usr/local/bin/cicd-migrate
 COPY --from=build /app/migrations /app/migrations
-COPY CI-CD/backend/migration-lineages /tmp/forge-lineages/backend/migration-lineages
-COPY CI-CD/scripts/migration_lineages.py /tmp/forge-lineages/scripts/migration_lineages.py
-RUN ln -s /app/migrations /tmp/forge-lineages/backend/migrations \
- && python3 /tmp/forge-lineages/scripts/migration_lineages.py --input-format git-blob --output /app/migrations-kubernetes-v1 \
- && python3 /tmp/forge-lineages/scripts/migration_lineages.py --input-format git-blob --lineage reviewer-v1 --output /app/migrations-reviewer-v1 \
- && rm -r /tmp/forge-lineages
 RUN mkdir -p /var/lib/forge/git /var/lib/forge/artifacts /workspaces \
  && chown -R cicd:cicd /var/lib/forge /workspaces
 USER cicd

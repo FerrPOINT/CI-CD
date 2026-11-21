@@ -17,7 +17,7 @@ queued/running/unknown операцию на instance. История и termina
 операции остаётся в существующем private `execution_plan`; публичный Operation
 его не сериализует. Новых таблиц и destructive down migration нет.
 
-Две выпущенные SQLx histories сходятся через явные migration directories: [ADR-0042](adr/0042-native-main-migration-lineages.md). Канонические 0108–0111 добавляют native Kubernetes target/execution, push refs и internal outbox channel. Общая 0112 устанавливает request clocks на добавленные таблицы, сохраняет owner_subject merge attempt и расширяет identity deletion fencing на попытки и владельца internal outbox. Исторические SQL/checksums не меняются.
+Единый каталог SQLx начинается с подтверждённых production-миграций: [ADR-0042](adr/0042-production-migration-chain.md). Версии 0096–0099 сохраняют исходные Kubernetes target/execution, push refs и internal outbox; версии 0100–0111 — последующие опубликованные изменения. Версия 0112 устанавливает request clocks на добавленные таблицы и расширяет fencing. Версии и bytes применённых SQL неизменны; новые миграции идут после production-префикса.
 
 Допуск синхронизаций, effective Space lifecycle, восстановление credentials и
 сохранённый владелец CI: [ADR-0041](adr/0041-sync-admission-and-automation-owner.md).
@@ -350,7 +350,7 @@ Protected branch lookup при PR merge вычисляет `COALESCE(BOOL_OR(...
 
 ## Durable merge attempts
 
-Миграция `0098_pull_request_merge_attempts.sql` добавляет
+Миграция `0102_pull_request_merge_attempts.sql` добавляет
 `pull_request_merge_attempts`: UUID попытки, FK PR/repository с RESTRICT,
 исходные source/target refs и OID, подготовленный merge OID,
 `prepared|confirmed|rejected`, created/completed timestamps.

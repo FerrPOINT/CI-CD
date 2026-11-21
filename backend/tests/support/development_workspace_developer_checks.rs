@@ -71,7 +71,8 @@ pub(super) async fn exercise(
     workspace: Uuid,
     data: &Value,
     auxiliary: &Value,
-    recipe: &str,
+    commit: &str,
+    recipe: Option<&str>,
 ) {
     let (status, registered) = http(app,"POST","/api/v1/runner/register",None,
         json!({"protocolVersion":1,"registrationToken":"workspace-runner-fixture","name":format!("workspace-checks-{}",Uuid::new_v4()),"capabilities":{"executorKinds":["shell"],"pipelineVariables":true}})).await;
@@ -81,10 +82,7 @@ pub(super) async fn exercise(
         json!({"protocolVersion":1,"status":"online","capacity":{"totalSlots":1,"busySlots":0},"capabilities":{"executorKinds":["shell"],"pipelineVariables":true}})).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{response}");
     let current = store::workspace(pool, workspace).await.unwrap();
-    let checkout = std::path::Path::new(data["checkout"].as_str().unwrap());
-    let commit = git(checkout, None, &["rev-parse", "HEAD"]).await;
     let auxiliary_commit = data["base_commit"].as_str().unwrap();
-    assert_ne!(commit, auxiliary_commit);
     let incomplete = json!({"action":"prepare","sources":[{"key":"source","repository_id":current.repository_id,"commit":commit}],
         "local":{"machine_id":Uuid::new_v4(),"profile_hash":current.profile_hash,
         "repositories":[{"key":"source","commit":commit,"dirty":false}],"tools":[]}});
@@ -98,10 +96,11 @@ pub(super) async fn exercise(
         "repository_id":auxiliary["repository_id"],"commit":auxiliary_commit}));
     prepare["local"]["repositories"].as_array_mut().unwrap().insert(0, json!({"key":auxiliary["key"],
         "commit":auxiliary_commit,"dirty":false}));
-    for command in [
-        prepare,
-        json!({"action":"check","recipe":recipe,"source_commit":commit}),
-    ] {
+    let mut commands = vec![prepare];
+    if let Some(recipe) = recipe {
+        commands.push(json!({"action":"check","recipe":recipe,"source_commit":commit}));
+    }
+    for command in commands {
         let operation = Uuid::new_v4();
         let version: i64 =
             sqlx::query_scalar("SELECT version FROM development_workspaces WHERE id=$1")
@@ -715,7 +714,9 @@ pub(super) async fn exercise_profile_adoption(app:&Router,pool:&PgPool,workspace
         assert!(!matches!(row.state.as_str(),"failed"|"unknown"),"{:?}",row.result);
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     }}).await.unwrap();
-    exercise(app,pool,workspace,data,auxiliary,"adopted-unit").await;
+    let checkout = std::path::Path::new(data["checkout"].as_str().unwrap());
+    let head = git(checkout, None, &["rev-parse", "HEAD"]).await;
+    exercise(app, pool, workspace, data, auxiliary, &head, Some("adopted-unit")).await;
     let end=Uuid::new_v4();let version=store::workspace(pool,workspace).await.unwrap().version;
     assert_eq!(http(app,"POST",&path,Some(TOKEN),json!({"operation_id":end,"expected_version":version,"command":{"action":"end_session","session_id":begin}})).await.0,StatusCode::OK);
     tokio::time::timeout(std::time::Duration::from_secs(10),async {loop {
