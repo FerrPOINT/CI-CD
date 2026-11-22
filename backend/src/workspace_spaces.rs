@@ -37,7 +37,7 @@ pub(crate) async fn view_spaces(
     identity.require_scope("ci-cd:read")?;
     let actor = identity.central.as_ref().ok_or_else(ApiError::forbidden)?;
     let client = SPACE_CATALOG.get_or_try_init(|| async {
-        let url = std::env::var("CICD_SPACES__CATALOG_URL")
+        let url = std::env::var("CICD_SPACES__ADMISSION_URL")
             .map_err(|_| ApiError::service_unavailable("space_catalog_not_configured"))?;
         let token = std::env::var("CICD_SPACES__ADMISSION_TOKEN")
             .map_err(|_| ApiError::service_unavailable("space_catalog_not_configured"))?;
@@ -153,42 +153,17 @@ pub(crate) async fn view_projects(
         return Err(ApiError::bad_request("invalid_view_project_page"));
     }
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let mut catalog = admitted_catalog(pool, &identity).await?
-        .select_view(ViewSelection { spaces: view.spaces, projects: None }, &identity).await?;
-    if catalog.spaces.is_empty() || view.projects.as_ref().is_some_and(Vec::is_empty) {
-        return catalog.response(Json(ViewProjectPage { items: Vec::new(), total: 0 }).into_response());
-    }
-    let exact = view.projects.is_some();
-    let selector = match view.projects {
-        Some(projects) => ProjectContextSelector::Projects { projects },
-        None => ProjectContextSelector::Spaces {
-            spaces: catalog.spaces.clone(),
-            limit, offset, q: q.clone(),
-        },
-    };
+    let mut catalog = admitted_catalog(pool, &identity).await?;
+    let selector = ProjectContextSelector::Catalog { selection: view, limit, offset, q };
     let (actor, policy_revision) = catalog.delegation()?;
     let result = crate::development_workspaces::tracker::project_contexts(
         selector, actor, policy_revision,
     ).await?;
     catalog.limit_view(result.actor.validity)?;
-    let selected = catalog.spaces.iter().collect::<std::collections::HashSet<_>>();
-    let mut items = result.projects.into_iter()
-        .filter(|item| item.links.spaces.iter().any(|space| selected.contains(space)))
+    let items = result.projects.into_iter()
         .map(|item| ViewProjectChoice { project: item.links.project, name: item.name, key: item.key })
         .collect::<Vec<_>>();
-    let total = if exact {
-        if let Some(q) = q {
-            let q = q.to_lowercase();
-            items.retain(|item| format!("{} {}", item.key, item.name).to_lowercase().contains(&q));
-        }
-        items.sort_by(|a, b| (&a.key, a.project.project_id).cmp(&(&b.key, b.project.project_id)));
-        let total = items.len() as u64;
-        items = items.into_iter().skip(offset as usize).take(limit as usize).collect();
-        total
-    } else {
-        result.total
-    };
-    catalog.response(Json(ViewProjectPage { items, total }).into_response())
+    catalog.response(Json(ViewProjectPage { items, total: result.total }).into_response())
 }
 
 #[derive(Serialize, utoipa::ToSchema)]

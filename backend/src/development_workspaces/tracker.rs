@@ -5,7 +5,7 @@ use pdlc_shared::{
         ProjectSpaceOwnerQuery, ProjectSpaceOwnerReadback, ProjectSpaceOwnerSelector},
     resource_context::{NamespaceRef, TaskRef},
     space_access::{ProjectRef, SpaceReadDelegation, SpaceRef},
-    view_selection::{ViewRepositories, ViewRepositoryQuery},
+    view_selection::{ViewRepositories, ViewRepositoryQuery, ViewSelection},
 };
 use reqwest::{Client, StatusCode, Url};
 use serde_json::Value;
@@ -198,7 +198,7 @@ async fn read_bounded_reply(
 }
 
 pub(crate) async fn view_repositories(
-    spaces: Vec<SpaceRef>,
+    spaces: Option<Vec<SpaceRef>>,
     projects: Vec<ProjectRef>,
     actor: SpaceReadDelegation,
     policy_revision: i64,
@@ -206,7 +206,7 @@ pub(crate) async fn view_repositories(
     let config = owner_config();
     let tracker = config.tracker_instance_id.ok_or_else(unavailable)?;
     let registry = config.registry_instance_id.ok_or_else(unavailable)?;
-    if spaces.iter().any(|space| space.registry_instance_id != registry)
+    if spaces.as_ref().is_some_and(|selected| selected.iter().any(|space| space.registry_instance_id != registry))
         || projects.iter().any(|project| project.tracker_instance_id != tracker)
     {
         return Err(ApiError::forbidden());
@@ -251,8 +251,8 @@ pub(super) async fn registration_projects(
     limit: u32,
     offset: u32,
 ) -> Result<ProjectSpaceContextBatch, ApiError> {
-    project_contexts(ProjectContextSelector::Spaces {
-        spaces: vec![space],
+    project_contexts(ProjectContextSelector::Catalog {
+        selection: ViewSelection { spaces: Some(vec![space]), projects: None },
         limit,
         offset,
         q: None,
@@ -268,7 +268,8 @@ pub(crate) async fn project_contexts(
     let tracker = config.tracker_instance_id.ok_or_else(unavailable)?;
     let registry = config.registry_instance_id.ok_or_else(unavailable)?;
     match &selector {
-        ProjectContextSelector::Spaces { spaces, .. } if spaces.iter().any(|space| space.registry_instance_id != registry) =>
+        ProjectContextSelector::Catalog { selection, .. }
+            if selection.spaces.as_ref().is_some_and(|spaces| spaces.iter().any(|space| space.registry_instance_id != registry)) =>
             return Err(ApiError::forbidden()),
         ProjectContextSelector::Projects { projects } if projects.iter().any(|project| project.tracker_instance_id != tracker) =>
             return Err(ApiError::forbidden()),

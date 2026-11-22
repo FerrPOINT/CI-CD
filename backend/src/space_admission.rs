@@ -517,7 +517,7 @@ impl CatalogRead {
         view: pdlc_shared::view_selection::ViewSelection,
         identity: &crate::api::authz_mw::VerifiedRequestIdentity,
     ) -> Result<Self, ApiError> {
-        if let Some(spaces) = view.spaces {
+        if let Some(spaces) = &view.spaces {
             let projected: std::collections::HashSet<_> = self.spaces.iter().collect();
             let unconfirmed: Vec<_> = spaces.iter().filter(|space| !projected.contains(space)).cloned().collect();
             if !unconfirmed.is_empty() {
@@ -536,18 +536,15 @@ impl CatalogRead {
                 self.view_deadline = self.view_deadline.map(|current| current.min(additional.monotonic_deadline()));
             }
             self.groups = spaces.iter().filter_map(|space| self.space_groups.get(space).copied()).collect();
-            self.spaces = spaces;
+            self.spaces = spaces.clone();
         }
         if let Some(projects) = view.projects {
             if projects.is_empty() {
                 self.view_bindings = Some((Vec::new(), Vec::new()));
             } else {
-                if self.spaces.is_empty() {
-                    return Err(ApiError::forbidden());
-                }
                 let (actor, revision) = self.delegation()?;
                 let reply = crate::development_workspaces::tracker::view_repositories(
-                    self.spaces.clone(), projects, actor, revision,
+                    view.spaces, projects, actor, revision,
                 ).await?;
                 self.limit_view(reply.validity)?;
                 self.view_bindings = Some(reply.bindings.into_iter().filter_map(|binding| {
