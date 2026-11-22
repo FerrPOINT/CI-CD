@@ -2257,6 +2257,15 @@ paths:
           - integer
           - 'null'
           format: int64
+      - name: closed_session_id
+        in: query
+        description: Return successful close receipts for this exact workspace session.
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+          format: uuid
       responses:
         '200':
           description: ''

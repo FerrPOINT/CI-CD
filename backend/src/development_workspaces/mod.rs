@@ -103,6 +103,15 @@ impl Page {
     }
 }
 
+#[derive(Deserialize, utoipa::IntoParams)]
+#[serde(deny_unknown_fields)]
+pub struct OperationPage {
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+    /// Return successful close receipts for this exact workspace session.
+    pub closed_session_id: Option<Uuid>,
+}
+
 pub(crate) fn error(error: store::Error) -> ApiError {
     match error {
         store::Error::Conflict(message) => ApiError::conflict(message),
@@ -733,17 +742,35 @@ pub(crate) async fn operation(
     }
 }
 
-#[utoipa::path(get,path="/api/v1/development-workspaces/{workspace_id}/operations",params(("workspace_id"=Uuid,Path),Page),responses((status=200,body=Vec<Operation>)),tag="development-workspaces")]
+#[utoipa::path(get,path="/api/v1/development-workspaces/{workspace_id}/operations",params(("workspace_id"=Uuid,Path),OperationPage),responses((status=200,body=Vec<Operation>)),tag="development-workspaces")]
 pub(crate) async fn operations(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
-    Query(page): Query<Page>,
+    Query(page): Query<OperationPage>,
     Extension(identity): Extension<VerifiedRequestIdentity>,
 ) -> Result<Json<Vec<Operation>>, ApiError> {
     principal_access(&identity, false)?;
-    let (limit, offset) = page.bounds()?;
-    sqlx::query_as("SELECT * FROM development_workspace_operations WHERE workspace_id=$1 ORDER BY created_at DESC,id DESC LIMIT $2 OFFSET $3")
-        .bind(id).bind(limit).bind(offset).fetch_all(pool(&state)?).await.map(Json).map_err(ApiError::internal)
+    let (limit, offset) = Page { limit: page.limit, offset: page.offset }.bounds()?;
+    let pool = pool(&state)?;
+    let operations = if let Some(session) = page.closed_session_id {
+        if session.is_nil() {
+            return Err(ApiError::bad_request("invalid_workspace_session"));
+        }
+        sqlx::query_as(
+            "SELECT * FROM development_workspace_operations
+             WHERE workspace_id=$1 AND state='succeeded'
+               AND request->>'action' IN ('end_session','recover_session')
+               AND request->>'session_id'=$2
+               AND result->>'state'='succeeded' AND result->>'sessionId'=$2
+             ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4",
+        )
+        .bind(id).bind(session.to_string()).bind(limit).bind(offset).fetch_all(pool).await
+    } else {
+        sqlx::query_as("SELECT * FROM development_workspace_operations WHERE workspace_id=$1 ORDER BY created_at DESC,id DESC LIMIT $2 OFFSET $3")
+            .bind(id).bind(limit).bind(offset).fetch_all(pool).await
+    }.map_err(ApiError::internal)?;
+    identity.original_deadline()?;
+    Ok(Json(operations))
 }
 
 #[utoipa::path(post,path="/api/v1/development-workspaces/{workspace_id}/operations/{operation_id}/reconcile",params(("workspace_id"=Uuid,Path),("operation_id"=Uuid,Path)),responses((status=200,body=Operation)),tag="development-workspaces")]

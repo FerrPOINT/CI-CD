@@ -42,6 +42,9 @@ receipt возвращается как `result.state:"unknown"` с
 возвращает исходную операцию сразу для `succeeded`, `failed` или `unknown`.
 Для `queued` и `running` запрос ждёт сообщения PostgreSQL о фиксации результата.
 После обрыва соединения клиент открывает запрос с тем же ID операции.
+`GET /api/v1/development-workspaces/{workspace_id}/operations?closed_session_id={session_id}`
+возвращает успешные квитанции `end_session` и `recover_session` для указанной
+сессии. Действуют штатные права доступа и параметры пагинации списка операций.
 `GET /api/v1/development-workspaces/{workspace_id}?wait_for_session={session_id}`
 возвращает карточку, когда указанный владелец освободил workspace. Проверка
 прав и форма ответа совпадают с обычным GET карточки.
