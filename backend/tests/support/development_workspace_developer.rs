@@ -903,18 +903,6 @@ async fn child(data: serde_json::Value) {
     ).await;
     assert_eq!(status, StatusCode::OK, "{ended}");
     assert_eq!(wait(end).await.state, "succeeded");
-    for (session_id, expected) in [(begin, Some(end)), (Uuid::new_v4(), None)] {
-        let (status, receipts) = http(
-            &app, "GET", &format!("{path}/operations?closed_session_id={session_id}&limit=2"),
-            Some(TOKEN), json!(null),
-        ).await;
-        assert_eq!(status, StatusCode::OK, "{receipts}");
-        let receipts = receipts.as_array().unwrap();
-        assert_eq!(receipts.len(), usize::from(expected.is_some()));
-        if let Some(expected) = expected {
-            assert_eq!(receipts[0]["id"], expected.to_string());
-        }
-    }
     // A lost response can read the original receipt even after its assignment ends.
     let (status, replay) = http(
         &app,

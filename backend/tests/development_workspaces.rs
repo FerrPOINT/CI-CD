@@ -817,6 +817,48 @@ async fn public_api_preserves_original_commands_across_restart_and_revokes_proje
         .execute(&f.pool)
         .await
         .unwrap();
+    let recover_session = Uuid::new_v4();
+    let ended = Uuid::new_v4();
+    let recovered = Uuid::new_v4();
+    for (id, workspace, session_id, action) in [
+        (ended, f.workspace, session, "end_session"),
+        (recovered, f.workspace, recover_session, "recover_session"),
+        (Uuid::new_v4(), f.other_workspace, session, "end_session"),
+    ] {
+        sqlx::query(
+            "INSERT INTO development_workspace_operations
+             (id,workspace_id,actor_id,owner_subject,request_hash,request,expected_version,state,result,finished_at)
+             VALUES ($1,$2,$3,$3,repeat('a',64),$4,1,'succeeded',$5,now())",
+        )
+        .bind(id)
+        .bind(workspace)
+        .bind(f.actor)
+        .bind(json!({"action":action,"session_id":session_id}))
+        .bind(json!({"state":"succeeded","sessionId":session_id}))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    }
+    for (session_id, expected) in [
+        (session, Some(ended)),
+        (recover_session, Some(recovered)),
+        (Uuid::new_v4(), None),
+    ] {
+        let (status, receipts) = http(
+            &app,
+            "GET",
+            &format!("{path}/operations?closed_session_id={session_id}&limit=2"),
+            Some(&tokens[1]),
+            json!(null),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{receipts}");
+        let receipts = receipts.as_array().unwrap();
+        assert_eq!(receipts.len(), usize::from(expected.is_some()));
+        if let Some(id) = expected {
+            assert_eq!(receipts[0]["id"], id.to_string());
+        }
+    }
     let pipeline = Uuid::new_v4();
     let deployment = Uuid::new_v4();
     sqlx::query(
