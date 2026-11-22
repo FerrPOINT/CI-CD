@@ -753,7 +753,9 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
 
 #[tokio::test]
 async fn workspace_close_receipts_are_scoped_to_workspace_and_session() {
-    let f = Fixture::new().await;
+    let mut previous = cicd::migrations().await.unwrap();
+    previous.migrations.to_mut().retain(|migration| migration.version < 124);
+    let f = Fixture::with_migrations(&previous).await;
     sqlx::query("INSERT INTO project_memberships(project_id,user_id,role) VALUES($1,$2,'viewer')")
         .bind(f.project)
         .bind(f.actor)
@@ -811,6 +813,17 @@ async fn workspace_close_receipts_are_scoped_to_workspace_and_session() {
         .await
         .unwrap();
     }
+    let catalog = cicd::migrations().await.unwrap();
+    catalog.run(&f.pool).await.unwrap();
+    catalog.run(&f.pool).await.unwrap();
+    let indexed: bool = sqlx::query_scalar(
+        "SELECT to_regclass('development_workspace_session_close_lookup') IS NOT NULL",
+    )
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert!(indexed);
+
     let path = format!("/api/v1/development-workspaces/{}/operations", f.workspace);
     for (session_id, expected) in [
         (session, Some(ended)),
@@ -1151,6 +1164,10 @@ async fn public_api_preserves_original_commands_across_restart_and_revokes_proje
 }
 impl Fixture {
     async fn new() -> Self {
+        Self::with_migrations(&cicd::migrations().await.unwrap()).await
+    }
+
+    async fn with_migrations(catalog: &sqlx::migrate::Migrator) -> Self {
         let url =
             std::env::var("CICD_TEST_DATABASE_URL").expect("explicit disposable database required");
         let options = PgConnectOptions::from_str(&url).unwrap();
@@ -1174,7 +1191,7 @@ impl Fixture {
             .connect_with(options.database(&database))
             .await
             .unwrap();
-        cicd::migrations().await.unwrap().run(&pool).await.unwrap();
+        catalog.run(&pool).await.unwrap();
         let actor = Uuid::new_v4();
         let other_actor = Uuid::new_v4();
         for id in [actor, other_actor] {

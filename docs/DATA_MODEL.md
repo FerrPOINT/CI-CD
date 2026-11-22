@@ -8,6 +8,9 @@ queued/running/unknown операцию на instance. История и termina
 Настоящий Tracker project, Forge repository/configuration и execution environment
 сохраняются отдельно. [Контракт](DEVELOPMENT_WORKSPACES.md).
 
+Миграция 0124 индексирует успешные операции закрытия по рабочему окружению и
+ID сессии. Квитанции и история хранятся в существующем журнале операций.
+
 Аддитивная 0115 разрешает явный профиль `users.role=service_account` для
 постоянной Central machine identity и добавляет nullable JSONB
 `development_workspace_sessions.machine_assignment`. Старые человеческие сессии
