@@ -1,3 +1,4 @@
+import { transportViewSelection } from '@pdlc/ui/lib'
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import { api, apiRetry, authenticatedFetch } from './client'
@@ -106,10 +107,10 @@ export function useDeleteProject() {
   })
 }
 
-export function usePipelines(projectId: string | undefined, page = 0, pageSize = 20) {
+export function usePipelines(projectId: string | undefined, page = 0, pageSize = 20, view = '') {
   return useQuery({
-    queryKey: [...KEYS.pipelines(projectId ?? ''), page, pageSize],
-    queryFn: () => api<Pipeline[]>(`/projects/${projectId}/pipelines?limit=${pageSize + 1}&offset=${page * pageSize}`),
+    queryKey: [...KEYS.pipelines(projectId ?? ''), page, pageSize, view],
+    queryFn: ({ signal }) => api<Pipeline[]>(transportViewSelection(`/projects/${projectId}/pipelines?limit=${pageSize + 1}&offset=${page * pageSize}`, view), { signal }),
     enabled: !!projectId,
     refetchInterval: (query) =>
       query.state.data?.some((pipeline) => pipeline.status === 'queued' || pipeline.status === 'running')

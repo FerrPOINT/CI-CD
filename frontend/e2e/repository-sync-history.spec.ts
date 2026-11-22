@@ -26,7 +26,7 @@ for (const width of [375, 1026, 1440, 1920, 2560]) {
       return route.continue()
     })
     await page.setViewportSize({ width, height: 1000 })
-    await page.goto('/e2e/fixtures/repository-sync-history.html?project_scope=all&provider=github&search=service&tab=connection')
+    await page.goto('/e2e/fixtures/repository-sync-history.html?view_projects=none&provider=github&search=service&tab=connection')
     const connection = page.getByRole('tab', { name: 'Подключение', exact: true })
     const history = page.getByRole('tab', { name: 'История запусков', exact: true })
     await expect(connection).toHaveAttribute('aria-selected', 'true')
@@ -56,7 +56,7 @@ for (const width of [375, 1026, 1440, 1920, 2560]) {
     await page.reload()
     await expect(connection).toHaveAttribute('aria-selected', 'true')
     const query = new URL(page.url()).searchParams
-    expect(query.get('project_scope')).toBe('all')
+    expect(query.get('view_projects')).toBe('none')
     expect(query.get('provider')).toBe('github')
     expect(query.get('search')).toBe('service')
     const modeCards = await page.getByRole('group', { name: 'Способ запуска', exact: true })

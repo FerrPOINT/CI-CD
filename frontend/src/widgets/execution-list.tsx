@@ -20,7 +20,7 @@ import {
   Notice,
   LoadingState,
 } from "@pdlc/ui/ui";
-import { type NamespaceLocation, withNamespaceLocation } from "@pdlc/ui/lib";
+import { type NamespaceLocation, transportViewSelection, useViewSearch, withNamespaceLocation } from "@pdlc/ui/lib";
 import type { components } from "@/api/schema";
 import { api, ApiError } from "@/api/client";
 import { workspaceKey, workspacePath } from "@/api/workspaces";
@@ -45,6 +45,7 @@ export function ExecutionList({
 }) {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
+  const view = useViewSearch();
   const [filtersOpen, setFiltersOpen] = useState(false);
   const applied = readExecutionFilters(
     preview ? new URLSearchParams() : params,
@@ -83,9 +84,10 @@ export function ExecutionList({
       repositoryId,
       deployment,
       query.toString(),
+      view,
     ],
     queryFn: ({ signal }) =>
-      api<components["schemas"]["ExecutionPage"]>(`${path}?${query}`, {
+      api<components["schemas"]["ExecutionPage"]>(transportViewSelection(`${path}?${query}`, view), {
         signal,
       }),
     refetchInterval: (current) =>
@@ -101,6 +103,7 @@ export function ExecutionList({
       namespace?.registry_instance_id,
       namespace?.namespace_id,
       repositoryId,
+      view,
     ],
     enabled: list.data?.total === 0 && !activeKeys.length,
     queryFn: ({ signal }) => {
@@ -108,7 +111,7 @@ export function ExecutionList({
         ? `&registry_instance_id=${namespace.registry_instance_id}&namespace_id=${namespace.namespace_id}`
         : "";
       return api<components["schemas"]["ConfigPage"]>(
-        `${repositoryId ? `/catalog/repositories/${repositoryId}/delivery-configs` : "/delivery-configurations"}?limit=1&managed=true${scope}`,
+        transportViewSelection(`${repositoryId ? `/catalog/repositories/${repositoryId}/delivery-configs` : "/delivery-configurations"}?limit=1&managed=true${scope}`, view),
         { signal },
       );
     },
@@ -144,7 +147,7 @@ export function ExecutionList({
   });
   const denied =
     list.error instanceof ApiError && [401, 403].includes(list.error.status);
-  const display = denied ? undefined : list.data;
+  const display = denied || (view && list.isError) ? undefined : list.data;
   const statusLabel = (status: string) =>
     t(
       deployment
@@ -254,6 +257,7 @@ export function ExecutionList({
             Изменения применяются после нажатия «Применить».
           </DialogDescription>
           <ExecutionFilterForm
+            view={view}
             key={params.toString()}
             params={params}
             namespace={namespace}

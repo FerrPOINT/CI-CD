@@ -67,7 +67,7 @@ function mount() {
       }
     >
       <PlatformServicesProvider catalogUrl="https://admin.own.test/api/v1/runtime/services">
-        <MemoryRouter initialEntries={["/spaces?project_scope=all"]}>
+        <MemoryRouter initialEntries={["/spaces?view_projects=none"]}>
           <SpacesPage />
         </MemoryRouter>
       </PlatformServicesProvider>

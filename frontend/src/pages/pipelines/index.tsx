@@ -1,8 +1,9 @@
+import { useViewSearch } from '@pdlc/ui/lib';
 import { ContentSection } from "@pdlc/ui/ui";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/api/client";
 import type { Configuration } from "@/api/workspaces";
-import { FormEvent, useEffect, useState, type ComponentProps } from "react";
+import { FormEvent, useState, type ComponentProps } from "react";
 import {
   Badge,
   ResourceListDescription,
@@ -45,9 +46,11 @@ export function PipelinesPage() {
       api<Configuration>(`/delivery-configurations/${projectId}`, { signal }),
   });
   const project = configQuery.data;
-  const [page, setPage] = useState(0);
-  useEffect(() => setPage(0), [projectId]);
-  const pipelinesQuery = usePipelines(projectId, page, pageSize);
+  const view = useViewSearch();
+  const [paging, setPaging] = useState({ projectId, view, page: 0 });
+  const page = paging.projectId === projectId && paging.view === view ? paging.page : 0;
+  const setPage = (page: number) => setPaging({ projectId, view, page });
+  const pipelinesQuery = usePipelines(projectId, page, pageSize, view);
   const pipelines = (pipelinesQuery.data ?? []).slice(0, pageSize);
   const hasNextPage = (pipelinesQuery.data?.length ?? 0) > pageSize;
   const trigger = useTriggerPipeline(projectId);

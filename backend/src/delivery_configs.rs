@@ -45,6 +45,8 @@ pub struct PushConfig {
 }
 #[derive(Default, Deserialize, utoipa::IntoParams)]
 pub struct ConfigQuery {
+    pub view_spaces: Option<String>,
+    pub view_projects: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
     pub search: Option<String>,
@@ -128,12 +130,15 @@ async fn read_configs(
     let user = identity.claims.sub;
     let admin = identity.claims.role == "admin";
     let unbound = query.unbound.unwrap_or(false);
-    let catalog = if unbound { None } else {
-        Some(crate::workspace_spaces::admitted_catalog(pool, identity).await?)
+    let selection = crate::workspace_spaces::parse_view_selection(query.view_spaces, query.view_projects)?;
+    let scoped = selection.spaces.is_some() || selection.projects.is_some();
+    let catalog = if unbound && !scoped { None } else {
+        Some(crate::workspace_spaces::admitted_catalog(pool, identity).await?.select_view(selection, identity).await?)
     };
     let groups = catalog.as_ref().map_or(&[][..], |scope| scope.groups.as_slice());
+    let (view_groups, view_repositories) = catalog.as_ref().map_or((None, None), |scope| scope.view_bindings());
     let search = query.search.unwrap_or_default();
-    let filter = " FROM projects p
+    let filter = format!(" FROM projects p
         LEFT JOIN repository_catalog r ON r.id=p.repository_id
         LEFT JOIN git_groups g ON g.id=r.group_id
         LEFT JOIN forge_space_catalog c ON c.group_id=g.id
@@ -145,7 +150,9 @@ async fn read_configs(
               OR EXISTS(SELECT 1 FROM tenant_memberships tm JOIN tenants t ON t.id=tm.tenant_id
                         WHERE tm.tenant_id=p.tenant_id AND tm.user_id=$5 AND t.status='active'))))
           AND ($6::uuid IS NULL OR (c.registry_instance_id=$6 AND c.space_id=$7))
-          AND (NOT $8 OR c.group_id IS NOT NULL)";
+          AND (NOT $8 OR c.group_id IS NOT NULL)
+          AND (NOT $10 OR c.group_id=ANY($9::uuid[]))
+          AND {}", crate::space_admission::view_repository_predicate(11,12));
     let total = sqlx::query_scalar(&format!("SELECT count(*){filter}"))
         .bind(repo)
         .bind(unbound)
@@ -156,11 +163,14 @@ async fn read_configs(
         .bind(query.namespace_id)
         .bind(query.managed.unwrap_or(false))
         .bind(groups)
+        .bind(scoped)
+        .bind(view_groups)
+        .bind(view_repositories)
         .fetch_one(pool)
         .await
         .map_err(ApiError::internal)?;
     let sql = format!(
-        "SELECT p.id,p.name,p.repository_id,p.repository_url,p.default_branch,p.max_running_jobs,p.created_at,COALESCE(g.slug||'/'||r.slug,r.slug) AS repository_name{filter} ORDER BY p.name,p.id LIMIT $10 OFFSET $11"
+        "SELECT p.id,p.name,p.repository_id,p.repository_url,p.default_branch,p.max_running_jobs,p.created_at,COALESCE(g.slug||'/'||r.slug,r.slug) AS repository_name{filter} ORDER BY p.name,p.id LIMIT $13 OFFSET $14"
     );
     let items = sqlx::query_as(&sql)
         .bind(repo)
@@ -172,6 +182,9 @@ async fn read_configs(
         .bind(query.namespace_id)
         .bind(query.managed.unwrap_or(false))
         .bind(groups)
+        .bind(scoped)
+        .bind(view_groups)
+        .bind(view_repositories)
         .bind(query.limit.unwrap_or(50).clamp(1, 100))
         .bind(query.offset.unwrap_or(0).max(0))
         .fetch_all(pool)

@@ -2214,21 +2214,55 @@ pub(crate) fn valid_project_role(role: &str) -> bool {
     crate::authz::Role::parse(role).is_some_and(crate::authz::Role::is_project_role)
 }
 
-#[utoipa::path(get, path="/api/v1/projects/{project_id}/pipelines", tag="pipelines", params(("project_id"=Uuid, Path)), responses((status=200, body=[Pipeline])))]
+#[derive(Deserialize, utoipa::IntoParams)]
+pub(crate) struct PipelinePage {
+    limit: Option<i64>,
+    offset: Option<i64>,
+    view_spaces: Option<String>,
+    view_projects: Option<String>,
+}
+
+#[utoipa::path(get, path="/api/v1/projects/{project_id}/pipelines", tag="pipelines",
+    params(("project_id"=Uuid, Path), PipelinePage),
+    responses((status=200, body=[Pipeline]), (status=400), (status=403), (status=503)))]
 pub(crate) async fn list_pipelines(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
-    axum::extract::Query(page): axum::extract::Query<PageParams>,
-) -> ApiResult<Vec<Pipeline>> {
-    let (limit, offset) = page.bounded();
-    let pipelines = sqlx::query_as::<_, Pipeline>("SELECT id, project_id, git_ref, status, created_at, started_at, finished_at FROM pipelines WHERE project_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3")
-        .bind(project_id)
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(pool(&state)?)
-        .await
-        .map_err(ApiError::internal)?;
-    Ok(Json(pipelines))
+    identity: Option<Extension<super::authz_mw::VerifiedRequestIdentity>>,
+    axum::extract::Query(page): axum::extract::Query<PipelinePage>,
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
+    use crate::space_admission::{read_catalog, view_repository_predicate};
+    let (limit, offset) = PageParams { limit: page.limit, offset: page.offset }.bounded();
+    let view = pdlc_shared::view_selection::ViewSelectionQuery {
+        view_spaces: page.view_spaces,
+        view_projects: page.view_projects,
+    }.checked().map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let pool = pool(&state)?;
+    let catalog = if view.spaces.is_some() || view.projects.is_some() {
+        let Extension(identity) = identity.ok_or_else(ApiError::forbidden)?;
+        Some(read_catalog(pool, &identity, None).await?.select_view(view, &identity).await?)
+    } else {
+        None
+    };
+    let admitted = catalog.as_ref().map_or((None, None), |read| read.view_bindings());
+    let groups = catalog.as_ref().map(|read| read.groups.as_slice());
+    let predicate = view_repository_predicate(5, 6);
+    let pipelines = sqlx::query_as::<_, Pipeline>(&format!(
+        "SELECT x.id,x.project_id,x.git_ref,x.status,x.created_at,x.started_at,x.finished_at
+         FROM pipelines x JOIN projects p ON p.id=x.project_id
+         LEFT JOIN repository_catalog r ON r.id=p.repository_id
+         WHERE x.project_id=$1 AND ($4::uuid[] IS NULL OR r.group_id=ANY($4)) AND {predicate}
+         ORDER BY x.created_at DESC,x.id DESC LIMIT $2 OFFSET $3"
+    ))
+        .bind(project_id).bind(limit).bind(offset).bind(groups)
+        .bind(admitted.0).bind(admitted.1)
+        .fetch_all(pool).await.map_err(ApiError::internal)?;
+    let response = Json(pipelines).into_response();
+    match catalog {
+        Some(catalog) => catalog.response(response),
+        None => Ok(response),
+    }
 }
 
 #[utoipa::path(get, path="/api/v1/pipelines/{pipeline_id}", tag="pipelines", params(("pipeline_id"=Uuid, Path)), responses((status=200, body=PipelineDetail), (status=404)))]

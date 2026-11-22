@@ -1,0 +1,65 @@
+import { useQuery } from '@tanstack/react-query'
+import { writeViewSelection, type ViewSelection } from '@pdlc/ui/lib'
+import { api } from './client'
+import type { components } from './schema'
+
+import type { ViewCatalogQuery } from '@pdlc/ui/ui'
+type ViewProjectPage = components['schemas']['ViewProjectPage']
+type PlatformSpacePage = components['schemas']['VisibleSpaceCatalogV2']
+type WorkspacePage = components['schemas']['WorkspaceSpacePage']
+
+function catalogQuery(query: ViewCatalogQuery, name: 'q' | 'search', selection: ViewSelection) {
+  const params = new URLSearchParams({
+    limit: String(query.limit),
+    offset: String(query.offset),
+    [name]: query.q,
+  })
+  return writeViewSelection(params, selection)
+}
+
+export const viewProjectOptions = (page?: ViewProjectPage) =>
+  page?.items.map(({ project, name, key }) => ({
+    value: project.tracker_instance_id + '/' + project.project_id,
+    label: name,
+    detail: key,
+    projectKey: key,
+  })) ?? []
+
+export const viewSpaceOptions = (page?: PlatformSpacePage) =>
+  page?.spaces.map(({ space, metadata }) => ({
+    value: space.registry_instance_id + '/' + space.space_id,
+    label: metadata.name,
+    detail: metadata.slug,
+  })) ?? []
+
+export function readViewProjects(query: ViewCatalogQuery, view: ViewSelection, signal: AbortSignal) {
+  return api<ViewProjectPage>('/view-projects?' + catalogQuery(query, 'q', view), { signal })
+}
+
+export function useViewProjects(query: ViewCatalogQuery, view: ViewSelection | null) {
+  return useQuery({
+    queryKey: ['view-projects', query, view],
+    enabled: view !== null,
+    retry: false,
+    queryFn: ({ signal }) => readViewProjects(query, view!, signal),
+  })
+}
+
+export function useViewSpaces(query: ViewCatalogQuery) {
+  const params = new URLSearchParams({ limit: String(query.limit), offset: String(query.offset), q: query.q })
+  return useQuery({
+    queryKey: ['platform-spaces', query],
+    retry: false,
+    queryFn: ({ signal }) => api<PlatformSpacePage>('/view-spaces?' + params, { signal }),
+  })
+}
+
+export function useWorkspacePage(query: ViewCatalogQuery, view: ViewSelection | null) {
+  return useQuery({
+    queryKey: ['view-spaces', query, view],
+    enabled: view !== null,
+    retry: false,
+    queryFn: ({ signal }) =>
+      api<WorkspacePage>('/workspace-spaces?' + catalogQuery(query, 'search', view!), { signal }),
+  })
+}

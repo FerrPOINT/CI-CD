@@ -44,15 +44,11 @@ function DataRouter({ children, initialEntries, browser = false }: {
 
 const context = vi.hoisted(() => ({
   ref: null as { registry_instance_id: string; namespace_id: string } | null,
-  all: true,
   malformed: false,
 }))
 
 vi.mock('@/widgets/namespace-context', () => ({
   useNamespaceRef: () => context,
-}))
-vi.mock('@/api/workspaces', () => ({
-  useWorkspace: () => ({ data: { group_id: 'group-a' } }),
 }))
 const connection: SyncConnection = {
   id: 'repo',
@@ -119,7 +115,6 @@ afterEach(() => {
   testRouters.clear()
   vi.restoreAllMocks()
   context.ref = null
-  context.all = true
   context.malformed = false
 })
 describe('production repository synchronization', () => {
@@ -128,7 +123,7 @@ describe('production repository synchronization', () => {
     vi.spyOn(repositorySync,'list').mockResolvedValue({items:[connection,second],total:2})
     const get=vi.spyOn(repositorySync,'get').mockImplementation(async (_repository,_signal,id) => id===second.id?second:connection)
     const runs=vi.spyOn(repositorySync,'runs').mockResolvedValue({items:[],total:0})
-    mount(<Routes><Route path="/repository-syncs" element={<RepositorySyncsPage/>}/><Route path="/catalog/repositories/:id/sync" element={<RepositorySyncPage/>}/></Routes>,'/repository-syncs?project_scope=all')
+    mount(<Routes><Route path="/repository-syncs" element={<RepositorySyncsPage/>}/><Route path="/catalog/repositories/:id/sync" element={<RepositorySyncPage/>}/></Routes>,'/repository-syncs?view_projects=none')
     const links=await screen.findAllByRole('link',{name:connection.repository_name})
     expect(links).toHaveLength(2)
     expect(links.map(link=>new URL(link.getAttribute('href')!,'https://fixture.invalid').searchParams.get('connection_id'))).toEqual([connection.id,second.id])
@@ -140,7 +135,7 @@ describe('production repository synchronization', () => {
   })
   it('lists existing repository connections and allocates a stable UUID for an additional one', async () => {
     const list=vi.spyOn(repositorySync,'list').mockResolvedValue({items:[connection],total:1})
-    mount(<Routes><Route path="/catalog/repositories/:id/sync" element={<RepositorySyncPage/>}/></Routes>,'/catalog/repositories/repo/sync?project_scope=all')
+    mount(<Routes><Route path="/catalog/repositories/:id/sync" element={<RepositorySyncPage/>}/></Routes>,'/catalog/repositories/repo/sync?view_projects=none')
     await screen.findByRole('link',{name:connection.repository_name})
     expect(list.mock.calls[0][0].get('repository_id')).toBe('repo')
     const link=screen.getByRole('link',{name:'Добавить синхронизацию'})
@@ -148,7 +143,7 @@ describe('production repository synchronization', () => {
     expect(url.pathname).toBe('/catalog/repositories/repo/sync')
     expect(url.searchParams.get('connection_id')).toMatch(/^[0-9a-f-]{36}$/)
     expect(url.searchParams.get('connection_id')).not.toBe(connection.id)
-    expect(url.searchParams.get('project_scope')).toBe('all')
+    expect(url.searchParams.get('view_projects')).toBe('none')
   })
   it('preserves a selected primary branch through edits and can return to the legacy scope', async () => {
     const selected = { ...connection, settings: { ...connection.settings, branch: 'master' } }
@@ -178,7 +173,7 @@ describe('production repository synchronization', () => {
     mount(<Routes>
       <Route path="/repository-syncs" element={<RepositorySyncsPage />} />
       <Route path="/catalog/repositories/:id/sync" element={<RepositorySyncPage />} />
-    </Routes>, '/catalog/repositories/repo/sync?project_scope=all&connection_id=repo')
+    </Routes>, '/catalog/repositories/repo/sync?view_projects=none&connection_id=repo')
     fireEvent.change(await screen.findByLabelText('Токен доступа'), { target: { value: 'fixture-first-connection-token' } })
     fireEvent.change(screen.getByLabelText('Владелец / репозиторий'), { target: { value: 'team/unsaved-first' } })
     fireEvent.click(screen.getByText('Сохранить подключение'))
@@ -203,7 +198,7 @@ describe('production repository synchronization', () => {
   })
   it('pushes one entry for pointer focus plus mousedown and retains browser Back/Forward', async () => {
     vi.spyOn(repositorySync, 'runs').mockResolvedValue({ items: [], total: 0 })
-    window.history.replaceState({}, '', '/repository-syncs?project_scope=all&provider=github&search=service&tab=connection')
+    window.history.replaceState({}, '', '/repository-syncs?view_projects=none&provider=github&search=service&tab=connection')
     const pushes = vi.spyOn(window.history, 'pushState')
     const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
@@ -340,7 +335,6 @@ describe('production repository synchronization', () => {
     const pages: components['schemas']['CatalogPage'][] = [
       { items: first, total: 21 }, { items: [second], total: 21 }, { items: [first[1]], total: 1 },
     ]
-    context.all = all
     context.ref = { registry_instance_id: registry, namespace_id: all ? namespaceA : namespaceB }
     vi.spyOn(repositorySync, 'list').mockResolvedValue({ items: [], total: 0 })
     const catalog = vi.spyOn(apiClient, 'api')
@@ -348,7 +342,7 @@ describe('production repository synchronization', () => {
     const save = vi.spyOn(repositorySync, 'save')
     const start = vi.spyOn(repositorySync, 'start')
     mount(<RepositorySyncsPage groupId={all ? undefined : groupB} />,
-      `/repository-syncs?provider=github${all ? '&project_scope=all' : `&registry_instance_id=${registry}&namespace_id=${namespaceB}`}`)
+      `/repository-syncs?provider=github${all ? '&view_projects=none' : `&registry_instance_id=${registry}&namespace_id=${namespaceB}`}`)
     await screen.findByText(/Синхронизации не найдены/)
     expect(catalog).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Добавить синхронизацию' }))
@@ -375,7 +369,7 @@ describe('production repository synchronization', () => {
     expect(link.pathname).toBe(`/catalog/repositories/${selected}/sync`)
     expect(link.searchParams.get('registry_instance_id')).toBe(registry)
     expect(link.searchParams.get('namespace_id')).toBe(namespaceB)
-    expect(link.searchParams.get('project_scope')).toBe(all ? 'all' : null)
+    expect(link.searchParams.get('view_projects')).toBe(all ? 'none' : null)
     expect(link.searchParams.get('provider')).toBe('github')
 
     fireEvent.change(screen.getByLabelText('Поиск репозитория Forge'), { target: { value: 'worker-1' } })
@@ -511,7 +505,7 @@ describe('production repository synchronization', () => {
   })
   it('resets server pagination when changing provider while retaining the search', async () => {
     const list = vi.spyOn(repositorySync, 'list').mockResolvedValue({ items: [], total: 0 })
-    mount(<RepositorySyncsPage />, '/repository-syncs?project_scope=all&search=service&offset=40')
+    mount(<RepositorySyncsPage />, '/repository-syncs?view_projects=none&search=service&offset=40')
     await screen.findByText(/Синхронизации не найдены/)
     await choose('Провайдер', 'Свой GitLab')
     await waitFor(() => expect(list.mock.lastCall?.[0].get('provider')).toBe('gitlab'))
@@ -593,7 +587,7 @@ describe('production repository synchronization', () => {
       total: run === 'fixture-run-0' ? 51 : 1,
     }))
     mount(<><RepositorySyncEditor connection={{ ...connection, last_run: allRuns[0] }} reload={vi.fn()} /><RouterLocation /></>,
-      '/?tab=history&provider=github&project_scope=all&runs_offset=0&run_id=fixture-run-0&refs_offset=50')
+      '/?tab=history&provider=github&view_projects=none&runs_offset=0&run_id=fixture-run-0&refs_offset=50')
     const url = () => new URL(screen.getByTestId('router-location').textContent!, 'https://fixture-forge.invalid').searchParams
     const historyNavigation = () => within(screen.getByRole('navigation', { name: 'История синхронизации' }))
     const historyNext = () => historyNavigation().getByRole('button', { name: 'Далее' })
@@ -621,7 +615,7 @@ describe('production repository synchronization', () => {
     expect(url().get('runs_offset')).toBe('0')
     expect(url().has('refs_offset')).toBe(false)
     expect(url().get('provider')).toBe('github')
-    expect(url().get('project_scope')).toBe('all')
+    expect(url().get('view_projects')).toBe('none')
     expect(url().get('tab')).toBe('history')
     expect(screen.queryByText('refs/heads/fixture-run-0-50')).not.toBeInTheDocument()
     expect(screen.getByText('1–1 из 1')).toBeVisible()
@@ -655,7 +649,7 @@ describe('production repository synchronization', () => {
     rendered.rerender(view({ ...connection, active_run: null, last_run: finished }))
     await waitFor(() => expect(runs).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(refs).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(cache.getQueryData<{ items: SyncRun[] }>(['sync-runs', 'repo', 'repo', 0])?.items[0].state).toBe('success'))
+    await waitFor(() => expect(cache.getQueryData<{ items: SyncRun[] }>(['sync-runs', 'repo', 'repo', 0, ''])?.items[0].state).toBe('success'))
     await waitFor(() => expect(cache.getQueryData<{ items: { state: string }[] }>(['sync-refs', 'repo', 'repo', 'run', 0])?.items[0].state).toBe('applied'))
     cache.clear()
   })
@@ -730,7 +724,6 @@ describe('production repository synchronization', () => {
       registry_instance_id: 'registry-a',
       namespace_id: 'namespace-a',
     }
-    context.all = true
     const list = vi
       .spyOn(repositorySync, 'list')
       .mockResolvedValue({
@@ -747,12 +740,12 @@ describe('production repository synchronization', () => {
       })
     mount(
       <RepositorySyncsPage />,
-      '/repository-syncs?project_scope=all&search=service',
+      '/repository-syncs?view_projects=none&search=service',
     )
     const link = await screen.findByRole('link', { name: 'platform/service' })
     expect(list.mock.calls[0][0].has('group_id')).toBe(false)
     expect(link.getAttribute('href')).toContain('namespace_id=namespace-b')
-    expect(link.getAttribute('href')).toContain('project_scope=all')
+    expect(link.getAttribute('href')).toContain('view_projects=none')
     expect(link.getAttribute('href')).toContain('search=service')
   })
   it('blocks an editor whose URL context belongs to another namespace', async () => {
@@ -760,7 +753,6 @@ describe('production repository synchronization', () => {
       registry_instance_id: 'registry-a',
       namespace_id: 'namespace-a',
     }
-    context.all = false
     vi.spyOn(repositorySync, 'get').mockResolvedValue({
       ...connection,
       namespace: {

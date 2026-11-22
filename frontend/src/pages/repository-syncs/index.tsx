@@ -43,8 +43,9 @@ import {
   FormField,
   UnsavedChangesGuard,
 } from "@pdlc/ui/ui";
-import { projectNavigationScope, withNamespaceLocation } from "@pdlc/ui/lib";
+import { resolveNamespaceLocation, withNamespaceLocation } from "@pdlc/ui/lib";
 import { api, ApiError } from "@/api/client";
+import { useViewSearch } from "@pdlc/ui/lib";
 import {
   repositorySync,
   type SaveSync,
@@ -54,7 +55,6 @@ import {
 } from "@/api/repository-sync";
 import type { components } from "@/api/schema";
 import { useNamespaceRef } from "@/widgets/namespace-context";
-import { useWorkspace } from "@/api/workspaces";
 
 const modes = [
   {
@@ -140,21 +140,20 @@ export function RepositorySyncsPage({
   repositoryId?: string;
 }) {
   const [params, setParams] = useSearchParams();
-  const { ref, malformed, all } = useNamespaceRef();
-  const workspace = useWorkspace(malformed || (!groupId && all) ? null : ref);
-  const group = groupId ?? (all ? undefined : workspace.data?.group_id);
+  const view = useViewSearch();
+  const { malformed } = useNamespaceRef();
   const [adding, setAdding] = useState(false);
   const [selection, setSelection] = useState("");
   const [newConnection, setNewConnection] = useState(() => crypto.randomUUID());
-  const query = new URLSearchParams();
+  const query = new URLSearchParams(view);
   for (const key of ["search", "provider", "state"])
     if (params.get(key)) query.set(key, params.get(key)!);
   if (params.has("offset"))
     query.set("offset", String(offsetOf(params.get("offset"))));
   query.set("limit", "20");
   if (repositoryId) query.set("repository_id", repositoryId);
-  if (group) query.set("group_id", group);
-  const enabled = !malformed && (all || !ref || !!group);
+  if (groupId) query.set("group_id", groupId);
+  const enabled = !malformed;
   const list = useQuery({
     queryKey: ["repository-syncs", query.toString()],
     enabled,
@@ -167,7 +166,7 @@ export function RepositorySyncsPage({
     offset: String(offsetOf(params.get("select_offset"))),
     search: params.get("select_search") ?? "",
   });
-  if (group) availableQuery.set("group_id", group);
+  if (groupId) availableQuery.set("group_id", groupId);
   const available = useQuery({
     queryKey: ["sync-available", availableQuery.toString()],
     enabled: enabled && adding,
@@ -197,18 +196,12 @@ export function RepositorySyncsPage({
     next.delete("runs_offset");
     next.delete("refs_offset");
     next.set("tab", history ? "history" : "connection");
-    if (all && !groupId) next.set("project_scope", "all");
-    else next.delete("project_scope");
     return withNamespaceLocation(
       `/catalog/repositories/${id}/sync?${next}`,
       namespace ?? null,
     );
   };
   if (malformed) return <ErrorState message="Некорректная ссылка на проект." />;
-  if (!groupId && !all && ref && workspace.isError)
-    return <ErrorState message="Проект недоступен." />;
-  if (!groupId && !all && ref && workspace.data && !group)
-    return <p>Git-группа проекта не подключена.</p>;
   return (
     <div className="space-y-5">
       <PageHeader
@@ -749,8 +742,8 @@ export function RepositorySyncEditor({
           )
             return true;
           // The catalog editor retains its draft across view changes, but not a namespace boundary.
-          const current = projectNavigationScope(currentLocation.search);
-          const next = projectNavigationScope(nextLocation.search);
+          const current = resolveNamespaceLocation(currentLocation.search);
+          const next = resolveNamespaceLocation(nextLocation.search);
           return (
             current.malformed ||
             next.malformed ||
@@ -1179,13 +1172,14 @@ function SyncHistory({
   const cache = useQueryClient();
   const wasActive = useRef(active);
   const [params, setParams] = useSearchParams();
+  const view = useViewSearch();
   const offset = offsetOf(params.get("runs_offset"));
   const runId = params.get("run_id") ?? "";
   const refsOffset = offsetOf(params.get("refs_offset"));
   const runs = useQuery({
-    queryKey: ["sync-runs", repository, connectionId, offset],
+    queryKey: ["sync-runs", repository, connectionId, offset, view],
     queryFn: ({ signal }) =>
-      repositorySync.runs(repository, offset, signal, connectionId),
+      repositorySync.runs(repository, offset, signal, connectionId, view),
     refetchInterval: active ? 3000 : false,
   });
   const refs = useQuery({
@@ -1208,6 +1202,8 @@ function SyncHistory({
     if (key === "run_id") next.delete("refs_offset");
     setParams(next);
   }
+  const denied = runs.error instanceof ApiError && [401, 403].includes(runs.error.status);
+  const history = denied || (view && runs.isError) ? undefined : runs.data;
   return (
     <div className="space-y-4">
       {runs.isError && (
@@ -1225,7 +1221,7 @@ function SyncHistory({
         </Notice>
       )}
       {runs.isPending && <LoadingState message="Загружаем историю…" />}
-      {runs.data && (
+      {history && (
         <>
           <Table>
             <TableHeader>
@@ -1237,7 +1233,7 @@ function SyncHistory({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {runs.data.items.map((run: SyncRun) => (
+              {history.items.map((run: SyncRun) => (
                 <TableRow key={run.id}>
                   <TableCell>
                     <Button
@@ -1270,7 +1266,7 @@ function SyncHistory({
           <OffsetPageNavigation
             label="История синхронизации"
             offset={offset}
-            total={runs.data.total}
+            total={history.total}
             limit={20}
             onOffsetChange={(value) => update("runs_offset", String(value))}
           />

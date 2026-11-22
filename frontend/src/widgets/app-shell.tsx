@@ -5,7 +5,6 @@ import {
   AppShell as BaseAppShell,
   SidebarNavigationGroup,
   useSidebarDisclosure,
-  NamespaceNavLink as NavLink,
   SidebarItemLabel,
   SidebarItem,
   Button,
@@ -13,12 +12,13 @@ import {
   PlatformMark,
 } from "@pdlc/ui/ui";
 
-import { NamespaceShellContext } from "./namespace-context";
+import { ForgeViewSelection } from "./view-selection-header";
+import { transportViewSelection } from "@pdlc/ui/lib";
 import {
   useProjectDisclosures,
   WorkspaceNavigation,
 } from "./workspace-navigation";
-import { Outlet, useLocation } from "react-router";
+import { NavLink, Outlet, useLocation } from "react-router";
 import {
   Cpu,
   FolderGit2,
@@ -49,10 +49,6 @@ function NavigationList({
 }: NavigationListProps) {
   const { t } = useTranslation();
   const location = useLocation();
-  const scope =
-    new URLSearchParams(location.search).get("project_scope") === "all"
-      ? "?project_scope=all"
-      : location.search;
 
   const canAdmin = useForgePermissions()?.permits([], true) === true;
   const navItems = [
@@ -77,7 +73,7 @@ function NavigationList({
         {items.map(({ to, icon: Icon, label }) => (
           <SidebarItem key={to} asChild compact={compact}>
             <NavLink
-              to={to + scope}
+              to={transportViewSelection(to, location.search)}
               end={to === '/'}
               onClick={onNavigate}
               aria-label={label}
@@ -159,7 +155,7 @@ export function AppShell() {
       renderHeader={(navigationTrigger) => (
         <PlatformHeader
           currentServiceKey="ci-cd"
-          context={<NamespaceShellContext />}
+          context={<ForgeViewSelection />}
           leading={
             <>
               {navigationTrigger}

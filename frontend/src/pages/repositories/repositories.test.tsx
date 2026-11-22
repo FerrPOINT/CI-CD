@@ -40,7 +40,7 @@ describe('repository catalog identity', () => {
     )
     expect((await screen.findByText('one/api')).closest('a')).toHaveAttribute(
       'href',
-      '/catalog/repositories/hosted?project_scope=all',
+      '/catalog/repositories/hosted',
     )
     expect(screen.getByText('two/api').closest('a')?.getAttribute('href')).toContain(
       '/catalog/repositories/external',

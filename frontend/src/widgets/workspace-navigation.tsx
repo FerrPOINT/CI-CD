@@ -17,14 +17,14 @@ import {
   Notice,
   LoadingState,
 } from "@pdlc/ui/ui";
-import { withNamespaceLocation } from '@pdlc/ui/lib'
+import { readViewSelection, transportViewSelection, withNamespaceLocation } from '@pdlc/ui/lib'
 import {
-  useWorkspaceCatalog,
   workspaceKey,
   workspaceLocation,
   workspacePath,
   type Workspace,
 } from '@/api/workspaces'
+import { useWorkspacePage } from '@/api/view-catalog'
 import { useNamespaceRef } from './namespace-context'
 
 export const disclosureKey = (project: Workspace) =>
@@ -41,9 +41,10 @@ export function WorkspaceNavigation({
   onNavigate?: () => void
   compact?: boolean
 }) {
-  const catalog = useWorkspaceCatalog()
-  const { ref, all, malformed } = useNamespaceRef()
+  const { ref, malformed } = useNamespaceRef()
   const location = useLocation()
+  const view = readViewSelection(location.search)
+  const catalog = useWorkspacePage({ limit: 10, offset: 0, q: '' }, view.ok ? view.selection : null)
   const sections = [
     ['', 'Обзор', LayoutDashboard],
     ['repositories', 'Репозитории', GitFork],
@@ -52,7 +53,7 @@ export function WorkspaceNavigation({
     ['deployments', 'Деплои', Rocket],
     ['development-workspaces', 'Рабочие окружения', Monitor],
   ] as const
-  if (malformed || catalog.isError)
+  if (malformed || !view.ok || catalog.isError)
     return (
       <Notice role="alert" tone="warning" appearance="inline">
         Пространства недоступны
@@ -62,9 +63,7 @@ export function WorkspaceNavigation({
     return (
       <LoadingState message="Загружаем пространства…" />
     )
-  const projects = catalog.data.filter(
-    (project) => all || (ref && disclosureKey(project) === workspaceKey(ref)),
-  )
+  const projects = catalog.data.items
   return (
     <SidebarList asChild separated className="mt-4">
       <nav aria-label="Пространства">
@@ -85,7 +84,7 @@ export function WorkspaceNavigation({
           >
             {sections.map(([section, label, Icon]) => {
               const path = workspacePath(workspaceLocation(project), section)
-              const to = withNamespaceLocation(path + (all ? '?project_scope=all' : ''), workspaceLocation(project))
+              const to = transportViewSelection(withNamespaceLocation(path, workspaceLocation(project)), location.search)
               return (
                 <SidebarItem
                   key={section}
@@ -102,6 +101,14 @@ export function WorkspaceNavigation({
             })}
           </ProjectNavigationGroup>
         ))}
+        {catalog.data.total > projects.length && (
+          <SidebarItem asChild compact={compact}>
+            <NavLink to={transportViewSelection('/spaces', location.search)} onClick={onNavigate}>
+              <FolderGit2 aria-hidden />
+              <SidebarItemLabel>Все пространства</SidebarItemLabel>
+            </NavLink>
+          </SidebarItem>
+        )}
         {!projects.length && (
           <span className="flex gap-2 p-3 text-sm text-text-muted">
             <FolderGit2 size={16} />

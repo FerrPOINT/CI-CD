@@ -13,19 +13,22 @@ import {
 } from "@pdlc/ui/ui";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/api/client";
+import { useViewSearch } from "@pdlc/ui/lib";
+import { transportViewSelection } from "@pdlc/ui/lib";
 import type { components } from "@/api/schema";
 import { ExecutionList } from "@/widgets/execution-list";
 
 import type { Runner } from "@/api/types";
 export function DashboardPage() {
+  const view = useViewSearch();
   const runners = useQuery({
     queryKey: ["runners"],
     queryFn: ({ signal }) => api<Runner[]>("/runners", { signal }),
   });
   const summary = useQuery({
-    queryKey: ["workspace-summary", "all"],
+    queryKey: ["workspace-summary", view],
     queryFn: ({ signal }) =>
-      api<components["schemas"]["WorkspaceSummary"]>("/workspace-summary", {
+      api<components["schemas"]["WorkspaceSummary"]>(transportViewSelection("/workspace-summary", view), {
         signal,
       }),
   });

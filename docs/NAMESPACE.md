@@ -93,9 +93,12 @@ Tracker и Wiki и точное пространство в Admin по паре 
 Настройки открываются в `/delivery-configs/{id}/...`.
 
 Base владеет `ProjectAvatar` и `ProjectNavigationGroup`. Forge передаёт данные
-и маршруты. Состояние сворачивания хранится по паре registry/space ID. Выбор
-«Все пространства» (`project_scope=all`) сохраняется при переходах внутри пространства
-и не стирает другие секции сайдбара.
+и маршруты. Состояние сворачивания хранится по паре registry/space ID.
+`view_spaces` и `view_projects` описывают выбор просмотра в URL. Платформенный
+каталог приходит из Admin через `CICD_SPACES__CATALOG_URL` с зарегистрированным
+`CICD_SPACES__ADMISSION_TOKEN`. Для выбранных проектов Forge получает пары
+SpaceRef/RepoRef одним запросом к Tracker. Эти пары ограничивают списки и
+счётчики до пагинации. UUID CI-конфигурации сохраняется в адресах её операций.
 
 Migration 0091 сохраняет execution history, вводит атомарный create/readback
 CI-конфигурации и явную push policy: одна конфигурация либо «Отключён».

@@ -19,7 +19,7 @@ const namespace = {
   registry_instance_id: "11111111-1111-4111-8111-111111111111",
   namespace_id: "22222222-2222-4222-8222-222222222222",
 };
-const initial = `/workspaces/${namespace.registry_instance_id}/${namespace.namespace_id}/pipelines?project_scope=all&registry_instance_id=${namespace.registry_instance_id}&namespace_id=${namespace.namespace_id}`;
+const initial = `/workspaces/${namespace.registry_instance_id}/${namespace.namespace_id}/pipelines?view_projects=none&registry_instance_id=${namespace.registry_instance_id}&namespace_id=${namespace.namespace_id}`;
 function HistoryProbe() {
   const location = useLocation(),
     navigate = useNavigate();
@@ -30,14 +30,14 @@ function HistoryProbe() {
     </>
   );
 }
-function mount(deployment = false, suffix = "", preview = false) {
+function mount(deployment = false, suffix = "", preview = false, scoped = true) {
   render(
     <QueryClientProvider
       client={
         new QueryClient({ defaultOptions: { queries: { retry: false } } })
       }
     >
-      <MemoryRouter initialEntries={[initial + suffix]}>
+      <MemoryRouter initialEntries={[(scoped ? initial : initial.replace("view_projects=none&", "")) + suffix]}>
         <HistoryProbe />
         <ExecutionList
           namespace={namespace}
@@ -84,7 +84,7 @@ it("applies the draft once and browser Back restores the whole filter state", as
   await waitFor(() =>
     expect(screen.getByTestId("location")).toHaveTextContent("git_ref=main"),
   );
-  expect(screen.getByTestId("location")).toHaveTextContent("project_scope=all");
+  expect(screen.getByTestId("location")).toHaveTextContent("view_projects=none");
   fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
   await waitFor(() =>
     expect(screen.getByTestId("location")).not.toHaveTextContent("git_ref"),
@@ -120,7 +120,7 @@ it("distinguishes no matches and resets only filter parameters", async () => {
   expect(screen.getByTestId("location")).toHaveTextContent(
     namespace.namespace_id,
   );
-  expect(screen.getByTestId("location")).toHaveTextContent("project_scope=all");
+  expect(screen.getByTestId("location")).toHaveTextContent("view_projects=none");
 });
 
 it("validates native calendar values committed directly by the browser at submit", async () => {
@@ -182,7 +182,7 @@ it("overview preview requests five rows and omits filters and pagination", async
       vi
         .mocked(api)
         .mock.calls.some(([path]) =>
-          path.endsWith("/pipelines?limit=5&offset=0"),
+          path.endsWith("/pipelines?limit=5&offset=0&view_projects=none"),
         ),
     ).toBe(true),
   );
@@ -195,11 +195,12 @@ it("overview preview requests five rows and omits filters and pagination", async
 });
 
 it.each([
-  { status: 403, retained: false },
-  { status: 503, retained: true },
+  { status: 403, scoped: true, retained: false },
+  { status: 503, scoped: true, retained: false },
+  { status: 503, scoped: false, retained: true },
 ])(
-  "handles refresh failure $status without exposing denied cached rows",
-  async ({ status, retained }) => {
+  "handles refresh failure $status with scoped selection $scoped",
+  async ({ status, scoped, retained }) => {
     let fail = false;
     vi.mocked(api).mockImplementation(async (path) => {
       if (path.includes("/pipelines?")) {
@@ -225,7 +226,7 @@ it.each([
       }
       return { items: [], total: 0 };
     });
-    mount();
+    mount(false, "", false, scoped);
     await screen.findByRole("link", { name: "Пайплайн #run" });
     fail = true;
     fireEvent.click(screen.getByRole("button", { name: "Обновить" }));

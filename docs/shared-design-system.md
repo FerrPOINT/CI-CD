@@ -75,7 +75,7 @@ package/pins и полный route inventory остаются открытыми
 ## Общая карточка показателя проекта — 2026-10-22
 
 Ссылки из сводки workspace используют Card/CardContent с inline Metric Base.
-Данные и формат URL, включая project_scope и namespace, остаются у Forge.
+Base владеет форматом критериев просмотра. Forge владеет данными, URL ресурсов и проверкой namespace.
 Локальные рамки, padding и focus удалены. 21 router case, TypeScript, scoped
 lint, choice и shell guards прошли. Новая продуктовая браузерная проверка
 остаётся для интеграционного кандидата.

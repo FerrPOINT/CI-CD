@@ -124,7 +124,7 @@ impl PgSyncStore {
         repository: Option<Uuid>,
     ) -> Result<(Vec<Connection>, i64), Error> {
         self.list_admitted_at(
-            access, search, provider, state, group, limit, offset, repository, None,
+            access, search, provider, state, group, limit, offset, repository, None, None, (None, None),
         )
         .await
     }
@@ -140,6 +140,8 @@ impl PgSyncStore {
         offset: i64,
         repository: Option<Uuid>,
         admitted_groups: Option<&[Uuid]>,
+        view_groups: Option<&[Uuid]>,
+        view_bindings: (Option<&[Uuid]>, Option<&[Uuid]>),
     ) -> Result<(Vec<Connection>, i64), Error> {
         if access.machine && access.project_id.is_none() {
             return Err(Error::Forbidden);
@@ -147,6 +149,11 @@ impl PgSyncStore {
         let predicate = r#" AND ($5='' OR position(lower($5) in lower(COALESCE(g.slug||'/'||r.slug,r.slug)||' '||(c.settings->>'instance_url')||'/'||(c.settings->>'repository_path')))>0)
             AND ($6='' OR c.settings->>'provider'=$6) AND ($7::uuid IS NULL OR r.group_id=$7)
             AND ($13::uuid[] IS NULL OR r.group_id=ANY($13))
+            AND ($14::uuid[] IS NULL OR r.group_id=ANY($14))
+            AND ($15::uuid[] IS NULL OR EXISTS (
+                SELECT 1 FROM unnest($15::uuid[],$16::uuid[]) AS view_repo(group_id,id)
+                WHERE view_repo.group_id=r.group_id AND view_repo.id=r.id
+            ))
             AND ($13::uuid[] IS NOT NULL OR $8 OR $9 OR (NOT $10 AND s.group_id IS NOT NULL) OR EXISTS(SELECT 1 FROM projects p JOIN project_memberships m ON m.project_id=p.id WHERE p.repository_id=r.id AND m.user_id=$11))
             AND ($12='' OR ($12='disabled' AND c.settings->>'direction'='disabled') OR ($12='enabled' AND c.settings->>'direction'<>'disabled') OR COALESCE(a.state,l.state)=$12) "#;
         let query = format!("{CONNECTION_SELECT}{predicate}");
@@ -167,6 +174,9 @@ impl PgSyncStore {
                     .bind(access.actor_id)
                     .bind(state)
                     .bind(admitted_groups)
+                    .bind(view_groups)
+                    .bind(view_bindings.0)
+                    .bind(view_bindings.1)
             };
         }
         let total: i64 = bound!(&count_query)
@@ -174,7 +184,7 @@ impl PgSyncStore {
             .await
             .map_err(db)?;
         let items: Vec<serde_json::Value> = bound!(&format!(
-            "{query} ORDER BY g.slug NULLS LAST,r.slug,r.id,c.id LIMIT $14 OFFSET $15"
+            "{query} ORDER BY g.slug NULLS LAST,r.slug,r.id,c.id LIMIT $17 OFFSET $18"
         ))
         .bind(limit.clamp(1, 100))
         .bind(offset.max(0))

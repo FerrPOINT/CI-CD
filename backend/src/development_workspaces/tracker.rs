@@ -5,6 +5,7 @@ use pdlc_shared::{
         ProjectSpaceOwnerQuery, ProjectSpaceOwnerReadback, ProjectSpaceOwnerSelector},
     resource_context::{NamespaceRef, TaskRef},
     space_access::{ProjectRef, SpaceReadDelegation, SpaceRef},
+    view_selection::{ViewRepositories, ViewRepositoryQuery},
 };
 use reqwest::{Client, StatusCode, Url};
 use serde_json::Value;
@@ -26,7 +27,7 @@ pub(crate) async fn read_task(
     project: Uuid,
     identifier: &str,
 ) -> Result<(Uuid, String), ApiError> {
-    let (client, base, token) = reader(config, space, tracker_instance).await?;
+    let (client, base, token) = reader(config, space.registry_instance_id, tracker_instance).await?;
     tokio::time::timeout(
         Duration::from_secs(3),
         resolve(
@@ -45,11 +46,11 @@ pub(crate) async fn read_task(
 
 async fn reader(
     config: &TrackerOwnerConfig,
-    space: &SpaceRef,
+    registry: Uuid,
     tracker_instance: Uuid,
 ) -> Result<(Client, Url, String), ApiError> {
     if config.tracker_instance_id != Some(tracker_instance)
-        || config.registry_instance_id != Some(space.registry_instance_id)
+        || config.registry_instance_id != Some(registry)
     {
         return Err(unavailable());
     }
@@ -91,7 +92,7 @@ pub(crate) async fn read_namespace_task(
         registry_instance_id: namespace.registry_instance_id,
         space_id: namespace.namespace_id,
     };
-    let (client, base, token) = reader(&owner_config(), &space, tracker).await?;
+    let (client, base, token) = reader(&owner_config(), space.registry_instance_id, tracker).await?;
     tokio::time::timeout(
         Duration::from_secs(3),
         resolve(&client, &base, &token, &space, tracker, None, identifier),
@@ -114,7 +115,7 @@ pub(super) async fn read_assignment(
     ),
     ApiError,
 > {
-    let (client, base, token) = reader(&owner_config(), space, workspace.tracker_instance_id).await?;
+    let (client, base, token) = reader(&owner_config(), space.registry_instance_id, workspace.tracker_instance_id).await?;
     let url = base
         .join("api/v2/project-contexts/execution")
         .map_err(|_| unavailable())?;
@@ -155,6 +156,15 @@ pub(super) async fn read_assignment(
 }
 
 async fn read_reply(request: reqwest::RequestBuilder, token: &str) -> Result<Value, ApiError> {
+    read_bounded_reply(request, token, 262144, ApiError::bad_request("workspace_task_not_in_project")).await
+}
+
+async fn read_bounded_reply(
+    request: reqwest::RequestBuilder,
+    token: &str,
+    max_bytes: usize,
+    denied: ApiError,
+) -> Result<Value, ApiError> {
     let mut response = request
         .bearer_auth(token)
         .header("accept-encoding", "identity")
@@ -166,20 +176,20 @@ async fn read_reply(request: reqwest::RequestBuilder, token: &str) -> Result<Val
         response.status(),
         StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
     ) {
-        return Err(ApiError::bad_request("workspace_task_not_in_project"));
+        return Err(denied);
     }
     if response.status() != StatusCode::OK
         || response
             .headers()
             .get("content-encoding")
             .is_some_and(|v| v != "identity")
-        || response.content_length().is_some_and(|v| v > 262144)
+        || response.content_length().is_some_and(|v| v > max_bytes as u64)
     {
         return Err(unavailable());
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
-        if bytes.len().saturating_add(chunk.len()) > 262144 {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
             return Err(unavailable());
         }
         bytes.extend_from_slice(&chunk);
@@ -187,9 +197,42 @@ async fn read_reply(request: reqwest::RequestBuilder, token: &str) -> Result<Val
     serde_json::from_slice(&bytes).map_err(|_| unavailable())
 }
 
+pub(crate) async fn view_repositories(
+    spaces: Vec<SpaceRef>,
+    projects: Vec<ProjectRef>,
+    actor: SpaceReadDelegation,
+    policy_revision: i64,
+) -> Result<ViewRepositories, ApiError> {
+    let config = owner_config();
+    let tracker = config.tracker_instance_id.ok_or_else(unavailable)?;
+    let registry = config.registry_instance_id.ok_or_else(unavailable)?;
+    if spaces.iter().any(|space| space.registry_instance_id != registry)
+        || projects.iter().any(|project| project.tracker_instance_id != tracker)
+    {
+        return Err(ApiError::forbidden());
+    }
+    let forge = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?;
+    let (client, base, token) = reader(&config, registry, tracker).await?;
+    let query = ViewRepositoryQuery {
+        tracker_instance_id: tracker,
+        forge_instance_id: forge,
+        actor,
+        policy_revision,
+        spaces,
+        projects,
+    };
+    let url = base.join("api/v2/project-repositories/query").map_err(|_| unavailable())?;
+    let value = read_bounded_reply(client.post(url).json(&query), &token, 1024 * 1024, ApiError::forbidden()).await?;
+    let result: ViewRepositories = serde_json::from_value(value).map_err(|_| unavailable())?;
+    if !result.valid_for(&query, chrono::Utc::now().timestamp()) {
+        return Err(unavailable());
+    }
+    Ok(result)
+}
+
 pub(crate) async fn require_project(space: &SpaceRef, project: ProjectRef) -> Result<(), ApiError> {
     let tracker = project.tracker_instance_id;
-    let (client, base, token) = reader(&owner_config(), space, tracker).await?;
+    let (client, base, token) = reader(&owner_config(), space.registry_instance_id, tracker).await?;
     let query = ProjectSpaceOwnerQuery {
         space: space.clone(),
         selector: ProjectSpaceOwnerSelector::Project { project },
@@ -208,18 +251,33 @@ pub(super) async fn registration_projects(
     limit: u32,
     offset: u32,
 ) -> Result<ProjectSpaceContextBatch, ApiError> {
+    project_contexts(ProjectContextSelector::Spaces {
+        spaces: vec![space],
+        limit,
+        offset,
+        q: None,
+    }, actor, policy_revision).await
+}
+
+pub(crate) async fn project_contexts(
+    selector: ProjectContextSelector,
+    actor: SpaceReadDelegation,
+    policy_revision: i64,
+) -> Result<ProjectSpaceContextBatch, ApiError> {
     let config = owner_config();
     let tracker = config.tracker_instance_id.ok_or_else(unavailable)?;
-    let (client, base, token) = reader(&config, &space, tracker).await?;
-    let query = ProjectSpaceContextQuery {
-        schema_version: 1,
-        tracker_instance_id: tracker,
-        actor,
-        policy_revision,
-        selector: ProjectContextSelector::Spaces { spaces: vec![space], limit, offset },
-    };
+    let registry = config.registry_instance_id.ok_or_else(unavailable)?;
+    match &selector {
+        ProjectContextSelector::Spaces { spaces, .. } if spaces.iter().any(|space| space.registry_instance_id != registry) =>
+            return Err(ApiError::forbidden()),
+        ProjectContextSelector::Projects { projects } if projects.iter().any(|project| project.tracker_instance_id != tracker) =>
+            return Err(ApiError::forbidden()),
+        _ => (),
+    }
+    let (client, base, token) = reader(&config, registry, tracker).await?;
+    let query = ProjectSpaceContextQuery { schema_version: 1, tracker_instance_id: tracker, actor, policy_revision, selector };
     let url = base.join("api/v2/project-contexts/query").map_err(|_| unavailable())?;
-    let value = read_reply(client.post(url).json(&query), &token).await?;
+    let value = read_bounded_reply(client.post(url).json(&query), &token, 1024 * 1024, ApiError::forbidden()).await?;
     let result: ProjectSpaceContextBatch = serde_json::from_value(value).map_err(|_| unavailable())?;
     if !result.valid_for(&query, chrono::Utc::now().timestamp()) {
         return Err(unavailable());

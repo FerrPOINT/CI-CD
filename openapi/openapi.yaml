@@ -402,6 +402,20 @@ paths:
       - namespaces
       operationId: forge_unbound_repository_catalog
       parameters:
+      - name: view_spaces
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: view_projects
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       - name: limit
         in: query
         required: false
@@ -460,6 +474,20 @@ paths:
       - namespaces
       operationId: forge_repository_catalog_all
       parameters:
+      - name: view_spaces
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: view_projects
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       - name: limit
         in: query
         required: false
@@ -570,6 +598,20 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: view_spaces
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: view_projects
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       - name: limit
         in: query
         required: false
@@ -689,6 +731,20 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: view_spaces
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: view_projects
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       - name: limit
         in: query
         required: false
@@ -819,6 +875,20 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: view_spaces
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: view_projects
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       - name: limit
         in: query
         required: false
@@ -1229,6 +1299,20 @@ paths:
         schema:
           type: integer
           format: int32
+      - name: view_spaces
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: view_projects
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       - name: limit
         in: query
         required: false
@@ -1384,43 +1468,6 @@ paths:
           - integer
           - 'null'
           format: int64
-      - name: search
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: provider
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: state
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: group_id
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-          format: uuid
-      - name: repository_id
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-          format: uuid
       - name: connection_id
         in: query
         required: false
@@ -1471,43 +1518,6 @@ paths:
           - integer
           - 'null'
           format: int64
-      - name: search
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: provider
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: state
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: group_id
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-          format: uuid
-      - name: repository_id
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-          format: uuid
       - name: connection_id
         in: query
         required: false
@@ -1559,43 +1569,6 @@ paths:
           - integer
           - 'null'
           format: int64
-      - name: search
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: provider
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: state
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: group_id
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-          format: uuid
-      - name: repository_id
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-          format: uuid
       - name: connection_id
         in: query
         required: false
@@ -1631,6 +1604,20 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: view_spaces
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: view_projects
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       - name: limit
         in: query
         required: false
@@ -1647,43 +1634,6 @@ paths:
           - integer
           - 'null'
           format: int64
-      - name: search
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: provider
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: state
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: group_id
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-          format: uuid
-      - name: repository_id
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-          format: uuid
       - name: connection_id
         in: query
         required: false
@@ -1732,43 +1682,6 @@ paths:
           - integer
           - 'null'
           format: int64
-      - name: search
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: provider
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: state
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: group_id
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-          format: uuid
-      - name: repository_id
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-          format: uuid
       - name: connection_id
         in: query
         required: false
@@ -1822,43 +1735,6 @@ paths:
           - integer
           - 'null'
           format: int64
-      - name: search
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: provider
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: state
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: group_id
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-          format: uuid
-      - name: repository_id
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-          format: uuid
       - name: connection_id
         in: query
         required: false
@@ -1910,43 +1786,6 @@ paths:
           - integer
           - 'null'
           format: int64
-      - name: search
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: provider
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: state
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: group_id
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-          format: uuid
-      - name: repository_id
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-          format: uuid
       - name: connection_id
         in: query
         required: false
@@ -1968,6 +1807,20 @@ paths:
       - delivery-configurations
       operationId: forge_delivery_unbound
       parameters:
+      - name: view_spaces
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: view_projects
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       - name: limit
         in: query
         required: false
@@ -2474,6 +2327,20 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: view_spaces
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: view_projects
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       - name: limit
         in: query
         required: false
@@ -4155,6 +4022,36 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int64
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int64
+      - name: view_spaces
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: view_projects
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       responses:
         '200':
           description: ''
@@ -4164,6 +4061,12 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Pipeline'
+        '400':
+          description: ''
+        '403':
+          description: ''
+        '503':
+          description: ''
     post:
       tags:
       - pipelines
@@ -5423,6 +5326,20 @@ paths:
       - repository-sync
       operationId: forge_repository_sync_list
       parameters:
+      - name: view_spaces
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: view_projects
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       - name: limit
         in: query
         required: false
@@ -5469,14 +5386,6 @@ paths:
           - 'null'
           format: uuid
       - name: repository_id
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-          format: uuid
-      - name: connection_id
         in: query
         required: false
         schema:
@@ -6296,6 +6205,104 @@ paths:
           description: ''
         '404':
           description: ''
+  /api/v1/view-projects:
+    get:
+      tags:
+      - workspace-spaces
+      operationId: view_projects
+      parameters:
+      - name: view_spaces
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: view_projects
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: q
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViewProjectPage'
+        '400':
+          description: ''
+        '403':
+          description: ''
+        '503':
+          description: ''
+  /api/v1/view-spaces:
+    get:
+      tags:
+      - workspace-spaces
+      operationId: forge_visible_platform_spaces
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          maximum: 10
+          minimum: 1
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VisibleSpaceCatalogV2'
+        '400':
+          description: ''
+        '403':
+          description: ''
+        '503':
+          description: ''
   /api/v1/webhooks/{webhook_id}:
     delete:
       tags:
@@ -6319,6 +6326,20 @@ paths:
       - workspace-spaces
       operationId: forge_workspace_all_pipelines
       parameters:
+      - name: view_spaces
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: view_projects
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       - name: limit
         in: query
         required: false
@@ -6416,6 +6437,20 @@ paths:
       - workspace-spaces
       operationId: forge_workspace_space_list
       parameters:
+      - name: view_spaces
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: view_projects
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       - name: limit
         in: query
         required: false
@@ -6552,6 +6587,20 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: view_spaces
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: view_projects
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       - name: limit
         in: query
         required: false
@@ -6661,6 +6710,20 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: view_spaces
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: view_projects
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       - name: limit
         in: query
         required: false
@@ -6770,6 +6833,18 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: view_spaces
+        in: query
+        description: Comma-separated registry/space UUID pairs, or `none`. Omission means all admitted spaces.
+        required: false
+        schema:
+          type: string
+      - name: view_projects
+        in: query
+        description: Comma-separated Tracker/project UUID pairs, or `none`. Omission means all admitted projects.
+        required: false
+        schema:
+          type: string
       responses:
         '200':
           description: ''
@@ -6782,6 +6857,19 @@ paths:
       tags:
       - workspace-spaces
       operationId: forge_workspace_all_summary
+      parameters:
+      - name: view_spaces
+        in: query
+        description: Comma-separated registry/space UUID pairs, or `none`. Omission means all admitted spaces.
+        required: false
+        schema:
+          type: string
+      - name: view_projects
+        in: query
+        description: Comma-separated Tracker/project UUID pairs, or `none`. Omission means all admitted projects.
+        required: false
+        schema:
+          type: string
       responses:
         '200':
           description: ''
@@ -7086,6 +7174,20 @@ components:
           type:
           - string
           - 'null'
+    AdmissionValidity:
+      type: object
+      description: Absolute Unix seconds from the original owner. Relays may only shorten this interval.
+      required:
+      - observed_at
+      - valid_until
+      properties:
+        observed_at:
+          type: integer
+          format: int64
+        valid_until:
+          type: integer
+          format: int64
+      additionalProperties: false
     ApiToken:
       type: object
       required:
@@ -7575,6 +7677,17 @@ components:
           - 'null'
         visibility:
           type: string
+    CentralIdentity:
+      type: object
+      required:
+      - issuer
+      - subject
+      properties:
+        issuer:
+          type: string
+        subject:
+          type: string
+      additionalProperties: false
     ChangeStatus:
       type: object
       required:
@@ -11780,6 +11893,24 @@ components:
           type: string
           format: uuid
       additionalProperties: false
+    SpaceCatalogEntry:
+      type: object
+      required:
+      - space
+      - revision
+      - state
+      - metadata
+      properties:
+        metadata:
+          $ref: '#/components/schemas/SpaceMetadata'
+        revision:
+          type: integer
+          format: int64
+        space:
+          $ref: '#/components/schemas/SpaceRef'
+        state:
+          $ref: '#/components/schemas/SpaceState'
+      additionalProperties: false
     SpaceMetadata:
       type: object
       required:
@@ -11910,6 +12041,14 @@ components:
         space:
           $ref: '#/components/schemas/SpaceRef'
       additionalProperties: false
+    SpaceState:
+      type: string
+      enum:
+      - active
+      - archived
+      - provisioning
+      - archiving
+      - restoring
     Stage:
       type: object
       required:
@@ -12488,6 +12627,73 @@ components:
         repository_id:
           type: string
           format: uuid
+      additionalProperties: false
+    ViewProjectChoice:
+      type: object
+      required:
+      - project
+      - name
+      - key
+      properties:
+        key:
+          type: string
+        name:
+          type: string
+        project:
+          $ref: '#/components/schemas/ProjectRef'
+    ViewProjectPage:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ViewProjectChoice'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+    VisibleSpaceCatalogV2:
+      type: object
+      required:
+      - schema_version
+      - identity
+      - policy_revision
+      - validity
+      - spaces
+      - total
+      - limit
+      - offset
+      - has_more
+      properties:
+        has_more:
+          type: boolean
+        identity:
+          $ref: '#/components/schemas/CentralIdentity'
+        limit:
+          type: integer
+          format: int64
+        offset:
+          type: integer
+          format: int64
+        policy_revision:
+          type: integer
+          format: int64
+        schema_version:
+          type: integer
+          format: int32
+          minimum: 0
+        spaces:
+          type: array
+          items:
+            $ref: '#/components/schemas/SpaceCatalogEntry'
+        total:
+          type: integer
+          format: int64
+        validity:
+          $ref: '#/components/schemas/AdmissionValidity'
       additionalProperties: false
     Webhook:
       type: object

@@ -33,7 +33,9 @@ vi.mock("@/shared/auth/auth-provider", () => ({
 }));
 
 vi.mock("@/api/client", () => ({
-  api: async () => ({ items: [], total: 0 }),
+  api: async (path: string) => path.startsWith('/view-spaces?')
+    ? { spaces: [], total: 0 }
+    : { items: [], total: 0 },
 }));
 
 const catalogUrl = "https://admin.own.test/api/v1/runtime/services";
@@ -55,6 +57,7 @@ const catalog = {
 };
 
 function view() {
+  window.history.replaceState(null, "", "/repository-syncs?view_projects=none");
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -63,7 +66,7 @@ function view() {
       <ThemeProvider>
         <PlatformServicesProvider catalogUrl={catalogUrl}>
           <MemoryRouter
-            initialEntries={["/repository-syncs?project_scope=all"]}
+            initialEntries={["/repository-syncs?view_projects=none"]}
           >
             <Routes>
               <Route element={<AppShell />}>
@@ -101,6 +104,7 @@ beforeEach(() => {
  vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "true");
 });
 afterEach(() => {
+  window.history.replaceState(null, "", "/");
   vi.unstubAllEnvs();
   cleanup();
   vi.unstubAllGlobals();
@@ -131,7 +135,8 @@ describe("CI shell with the real Base service catalog", () => {
         if (service.key === "ci-cd") {
           expect(item).toHaveAttribute("aria-disabled", "true");
         } else {
-          expect(item).toHaveAttribute("href", service.ui_url + "/");
+          const query = ["task-tracker", "wiki"].includes(service.key) ? "?view_projects=none" : "";
+          expect(item).toHaveAttribute("href", service.ui_url + "/" + query);
           expect(item).not.toHaveAttribute("aria-disabled", "true");
         }
       }
@@ -139,7 +144,7 @@ describe("CI shell with the real Base service catalog", () => {
     fireEvent.keyDown(menu, { key: "Escape" });
     expect(
       screen.getByRole("link", { name: "Все репозитории" }),
-    ).toHaveAttribute("href", "/repositories?project_scope=all");
+    ).toHaveAttribute("href", "/repositories?view_projects=none");
     expect(request).toHaveBeenCalledTimes(1);
   });
 
@@ -155,7 +160,7 @@ describe("CI shell with the real Base service catalog", () => {
     fireEvent.keyDown(menu, { key: "Escape" });
     expect(screen.getByRole("link", { name: "Синхронизации" })).toHaveAttribute(
       "href",
-      "/repository-syncs?project_scope=all",
+      "/repository-syncs?view_projects=none",
     );
     expect(screen.getByText("Own CI page")).toBeVisible();
     expect(request).toHaveBeenCalledTimes(1);

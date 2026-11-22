@@ -30,7 +30,7 @@ for(const width of [375,768,1440,1920,2560]) test(`two connections keep independ
     return route.fulfill({json:{items:runs.filter(run=>run.connection_id===selected),total:runs.filter(run=>run.connection_id===selected).length}})
   })
   await page.setViewportSize({width,height:1000})
-  await page.goto('/e2e/fixtures/repository-sync-multiple.html?project_scope=all')
+  await page.goto('/e2e/fixtures/repository-sync-multiple.html?view_projects=none')
   await expect(page.getByRole('link',{name:'platform/service-api'})).toHaveCount(2)
   expect(await page.getByRole('table',{name:'Подключения синхронизации'}).getByText('GitHub.com',{exact:true}).evaluate(node=>node.closest('td')!.getBoundingClientRect().width)).toBeGreaterThan(180)
   await expect(page.locator(`a[href*="connection_id=${gitlab}"]`).first()).toBeVisible()

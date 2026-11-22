@@ -1355,13 +1355,13 @@ async fn multiple_sync_common_group_filter_precedes_count_and_page_even_for_admi
         .unwrap();
     }
     let (none, total) = store
-        .list_admitted_at(access, "", "", "", None, 1, 0, None, Some(&[]))
+        .list_admitted_at(access, "", "", "", None, 1, 0, None, Some(&[]), None, (None,None))
         .await
         .unwrap();
     assert_eq!(total, 0);
     assert!(none.is_empty());
     let (one, total) = store
-        .list_admitted_at(access, "", "", "", None, 1, 1, None, Some(&[group]))
+        .list_admitted_at(access, "", "", "", None, 1, 1, None, Some(&[group]), None, (None,None))
         .await
         .unwrap();
     assert_eq!(total, 2);
@@ -1378,6 +1378,8 @@ async fn multiple_sync_common_group_filter_precedes_count_and_page_even_for_admi
             0,
             None,
             Some(&[Uuid::new_v4()]),
+            None,
+            (None,None),
         )
         .await
         .unwrap();

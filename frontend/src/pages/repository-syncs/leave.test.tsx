@@ -135,7 +135,7 @@ function mount(
     ],
     {
       initialEntries: [
-        withConnection(options.location ?? path + '?project_scope=all&provider=github'),
+        withConnection(options.location ?? path + '?view_projects=none&provider=github'),
       ],
     },
   )
@@ -244,7 +244,7 @@ describe('repository synchronization leave safety', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     await act(() =>
       fixture.router.navigate(
-        withConnection(`${path}?project_scope=all&namespace_id=${namespace}&registry_instance_id=${registry}&tab=history`),
+        withConnection(`${path}?view_projects=none&namespace_id=${namespace}&registry_instance_id=${registry}&tab=history`),
       ),
     )
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()

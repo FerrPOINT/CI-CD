@@ -167,6 +167,9 @@ pub(crate) struct CatalogRead {
     proof: ConfirmedSpaceRead,
     pub(crate) groups: Vec<uuid::Uuid>,
     pub(crate) spaces: Vec<SpaceRef>,
+    space_groups: std::collections::HashMap<SpaceRef, uuid::Uuid>,
+    view_bindings: Option<(Vec<uuid::Uuid>, Vec<uuid::Uuid>)>,
+    view_deadline: Option<std::time::Instant>,
 }
 /// Middleware-only marker: read membership has been replaced by common policy.
 #[derive(Clone)]
@@ -217,14 +220,18 @@ pub(crate) async fn read_catalog(
         .collect();
     let mut spaces = Vec::new();
     let mut groups = Vec::new();
+    let mut space_groups = std::collections::HashMap::new();
     for (group, registry_instance_id, space_id) in rows {
         let space = SpaceRef { registry_instance_id, space_id };
         if readable.contains(&space) {
+            if let Some(group) = group {
+                space_groups.insert(space.clone(), group);
+                groups.push(group);
+            }
             spaces.push(space);
-            groups.extend(group);
         }
     }
-    Ok(CatalogRead { proof, groups, spaces })
+    Ok(CatalogRead { proof, groups, spaces, space_groups, view_bindings: None, view_deadline: None })
 }
 /// Only these human GET/HEAD adapters consume this repository read proof.
 /// Writes, CI, downloads and machine adapters need their own effect boundary.
@@ -472,20 +479,115 @@ pub(crate) async fn repository_request_storage(
     storage.map(Some).ok_or_else(ApiError::not_found)
 }
 
+/// SQL predicate with explicit parameter positions for paired group / repository
+/// references. The surrounding query must expose repository_catalog as r.
+pub(crate) fn view_repository_predicate(groups: usize, repositories: usize) -> String {
+    format!("(${groups}::uuid[] IS NULL OR EXISTS (
+        SELECT 1 FROM unnest(${groups}::uuid[],${repositories}::uuid[]) AS view_repo(group_id,id)
+        WHERE view_repo.group_id=r.group_id AND view_repo.id=r.id
+    ))")
+}
+
 impl CatalogRead {
+    pub(crate) fn delegation(
+        &self,
+    ) -> Result<(pdlc_shared::space_access::SpaceReadDelegation, i64), ApiError> {
+        Ok((
+            self.proof.read_delegation().map_err(owner_error)?,
+            self.proof.admission().map_err(owner_error)?.policy_revision,
+        ))
+    }
+
+    pub(crate) fn limit_view(
+        &mut self,
+        validity: pdlc_shared::space_access::AdmissionValidity,
+    ) -> Result<(), ApiError> {
+        let identity = self.proof.admission().map_err(owner_error)?.identity.clone();
+        let clock = pdlc_shared::space_lifecycle::SpaceOwnerAuthority::confirmed(identity, validity)
+            .ok_or_else(ApiError::forbidden)?
+            .restrict_deadline(self.view_deadline.unwrap_or_else(|| self.proof.monotonic_deadline()));
+        self.view_deadline = Some(clock.monotonic_deadline());
+        Ok(())
+    }
+
+    /// Apply a user view inside the original Forge read decision. The grouped
+    /// repository bindings stay paired until the consuming SQL query executes.
+    pub(crate) async fn select_view(
+        mut self,
+        view: pdlc_shared::view_selection::ViewSelection,
+        identity: &crate::api::authz_mw::VerifiedRequestIdentity,
+    ) -> Result<Self, ApiError> {
+        if let Some(spaces) = view.spaces {
+            let projected: std::collections::HashSet<_> = self.spaces.iter().collect();
+            let unconfirmed: Vec<_> = spaces.iter().filter(|space| !projected.contains(space)).cloned().collect();
+            if !unconfirmed.is_empty() {
+                let additional = identity.confirm_spaces(client().await?, &unconfirmed).await?;
+                let original = self.proof.admission().map_err(owner_error)?;
+                let decision = additional.admission().map_err(owner_error)?;
+                if (original.policy_revision, &original.identity) != (decision.policy_revision, &decision.identity) {
+                    return Err(ApiError::service_unavailable("space_admission_changed"));
+                }
+                let readable: std::collections::HashSet<_> =
+                    additional.readable_spaces().map_err(owner_error)?.into_iter().collect();
+                if unconfirmed.iter().any(|space| !readable.contains(space)) {
+                    return Err(ApiError::forbidden());
+                }
+                self.limit_view(decision.validity)?;
+                self.view_deadline = self.view_deadline.map(|current| current.min(additional.monotonic_deadline()));
+            }
+            self.groups = spaces.iter().filter_map(|space| self.space_groups.get(space).copied()).collect();
+            self.spaces = spaces;
+        }
+        if let Some(projects) = view.projects {
+            if projects.is_empty() {
+                self.view_bindings = Some((Vec::new(), Vec::new()));
+            } else {
+                if self.spaces.is_empty() {
+                    return Err(ApiError::forbidden());
+                }
+                let (actor, revision) = self.delegation()?;
+                let reply = crate::development_workspaces::tracker::view_repositories(
+                    self.spaces.clone(), projects, actor, revision,
+                ).await?;
+                self.limit_view(reply.validity)?;
+                self.view_bindings = Some(reply.bindings.into_iter().filter_map(|binding| {
+                    self.space_groups.get(&binding.space).map(|group| (*group, binding.repository_id))
+                }).unzip());
+            }
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn view_bindings(&self) -> (Option<&[uuid::Uuid]>, Option<&[uuid::Uuid]>) {
+        self.view_bindings.as_ref().map_or((None, None), |(groups, repositories)| {
+            (Some(groups.as_slice()), Some(repositories.as_slice()))
+        })
+    }
+
     pub(crate) fn response(
         self,
         response: axum::response::Response,
     ) -> Result<axum::response::Response, ApiError> {
-        read_response(self.proof, response)
+        read_response_until(self.proof, self.view_deadline, response)
     }
 }
 
 pub(crate) fn read_response(
     proof: ConfirmedSpaceRead,
+    response: axum::response::Response,
+) -> Result<axum::response::Response, ApiError> {
+    read_response_until(proof, None, response)
+}
+
+fn read_response_until(
+    proof: ConfirmedSpaceRead,
+    deadline: Option<std::time::Instant>,
     mut response: axum::response::Response,
 ) -> Result<axum::response::Response, ApiError> {
     proof.admission().map_err(owner_error)?;
+    if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+        return Err(ApiError::forbidden());
+    }
     response.headers_mut().insert(
         axum::http::header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("private, no-store"),
@@ -493,7 +595,7 @@ pub(crate) fn read_response(
     let (parts, body) = response.into_parts();
     use tokio_stream::StreamExt;
     let stream = body.into_data_stream().map(move |chunk| {
-        if !proof.is_current() {
+        if !proof.is_current() || deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
             Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "space_admission_expired",

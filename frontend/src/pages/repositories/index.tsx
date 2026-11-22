@@ -15,18 +15,22 @@ import {
   ErrorState,
   TextLink,
 } from "@pdlc/ui/ui";
-import { withNamespaceLocation } from "@pdlc/ui/lib";
+import { transportViewSelection, withNamespaceLocation } from "@pdlc/ui/lib";
+import { useViewSearch } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
 import type { components } from "@/api/schema";
 export function RepositoriesPage() {
   const canAdmin = useForgePermissions()?.permits([], true) === true;
-  const [offset, setOffset] = useState(0);
+  const view = useViewSearch();
+  const [page, setPage] = useState({ view, offset: 0 });
+  const offset = page.view === view ? page.offset : 0;
+  const setOffset = (offset: number) => setPage({ view, offset });
   const [search, setSearch] = useState("");
   const catalog = useQuery({
-    queryKey: ["repository-catalog", offset, search],
+    queryKey: ["repository-catalog", view, search, offset],
     queryFn: ({ signal }) =>
       api<components["schemas"]["CatalogPage"]>(
-        `/catalog/repositories?limit=50&offset=${offset}&search=${encodeURIComponent(search)}`,
+        transportViewSelection(`/catalog/repositories?limit=50&offset=${offset}&search=${encodeURIComponent(search)}`, view),
         { signal },
       ),
   });
@@ -38,7 +42,7 @@ export function RepositoriesPage() {
           <>
             {canAdmin && (
               <TextLink asChild>
-                <Link to="/spaces?project_scope=all">
+                <Link to="/spaces">
                   Добавить репозиторий в проект
                 </Link>
               </TextLink>
@@ -66,7 +70,7 @@ export function RepositoriesPage() {
             <Card asChild interactive key={repo.id}>
               <Link
                 to={withNamespaceLocation(
-                  `/catalog/repositories/${repo.id}?project_scope=all`,
+                  `/catalog/repositories/${repo.id}`,
                   repo.namespace ?? null,
                 )}
               >
@@ -99,7 +103,7 @@ export function RepositoriesPage() {
       )}
       <PageNavigation
         page={Math.ceil(offset / 50) + 1}
-        hasNext={!!catalog.data && catalog.data.items.length >= 50}
+        hasNext={!!catalog.data && offset + 50 < catalog.data.total}
         onPageChange={(nextPage) =>
           setOffset(
             nextPage < Math.ceil(offset / 50) + 1

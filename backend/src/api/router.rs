@@ -155,6 +155,11 @@ pub(crate) fn build_router_with_cors(
             "/api/v1/workspace-spaces",
             get(crate::workspace_spaces::list),
         )
+        .route("/api/v1/view-spaces", get(crate::workspace_spaces::view_spaces))
+        .route(
+            "/api/v1/view-projects",
+            get(crate::workspace_spaces::view_projects),
+        )
         .route(
             "/api/v1/workspace-spaces/{registry}/{space}",
             get(crate::workspace_spaces::get),

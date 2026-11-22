@@ -1,19 +1,62 @@
 //! Forge catalog and execution history scoped by admitted owner spaces.
 use crate::api::{ApiError, AppState};
 use crate::api::authz_mw::VerifiedRequestIdentity;
-use crate::space_admission::CatalogRead;
+use crate::space_admission::{CatalogRead, view_repository_predicate};
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
     response::{IntoResponse, Response},
 };
 use chrono::{DateTime, Utc};
-use pdlc_shared::space_access::SpaceRef;
+use pdlc_auth_core::service_bridge::{SpaceAdmissionError, SpaceCatalogClient};
+use pdlc_shared::{
+    project_spaces::ProjectContextSelector,
+    space_access::{ProjectRef, SpaceRef},
+    space_catalog::{SpaceCatalogQuery, VisibleSpaceCatalogV2},
+    view_selection::{ViewSelection, ViewSelectionQuery},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
+
+static SPACE_CATALOG: tokio::sync::OnceCell<SpaceCatalogClient> = tokio::sync::OnceCell::const_new();
+
+#[utoipa::path(get,operation_id="forge_visible_platform_spaces",path="/api/v1/view-spaces",
+    tag="workspace-spaces",params(("limit"=Option<i64>,Query,minimum=1,maximum=10),
+        ("offset"=Option<i64>,Query,minimum=0),("q"=Option<String>,Query,max_length=200)),
+    responses((status=200,body=VisibleSpaceCatalogV2),(status=400),(status=403),(status=503)))]
+pub(crate) async fn view_spaces(
+    Extension(identity): Extension<VerifiedRequestIdentity>,
+    Query(query): Query<SpaceCatalogQuery>,
+) -> Result<Response, ApiError> {
+    if !query.valid() {
+        return Err(ApiError::bad_request("invalid_space_catalog_query"));
+    }
+    identity.require_scope("ci-cd:read")?;
+    let actor = identity.central.as_ref().ok_or_else(ApiError::forbidden)?;
+    let client = SPACE_CATALOG.get_or_try_init(|| async {
+        let url = std::env::var("CICD_SPACES__CATALOG_URL")
+            .map_err(|_| ApiError::service_unavailable("space_catalog_not_configured"))?;
+        let token = std::env::var("CICD_SPACES__ADMISSION_TOKEN")
+            .map_err(|_| ApiError::service_unavailable("space_catalog_not_configured"))?;
+        SpaceCatalogClient::new(&url, token, "ci-cd")
+            .map_err(|_| ApiError::service_unavailable("space_catalog_configuration_invalid"))
+    }).await?;
+    let read = client.query(&crate::central_auth::BRIDGE, actor, &query).await.map_err(|error| match error {
+        SpaceAdmissionError::Expired => ApiError::forbidden(),
+        _ => ApiError::service_unavailable("space_catalog_unavailable"),
+    })?;
+    let page = read.into_catalog().map_err(crate::space_admission::owner_error)?;
+    identity.original_deadline()?;
+    let mut response = Json(page).into_response();
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, no-store"),
+    );
+    Ok(response)
+}
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct WorkspaceSpace {
@@ -34,6 +77,8 @@ pub struct WorkspaceSpacePage {
 }
 #[derive(Default, Deserialize, utoipa::IntoParams)]
 pub struct WorkspaceQuery {
+    pub view_spaces: Option<String>,
+    pub view_projects: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
     pub search: Option<String>,
@@ -47,6 +92,10 @@ pub struct WorkspaceQuery {
     pub approval_state: Option<String>,
 }
 impl WorkspaceQuery {
+    fn selection(&self) -> Result<ViewSelection, ApiError> {
+        parse_view_selection(self.view_spaces.clone(), self.view_projects.clone())
+    }
+
     fn bounds(&self) -> (i64, i64) {
         (
             self.limit.unwrap_or(50).clamp(1, 100),
@@ -57,6 +106,91 @@ impl WorkspaceQuery {
         self.search.as_deref().unwrap_or("").trim().to_lowercase()
     }
 }
+pub(crate) fn parse_view_selection(
+    view_spaces: Option<String>,
+    view_projects: Option<String>,
+) -> Result<ViewSelection, ApiError> {
+    ViewSelectionQuery { view_spaces, view_projects }.checked()
+        .map_err(|error| ApiError::bad_request(error.to_string()))
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+pub struct ViewProjectQuery {
+    view_spaces: Option<String>,
+    view_projects: Option<String>,
+    q: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct ViewProjectChoice {
+    project: ProjectRef,
+    name: String,
+    key: String,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct ViewProjectPage {
+    items: Vec<ViewProjectChoice>,
+    total: u64,
+}
+
+#[utoipa::path(
+    get, path="/api/v1/view-projects", params(ViewProjectQuery), tag="workspace-spaces",
+    responses((status=200,body=ViewProjectPage),(status=400),(status=403),(status=503))
+)]
+pub(crate) async fn view_projects(
+    State(state): State<Arc<AppState>>,
+    Extension(identity): Extension<VerifiedRequestIdentity>,
+    Query(query): Query<ViewProjectQuery>,
+) -> Result<Response, ApiError> {
+    let view = parse_view_selection(query.view_spaces, query.view_projects)?;
+    let limit = query.limit.unwrap_or(20);
+    let offset = query.offset.unwrap_or(0);
+    let q = query.q.map(|q| q.trim().to_owned()).filter(|q| !q.is_empty());
+    if !(1..=100).contains(&limit) || q.as_ref().is_some_and(|q| q.chars().count() > 200) {
+        return Err(ApiError::bad_request("invalid_view_project_page"));
+    }
+    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
+    let mut catalog = admitted_catalog(pool, &identity).await?
+        .select_view(ViewSelection { spaces: view.spaces, projects: None }, &identity).await?;
+    if catalog.spaces.is_empty() || view.projects.as_ref().is_some_and(Vec::is_empty) {
+        return catalog.response(Json(ViewProjectPage { items: Vec::new(), total: 0 }).into_response());
+    }
+    let exact = view.projects.is_some();
+    let selector = match view.projects {
+        Some(projects) => ProjectContextSelector::Projects { projects },
+        None => ProjectContextSelector::Spaces {
+            spaces: catalog.spaces.clone(),
+            limit, offset, q: q.clone(),
+        },
+    };
+    let (actor, policy_revision) = catalog.delegation()?;
+    let result = crate::development_workspaces::tracker::project_contexts(
+        selector, actor, policy_revision,
+    ).await?;
+    catalog.limit_view(result.actor.validity)?;
+    let selected = catalog.spaces.iter().collect::<std::collections::HashSet<_>>();
+    let mut items = result.projects.into_iter()
+        .filter(|item| item.links.spaces.iter().any(|space| selected.contains(space)))
+        .map(|item| ViewProjectChoice { project: item.links.project, name: item.name, key: item.key })
+        .collect::<Vec<_>>();
+    let total = if exact {
+        if let Some(q) = q {
+            let q = q.to_lowercase();
+            items.retain(|item| format!("{} {}", item.key, item.name).to_lowercase().contains(&q));
+        }
+        items.sort_by(|a, b| (&a.key, a.project.project_id).cmp(&(&b.key, b.project.project_id)));
+        let total = items.len() as u64;
+        items = items.into_iter().skip(offset as usize).take(limit as usize).collect();
+        total
+    } else {
+        result.total
+    };
+    catalog.response(Json(ViewProjectPage { items, total }).into_response())
+}
+
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct WorkspaceSummary {
     pub spaces: i64,
@@ -98,14 +232,16 @@ pub(crate) async fn all_pipelines(
 ) -> Result<Response, ApiError> {
     executions(&state, &identity, None, None, query, false).await
 }
-#[utoipa::path(get,operation_id="forge_workspace_all_summary",path="/api/v1/workspace-summary",tag="workspace-spaces",responses((status=200,body=WorkspaceSummary)))]
+#[utoipa::path(get,operation_id="forge_workspace_all_summary",path="/api/v1/workspace-summary",tag="workspace-spaces",params(ViewSelectionQuery),responses((status=200,body=WorkspaceSummary)))]
 pub(crate) async fn all_summary(
     State(state): State<Arc<AppState>>,
     Extension(identity): Extension<VerifiedRequestIdentity>,
+    Query(query): Query<ViewSelectionQuery>,
 ) -> Result<Response, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let catalog = admitted_catalog(pool, &identity).await?;
-    let summary = summarize(pool, catalog.spaces.len() as i64, &catalog.groups).await?;
+    let view = query.checked().map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let catalog = admitted_catalog(pool, &identity).await?.select_view(view, &identity).await?;
+    let summary = summarize(pool, catalog.spaces.len() as i64, &catalog, None).await?;
     catalog.response(Json(summary).into_response())
 }
 
@@ -114,16 +250,29 @@ pub(crate) async fn admitted_catalog(pool: &PgPool, identity: &VerifiedRequestId
     crate::space_admission::read_catalog(pool, identity, Some(registry)).await
 }
 
-async fn summarize(pool: &PgPool, spaces: i64, groups: &[Uuid]) -> Result<WorkspaceSummary, ApiError> {
-    let row = sqlx::query("WITH scoped_repositories AS (SELECT id FROM repository_catalog WHERE group_id=ANY($1::uuid[])),
+async fn summarize(
+    pool: &PgPool,
+    spaces: i64,
+    scope: &CatalogRead,
+    group: Option<Uuid>,
+) -> Result<WorkspaceSummary, ApiError> {
+    let (view_groups, view_repositories) = scope.view_bindings();
+    let predicate = view_repository_predicate(3, 4);
+    let sql = format!("WITH scoped_repositories AS (
+        SELECT r.id FROM repository_catalog r
+        WHERE r.group_id=ANY($1::uuid[]) AND ($2::uuid IS NULL OR r.group_id=$2)
+          AND {predicate}
+    ),
         scoped_configurations AS (SELECT id FROM projects WHERE repository_id IN (SELECT id FROM scoped_repositories))
         SELECT (SELECT count(*) FROM scoped_repositories) AS repositories,
                (SELECT count(*) FROM scoped_configurations) AS configurations,
                count(*) FILTER(WHERE status='queued') AS queued,
                count(*) FILTER(WHERE status='running') AS running,
                count(*) FILTER(WHERE status='failed') AS failed
-        FROM pipelines WHERE project_id IN (SELECT id FROM scoped_configurations)")
-        .bind(groups).fetch_one(pool).await.map_err(ApiError::internal)?;
+        FROM pipelines WHERE project_id IN (SELECT id FROM scoped_configurations)");
+    let row = sqlx::query(&sql)
+        .bind(&scope.groups).bind(group).bind(view_groups).bind(view_repositories)
+        .fetch_one(pool).await.map_err(ApiError::internal)?;
     Ok(WorkspaceSummary {
         spaces,
         repositories: row.get("repositories"),
@@ -143,13 +292,15 @@ async fn space_group(pool: &PgPool, catalog: &CatalogRead, space: SpaceRef) -> R
         .fetch_optional(pool).await.map_err(ApiError::internal)?
         .ok_or_else(ApiError::not_found)
 }
-const SPACE_SELECT: &str = "SELECT c.registry_instance_id,c.space_id,c.group_id,c.state,
-    c.command#>>'{metadata,name}' AS name,c.command#>>'{metadata,slug}' AS slug,g.slug AS group_slug,
-    (SELECT count(*) FROM repository_catalog r WHERE r.group_id=c.group_id) AS repositories,
+fn space_select(scope: &str) -> String {
+    format!("SELECT c.registry_instance_id,c.space_id,c.group_id,c.state,
+    c.command#>>'{{metadata,name}}' AS name,c.command#>>'{{metadata,slug}}' AS slug,g.slug AS group_slug,
+    (SELECT count(*) FROM repository_catalog r WHERE r.group_id=c.group_id {scope}) AS repositories,
     (SELECT pl.status FROM pipelines pl JOIN projects p ON p.id=pl.project_id
-     JOIN repository_catalog r ON r.id=p.repository_id WHERE r.group_id=c.group_id
+     JOIN repository_catalog r ON r.id=p.repository_id WHERE r.group_id=c.group_id {scope}
      ORDER BY pl.created_at DESC,pl.id DESC LIMIT 1) AS latest_status
-    FROM forge_space_catalog c LEFT JOIN git_groups g ON g.id=c.group_id";
+    FROM forge_space_catalog c LEFT JOIN git_groups g ON g.id=c.group_id")
+}
 
 #[utoipa::path(get,operation_id="forge_workspace_space_list",path="/api/v1/workspace-spaces",tag="workspace-spaces",params(WorkspaceQuery),responses((status=200,body=WorkspaceSpacePage),(status=503,description="Space admission unavailable")))]
 pub(crate) async fn list(
@@ -159,16 +310,21 @@ pub(crate) async fn list(
 ) -> Result<Response, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
-    let catalog = crate::space_admission::read_catalog(pool, &identity, Some(registry)).await?;
+    let selection = query.selection()?;
+    let catalog = crate::space_admission::read_catalog(pool, &identity, Some(registry))
+        .await?.select_view(selection, &identity).await?;
     let spaces = catalog.spaces.iter().map(|space| space.space_id).collect::<Vec<_>>();
     let filter = " WHERE c.registry_instance_id=$1 AND c.space_id=ANY($2::uuid[]) AND c.state<>'archived'
         AND position($3 in lower((c.command#>>'{metadata,name}') || ' ' || (c.command#>>'{metadata,slug}')))>0";
     let search = query.search();
     let (limit, offset) = query.bounds();
+    let (view_groups, view_repositories) = catalog.view_bindings();
+    let select = space_select(&format!("AND {}", view_repository_predicate(6, 7)));
     let items = sqlx::query_as(&format!(
-        "{SPACE_SELECT}{filter} ORDER BY name,c.space_id LIMIT $4 OFFSET $5"
+        "{select}{filter} ORDER BY name,c.space_id LIMIT $4 OFFSET $5"
     ))
     .bind(registry).bind(&spaces).bind(&search).bind(limit).bind(offset)
+    .bind(view_groups).bind(view_repositories)
     .fetch_all(pool).await.map_err(ApiError::internal)?;
     let total = sqlx::query_scalar(&format!("SELECT count(*) FROM forge_space_catalog c{filter}"))
         .bind(registry).bind(&spaces).bind(search)
@@ -187,24 +343,36 @@ pub(crate) async fn get(
     if !catalog.spaces.contains(&SpaceRef { registry_instance_id: registry, space_id: space }) {
         return Err(ApiError::not_found());
     }
+    let select = space_select("");
     let item: WorkspaceSpace = sqlx::query_as(&format!(
-        "{SPACE_SELECT} WHERE c.registry_instance_id=$1 AND c.space_id=$2"
+        "{select} WHERE c.registry_instance_id=$1 AND c.space_id=$2"
     ))
     .bind(registry).bind(space).fetch_optional(pool).await.map_err(ApiError::internal)?
     .ok_or_else(ApiError::not_found)?;
     catalog.response(Json(item).into_response())
 }
 
-#[utoipa::path(get,operation_id="forge_workspace_summary",path="/api/v1/workspace-spaces/{registry}/{space}/summary",tag="workspace-spaces",params(("registry"=Uuid,Path),("space"=Uuid,Path)),responses((status=200,body=WorkspaceSummary)))]
+#[utoipa::path(get,operation_id="forge_workspace_summary",path="/api/v1/workspace-spaces/{registry}/{space}/summary",tag="workspace-spaces",params(("registry"=Uuid,Path),("space"=Uuid,Path),ViewSelectionQuery),responses((status=200,body=WorkspaceSummary)))]
 pub(crate) async fn summary(
     State(state): State<Arc<AppState>>,
     Extension(identity): Extension<VerifiedRequestIdentity>,
     Path((registry, namespace)): Path<(Uuid, Uuid)>,
+    Query(query): Query<ViewSelectionQuery>,
 ) -> Result<Response, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let catalog = admitted_catalog(pool, &identity).await?;
-    let group = space_group(pool, &catalog, SpaceRef { registry_instance_id: registry, space_id: namespace }).await?;
-    let summary = summarize(pool, 1, group.as_slice()).await?;
+    let space = SpaceRef { registry_instance_id: registry, space_id: namespace };
+    let group = space_group(pool, &catalog, space.clone()).await?;
+    let view = query.checked().map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let catalog = catalog.select_view(view, &identity).await?;
+    let includes_space = catalog.spaces.contains(&space);
+    if group.is_none() || !includes_space {
+        return catalog.response(Json(WorkspaceSummary {
+            spaces: i64::from(includes_space),
+            repositories: 0, configurations: 0, queued: 0, running: 0, failed: 0,
+        }).into_response());
+    }
+    let summary = summarize(pool, 1, &catalog, group).await?;
     catalog.response(Json(summary).into_response())
 }
 #[utoipa::path(get,operation_id="forge_workspace_pipelines",path="/api/v1/workspace-spaces/{registry}/{space}/pipelines",tag="workspace-spaces",params(("registry"=Uuid,Path),("space"=Uuid,Path),WorkspaceQuery),responses((status=200,body=ExecutionPage)))]
@@ -305,6 +473,9 @@ async fn executions(
             return Err(ApiError::conflict("environment_configuration_mismatch"));
         }
     }
+    let catalog = catalog.select_view(query.selection()?, identity).await?;
+    let (view_groups, view_repositories) = catalog.view_bindings();
+    let search = query.search();
     let (from, extra, deployment_filter) = if deployment {
         (
             format!("deployments x JOIN environments e ON e.id=x.environment_id JOIN projects p ON p.id=e.project_id JOIN LATERAL ({}) approval ON true", crate::platform::deployment_select("d.id=x.id", "")),
@@ -320,7 +491,9 @@ async fn executions(
     };
     let filter = " JOIN repository_catalog r ON r.id=p.repository_id JOIN git_groups g ON g.id=r.group_id JOIN forge_space_catalog c ON c.group_id=g.id WHERE ($1::uuid IS NULL OR r.group_id=$1) AND ($2::uuid IS NULL OR r.id=$2) AND ($3::uuid IS NULL OR p.id=$3) AND ($4::text IS NULL OR x.status=$4) AND ($5::text IS NULL OR x.git_ref=$5) AND ($6::timestamptz IS NULL OR x.created_at >= $6) AND ($7::timestamptz IS NULL OR x.created_at <= $7)";
     let filter = format!(
-        "{filter}{deployment_filter} AND r.group_id=ANY($10::uuid[])"
+        "{filter}{deployment_filter} AND r.group_id=ANY($10::uuid[]) AND {}
+         AND strpos(lower(g.slug||'/'||r.slug||' '||p.name||' '||x.git_ref),$11)>0",
+        view_repository_predicate(12, 13),
     );
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {from}{filter}"))
         .bind(group)
@@ -333,12 +506,15 @@ async fn executions(
         .bind(query.environment_id)
         .bind(&query.approval_state)
         .bind(&catalog.groups)
+        .bind(&search)
+        .bind(view_groups)
+        .bind(view_repositories)
         .fetch_one(pool)
         .await
         .map_err(ApiError::internal)?;
     let (limit, offset) = query.bounds();
     let sql = format!(
-        "SELECT jsonb_build_object('namespace',jsonb_build_object('registry_instance_id',c.registry_instance_id,'namespace_id',c.space_id),'id',x.id,'repository_id',r.id,'repository_name',g.slug||'/'||r.slug,'configuration_id',p.id,'configuration_name',p.name,'status',x.status,'git_ref',x.git_ref,'created_at',x.created_at,{extra}) FROM {from}{filter} ORDER BY x.created_at DESC,x.id DESC LIMIT $11 OFFSET $12"
+        "SELECT jsonb_build_object('namespace',jsonb_build_object('registry_instance_id',c.registry_instance_id,'namespace_id',c.space_id),'id',x.id,'repository_id',r.id,'repository_name',g.slug||'/'||r.slug,'configuration_id',p.id,'configuration_name',p.name,'status',x.status,'git_ref',x.git_ref,'created_at',x.created_at,{extra}) FROM {from}{filter} ORDER BY x.created_at DESC,x.id DESC LIMIT $14 OFFSET $15"
     );
     let values: Vec<Value> = sqlx::query_scalar(&sql)
         .bind(group)
@@ -351,6 +527,9 @@ async fn executions(
         .bind(query.environment_id)
         .bind(query.approval_state)
         .bind(&catalog.groups)
+        .bind(search)
+        .bind(view_groups)
+        .bind(view_repositories)
         .bind(limit)
         .bind(offset)
         .fetch_all(pool)

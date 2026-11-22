@@ -37,7 +37,9 @@ pub struct RefPage {
     pub total: i64,
 }
 #[derive(Default, Deserialize, utoipa::IntoParams)]
-pub struct SyncQuery {
+pub struct SyncListQuery {
+    pub view_spaces: Option<String>,
+    pub view_projects: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
     pub search: Option<String>,
@@ -45,8 +47,24 @@ pub struct SyncQuery {
     pub state: Option<String>,
     pub group_id: Option<Uuid>,
     pub repository_id: Option<Uuid>,
+}
+
+#[derive(Default, Deserialize, utoipa::IntoParams)]
+pub struct SyncQuery {
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
     pub connection_id: Option<Uuid>,
 }
+
+#[derive(Deserialize, utoipa::IntoParams)]
+pub struct SyncRunsQuery {
+    pub view_spaces: Option<String>,
+    pub view_projects: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+    pub connection_id: Option<Uuid>,
+}
+
 pub(crate) fn api_error(error: Error) -> ApiError {
     match error {
         Error::Invalid(message) => ApiError::bad_request(message),
@@ -122,21 +140,30 @@ async fn writable_lease<'a>(
     Ok(lease)
 }
 
-#[utoipa::path(get,operation_id="forge_repository_sync_list",path="/api/v1/repository-syncs",tag="repository-sync",params(SyncQuery),responses((status=200,body=ConnectionPage),(status=403)))]
+#[utoipa::path(get,operation_id="forge_repository_sync_list",path="/api/v1/repository-syncs",tag="repository-sync",params(SyncListQuery),responses((status=200,body=ConnectionPage),(status=403)))]
 pub(crate) async fn list(
     State(state): State<Arc<AppState>>,
     Extension(claims): Extension<cicd_app::auth::AccessClaims>,
-    Query(query): Query<SyncQuery>,
+    Query(query): Query<SyncListQuery>,
     identity: Option<Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
 ) -> Result<Response, ApiError> {
     let sync_store = store(&state)?;
-    let admission = if claims.role == "service_account" {
-        None
+    let view = crate::workspace_spaces::parse_view_selection(query.view_spaces, query.view_projects)?;
+    let scoped = view.spaces.is_some() || view.projects.is_some();
+    let enforced = claims.role != "service_account" && crate::space_admission::active(&sync_store.pool).await?;
+    let admission = if scoped || enforced {
+        if claims.role == "service_account" {
+            return Err(ApiError::forbidden());
+        }
+        let Extension(identity) = identity.ok_or_else(ApiError::forbidden)?;
+        Some(crate::workspace_spaces::admitted_catalog(&sync_store.pool, &identity).await?.select_view(view, &identity).await?)
     } else {
-        crate::space_admission::catalog_read(&sync_store.pool, identity.map(|value| value.0))
-            .await?
+        None
     };
     let groups = admission.as_ref().map(|scope| scope.groups.as_slice());
+    let admitted_groups = if enforced { groups } else { None };
+    let view_groups = if scoped { groups } else { None };
+    let bindings = admission.as_ref().map_or((None, None), |scope| scope.view_bindings());
     let provider = query.provider.as_deref().unwrap_or("");
     let status = query.state.as_deref().unwrap_or("");
     if !["", "gitlab", "github"].contains(&provider)
@@ -168,7 +195,9 @@ pub(crate) async fn list(
             query.limit.unwrap_or(20),
             query.offset.unwrap_or(0),
             query.repository_id,
-            groups,
+            admitted_groups,
+            view_groups,
+            bindings,
         )
         .await
         .map_err(api_error)?;
@@ -384,16 +413,35 @@ pub(crate) async fn start(
         .map_err(api_error)?;
     Ok((StatusCode::ACCEPTED, Json(run)))
 }
-#[utoipa::path(get,operation_id="forge_repository_sync_runs",path="/api/v1/catalog/repositories/{id}/sync/runs",tag="repository-sync",params(("id"=Uuid,Path),SyncQuery),responses((status=200,body=RunPage)))]
+#[utoipa::path(get,operation_id="forge_repository_sync_runs",path="/api/v1/catalog/repositories/{id}/sync/runs",tag="repository-sync",params(("id"=Uuid,Path),SyncRunsQuery),responses((status=200,body=RunPage)))]
 pub(crate) async fn runs(
     State(state): State<Arc<AppState>>,
     Extension(claims): Extension<cicd_app::auth::AccessClaims>,
     common: Option<Extension<crate::space_admission::RepositoryRead>>,
     Path(id): Path<Uuid>,
-    Query(query): Query<SyncQuery>,
-) -> Result<Json<RunPage>, ApiError> {
+    Query(query): Query<SyncRunsQuery>,
+    identity: Option<Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
+) -> Result<Response, ApiError> {
     authorize(&state, id, &claims, false, common.is_some()).await?;
-    let (items, total) = store(&state)?
+    let sync_store = store(&state)?;
+    let view = crate::workspace_spaces::parse_view_selection(query.view_spaces, query.view_projects)?;
+    let catalog = if view.spaces.is_some() || view.projects.is_some() {
+        let Extension(identity) = identity.ok_or_else(ApiError::forbidden)?;
+        let catalog = crate::workspace_spaces::admitted_catalog(&sync_store.pool, &identity).await?
+            .select_view(view, &identity).await?;
+        let (groups, repositories) = catalog.view_bindings();
+        let predicate = crate::space_admission::view_repository_predicate(3, 4);
+        let included: bool = sqlx::query_scalar(&format!(
+            "SELECT EXISTS(SELECT 1 FROM repository_catalog r
+                WHERE r.id=$1 AND r.group_id=ANY($2::uuid[]) AND {predicate})"
+        )).bind(id).bind(&catalog.groups).bind(groups).bind(repositories)
+            .fetch_one(&sync_store.pool).await.map_err(ApiError::internal)?;
+        if !included {
+            return catalog.response(Json(RunPage { items: Vec::new(), total: 0 }).into_response());
+        }
+        Some(catalog)
+    } else { None };
+    let (items, total) = sync_store
         .runs_at(
             id,
             query.connection_id.unwrap_or(id),
@@ -402,7 +450,11 @@ pub(crate) async fn runs(
         )
         .await
         .map_err(api_error)?;
-    Ok(Json(RunPage { items, total }))
+    let response = Json(RunPage { items, total }).into_response();
+    match catalog {
+        Some(catalog) => catalog.response(response),
+        None => Ok(response),
+    }
 }
 #[utoipa::path(get,operation_id="forge_repository_sync_run",path="/api/v1/catalog/repositories/{id}/sync/runs/{run_id}",tag="repository-sync",params(("id"=Uuid,Path),("run_id"=Uuid,Path),SyncQuery),responses((status=200,body=SyncRun),(status=404)))]
 pub(crate) async fn run(
