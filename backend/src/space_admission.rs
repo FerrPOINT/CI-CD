@@ -535,8 +535,8 @@ impl CatalogRead {
                 self.limit_view(decision.validity)?;
                 self.view_deadline = self.view_deadline.map(|current| current.min(additional.monotonic_deadline()));
             }
-            self.groups = spaces.iter().filter_map(|space| self.space_groups.get(space).copied()).collect();
-            self.spaces = spaces.clone();
+            self.spaces.retain(|space| spaces.contains(space));
+            self.groups = self.spaces.iter().filter_map(|space| self.space_groups.get(space).copied()).collect();
         }
         if let Some(projects) = view.projects {
             if projects.is_empty() {
