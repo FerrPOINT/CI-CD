@@ -2,8 +2,8 @@
 
 use crate::api::{ApiError, AppState};
 use cicd_domain::development_workspace::SelectedSource;
-use cicd_infra::development_workspace::Workspace;
-use pdlc_shared::resource_context::{NamespaceRef, OwnerCommand};
+use pdlc_shared::space_access::SpaceRef;
+use cicd_domain::helm_deploy::HelmDeploySpec;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgExecutor;
@@ -161,60 +161,33 @@ fn valid_clone_url(url: &reqwest::Url, public_git_origin: Option<&reqwest::Url>)
 
 pub(super) struct ProjectSourceGroup {
     pub(super) id: Uuid,
-    pub(super) namespace: NamespaceRef,
-    tracker_instance: Uuid,
-    tracker_project: Uuid,
+    pub(super) space: SpaceRef,
     slug: String,
-}
-
-impl ProjectSourceGroup {
-    pub(super) fn require_tracker_project(&self, workspace: &Workspace) -> Result<(), ApiError> {
-        if self.tracker_instance != workspace.tracker_instance_id
-            || self.tracker_project != workspace.tracker_project_id
-        {
-            return Err(ApiError::forbidden());
-        }
-        Ok(())
-    }
 }
 
 pub(super) async fn project_source_group(
     db: impl PgExecutor<'_>,
     primary: Uuid,
 ) -> Result<ProjectSourceGroup, ApiError> {
-    let (id, slug, registry_instance_id, namespace_id, command, tracker_instance, tracker_project) =
-        sqlx::query_as::<_, (Uuid, String, Uuid, Uuid, Value, Uuid, Uuid)>(
-        "SELECT g.id,g.slug,b.registry_instance_id,b.namespace_id,b.command,
-                w.tracker_instance_id,w.tracker_project_id
+    let (id, slug, registry_instance_id, space_id) = sqlx::query_as(
+        "SELECT g.id,g.slug,c.registry_instance_id,c.space_id
          FROM repository_catalog r
          JOIN git_groups g ON g.id=r.group_id
-         JOIN forge_namespace_bindings b ON b.resource_id=g.id
-         JOIN forge_workspace_projects w USING (registry_instance_id,namespace_id)
-         WHERE r.id=$1 AND r.kind='hosted' AND r.ready AND b.state='active'
-           AND w.state='active' AND forge_effective_group_state(g.id)='active'",
-        )
-        .bind(primary)
-        .fetch_optional(db)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(ApiError::forbidden)?;
-    let namespace = NamespaceRef {
-        registry_instance_id,
-        namespace_id,
-    };
-    let command: OwnerCommand = serde_json::from_value(command).map_err(|_| ApiError::forbidden())?;
-    crate::namespace::validate_projection(&command)?;
-    if command.namespace != namespace
-        || command.resource.resource_id != id
-        || command.state != "active"
-    {
-        return Err(ApiError::forbidden());
-    }
+         JOIN forge_space_catalog c ON c.group_id=r.group_id
+         WHERE r.id=$1 AND r.kind='hosted' AND r.ready AND c.state='active'
+         FOR SHARE OF c",
+    )
+    .bind(primary)
+    .fetch_optional(db)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(ApiError::forbidden)?;
     Ok(ProjectSourceGroup {
         id,
-        namespace,
-        tracker_instance,
-        tracker_project,
+        space: SpaceRef {
+            registry_instance_id,
+            space_id,
+        },
         slug,
     })
 }
@@ -547,7 +520,7 @@ pub(crate) fn delivery_environment(plan: &Value) -> Result<Option<Uuid>, ApiErro
     let mut selected = None;
     for job in jobs.values() {
         if let Some(value) = job.get("helm_deploy") {
-            let spec: crate::domain::helm_deploy::HelmDeploySpec =
+            let spec: HelmDeploySpec =
                 serde_json::from_value(value.clone()).map_err(|_| invalid())?;
             spec.validate().map_err(|_| invalid())?;
             if selected.replace(spec.environment_id).is_some() { return Err(invalid()); }

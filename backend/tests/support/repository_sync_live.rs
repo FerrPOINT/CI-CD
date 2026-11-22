@@ -818,7 +818,7 @@ impl Live {
             .await
             .unwrap();
         let authorization = format!("forge_sat_fixture_{}", Uuid::new_v4().simple());
-        sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,principal_type,service_account_id,project_id,scopes) VALUES($1,'QA sync', $2,'fixture','service_account',$3,$4,ARRAY['api:read','api:write','git:read','git:write'])").bind(Uuid::new_v4()).bind(cicd::auth::hash_token(&authorization)).bind(account).bind(project).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,principal_type,service_account_id,project_id,scopes) VALUES($1,'QA sync', $2,'fixture','service_account',$3,$4,ARRAY['api:read','api:write','git:read','git:write'])").bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(&authorization)).bind(account).bind(project).execute(&pool).await.unwrap();
         let provider = std::env::var("CICD_SYNC_LIVE_PROVIDER").unwrap();
         let origin = std::env::var("CICD_SYNC_LIVE_ORIGIN").unwrap();
         let path = std::env::var("CICD_SYNC_LIVE_REPOSITORY").unwrap();
@@ -1265,7 +1265,20 @@ async fn all_directions_modes_tags_conflicts_and_actual_schedule() {
     })
     .await
     .unwrap();
-    let response=f.api.clone().oneshot(Request::post("/api/v1/internal/git-push").header("content-type","application/json").body(Body::from(serde_json::json!({"repository_id":f.repository,"repository":f.local.file_stem().unwrap().to_str().unwrap(),"ref_name":ci,"new_rev":a}).to_string())).unwrap()).await.unwrap();
+    let response = f
+        .api
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/internal/git-push")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"repository_id":f.repository,"ref_name":ci,"new_rev":a})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pipelines WHERE project_id=$1")
@@ -1342,7 +1355,7 @@ async fn all_directions_modes_tags_conflicts_and_actual_schedule() {
         });
         f.local(&name, &b).await;
         // The existing post-receive HTTP ingress signals the real scheduler.
-        let response=f.api.clone().oneshot(Request::post("/api/v1/internal/git-push").header("content-type","application/json").body(Body::from(serde_json::json!({"repository_id":f.repository,"repository":f.local.file_stem().unwrap().to_str().unwrap(),"ref_name":name,"new_rev":b}).to_string())).unwrap()).await.unwrap();
+        let response=f.api.clone().oneshot(Request::post("/api/v1/internal/git-push").header("content-type","application/json").body(Body::from(serde_json::json!({"repository_id":f.repository,"ref_name":name,"new_rev":b}).to_string())).unwrap()).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let run = f.automatic(previous, "git_change", 30).await;
         f.ref_result(run.id, &name, "applied").await;
@@ -1639,7 +1652,7 @@ async fn viewer_login_reads_history_but_cannot_mutate_real_connection() {
         .unwrap();
     sqlx::query("INSERT INTO user_credentials(user_id,password_hash) VALUES($1,$2)")
         .bind(viewer)
-        .bind(cicd::auth::hash_password(password).unwrap())
+        .bind(cicd_app::auth::hash_password(password).unwrap())
         .execute(&f.pool)
         .await
         .unwrap();
@@ -1814,7 +1827,7 @@ async fn actual_receive_pack_and_pr_merge_signal_automatic_sync() {
         .unwrap();
     sqlx::query("INSERT INTO user_credentials(user_id,password_hash) VALUES($1,$2)")
         .bind(developer)
-        .bind(cicd::auth::hash_password(password).unwrap())
+        .bind(cicd_app::auth::hash_password(password).unwrap())
         .execute(&f.pool)
         .await
         .unwrap();
@@ -1831,7 +1844,6 @@ async fn actual_receive_pack_and_pr_merge_signal_automatic_sync() {
     assert_eq!(f.manual().await.state, "success");
     let git_config = cicd::git_host::GitConfig {
         root: f.root.clone(),
-        token: None,
         internal_token: None,
     };
     cicd::git_host::ensure_post_receive_hooks(&f.pool, &git_config).await;

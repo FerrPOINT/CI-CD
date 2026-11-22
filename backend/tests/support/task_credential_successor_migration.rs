@@ -1,11 +1,11 @@
 //! Real populated 0094 -> 0095 upgrade; synthetic custody, never Auth/native admission.
 use super::*;
-use cicd::domain::sdlc_workspace::{
+use cicd::store::sdlc_workspace as ledger;
+use cicd_app::repository_sync::Crypto;
+use cicd_domain::sdlc_workspace::{
     TaskWorkspaceIntent, WorkspaceAccess, WorkspaceOperationBlocker, WorkspaceOperationReceipt,
     WorkspaceOperationRequest, WorkspaceOperationStatus, WorkspaceRole, WorkspaceTaskBinding,
 };
-use cicd::store::sdlc_workspace as ledger;
-use cicd_app::repository_sync::Crypto;
 use serde_json::{Value, json};
 
 const BUSINESS: &str = "SELECT jsonb_build_object(
@@ -58,7 +58,7 @@ async fn seed_0094(pool: &sqlx::PgPool, delegated: bool) {
             .await
             .unwrap();
         sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,project_id,scopes,principal_type,service_account_id) VALUES($1,'history',$2,'fixture-only',$3,ARRAY['api:read','api:write'],'service_account',$4)")
-            .bind(token_id).bind(cicd::auth::hash_token("history-not-an-issued-SAT"))
+            .bind(token_id).bind(cicd_app::auth::hash_token("history-not-an-issued-SAT"))
             .bind(project).bind(subject).execute(pool).await.unwrap();
     }
     sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,commit_sha,status) VALUES($1,$2,$3,$3,'running')")
@@ -163,7 +163,7 @@ async fn seed_0094(pool: &sqlx::PgPool, delegated: bool) {
         let encrypted = cicd_infra::secrets::Secrets(Some([29; 32]))
             .seal(&plaintext)
             .unwrap();
-        let credential = json!({"subject":subject,"fingerprint":cicd::auth::hash_token(token),
+        let credential = json!({"subject":subject,"fingerprint":cicd_app::auth::hash_token(token),
             "context_hash":hash,"context":context,"encrypted_child":encrypted});
         ledger::append_delegated_task_pipeline(
             &mut conn,

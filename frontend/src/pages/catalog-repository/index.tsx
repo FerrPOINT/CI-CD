@@ -34,7 +34,7 @@ import { ExecutionList } from "@/widgets/execution-list";
 import { useWorkspace, workspacePath } from "@/api/workspaces";
 
 import type { components } from "@/api/schema";
-import { useNamespaceContext } from "@/widgets/namespace-context";
+import { useNamespaceRef } from "@/widgets/namespace-context";
 export function CatalogRepositoryPage() {
   const { id } = useParams();
   const canAdmin = useForgePermissions()?.permits([], true) === true;
@@ -43,7 +43,7 @@ export function CatalogRepositoryPage() {
     params.get("task_id") && params.get("tracker_instance_id")
       ? `?${new URLSearchParams({ task_id: params.get("task_id")!, tracker_instance_id: params.get("tracker_instance_id")! })}`
       : "";
-  const { ref, malformed } = useNamespaceContext();
+  const { ref, malformed } = useNamespaceRef();
   const cache = useQueryClient();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -155,8 +155,8 @@ export function CatalogRepositoryPage() {
       </TextLink>
       {project.data && (
         <p className="flex items-center gap-2 text-sm">
-          <ProjectAvatar projectKey={project.data.project_key} size="xs" />
-          {project.data.name} · {project.data.project_key}
+          <ProjectAvatar projectKey={project.data.slug} size="xs" />
+          {project.data.name} · {project.data.slug}
         </p>
       )}
       <PageHeader
@@ -212,7 +212,7 @@ export function CatalogRepositoryPage() {
         (repo.availability ? (
           <ErrorState message="Git-хранилище недоступно." />
         ) : (
-          <RepositoryBrowserPage repositoryName={repo.storage_name} embedded />
+          <RepositoryBrowserPage repositoryName={repo.public_name} embedded />
         ))}
       {tab === "pipelines" && (
         <ExecutionList

@@ -34,27 +34,11 @@ import {
   FileDiff,
   ArrowLeft,
 } from "lucide-react";
-import type { PullRequest, PullRequestStatus } from "@/api/types";
+import type { PullRequestStatus } from "@/api/types";
 import { formatDate } from "@/shared/lib/format";
 import { QueryState } from "@/shared/ui/query-state";
 import { PullRequestActions } from "@/pages/pull-requests/actions";
 import { PullComments } from "./comments";
-
-function branchRef(branch: string): string {
-  return branch.startsWith("refs/heads/") ? branch : `refs/heads/${branch}`;
-}
-
-export function buildCompareHref(
-  pr: Pick<PullRequest, "repository_name" | "source_branch" | "target_branch">,
-): string {
-  return `/repositories/${encodeURIComponent(pr.repository_name)}/compare?from=${encodeURIComponent(branchRef(pr.target_branch))}&to=${encodeURIComponent(branchRef(pr.source_branch))}`;
-}
-
-export function buildPrDiffHref(
-  pr: Pick<PullRequest, "repository_name" | "number">,
-): string {
-  return `/repositories/${encodeURIComponent(pr.repository_name)}/pulls/${pr.number}?view=diff`;
-}
 
 const statusTones = {
   open: "info",
@@ -404,7 +388,7 @@ export function PullRequestDetailPage() {
           />
           <ActionGroup orientation="vertical" className="mt-3">
             <Button asChild variant="outline" className="justify-start">
-              <Link to={buildPrDiffHref(pr)}>
+              <Link to={`/repositories/${encodeURIComponent(repo)}/pulls/${pr.number}?view=diff`}>
                 <FileDiff className="h-4 w-4" /> {t("pulls.viewDiff")}
               </Link>
             </Button>

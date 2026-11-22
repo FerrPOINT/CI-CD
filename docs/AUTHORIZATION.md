@@ -47,7 +47,7 @@ Forge CI/CD является multi-tenant control plane: один экземпл
 | Projects | Глобально уникальное `projects.name`; project memberships ограничивают доступ к project-owned ресурсам при включённом auth | Нет tenant ownership и tenant-aware project scope |
 | Secrets | `project_secrets`, AES-256-GCM at rest, API не возвращает value; embedded runner injects env and masks stdout/stderr best-effort | Нет scoped lease, key version/rotation и full redaction coverage |
 | Runners | Registry + heartbeat; embedded supervisor выполняет jobs | Runner не обладает отдельной криптографической идентичностью; registry не является границей доступа |
-| Git | Public read для public repo; private read/write через legacy `CICD_GIT_TOKEN` либо JWT/PAT + project membership + `git:*` PAT scopes при `CICD_AUTH_SECRET`; hook token | Нет tenant-bound repository model, отдельного scoped Git credential class, signed push events и deny audit для Git |
+| Git | Public read для public repo; private read/write через JWT/PAT + project membership + `git:*` PAT scopes при `CICD_AUTH_SECRET`; hook token | Нет tenant-bound repository model, отдельного scoped Git credential class, signed push events и deny audit для Git |
 | Audit | `audit_log` с action/resource/actor text, login/denied и многие mutation events; полный page endpoint с action-фильтром и literal search | Actor не является нормализованным principal, нет tenant/project scope, export и retention policy |
 | CORS и transport | `CICD_CORS_ALLOWED_ORIGINS` включает allowlist origins; пустое значение оставляет permissive CORS только для isolated dev; cookie-backed refresh/logout требует CSRF proof; HTTP в dev | Для production необходим TLS, `CICD_AUTH_COOKIE_SECURE=true` и непустой allowlist |
 
@@ -394,7 +394,7 @@ Domain не импортирует Axum, SQLx, filesystem, Docker, crypto key pr
 
 - `AuthenticatePassword`, `RefreshSession`, `Logout`;
 - `CreateApiToken`, `RevokeApiToken`, `AuthorizeRequest`;
-- `CreateProject`, `UpdateProject`, `TriggerPipeline`, `CancelPipeline`;
+- `CreateProject`, `UpdateProject`, `TaskTriggerPipeline`, `CancelPipeline`;
 - `GrantProjectMembership`, `RemoveProjectMembership`;
 - `CreateSecret`, `RotateSecret`, `DeleteSecret`;
 - `RegisterRunner`, `ClaimJob`, `RenewLease`, `PrepareJobSecrets`, `CompleteJob`;
@@ -637,7 +637,7 @@ Masking является дополнительной защитой, а не г
 - `ADR-0010 (reserved): Production auth, tenancy, service accounts and session hardening` — principal types, scopes, role mapping, session/token revocation.
 - `ADR-0011 (reserved): Envelope encryption and project-secret access` — key provider, encryption context, rotation и secret injection.
 - `ADR-0012 (reserved): Audit authorization, integrity and retention` — transaction semantics, metadata allowlist, hash checkpoints и export policy.
-- `ADR-0013 (reserved): Git repository authorization and signed internal events` — replacement общего `CICD_GIT_TOKEN` в production.
+- `ADR-0013 (reserved): Git repository authorization and signed internal events` — дальнейшие требования к аудиту Git; текущий resolver JWT/PAT и Git scopes уже общий с API.
 - `ADR-0014 (reserved): Production runner pools, protected tags, fairness and sandbox backend` — регистрация, certificate lifecycle, claim/reconciliation и sandbox boundary.
 
 ## Тестовая стратегия

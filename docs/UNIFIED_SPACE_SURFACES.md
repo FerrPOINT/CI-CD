@@ -22,12 +22,12 @@ owner-v1 контракту. При миграции сохранить суще
 | Поверхность | Текущая точка / источник | Обязательное правило |
 | --- | --- | --- |
 | Human REST, principal, project/config lists | api/authz_mw; local profile; project/repository resolution | Fresh identity, общий read admission до pagination, прежняя роль для записи |
-| Git discovery / upload-pack / receive-pack | git_host; canonical aliases; task_git | Owner Space допуск до public/legacy fallback, PAT scope/assignment дополнительно, исходный deadline на IO |
+| Git discovery / upload-pack / receive-pack | git_host; repository_catalog; development_workspaces::machine_git | Owner Space допуск до public/legacy fallback, PAT scope/assignment дополнительно, исходный deadline на IO |
 | Public repositories и legacy Git token | git_host::check_repo_access early returns | Space-bound ресурс не становится доступным из-за public или legacy token |
 | Repo catalog/tree/raw/PR | repository_catalog, pulls, project scope resolver | Проверять настоящий owner Space; update/merge/push сохраняют прежние роли и write barriers |
 | CI configuration/pipeline/job/log/artifact/download | CI project -> repository catalog -> owner group/Space | Авторизация до выдачи текста/ссылки/страницы, поток ограничен исходным сроком |
 | Registered namespace reader/owner | namespace | Отдельные узкие машинные полномочия; не impersonation и не human all |
-| Delegated task/source/workspace/delivery | delegated_credentials, task_git, task_delivery | Exact original actor, frozen V3 assignment/project/Space, fresh policy и существующий grant |
+| Delegated task/source/workspace/delivery | delegated_credentials, development_workspaces::machine_git, task_delivery | Exact original actor, frozen V3 assignment/project/Space, fresh policy и существующий grant |
 | Embedded/external runner, lease ACK/renew/complete | runner/runner_protocol | Новые starts и protected outputs требуют допуска; terminal/control drain отдельный подтверждённый протокол |
 | Global/personal settings и справочники | existing route policy and owner tables | Явная классификация; отсутствие Space само по себе не публичность |
 

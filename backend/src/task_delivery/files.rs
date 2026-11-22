@@ -134,7 +134,7 @@ pub(super) fn pointer(root: &Path, name: &str) -> anyhow::Result<Option<String>>
     ensure!(
         result
             .as_ref()
-            .is_none_or(|s| crate::domain::task_delivery::digest(s)),
+            .is_none_or(|s| cicd_domain::task_delivery::digest(s)),
         "invalid owner pointer"
     );
     Ok(result)
@@ -142,7 +142,7 @@ pub(super) fn pointer(root: &Path, name: &str) -> anyhow::Result<Option<String>>
 
 pub(super) fn replace_pointer(root: &Path, name: &str, digest: &str) -> anyhow::Result<()> {
     ensure!(
-        crate::domain::task_delivery::digest(digest),
+        cicd_domain::task_delivery::digest(digest),
         "invalid manifest digest"
     );
     if pointer(root, name)?.as_deref() == Some(digest) {
@@ -167,7 +167,7 @@ pub(super) fn copy_artifact(
     size: i64,
 ) -> anyhow::Result<()> {
     ensure!(
-        crate::domain::task_delivery::digest(digest) && (0..=32 * 1024 * 1024).contains(&size),
+        cicd_domain::task_delivery::digest(digest) && (0..=32 * 1024 * 1024).contains(&size),
         "invalid bounded artifact"
     );
     let bytes = read_bytes(source, 32 * 1024 * 1024)?;

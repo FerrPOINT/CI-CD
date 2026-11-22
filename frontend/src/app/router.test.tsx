@@ -84,7 +84,7 @@ const comparison = {
 
 const pullRequest = {
   id: "99999999-9999-4999-8999-999999999999",
-  repository_name: repoName,
+  repository_name: "private-storage-id",
   number: 7,
   title: "Add route smoke",
   description: "Exercise every dashboard route in CI.",
@@ -100,8 +100,8 @@ const pullRequest = {
 
 const routeCases = [
   { entry: "/", marker: "forge-api" },
-  { entry: "/projects", marker: "forge-api" },
-  { entry: `/projects/${projectId}/pipelines`, marker: "feature/route-smoke" },
+  { entry: "/spaces", marker: "forge-api" },
+  { entry: `/delivery-configs/${projectId}/pipelines`, marker: "feature/route-smoke" },
   { entry: `/pipelines/${pipelineId}`, marker: "build-linux" },
   { entry: "/repositories", marker: "forge-api" },
   { entry: `/repositories/${repoName}`, marker: "main.rs" },
@@ -116,15 +116,15 @@ const routeCases = [
   },
   { entry: "/settings", marker: "CICD_RUNNER_REGISTRATION_TOKEN" },
   { entry: "/runners", marker: "linux-runner-1" },
-  { entry: `/projects/${projectId}/secrets`, marker: "DEPLOY_TOKEN" },
+  { entry: `/delivery-configs/${projectId}/secrets`, marker: "DEPLOY_TOKEN" },
   { entry: `/jobs/${jobId}/artifacts`, marker: "app.tar.gz" },
   {
-    entry: `/projects/${projectId}/environments`,
+    entry: `/delivery-configs/${projectId}/environments`,
     marker: "https://prod.example.com",
   },
-  { entry: `/projects/${projectId}/schedules`, marker: "0 4 * * 1" },
-  { entry: `/projects/${projectId}/webhooks`, marker: "pipeline.failed" },
-  { entry: `/projects/${projectId}/reports`, marker: "75" },
+  { entry: `/delivery-configs/${projectId}/schedules`, marker: "0 4 * * 1" },
+  { entry: `/delivery-configs/${projectId}/webhooks`, marker: "pipeline.failed" },
+  { entry: `/delivery-configs/${projectId}/reports`, marker: "75" },
   { entry: "/audit-log", marker: "project.created" },
   { entry: "/users", marker: "Открыть пользователей" },
   { entry: "/login", marker: "Войти через SSO" },
@@ -142,6 +142,21 @@ afterEach(() => {
 });
 
 describe("app router smoke", () => {
+  it("keeps PR diff navigation on the current public name, not stored history", async () => {
+    renderRoute(`/repositories/${repoName}/pulls/7`);
+    expect(await screen.findByRole("link", { name: "pulls.viewDiff" }))
+      .toHaveAttribute("href", `/repositories/${repoName}/pulls/7?view=diff`);
+  });
+  it.each(["pipelines", "secrets", "environments", "schedules", "webhooks", "reports"])(
+    "rejects the retired project configuration route %s",
+    async (section) => {
+      const router = renderRoute(`/projects/${projectId}/${section}`);
+      expect(await screen.findByText("Страница не найдена.")).toBeInTheDocument();
+      expect(router.state.location.pathname).toBe(`/projects/${projectId}/${section}`);
+      expect(screen.queryByText("forge-api")).not.toBeInTheDocument();
+    },
+  );
+
   it.each(routeCases)("renders $entry", async ({ entry, marker }) => {
     renderRoute(entry);
     await expectText(marker);
@@ -149,7 +164,7 @@ describe("app router smoke", () => {
 
   it("does not mount private routes when admission cannot be confirmed", async () => {
     admissionAvailable = false;
-    renderRoute("/projects");
+    renderRoute("/spaces");
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Не удалось подтвердить доступ",
     );
@@ -169,9 +184,9 @@ describe("app router smoke", () => {
     vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "true");
     humanRole = "user";
     humanApplications = [];
-    const router = renderRoute("/projects");
+    const router = renderRoute("/spaces");
     expect(await screen.findByText("Нет доступа")).toBeInTheDocument();
-    expect(router.state.location.pathname).toBe("/projects");
+    expect(router.state.location.pathname).toBe("/spaces");
     expect(currentSession()).not.toBeNull();
     expect(screen.queryByText("forge-api")).not.toBeInTheDocument();
   });
@@ -183,13 +198,13 @@ describe("app router smoke", () => {
     expect(screen.queryByText("Нет доступа")).not.toBeInTheDocument();
   });
 
-  it("redirects an old project-members link to Projects", async () => {
-    const router = renderRoute(`/projects/${projectId}/members`);
-    await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/projects"),
-    );
-    await expectText("forge-api");
-  });
+  it.each(["/projects", `/projects/${projectId}/members`, "/namespace"])(
+    "rejects retired route %s",
+    async (path) => {
+      renderRoute(path);
+      await expectText("Страница не найдена.");
+    },
+  );
 });
 
 function renderRoute(entry: string) {
@@ -312,14 +327,14 @@ function mockFetch(
 
   if (path.startsWith("/delivery-configurations/"))
     return json({ ...project, repository_id: null });
-  if (path === "/workspace-projects")
+  if (path === "/workspace-spaces")
     return json({
       items: [
         {
           ...project,
           registry_instance_id: userId,
-          namespace_id: projectId,
-          project_key: "FORGE",
+          space_id: projectId,
+          slug: "FORGE",
           state: "active",
           group_id: userId,
           group_slug: "platform",
@@ -330,7 +345,7 @@ function mockFetch(
     });
   if (path === "/workspace-summary")
     return json({
-      projects: 1,
+      spaces: 1,
       repositories: 1,
       configurations: 1,
       queued: 0,

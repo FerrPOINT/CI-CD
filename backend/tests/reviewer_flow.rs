@@ -87,7 +87,6 @@ fn app(pool: sqlx::PgPool, root: &Path) -> Router {
         Some(pool),
         cicd::git_host::GitConfig {
             root: root.into(),
-            token: None,
             internal_token: None,
         },
         None,
@@ -184,7 +183,7 @@ async fn reviewer_http_git_migration_paging_comments_and_restart() {
         .unwrap();
     sqlx::query("INSERT INTO user_credentials(user_id,password_hash) VALUES($1,$2)")
         .bind(user)
-        .bind(cicd::auth::hash_password("ReviewFixture1!").unwrap())
+        .bind(cicd_app::auth::hash_password("ReviewFixture1!").unwrap())
         .execute(&pool)
         .await
         .unwrap();
@@ -232,6 +231,25 @@ async fn reviewer_http_git_migration_paging_comments_and_restart() {
                 .bind(pull).bind(repository).bind(tracker).bind(linked).bind(registry).bind(namespace).bind(&head).bind(user).execute(&pool).await.unwrap();
         }
     }
+    // The pre-117 task links above were written under the historical scope
+    // trigger. The upgrade also requires the verified current Space receipt.
+    let operation = Uuid::new_v4();
+    let space = json!({"registry_instance_id": registry, "space_id": namespace});
+    let command = json!({
+        "schema_version":2, "space":space, "participant_instance_id":forge,
+        "operation_id":operation, "revision":1, "desired_state":"active",
+        "metadata":{"slug":"review-space","name":"Review","description":"",
+                    "responsible_subject":"review-fixture"}
+    });
+    let receipt = json!({
+        "schema_version":2, "space":space, "participant_instance_id":forge,
+        "operation_id":operation, "revision":1, "state":"active", "drained":true,
+        "local_resource":{"kind":"git_group","instance_id":forge,"resource_id":group}
+    });
+    sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command) VALUES($1,$2,$3,1,'active',$4,$5)")
+        .bind(registry).bind(namespace).bind(group).bind(operation).bind(&command).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO forge_space_owner_operations(operation_id,registry_instance_id,space_id,revision,command,readback,owner_issuer,owner_subject) VALUES($1,$2,$3,1,$4,$5,'https://owner.fixture.invalid','review-fixture')")
+        .bind(operation).bind(registry).bind(namespace).bind(command).bind(receipt).execute(&pool).await.unwrap();
     catalog.run(&pool).await.unwrap();
     catalog.run(&pool).await.unwrap();
     let mappings: Vec<Option<Uuid>> =
@@ -243,16 +261,22 @@ async fn reviewer_http_git_migration_paging_comments_and_restart() {
     assert!(sqlx::query("INSERT INTO pull_requests(id,repository_name,number,title,source_branch,target_branch) VALUES($1,'review',4,'Missing Task','task','main')")
         .bind(Uuid::new_v4()).execute(&pool).await.is_err());
 
-    let readback = json!({"schema_version":1,"namespace":ns,"tracker_instance_id":tracker,
-        "task_id":task,"task_key":"RV-1","state":"active","project_id":Uuid::new_v4()});
+    let now = chrono::Utc::now().timestamp();
+    let readback = json!({
+        "space":{"registry_instance_id":registry,"space_id":ns["namespace_id"]},
+        "project":{"tracker_instance_id":tracker,"project_id":Uuid::new_v4()},
+        "task":{"tracker_instance_id":tracker,"task_id":task},"task_key":"RV-1",
+        "links_revision":1,"lifecycle_revision":1,"archived":false,
+        "validity":{"observed_at":now,"valid_until":now+60}
+    });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(
         axum::serve(
             listener,
             Router::new().route(
-                "/api/v1/namespace-tasks/{id}",
-                get(move || {
+                "/api/v2/project-contexts/readback",
+                axum::routing::post(move || {
                     let readback = readback.clone();
                     async move { Json(readback) }
                 }),
@@ -636,7 +660,7 @@ async fn reviewer_http_git_migration_paging_comments_and_restart() {
 async fn reviewer_native_commands_reuse_project_membership_with_active_space_policy() {
     const CHILD: &str = "REVIEWER_NATIVE_TEST_CHILD";
     const SUBJECT: &str = "00000000-0000-4000-8000-000000000094";
-    const TOKEN: &str = "sdlc_pat_reviewer_native_fixture_12345678901234567890";
+    const TOKEN: &str = "pdlc_pat_reviewer_native_fixture_12345678901234567890";
     if std::env::var_os(CHILD).is_none() {
         let auth = Router::new()
             .route("/oidc/jwks", get(|| async { Json(json!({"keys":[]})) }))

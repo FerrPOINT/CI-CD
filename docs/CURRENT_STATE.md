@@ -1,5 +1,18 @@
 # CURRENT STATE — Forge CI/CD
 
+## Единый исполняемый план pipeline, 17 ноября 2026
+
+Миграция `0121` перенесла прежний план в аудит на тестовых данных и
+ограничила `pipeline_plans` форматом `v1-dag`. На PostgreSQL 17.6 проверены
+сохранение исходной записи, неизменность текущего DAG и откат перехода
+при признаках запуска. Прошли нативный запуск pipeline с артефактом и
+проверка трёх заполненных историй миграций. TypeScript и 13 тестов
+страницы pipeline прошли на Base UI `e40bc29`.
+
+Общий интеграционный прогон, включая fixtures выдачи jobs внешнему runner,
+и проверка итогового стенда в Browser остаются открытыми.
+[ADR-0048](adr/0048-current-pipeline-plans.md) описывает переход.
+
 ## Frontend f259/UIe075: 18 октября 2026
 
 Source `f2597dc` включает upstream124. Его frontend dependency/source closure с
@@ -299,7 +312,7 @@ completion. Component failure injection не является OS process-tree st
 | RU/EN i18n contract | ✅ MVP | `frontend/src/shared/i18n/i18n-contract.test.ts` проверяет parity ключей `ru`/`en`, непустые значения, отсутствие raw-key fallback, runtime switch i18next и динамические переводы для стабильных API contract values: pipeline/change/PR/runner/delivery/notification statuses, PR actions и PAT scopes; full locale E2E и полный stable identifier contract suite остаются target |
 | CLI | ✅ MVP | `cicd-cli` остаётся HTTP-only и покрывает runtime/platform операции: projects/pipelines/jobs/logs/attempts, runners, secrets, artifacts, environments/deployments, schedules, webhooks/outbox, notifications, reports/audit, users, project members и API tokens; поддержаны `CICD_API_TOKEN`/`--token`, `CICD_TIMEOUT_SECONDS`/`--timeout-seconds`, `CICD_OUTPUT`/`--output json|table`, `--limit`/`--offset` для projects/pipelines; real HTTP/API/PostgreSQL smoke покрывает project create/list, idempotent pipeline run, attempts, protected deployment approval, env/flag precedence, bounded timeout, JWT/PAT auth-mode, RBAC denial, project-scoped read-only PAT и token redaction на CLI failure; profiles (`config.toml`), NDJSON, stable exit codes и shell completion реализованы; OS keyring, YAML output, request tracing и расширенные redaction fixtures остаются target |
 | Backup/restore helper | ✅ MVP | `scripts/forge_backup.py` + wrappers создают/проверяют/restoring local Docker Compose backup: PostgreSQL custom dump, Git/artifact volume copy, `SHA256SUMS`, `manifest.json`; off-site rsync via `FORGE_BACKUP_OFFSITE_DIR`, local `--retention N` and a PostgreSQL 17 restore drill are current; encrypted/PITR platform and scheduled monthly drill remain target |
-| Dependency audit / secret scan / SBOM hygiene | ✅ local gate | Локальный release scope включает OpenAPI backward compatibility diff, SQLx optional MySQL/RSA feature guard, `cargo build --release --workspace`, `cargo audit --ignore RUSTSEC-2023-0071`, `pnpm audit --audit-level high`, `scripts/scan_secrets.py`, `scripts/generate_sbom.py --check` и Trivy image scan. Hosted CI выполняет docs/backend/frontend gates; OpenAPI examples validation, `cargo-deny`, deeper history/container secret scan и release SBOM publication остаются target |
+| Dependency audit / secret scan / SBOM hygiene | ✅ local gate | Локальный release scope включает OpenAPI generation/drift, SQLx optional MySQL/RSA feature guard, `cargo build --release --workspace`, `cargo audit --ignore RUSTSEC-2023-0071`, `pnpm audit --audit-level high`, `scripts/scan_secrets.py`, `scripts/generate_sbom.py --check` и Trivy image scan. Hosted CI выполняет docs/backend/frontend gates; OpenAPI examples validation, `cargo-deny`, deeper history/container secret scan и release SBOM publication остаются target |
 
 ## Не реализовано (Target approved — см. ADR + contracts)
 

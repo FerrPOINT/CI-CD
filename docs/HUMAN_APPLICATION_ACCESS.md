@@ -109,25 +109,11 @@ GET /api/v1/users остаётся адаптером центрального �
 настройка runners, пересекают текущую роль владельца и scopes продуктового токена.
 
 
-## Task Git child и текущий владелец
+## Git и текущий владелец
 
-Adapter task_git сохраняет строгий GitContextV1 и независимую проверку
-child introspection, exact scopes/grant, assignment/lease, зарегистрированного
-Tracker SourceBinding, project/repository, ref и OID CAS. Из подтверждённого
-SourceBinding берётся центральный owner UUID. Auth должен сейчас допускать
-ci-cd, task-tracker и fleet-control. Header сам по себе owner не подтверждает;
-reader token не подменяет child credential и не создаёт human principal.
-
-При независимой space policy общий SDK owner read дополнительно подтверждает
-точное пространство и активную ревизию локальной проекции. Сроки child, Tracker
-lease, owner и пространства пересекаются до Git IO, callback и ref preparation.
-Новый readback callback не продлевает исходный GitDeadline операции. Потеря Auth
-даёт503; отсутствие приложения или пространства —403 без SSO fallback.
-
-Native fixture task_git_owner использует реальные HTTP, PostgreSQL и Git:
-разрешённый candidate push, отсутствие legacy pipeline, отзыв Fleet, отказ Auth,
-пустой/разрешённый space admission и запрет позднего custom hook/ref update после
-истечения исходного owner proof. Это изолированная qualification, а не dev job.
+Developer Git принадлежит [development workspace](DEVELOPMENT_WORKSPACES.md).
+Постоянная machine identity и текущее назначение проверяются перед Git IO и
+native ref preparation. Срок исходного credential не продлевается callback.
 
 
 ## Владелец CI и новые runner stages
@@ -240,20 +226,19 @@ Native HTTP/PG regression воспроизводит row-lock expiry и позд
 COMMIT и проверяет свежую разрешённую запись после повторного использования
 пула. Git/ref/files/runner effects сохраняют собственные ранее описанные guards.
 
-## Совместимая поставка с установленным Auth-v1
+## Роль человека из текущего Auth
 
-Профиль без CICD_AUTH__CENTRAL_APPLICATION_ACCESS_REQUIRED=true сохраняет
-существующий контракт установленного Forge a85442a7: подтверждённый активный
-центральный пользователь получает продуктовую административную роль. Это не
-меняет роль Auth, пользователя, grants или записи БД. Проверка подписи, issuer,
-активной учётной записи и исходного срока токена сохраняется. Новую модель
-человеческих ролей включают только вместе с полным application-access cohort.
+Продуктовая роль человека всегда определяется свежим ответом Auth:
+`admin` остаётся admin, остальные допустимые человеческие роли становятся
+`user`. Сохранённые локальные роли и подтверждения остаются данными и не
+дают глобального администрирования. UUID, username и прежние назначения
+не переписываются для вычисления текущих прав.
 
-При явном true обязательный current-owner/app proof и различие user/admin
-остаются строгими. Отказ или недоступность обязательной политики не переводит
-запрос в совместимый режим. Пространства и технические credentials сохраняют
-свои независимые проверки.
+`CICD_AUTH__CENTRAL_APPLICATION_ACCESS_REQUIRED` управляет обязательностью
+application/owner policy в её существующих точках проверки. Unset, false
+или true не меняют человеческую роль и не повышают пользователя до admin.
+После отказа обязательной политики старый путь не выбирается.
+Пространства и технические credentials сохраняют собственные проверки.
 
-Frontend этой совместимой поставки сохраняет прежний SSO/space boundary,
-не требуя отсутствующий в Auth-v1 /auth/access. Новая политика UI не входит
-в эту поставку; сервер остаётся источником разрешения каждой операции.
+Backend применяет эту роль к каждой HTTP/Git-операции. Source-квалификация,
+активация политики и проверка установленного окружения учитываются отдельно.

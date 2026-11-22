@@ -173,6 +173,12 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
         Role::Viewer,
     ),
     work(
+        GET,
+        "/api/v1/projects/{project_id}/development-workspace-tracker-projects",
+        Action::Read,
+        Role::Viewer,
+    ),
+    work(
         POST,
         "/api/v1/projects/{project_id}/development-workspaces",
         Action::Write,
@@ -313,20 +319,14 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
         human_access: HumanAccess::Technical,
     },
     RoutePolicy {
-        methods: GET,
-        path: "/api/v1/namespace-resources/git_group/{id}",
-        access: RouteAccess::NamespaceOwner,
-        human_access: HumanAccess::Technical,
-    },
-    RoutePolicy {
         methods: PUT,
-        path: "/api/v1/namespace-resources/git_group/{id}",
+        path: "/api/v2/spaces/{registry}/{space}/git-group",
         access: RouteAccess::NamespaceOwner,
         human_access: HumanAccess::Technical,
     },
     RoutePolicy {
         methods: GET,
-        path: "/api/v1/namespace-repositories",
+        path: "/api/v2/spaces/{registry}/{space}/repositories",
         access: RouteAccess::NamespaceReader,
         human_access: HumanAccess::Technical,
     },
@@ -350,22 +350,10 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     },
     RoutePolicy {
         methods: GET,
-        path: "/api/v1/namespace-task-evidence/{tracker}/{task}",
+        path: "/api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}",
         access: RouteAccess::NamespaceReader,
         human_access: HumanAccess::Technical,
     },
-    work(
-        GET,
-        "/api/v1/namespace-available-resources",
-        Action::Read,
-        Role::Viewer,
-    ),
-    work(
-        GET,
-        "/api/v1/namespace-stats/{registry}/{namespace}",
-        Action::Read,
-        Role::Viewer,
-    ),
     work(
         GET,
         "/api/v1/catalog/available-repositories",
@@ -443,31 +431,31 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     ),
     work(
         GET,
-        "/api/v1/workspace-projects",
+        "/api/v1/workspace-spaces",
         Action::Read,
         Role::Viewer,
     ),
     work(
         GET,
-        "/api/v1/workspace-projects/{registry}/{namespace}",
+        "/api/v1/workspace-spaces/{registry}/{space}",
         Action::Read,
         Role::Viewer,
     ),
     work(
         GET,
-        "/api/v1/workspace-projects/{registry}/{namespace}/summary",
+        "/api/v1/workspace-spaces/{registry}/{space}/summary",
         Action::Read,
         Role::Viewer,
     ),
     work(
         GET,
-        "/api/v1/workspace-projects/{registry}/{namespace}/pipelines",
+        "/api/v1/workspace-spaces/{registry}/{space}/pipelines",
         Action::Read,
         Role::Viewer,
     ),
     work(
         GET,
-        "/api/v1/workspace-projects/{registry}/{namespace}/deployments",
+        "/api/v1/workspace-spaces/{registry}/{space}/deployments",
         Action::Read,
         Role::Viewer,
     ),
@@ -518,18 +506,6 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
         "/api/v1/catalog/repositories/{id}/push-config",
         Action::Write,
         Role::Developer,
-    ),
-    work(
-        GET,
-        "/api/v1/namespace-contexts",
-        Action::Read,
-        Role::Viewer,
-    ),
-    work(
-        GET,
-        "/api/v1/namespace-contexts/{registry}/{namespace}",
-        Action::Read,
-        Role::Viewer,
     ),
     work(
         GET,
@@ -606,7 +582,6 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     public(POST, "/api/v1/auth/refresh"),
     public(POST, "/api/v1/auth/logout"),
     system(POST, "/api/v1/internal/git-push"),
-    system(POST, "/api/v1/internal/task-git-check"),
     system(POST, "/api/v1/internal/development-workspace-git-check"),
     system(
         POST,
@@ -679,12 +654,6 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     administration(
         DELETE,
         "/api/v1/runners/{runner_id}",
-        Action::Admin,
-        Role::Admin,
-    ),
-    administration(
-        POST,
-        "/api/v1/runners/{runner_id}/heartbeat",
         Action::Admin,
         Role::Admin,
     ),
@@ -1271,6 +1240,19 @@ fn path_matches(policy_path: &str, path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runner_heartbeat_has_only_a_credential_owned_route() {
+        assert_eq!(
+            route_access("POST", "/api/v1/runner/heartbeat"),
+            Some(RouteAccess::Runner)
+        );
+        for id in ["first-runner", "11111111-1111-4111-8111-111111111111"] {
+            let retired = format!("/api/v1/runners/{id}/heartbeat");
+            assert_eq!(route_access("POST", &retired), None);
+            assert!(!human_allows(true, "POST", &retired));
+        }
+    }
 
     #[test]
     fn credential_renewal_routes_require_dedicated_machine_authorization() {

@@ -6,7 +6,8 @@
       "docs/**",
       "*.md",
       "LICENSE",
-      "plans/**"
+      "plans/**",
+      "readme-requirements.json"
     ],
     "frontend": [
       "frontend/**",
@@ -23,7 +24,6 @@
       "backend/Cargo.*",
       "rust-toolchain*",
       ".base-revision",
-      ".namespace-base-revision",
       "openapi/**",
       "scripts/postgres-delivery.py",
       "scripts/workspace_deploy_admission.py",
@@ -76,8 +76,7 @@
       "scripts/tests/test_postgres_import_boundary.py",
       "scripts/postgres-delivery.py",
       "backend/src/task_delivery/postgres.rs",
-      ".base-revision",
-      ".namespace-base-revision"
+      ".base-revision"
     ]
   },
   "gates": [
@@ -100,7 +99,6 @@
         "-m",
         "unittest",
         "scripts.tests.test_postgres_rejection",
-        "scripts.tests.test_base_stand_backup",
         "scripts.tests.test_backend_dockerfile",
         "scripts.tests.test_verify_docs",
         "-q"
@@ -140,7 +138,6 @@
         "backend/Cargo.toml",
         "backend/*/Cargo.toml",
         "scripts/tests/test_build_selection.py",
-        "scripts/tests/test_base_stand_backup.py",
         "scripts/tests/test_postgres_rejection.py",
         "scripts/tests/test_performance_selection.py"
       ]
@@ -325,7 +322,7 @@
           "pattern": "^rustc 1\\.88\\.0\\b"
         }
       ],
-      "sdk_revision": ".namespace-base-revision",
+      "sdk_revision": ".base-revision",
       "test_tier": "unit"
     },
     {
@@ -344,7 +341,7 @@
         "-euo",
         "pipefail",
         "-c",
-        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace -- --test-threads=1"
+        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets --features cicd-server/integration,cicd-cli/integration -- -D warnings; cargo test --locked --workspace --features cicd-server/integration,cicd-cli/integration -- --test-threads=1"
       ],
       "cwd": "backend",
       "inputs": [
@@ -367,7 +364,7 @@
           "pattern": "^rustc 1\\.88\\.0\\b"
         }
       ],
-      "sdk_revision": ".namespace-base-revision",
+      "sdk_revision": ".base-revision",
       "test_tier": "integration",
       "shared_check": "forge-rust-manual-v1"
     },
@@ -510,7 +507,6 @@
         "backend/Cargo.*",
         "rust-toolchain*",
         ".base-revision",
-        ".namespace-base-revision",
         "scripts/postgres-delivery.py",
         "scripts/workspace_deploy_admission.py",
         "scripts/workspace_deploy_adapter.py",
@@ -531,7 +527,7 @@
           "pattern": "^rustc 1\\.88\\.0\\b"
         }
       ],
-      "sdk_revision": ".namespace-base-revision",
+      "sdk_revision": ".base-revision",
       "kind": "artifact",
       "artifact_outputs": [
         "cicd-server",
@@ -603,7 +599,6 @@
         "backend/cli/**",
         "backend/Cargo.*",
         ".base-revision",
-        ".namespace-base-revision",
         "rust-toolchain*",
         ".cargo/**",
         ".gitattributes"
@@ -621,7 +616,7 @@
           "pattern": "^rustc 1\\.88\\.0\\b"
         }
       ],
-      "sdk_revision": ".namespace-base-revision",
+      "sdk_revision": ".base-revision",
       "kind": "artifact",
       "artifact_outputs": [
         "cicd-cli"
@@ -694,7 +689,6 @@
         "backend/Cargo.*",
         "rust-toolchain*",
         ".base-revision",
-        ".namespace-base-revision",
         "scripts/postgres-delivery.py",
         "scripts/workspace_deploy_admission.py",
         "scripts/workspace_deploy_adapter.py",
@@ -715,7 +709,7 @@
           "pattern": "^rustc 1\\.88\\.0\\b"
         }
       ],
-      "sdk_revision": ".namespace-base-revision",
+      "sdk_revision": ".base-revision",
       "kind": "artifact",
       "artifact_outputs": [
         "forge-delivery"
@@ -793,7 +787,6 @@
         "backend/Cargo.*",
         "rust-toolchain*",
         ".base-revision",
-        ".namespace-base-revision",
         "scripts/postgres-delivery.py",
         "scripts/workspace_deploy_admission.py",
         "scripts/workspace_deploy_adapter.py",
@@ -814,7 +807,7 @@
           "pattern": "^rustc 1\\.88\\.0\\b"
         }
       ],
-      "sdk_revision": ".namespace-base-revision",
+      "sdk_revision": ".base-revision",
       "kind": "artifact",
       "artifact_outputs": [
         "forge-pg-migrate"
@@ -887,7 +880,6 @@
         "backend/Cargo.*",
         "rust-toolchain*",
         ".base-revision",
-        ".namespace-base-revision",
         ".cargo/**",
         ".gitattributes"
       ],
@@ -904,7 +896,7 @@
           "pattern": "^rustc 1\\.88\\.0\\b"
         }
       ],
-      "sdk_revision": ".namespace-base-revision",
+      "sdk_revision": ".base-revision",
       "kind": "artifact",
       "artifact_outputs": [
         "cicd-migrate"
@@ -966,7 +958,7 @@
         "-euo",
         "pipefail",
         "-c",
-        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace -- --test-threads=1"
+        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets --features cicd-server/integration,cicd-cli/integration -- -D warnings; cargo test --locked --workspace --features cicd-server/integration,cicd-cli/integration -- --test-threads=1"
       ],
       "cwd": "backend",
       "inputs": [
@@ -989,7 +981,7 @@
           "pattern": "^rustc 1\\.88\\.0\\b"
         }
       ],
-      "sdk_revision": ".namespace-base-revision",
+      "sdk_revision": ".base-revision",
       "test_tier": "integration",
       "shared_check": "forge-rust-manual-v1"
     },
@@ -1009,7 +1001,7 @@
         "-euo",
         "pipefail",
         "-c",
-        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace -- --test-threads=1"
+        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets --features cicd-server/integration,cicd-cli/integration -- -D warnings; cargo test --locked --workspace --features cicd-server/integration,cicd-cli/integration -- --test-threads=1"
       ],
       "cwd": "backend",
       "inputs": [
@@ -1032,7 +1024,7 @@
           "pattern": "^rustc 1\\.88\\.0\\b"
         }
       ],
-      "sdk_revision": ".namespace-base-revision",
+      "sdk_revision": ".base-revision",
       "test_tier": "integration",
       "shared_check": "forge-rust-manual-v1"
     },
@@ -1052,7 +1044,7 @@
         "-euo",
         "pipefail",
         "-c",
-        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace -- --test-threads=1"
+        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets --features cicd-server/integration,cicd-cli/integration -- -D warnings; cargo test --locked --workspace --features cicd-server/integration,cicd-cli/integration -- --test-threads=1"
       ],
       "cwd": "backend",
       "inputs": [
@@ -1075,7 +1067,7 @@
           "pattern": "^rustc 1\\.88\\.0\\b"
         }
       ],
-      "sdk_revision": ".namespace-base-revision",
+      "sdk_revision": ".base-revision",
       "test_tier": "integration",
       "shared_check": "forge-rust-manual-v1"
     },
@@ -1095,7 +1087,7 @@
         "-euo",
         "pipefail",
         "-c",
-        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace -- --test-threads=1"
+        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets --features cicd-server/integration,cicd-cli/integration -- -D warnings; cargo test --locked --workspace --features cicd-server/integration,cicd-cli/integration -- --test-threads=1"
       ],
       "cwd": "backend",
       "inputs": [
@@ -1118,7 +1110,7 @@
           "pattern": "^rustc 1\\.88\\.0\\b"
         }
       ],
-      "sdk_revision": ".namespace-base-revision",
+      "sdk_revision": ".base-revision",
       "test_tier": "integration",
       "shared_check": "forge-rust-manual-v1"
     },
@@ -1146,7 +1138,6 @@
         "scripts/tests/test_delivery_pin_preflight_integration.py",
         "scripts/verify-task-delivery.ps1",
         ".base-revision",
-        ".namespace-base-revision",
         "scripts/tests/test_ci_contract_checks.py"
       ],
       "tools": [
@@ -1183,12 +1174,11 @@
         "scripts/tests/test_postgres_import_boundary.py",
         "scripts/postgres-delivery.py",
         "backend/src/task_delivery/postgres.rs",
-        ".base-revision",
-        ".namespace-base-revision"
+        ".base-revision"
       ],
       "cacheable": false,
       "execution_slot": "none",
-      "sdk_revision": ".namespace-base-revision"
+      "sdk_revision": ".base-revision"
     }
   ],
   "additional_acceptance": "Manual release checks preserve the existing slow/integration, PostgreSQL migration/data, security, OpenAPI and Docker/Kubernetes compatibility gates where affected. Fast/unit/build results do not qualify those manual checks.",
@@ -1222,8 +1212,7 @@
       "paths": [
         "backend/Cargo.*",
         "rust-toolchain*",
-        ".base-revision",
-        ".namespace-base-revision"
+        ".base-revision"
       ],
       "components": [
         "backend",

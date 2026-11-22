@@ -195,7 +195,7 @@ export function PipelineDetailPage() {
                       <Ban className="h-4 w-4" /> {t("pipelines.cancel")}
                     </Button>
                   )}
-                  {(pipeline.status === "failed" ||
+                  {plan && (pipeline.status === "failed" ||
                     pipeline.status === "canceled") && (
                     <Button
                       size="sm"

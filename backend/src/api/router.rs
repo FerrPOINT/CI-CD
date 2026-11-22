@@ -152,32 +152,32 @@ pub(crate) fn build_router_with_cors(
         .merge(crate::runner_protocol::routes())
         .merge(super::sdlc_workspace::routes())
         .route(
-            "/api/v1/workspace-projects",
-            get(crate::workspace_projects::list),
+            "/api/v1/workspace-spaces",
+            get(crate::workspace_spaces::list),
         )
         .route(
-            "/api/v1/workspace-projects/{registry}/{namespace}",
-            get(crate::workspace_projects::get),
+            "/api/v1/workspace-spaces/{registry}/{space}",
+            get(crate::workspace_spaces::get),
         )
         .route(
-            "/api/v1/workspace-projects/{registry}/{namespace}/summary",
-            get(crate::workspace_projects::summary),
+            "/api/v1/workspace-spaces/{registry}/{space}/summary",
+            get(crate::workspace_spaces::summary),
         )
         .route(
-            "/api/v1/workspace-projects/{registry}/{namespace}/pipelines",
-            get(crate::workspace_projects::pipelines),
+            "/api/v1/workspace-spaces/{registry}/{space}/pipelines",
+            get(crate::workspace_spaces::pipelines),
         )
         .route(
-            "/api/v1/workspace-projects/{registry}/{namespace}/deployments",
-            get(crate::workspace_projects::deployments),
+            "/api/v1/workspace-spaces/{registry}/{space}/deployments",
+            get(crate::workspace_spaces::deployments),
         )
         .route(
             "/api/v1/catalog/repositories/{id}/pipelines",
-            get(crate::workspace_projects::repository_pipelines),
+            get(crate::workspace_spaces::repository_pipelines),
         )
         .route(
             "/api/v1/catalog/repositories/{id}/deployments",
-            get(crate::workspace_projects::repository_deployments),
+            get(crate::workspace_spaces::repository_deployments),
         )
         .route(
             "/api/v1/delivery-configurations",
@@ -197,11 +197,11 @@ pub(crate) fn build_router_with_cors(
         )
         .route(
             "/api/v1/workspace-pipelines",
-            get(crate::workspace_projects::all_pipelines),
+            get(crate::workspace_spaces::all_pipelines),
         )
         .route(
             "/api/v1/workspace-summary",
-            get(crate::workspace_projects::all_summary),
+            get(crate::workspace_spaces::all_summary),
         )
         .route(
             "/api/v1/space-admission",
@@ -219,22 +219,6 @@ pub(crate) fn build_router_with_cors(
         .route(
             "/api/v1/git-groups/{id}/repositories",
             get(crate::repository_catalog::list).post(crate::repository_catalog::create),
-        )
-        .route(
-            "/api/v1/namespace-contexts",
-            get(crate::namespace::contexts),
-        )
-        .route(
-            "/api/v1/namespace-available-resources",
-            get(crate::namespace::available_resources),
-        )
-        .route(
-            "/api/v1/namespace-stats/{registry}/{namespace}",
-            get(crate::namespace::stats),
-        )
-        .route(
-            "/api/v1/namespace-contexts/{registry}/{namespace}",
-            get(crate::namespace::context),
         )
         .route(
             "/api/v1/catalog/repositories/{id}/delivery-configs/{project_id}",
@@ -371,10 +355,6 @@ pub(crate) fn build_router_with_cors(
             )),
         )
         .route("/api/v1/internal/git-push", post(internal_git_push))
-        .route(
-            "/api/v1/internal/task-git-check",
-            post(crate::task_git::callback),
-        )
         .route(
             "/api/v1/internal/development-workspace-git-check",
             post(crate::development_workspaces::machine_git::callback),

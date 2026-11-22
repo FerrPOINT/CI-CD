@@ -1,6 +1,6 @@
 use super::*;
 use crate::api::dto::{Pipeline, PipelinePlan};
-use crate::domain::sdlc_workspace::WorkspaceRole;
+use cicd_domain::sdlc_workspace::WorkspaceRole;
 use pdlc_auth_core::AuthContext;
 
 fn fixture() -> (Identity, StoredCredential, ledger::TaskPipelineJournal) {
@@ -31,7 +31,7 @@ fn fixture() -> (Identity, StoredCredential, ledger::TaskPipelineJournal) {
         .into(),
         role: None,
         session_id: None,
-        token: format!("sdlc_pat_{}", "a".repeat(43)),
+        token: format!("pdlc_pat_{}", "a".repeat(43)),
     };
     let identity = Identity::verified(&central, &config).unwrap();
     let stored = identity

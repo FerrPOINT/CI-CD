@@ -38,7 +38,7 @@ async fn sync_authenticates_project_tokens_without_opening_catalog_access() {
             Uuid::new_v4().simple()
         );
         sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,principal_type,service_account_id,project_id,scopes,expires_at) VALUES($1,'sync-auth-fixture',$2,'synthetic-only','service_account',$3,$4,$5,now()+interval '1 day')")
-            .bind(id).bind(cicd::auth::hash_token(&token)).bind(account).bind(bound).bind(scopes).execute(&pool).await.unwrap();
+            .bind(id).bind(cicd_app::auth::hash_token(&token)).bind(account).bind(bound).bind(scopes).execute(&pool).await.unwrap();
         tokens.push((id, token));
     }
     let root = std::env::temp_dir().join(format!("forge-sync-auth-{}", Uuid::new_v4()));

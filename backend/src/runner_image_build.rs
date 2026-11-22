@@ -1,13 +1,13 @@
 //! Backend-owned build primitive. The existing runner owns admission, spawn and monitoring.
 //! Started/partial custody is never permission to rebuild or clean up a possibly live build.
 use crate::{
-    domain::image_build::{
-        ImageBuildSpec, OciCandidateDescriptor, valid_commit, valid_relative_path,
-    },
     runner_docker::{Client, ImageBuildCommand},
     runner_workspace::preparation::{self, PreparationSource},
 };
 use anyhow::{Context, ensure};
+use cicd_domain::image_build::{
+    ImageBuildSpec, OciCandidateDescriptor, valid_commit, valid_relative_path,
+};
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};

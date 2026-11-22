@@ -1,43 +1,38 @@
 import { useForgePermissions } from "@/shared/auth/application-policy";
 import { usePlatformServices, TextLink } from "@pdlc/ui/ui";
-import { withNamespaceLocation, type NamespaceLocation } from "@pdlc/ui/lib";
-import { useLocation } from "react-router";
+import type { Workspace } from "@/api/workspaces";
+
 export function WorkspaceLinks({
-  namespace,
+  space,
 }: {
-  namespace?: NamespaceLocation;
+  space?: Pick<
+    Workspace,
+    "registry_instance_id" | "space_id"
+  >;
 }) {
   const { services } = usePlatformServices();
   const access = useForgePermissions();
-  const all =
-    new URLSearchParams(useLocation().search).get("project_scope") === "all";
-  const links = namespace
-    ? [
-        ["task-tracker", "Задачи", "/namespace"],
-        ["wiki", "Документы", "/namespace"],
-        ["admin-panel", "Подключения", `/namespaces/${namespace.namespace_id}`],
-      ]
-    : [["admin-panel", "Создать проект", "/namespaces"]];
+  const links = [
+    { key: "task-tracker", label: "Проекты Tracker", path: "/projects" },
+    { key: "wiki", label: "Пространства Wiki", path: "/spaces" },
+    ...(space ? [{
+          key: "admin-panel",
+          label: "Управление пространством",
+          path: "/spaces/manage?" + new URLSearchParams({
+            registry_instance_id: space.registry_instance_id,
+            space_id: space.space_id,
+          }).toString(),
+    }] : []),
+  ];
+
   return (
     <div className="flex flex-wrap gap-4 text-sm">
       {links
-        .filter(
-          ([key]) =>
-            key !== undefined && access?.permits([key], key === "admin-panel"),
-        )
-        .map(([key, label, path]) => {
-          const origin = services.find(
-            (service) => service.key === key,
-          )?.ui_url;
-          return origin ? (
-            <TextLink
-              key={key}
-
-              href={withNamespaceLocation(
-                origin + path + (all ? "?project_scope=all" : ""),
-                namespace ?? null,
-              )}
-            >
+        .filter(({ key }) => access?.permits([key], key === "admin-panel"))
+        .map(({ key, label, path }) => {
+          const url = services.find((service) => service.key === key)?.ui_url;
+          return url ? (
+            <TextLink key={key} href={url.replace(/\/+$/, "") + path}>
               {label}
             </TextLink>
           ) : (

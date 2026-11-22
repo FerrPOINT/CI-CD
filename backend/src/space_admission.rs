@@ -166,6 +166,7 @@ pub(crate) async fn saved_repository(
 pub(crate) struct CatalogRead {
     proof: ConfirmedSpaceRead,
     pub(crate) groups: Vec<uuid::Uuid>,
+    pub(crate) spaces: Vec<SpaceRef>,
 }
 /// Middleware-only marker: read membership has been replaced by common policy.
 #[derive(Clone)]
@@ -178,12 +179,21 @@ pub(crate) async fn catalog_read(
         return Ok(None);
     }
     let identity = identity.ok_or_else(ApiError::forbidden)?;
+    read_catalog(pool, &identity, None).await.map(Some)
+}
+
+pub(crate) async fn read_catalog(
+    pool: &PgPool,
+    identity: &crate::api::authz_mw::VerifiedRequestIdentity,
+    registry: Option<uuid::Uuid>,
+) -> Result<CatalogRead, ApiError> {
     identity.require_scope("ci-cd:read")?;
-    let rows: Vec<(uuid::Uuid, uuid::Uuid, uuid::Uuid)> = sqlx::query_as(
+    let rows: Vec<(Option<uuid::Uuid>, uuid::Uuid, uuid::Uuid)> = sqlx::query_as(
         "SELECT group_id,registry_instance_id,space_id FROM forge_space_catalog \
-         WHERE group_id IS NOT NULL AND state IN ('active','archiving','archived') \
+         WHERE ($1::uuid IS NULL OR registry_instance_id=$1) \
          ORDER BY registry_instance_id,space_id LIMIT 10001",
     )
+    .bind(registry)
     .fetch_all(pool)
     .await
     .map_err(ApiError::internal)?;
@@ -205,18 +215,16 @@ pub(crate) async fn catalog_read(
         .map_err(owner_error)?
         .into_iter()
         .collect();
-    let groups = rows
-        .into_iter()
-        .filter_map(|(group, registry_instance_id, space_id)| {
-            readable
-                .contains(&SpaceRef {
-                    registry_instance_id,
-                    space_id,
-                })
-                .then_some(group)
-        })
-        .collect();
-    Ok(Some(CatalogRead { proof, groups }))
+    let mut spaces = Vec::new();
+    let mut groups = Vec::new();
+    for (group, registry_instance_id, space_id) in rows {
+        let space = SpaceRef { registry_instance_id, space_id };
+        if readable.contains(&space) {
+            spaces.push(space);
+            groups.extend(group);
+        }
+    }
+    Ok(CatalogRead { proof, groups, spaces })
 }
 /// Only these human GET/HEAD adapters consume this repository read proof.
 /// Writes, CI, downloads and machine adapters need their own effect boundary.
@@ -427,8 +435,13 @@ pub(crate) async fn repository_request_storage(
         params.iter().find(|(key, _)| *key == "repo")
     {
         sqlx::query_scalar::<_, Option<String>>(
-            "SELECT r.storage_name FROM repository_aliases a JOIN repository_catalog r ON r.id=a.repository_id WHERE a.alias=$1",
-        ).bind(repo.trim_end_matches(".git")).fetch_optional(pool).await.map_err(ApiError::internal)?.flatten()
+            "SELECT storage_name FROM repository_catalog WHERE id=forge_repository_public_id($1)",
+        )
+        .bind(repo.strip_suffix(".git").unwrap_or(repo))
+        .fetch_optional(pool)
+        .await
+        .map_err(ApiError::internal)?
+        .flatten()
     } else if let Some((_, project)) = params.iter().find(|(key, _)| *key == "project_id") {
         let project = uuid::Uuid::parse_str(project)
             .map_err(|_| ApiError::bad_request("invalid_configuration_id"))?;

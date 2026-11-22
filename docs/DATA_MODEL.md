@@ -17,7 +17,7 @@ queued/running/unknown операцию на instance. История и termina
 операции остаётся в существующем private `execution_plan`; публичный Operation
 его не сериализует. Новых таблиц и destructive down migration нет.
 
-Две выпущенные SQLx histories сходятся через явные migration directories: [ADR-0042](adr/0042-native-main-migration-lineages.md). Канонические 0108–0111 добавляют native Kubernetes target/execution, push refs и internal outbox channel. Общая 0112 устанавливает request clocks на добавленные таблицы, сохраняет owner_subject merge attempt и расширяет identity deletion fencing на попытки и владельца internal outbox. Исторические SQL/checksums не меняются.
+Единый каталог SQLx начинается с подтверждённых production-миграций: [ADR-0042](adr/0042-production-migration-chain.md). Версии 0096–0099 сохраняют исходные Kubernetes target/execution, push refs и internal outbox; версии 0100–0111 — последующие опубликованные изменения. Версия 0112 устанавливает request clocks на добавленные таблицы и расширяет fencing. Версии и bytes применённых SQL неизменны; новые миграции идут после production-префикса.
 
 Допуск синхронизаций, effective Space lifecycle, восстановление credentials и
 сохранённый владелец CI: [ADR-0041](adr/0041-sync-admission-and-automation-owner.md).
@@ -276,18 +276,28 @@ Legacy foreign keys сохраняют CASCADE, но admission и database trigg
 удаление CI-конфигурации с execution/deployment history или managed binding.
 Это не операция каскадного удаления пользовательской истории.
 
-### Namespace и презентационная проекция (0090–0091)
+### Пространство и каталог репозиториев
 
-Admin Namespace связывается с `git_groups` через `forge_namespace_bindings`.
+`forge_space_catalog.group_id` связывает пространство Admin с `git_groups`.
 `repository_catalog.id` — публичная stable repository identity; hosted storage
-и flat aliases живут отдельно. PR использует `repository_id`, сохраняя прежние
+не зависит от публичного имени. Migration 0123 удаляет repository_aliases,
+переименовывает trigger создания каталога и вводит уникальность unbound slug.
+`forge_repository_public_id` разрешает единственное имя из group/slug либо
+unbound slug. Metadata admission и Git используют один lookup; storage и
+исторические связи не переименовываются. PR использует `repository_id`, сохраняя прежние
 номера и legacy names. `projects.repository_id` связывает CI-конфигурацию ровно
 с одним репозиторием; один репозиторий допускает несколько конфигураций.
 
-`forge_workspace_projects` хранит Tracker ResourceRef, NamespaceRef, generation,
-имя, ключ, lifecycle и время проверенного полного снимка. NamespaceRef — PK;
-Tracker instance/project UUID уникален. `forge_workspace_catalog_sync` отличает
-успешно пустой снимок от отсутствия данных. Это presentation, не второй owner.
+`forge_space_catalog` хранит подтверждённые Admin метаданные, состояние и
+ревизию по паре `(registry_instance_id, space_id)`. `group_id` указывает на
+единственную Git-группу пространства, если она подключена. Tracker хранит
+отношения проектов и задач с пространствами. Записанный в рабочем окружении
+`tracker_project_id` сохраняет его выбранный проект.
+
+Миграция `0122` сверяет прежние привязки с подтверждённой проекцией и квитанцией
+владельца. Она сохраняет исходные записи как события `space.group_binding_retired`
+в `audit_log` и удаляет прежнюю таблицу привязок. Условия перехода описаны в
+[ADR 0049](adr/0049-current-space-git-group.md).
 
 `delivery_configuration_operations` хранит immutable payload/actor/readback
 атомарного create. `repository_push_configs` хранит nullable конфигурацию
@@ -340,7 +350,7 @@ Protected branch lookup при PR merge вычисляет `COALESCE(BOOL_OR(...
 
 ## Durable merge attempts
 
-Миграция `0098_pull_request_merge_attempts.sql` добавляет
+Миграция `0102_pull_request_merge_attempts.sql` добавляет
 `pull_request_merge_attempts`: UUID попытки, FK PR/repository с RESTRICT,
 исходные source/target refs и OID, подготовленный merge OID,
 `prepared|confirmed|rejected`, created/completed timestamps.
@@ -516,16 +526,20 @@ Base pin в восстановление каталога не входят. С�
 
 ## 2.2 pipeline_plans
 
-Неизменяемый snapshot execution plan для созданного pipeline. Текущий MVP сохраняет normalised `legacy-linear` plan из compatibility `stages/jobs` DSL или fallback `legacy_template`, а также `v1-dag` plan из `.forge-ci.yml` с `version: 1`, top-level `jobs`, `commands` и `needs`. V1 DAG пока проецируется в runtime-стадии `dag-*`; policy snapshot, line/column parser diagnostics, triggers и job-level dispatcher остаются target.
+Неизменяемый snapshot execution plan. Новые запуски используют только
+`v1-dag` из полного рецепта .forge-ci.yml version 1 либо явного рецепта
+владельца операции. Поля `commands`, `needs`, `manual` и рёбра графа
+сохраняются в плане. Схема допускает исходные значения старых строк до
+отдельной миграции заполненной истории. Рабочий parser их не исполняет.
 
 | Колонка | Тип | Nullable | Default | Описание |
 |---|---|---|---|---|
 | `pipeline_id` | UUID | NOT NULL | — | Primary key и FK → `pipelines.id`, CASCADE |
-| `config_source` | TEXT | NOT NULL | — | `repository`, `legacy_template`; `deployment` сохраняется для исторических snapshots |
-| `parser_version` | TEXT | NOT NULL | — | Current `forge-legacy-linear/1` или `forge-dsl/1.0.0` |
+| `config_source` | TEXT | NOT NULL | — | `repository` или `development_workspace` для новых записей. Прежние значения подлежат миграции |
+| `parser_version` | TEXT | NOT NULL | — | `forge-dsl/1.0.0` для новых записей |
 | `git_ref` | TEXT | NOT NULL | — | Исходный ref trigger-а |
 | `resolved_commit_sha` | TEXT | NULL | — | Best-effort immutable commit SHA, если ref удалось разрешить |
-| `config_sha256` | TEXT | NOT NULL | — | SHA-256 raw `.forge-ci.yml` или fallback template YAML |
+| `config_sha256` | TEXT | NOT NULL | — | SHA-256 исходного рецепта |
 | `plan_sha256` | TEXT | NOT NULL | — | SHA-256 normalised JSON plan |
 | `raw_config` | TEXT | NOT NULL | — | Raw YAML, из которого построен snapshot |
 | `plan` | JSONB | NOT NULL | — | Normalised plan: stages, jobs, node keys, `needs` и dependency edges |
@@ -864,17 +878,20 @@ Foreign-key constraints:
 
 ---
 
-## 8. Template pipeline
+## 8. Планирование pipeline
 
-При триггере пайплайна (`POST /projects/{id}/pipelines`) backend сначала пытается разрешить ref в commit SHA и прочитать `.forge-ci.yml` из локального bare repository на resolved commit. Если файл недоступен или проект указывает внешний URL, используется fallback `legacy_template` из 3 стадий с одной задачей в каждой:
+`POST /projects/{id}/pipelines` читает обязательный рецепт по выбранному
+commit. При отказе pipeline и jobs не создаются. Принятый pipeline получает
+snapshot и задачи `queued` одной транзакцией. Для ручного job
+`manual: true` удерживает возможность claim до явного запуска.
 
-| Position | Stage | Job | Image | Command |
-|---|---|---|---|---|
-| 0 | `build` | `checkout` | `alpine/git:latest` | `git fetch --all` |
-| 1 | `test` | `unit-tests` | `rust:1.86` | `cargo test` |
-| 2 | `deploy` | `deploy` | `alpine:3.21` | `echo deploy` |
-
-Все задачи создаются в статусе `queued`; `timeout_seconds`, `allow_failure` и `manual` берутся из YAML, если заданы. Одновременно создаётся `pipeline_plans` snapshot с raw config, `config_sha256`, normalised JSON plan (`legacy-linear` или `v1-dag`) и `plan_sha256`.
+После миграции `0121` в `pipeline_plans` хранится один исполняемый формат
+`v1-dag` версии 1. Прежние snapshots перенесены в audit event
+`pipeline.plan_retired` как исходное доказательство. Эта запись сохраняет
+рецепт, parser version, хеши и ссылку на коммит. Принятые триггеры, результаты,
+логи и артефакты остаются связаны с прежними UUID. Восстановление очереди,
+публикация jobs и выдача lease требуют сохранённый исполняемый план.
+Порядок cutover описан в [ADR-0048](adr/0048-current-pipeline-plans.md).
 
 ---
 
@@ -1090,7 +1107,7 @@ Outgoing delivery создаёт `outbox_messages` на terminal pipeline events
 | `revoked_at` | TIMESTAMPTZ | NULL | — | Soft revoke; активные списки фильтруют `revoked_at IS NULL` |
 
 > Это legacy CI/CD PAT storage. При включённом Central Auth list/create/revoke
-> endpoints закрыты: личные `sdlc_pat_...` выпускает Central Auth и ими управляет
+> endpoints закрыты: личные `pdlc_pat_...` выпускает Central Auth и ими управляет
 > Admin Panel. Старые записи остаются для совместимости legacy-режима. Machine
 > service-account tokens ниже сохраняют отдельный жизненный цикл; без
 > `project_id` они аутентифицируются, но не получают доступ к проектам.

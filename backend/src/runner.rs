@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::{
     collections::HashMap,
     path::{Component, Path, PathBuf},
@@ -34,10 +32,6 @@ mod image_build_terminal_tests;
 
 const RUNNER_RECONCILE_INTERVAL_SECONDS: u64 = 2;
 const RUNNER_STALE_OFFLINE_AFTER_SECONDS: i64 = 120;
-const DEFAULT_RUNNER_QUEUE_TIMEOUT_SECONDS: i64 =
-    crate::config::DEFAULT_RUNNER_QUEUE_TIMEOUT_SECONDS;
-const MAX_RUNNER_QUEUE_TIMEOUT_SECONDS: i64 = crate::config::MAX_RUNNER_QUEUE_TIMEOUT_SECONDS;
-
 /// Job processes currently executed by the embedded runner.
 /// Maps job_id -> child process id; zero reserves preparation/cleanup.
 pub type RunningJobs = Arc<Mutex<HashMap<Uuid, u32>>>;
@@ -46,7 +40,6 @@ pub type RunningJobs = Arc<Mutex<HashMap<Uuid, u32>>>;
 struct EmbeddedJobLease {
     id: Uuid,
     attempt_id: Uuid,
-    #[allow(dead_code)]
     generation: i64,
 }
 
@@ -81,44 +74,9 @@ impl RuntimeRunnerConfig {
             sdlc_workspace: config.sdlc_workspace.clone(),
         }
     }
-
-    fn from_env_lossy() -> Self {
-        match RuntimeConfig::from_env_for_app() {
-            Ok(config) => Self::from_config(&config),
-            Err(error) => {
-                tracing::warn!(%error, "invalid runner runtime config; using test defaults");
-                Self::from_config(&RuntimeConfig::test_default())
-            }
-        }
-    }
 }
 
-pub fn embedded_runner_enabled_from_env(raw: Option<String>) -> Result<bool, std::io::Error> {
-    crate::config::bool_from_env("CICD_EMBEDDED_RUNNER_ENABLED", raw, true)
-        .map_err(crate::config::ConfigError::into_io_error)
-}
-
-fn embedded_runner_enabled() -> bool {
-    RuntimeRunnerConfig::from_env_lossy().embedded_enabled
-}
-
-pub fn runner_queue_timeout_seconds_from_env(
-    raw: Option<String>,
-) -> Result<Option<i64>, std::io::Error> {
-    crate::config::runner_queue_timeout_seconds_from_env(raw)
-        .map_err(crate::config::ConfigError::into_io_error)
-}
-
-fn runner_queue_timeout_seconds() -> Option<i64> {
-    RuntimeRunnerConfig::from_env_lossy().queue_timeout_seconds
-}
-
-/// Executes a single job: marks running, streams stdout/stderr into job_logs,
-/// sets success/failed from the exit code and refreshes stage/pipeline status.
-pub async fn run_job(pool: PgPool, job_id: Uuid, running: RunningJobs) {
-    run_job_with_config(pool, job_id, running, RuntimeRunnerConfig::from_env_lossy()).await;
-}
-
+/// Executes a single job and refreshes the stage and pipeline status.
 pub async fn run_job_with_config(
     pool: PgPool,
     job_id: Uuid,
@@ -277,6 +235,7 @@ async fn claim_embedded_job_lease(
             JOIN execution_attempts a ON a.id = q.attempt_id
             JOIN stages s ON s.id = j.stage_id
             JOIN pipelines p ON p.id = s.pipeline_id
+            JOIN pipeline_plans pp ON pp.pipeline_id = p.id
             JOIN projects pr ON pr.id = p.project_id
             WHERE j.id = $1
               AND ($3::uuid IS NULL OR q.attempt_id=$3)
@@ -774,11 +733,6 @@ pub async fn reconcile_terminal_pipeline_queues(pool: &PgPool) -> Result<u64, sq
     Ok(reconciled as u64)
 }
 
-pub async fn reconcile_queue_timeouts(pool: &PgPool) -> Result<u64, sqlx::Error> {
-    let config = RuntimeRunnerConfig::from_env_lossy();
-    reconcile_queue_timeouts_for_config(pool, &config).await
-}
-
 pub async fn reconcile_queue_timeouts_for_config(
     pool: &PgPool,
     config: &RuntimeRunnerConfig,
@@ -975,8 +929,7 @@ struct ImageBuildPlan {
 fn planned_image_build(
     job: &JobRow,
     snapshot: &ImageBuildPlan,
-) -> Result<Option<crate::domain::image_build::ImageBuildSpec>, ApiError> {
-    use sha2::{Digest, Sha256};
+) -> Result<Option<cicd_domain::image_build::ImageBuildSpec>, ApiError> {
     let entry = snapshot.plan["jobs"].as_array().and_then(|jobs| {
         jobs.iter().find(|entry| {
             entry["stage_position"].as_i64() == Some(i64::from(snapshot.stage_position))
@@ -991,25 +944,26 @@ fn planned_image_build(
         }
         return Ok(None);
     };
-    let spec: crate::domain::image_build::ImageBuildSpec = serde_json::from_value(spec.clone())
+    let spec: cicd_domain::image_build::ImageBuildSpec = serde_json::from_value(spec.clone())
         .map_err(|_| ApiError::conflict("Invalid image build plan"))?;
     spec.validate().map_err(ApiError::conflict)?;
     let entry = entry.expect("typed entry was found");
-    let bytes = serde_json::to_vec(&snapshot.plan)
-        .map_err(|_| ApiError::conflict("Invalid immutable build plan"))?;
+    let commit = job
+        .commit_sha
+        .as_deref()
+        .filter(|commit| cicd_domain::image_build::valid_commit(commit))
+        .ok_or_else(|| ApiError::conflict("Image build differs from its repository plan"))?;
     let expected_artifacts = vec![spec.descriptor_artifact.clone()];
     if snapshot.config_source != "repository"
-        || snapshot.plan["format"] != "v1-dag"
-        || snapshot.plan["version"] != 1
-        || snapshot.plan["config_source"] != "repository"
-        || job
-            .commit_sha
-            .as_deref()
-            .is_none_or(|sha| !crate::domain::image_build::valid_commit(sha))
-        || snapshot.resolved_commit_sha != job.commit_sha
-        || snapshot.plan["resolved_commit_sha"].as_str() != job.commit_sha.as_deref()
-        || format!("{:x}", Sha256::digest(&bytes)) != snapshot.plan_sha256
-        || format!("{:x}", Sha256::digest(snapshot.raw_config.as_bytes())) != snapshot.config_sha256
+        || snapshot.resolved_commit_sha.as_deref() != Some(commit)
+        || !crate::execution_plan::matches_snapshot(
+            &snapshot.plan,
+            "repository",
+            commit,
+            &snapshot.raw_config,
+            &snapshot.plan_sha256,
+            &snapshot.config_sha256,
+        )
         || entry["key"].as_str() != Some(job.name.as_str())
         || entry["stage"].as_str() != Some(job.stage_name.as_str())
         || job.command != "forge:image-build"
@@ -1037,7 +991,7 @@ async fn image_build_input(
     config: &RuntimeRunnerConfig,
 ) -> Result<
     Option<(
-        crate::domain::image_build::ImageBuildSpec,
+        cicd_domain::image_build::ImageBuildSpec,
         crate::runner_workspace::preparation::PreparationSource,
     )>,
     ApiError,
@@ -1864,7 +1818,8 @@ async fn run_job_inner(
         }
         publication_guard = Some(guard);
         if let Some(until) = until {
-            publication_until = Some(publication_until.map_or(until, |previous| previous.min(until)));
+            publication_until =
+                Some(publication_until.map_or(until, |previous| previous.min(until)));
         }
     }
     let artifact_root = if let Some(build) = &completed_build {
@@ -2184,7 +2139,7 @@ async fn collect_declared_artifacts(
     if artifact_paths.is_empty() {
         return Ok(());
     }
-    let names = crate::domain::artifact_names::declared_artifact_names(artifact_paths)
+    let names = cicd_domain::artifact_names::declared_artifact_names(artifact_paths)
         .map_err(ApiError::bad_request)?;
     let workspace = tokio::fs::canonicalize(workspace)
         .await
@@ -2411,10 +2366,6 @@ async fn append_attempt_log(
 }
 
 /// Wakes up on newly queued pipelines and executes stage-by-stage.
-pub async fn supervisor_loop(pool: PgPool, running: RunningJobs) {
-    supervisor_loop_with_config(pool, running, RuntimeRunnerConfig::from_env_lossy()).await;
-}
-
 pub async fn supervisor_loop_with_config(
     pool: PgPool,
     running: RunningJobs,
@@ -2430,10 +2381,6 @@ pub async fn supervisor_loop_with_config(
 }
 
 /// Reconciles leases and runner health when the embedded executor is disabled.
-pub async fn maintenance_loop(pool: PgPool) {
-    maintenance_loop_with_config(pool, RuntimeRunnerConfig::from_env_lossy()).await;
-}
-
 pub async fn maintenance_loop_with_config(pool: PgPool, config: RuntimeRunnerConfig) {
     loop {
         let Ok(_effect) = crate::quiescence::enter(false) else {
@@ -2451,11 +2398,6 @@ pub async fn maintenance_loop_with_config(pool: PgPool, config: RuntimeRunnerCon
 
 /// Picks the first queued job of every non-terminal pipeline whose previous
 /// stages all finished successfully, and spawns it.
-async fn poll_and_dispatch(pool: &PgPool, running: RunningJobs) -> Result<(), sqlx::Error> {
-    let config = RuntimeRunnerConfig::from_env_lossy();
-    poll_and_dispatch_with_config(pool, running, &config).await
-}
-
 async fn poll_and_dispatch_with_config(
     pool: &PgPool,
     running: RunningJobs,
@@ -2522,11 +2464,6 @@ async fn poll_and_dispatch_with_config(
         });
     }
     Ok(())
-}
-
-async fn reconcile_runtime_state(pool: &PgPool) -> Result<(), sqlx::Error> {
-    let config = RuntimeRunnerConfig::from_env_lossy();
-    reconcile_runtime_state_with_config(pool, &config, None).await
 }
 
 async fn reconcile_runtime_state_with_config(
@@ -2796,56 +2733,6 @@ fn shell_capture_command(command: &str) -> String {
     format!("{{\n{command}\n}} 2>&1")
 }
 
-/// Mirrors the SQL `CASE WHEN` aggregation used in `refresh_statuses` so it
-/// can be unit-tested without a database. Priority: failed > running >
-/// canceled > queued; success only when everything succeeded.
-fn aggregate_statuses<'a, I, S>(statuses: I) -> &'static str
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str> + 'a,
-{
-    let mut has_failed = false;
-    let mut has_running = false;
-    let mut has_canceled = false;
-    let mut all_success = true;
-    let mut any = false;
-    for status in statuses {
-        any = true;
-        match status.as_ref() {
-            "failed" => {
-                has_failed = true;
-                all_success = false;
-            }
-            "running" => {
-                has_running = true;
-                all_success = false;
-            }
-            "canceled" => {
-                has_canceled = true;
-                all_success = false;
-            }
-            "success" => {}
-            _ => {
-                all_success = false;
-            }
-        }
-    }
-    if !any {
-        return "queued";
-    }
-    if has_failed {
-        "failed"
-    } else if has_running {
-        "running"
-    } else if has_canceled {
-        "canceled"
-    } else if all_success {
-        "success"
-    } else {
-        "queued"
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3023,53 +2910,6 @@ mod tests {
             shell_capture_command("set -e\ncargo test\ncargo clippy"),
             "{\nset -e\ncargo test\ncargo clippy\n} 2>&1"
         );
-    }
-
-    #[test]
-    fn embedded_runner_enabled_defaults_to_true_and_parses_boolish_values() {
-        assert!(embedded_runner_enabled_from_env(None).unwrap());
-        assert!(embedded_runner_enabled_from_env(Some(" ".to_string())).unwrap());
-        assert!(embedded_runner_enabled_from_env(Some("true".to_string())).unwrap());
-        assert!(embedded_runner_enabled_from_env(Some("1".to_string())).unwrap());
-        assert!(!embedded_runner_enabled_from_env(Some("false".to_string())).unwrap());
-        assert!(!embedded_runner_enabled_from_env(Some("off".to_string())).unwrap());
-        assert!(embedded_runner_enabled_from_env(Some("maybe".to_string())).is_err());
-    }
-
-    #[test]
-    fn runner_queue_timeout_defaults_to_one_day_and_can_be_disabled() {
-        assert_eq!(
-            runner_queue_timeout_seconds_from_env(None).unwrap(),
-            Some(DEFAULT_RUNNER_QUEUE_TIMEOUT_SECONDS)
-        );
-        assert_eq!(
-            runner_queue_timeout_seconds_from_env(Some(" ".to_string())).unwrap(),
-            Some(DEFAULT_RUNNER_QUEUE_TIMEOUT_SECONDS)
-        );
-        assert_eq!(
-            runner_queue_timeout_seconds_from_env(Some("0".to_string())).unwrap(),
-            None
-        );
-        assert_eq!(
-            runner_queue_timeout_seconds_from_env(Some("900".to_string())).unwrap(),
-            Some(900)
-        );
-        assert!(runner_queue_timeout_seconds_from_env(Some("-1".to_string())).is_err());
-        assert!(
-            runner_queue_timeout_seconds_from_env(Some(
-                (MAX_RUNNER_QUEUE_TIMEOUT_SECONDS + 1).to_string()
-            ))
-            .is_err()
-        );
-        assert!(runner_queue_timeout_seconds_from_env(Some("oops".to_string())).is_err());
-    }
-
-    #[test]
-    fn aggregate_orders_priority_failed_running_canceled_then_queued() {
-        assert_eq!(aggregate_statuses(["success", "queued"]), "queued");
-        assert_eq!(aggregate_statuses(["success", "running"]), "running");
-        assert_eq!(aggregate_statuses(["success", "canceled"]), "canceled");
-        assert_eq!(aggregate_statuses(["success", "failed"]), "failed");
     }
 
     #[test]

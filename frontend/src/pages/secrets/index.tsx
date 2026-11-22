@@ -28,6 +28,7 @@ import {
   SearchInput,
   Notice,
   EmptyState,
+  UnsavedChangesGuard,
 } from "@pdlc/ui/ui";
 import { useDeleteSecret, useSecrets, useUpsertSecret } from "@/api/hooks";
 import type { SecretMetadata } from "@/api/types";
@@ -129,6 +130,11 @@ export function SecretsPage() {
 
   return (
     <div className="min-w-0 space-y-5">
+      <UnsavedChangesGuard
+        when={
+          showForm && (form.value !== "" || form.key !== (editingKey ?? ""))
+        }
+      />
       <PageHeader
         title={t("secrets.title")}
         actions={

@@ -86,15 +86,22 @@ curl -fsS -X POST http://127.0.0.1:22801/api/v1/projects \
 
 **Статус процедуры: Current verified.**
 
-Auto-trigger работает для репозитория, созданного Forge, если `repository_url` проекта оканчивается на имя этого локального репозитория. `post-receive` hook отправляет pushed ref и `old_rev/new_rev` внутреннему API и создаёт queued pipeline. Повтор того же push-event с тем же `new_rev` возвращает уже созданный pipeline, а ошибка hook-доставки не откатывает Git push.
+Auto-trigger использует UUID репозитория из каталога и его явную политику
+запуска по push. Выбранная CI-конфигурация должна быть связана с этим репозиторием;
+совпадение окончаний URL не определяет привязку. Hook передаёт
+`repository_id`, `ref_name` и `new_rev`, а pipeline создаётся на переданном SHA.
+Повтор исходного события сохраняет принятое push-решение и ID pipeline;
+ошибка доставки hook не откатывает Git push. Подробный текущий контракт —
+[Git hosting](GIT_HOSTING.md#5-связь-с-проектом-и-auto-trigger).
 
-1. Создайте репозиторий и связанный проект по предыдущему разделу.
+1. Создайте репозиторий и CI-конфигурацию, свяжите их в каталоге репозитория и выберите эту конфигурацию в политике запуска по push.
 2. Клонируйте URL, добавьте commit и отправьте его в нужную ветку.
 3. Откройте **Pipelines** проекта. Для `refs/heads/main` pipeline получит `git_ref` `main`; для тега будет использовано имя тега.
-4. Если pipeline не появился, проверьте точное соответствие локального URL проекта и имени bare-репозитория, затем health API и `CICD_GIT_INTERNAL_TOKEN`.
+4. Если pipeline не появился, проверьте UUID и готовность репозитория, его связь с выбранной CI-конфигурацией, push policy (не «Отключён») и фильтр ref. Затем проверьте health API и действующий `CICD_GIT_INTERNAL_TOKEN`.
 
 ```bash
-# Для trusted local development без CICD_AUTH_SECRET/CICD_GIT_TOKEN доступ открыт.
+# Включён CICD_AUTH_SECRET; для первого protected ref нужен admin JWT/PAT.
+# Git получает пароль-токен через credential helper или интерактивный запрос.
 git clone http://127.0.0.1:22802/git/my-service.git
 cd my-service
 git switch -c main
@@ -104,10 +111,10 @@ git commit -m 'Initial commit'
 git push -u origin main
 ```
 
-Если задан `CICD_GIT_TOKEN`, передайте его как пароль Basic auth (username произвольный). При включённом `CICD_AUTH_SECRET` вместо shared Git token можно передать access JWT или PAT пользователя; read требует `viewer+` в связанном проекте, push требует `developer+`. Для PAT дополнительно нужны scopes `git:read` для clone/fetch и `git:write` для push.
+При включённом `CICD_AUTH_SECRET` передайте access JWT или PAT пользователя как пароль Basic auth; read требует `viewer+` в связанном проекте, push требует `developer+`. Для PAT дополнительно нужны scopes `git:read` для clone/fetch и `git:write` для push.
 
 ```bash
-git clone http://any-user:<TOKEN>@<host>/git/my-service.git
+git clone https://<host>/git/my-service.git
 ```
 
 Pipeline читает `.forge-ci.yml`, если он доступен в локальном bare repository; иначе используется шаблон build/test/deploy. Поддерживаются две формы: legacy `stages` с jobs, `image`, одиночным `command`, basic `timeout`, `allow_failure` и `manual`; а также v1 DAG MVP с `version: 1`, top-level `jobs`, `commands`, `needs`, `tags`, `secrets`, `artifacts.paths`, defaults `image/timeout/tags` и `allow_failure`. V1 `tags` попадают в `required_tags`, external runner получает только совместимую работу по tags и current `shell` executor capability; `jobs.*.secrets` попадает в `required_secrets`, и runner получает только эти project secrets; `jobs.*.artifacts.paths` попадает в `artifact_paths`, и embedded/external runner загружает только эти relative file paths после выполнения команд. Protected tags/pools/advanced capabilities, ключи `on`, retry, `artifacts.expire_in`, directory/glob upload и per-job/per-project retention policy остаются **Target approved**, см. `docs/contracts/PIPELINE_DSL.md`; глобальный TTL новых артефактов через `CICD_ARTIFACT_RETENTION_DAYS` уже работает.

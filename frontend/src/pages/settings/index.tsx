@@ -26,7 +26,6 @@ const configGroups = [
       },
       { key: "CICD_SECRETS_KEY", descKey: "settings.env.secretsKey" },
       { key: "CICD_GIT_ROOT", descKey: "settings.env.gitRoot" },
-      { key: "CICD_GIT_TOKEN", descKey: "settings.env.gitToken" },
       {
         key: "CICD_GIT_INTERNAL_TOKEN",
         descKey: "settings.env.gitInternalToken",

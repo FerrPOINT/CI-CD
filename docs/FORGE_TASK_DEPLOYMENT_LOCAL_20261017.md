@@ -86,7 +86,7 @@ backend image/Compose и release workspace build закрыты отдельны
 обе native hook проверки через новый callback, defensive legacy payload rejection,
 registered-reader права, source query/wire и namespace/cancellation interleavings.
 Новое чтение source находится на `GET /namespace-repositories/{id}/source`, а task
-callback на `POST /internal/task-git-check`; legacy object contracts сохранены.
+Текущий Git admission описан в [development workspaces](DEVELOPMENT_WORKSPACES.md).
 Generated-client parity, TypeScript и неизменённый Base compatibility checker
 проходят после фактического Rust export. Схема не редактировалась вручную.
 

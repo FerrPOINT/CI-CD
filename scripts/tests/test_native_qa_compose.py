@@ -29,7 +29,7 @@ PG = 'sdlc-qa-forge-pg-' + '1' * 12
 OCI = 'sdlc-qa-forge-oci-' + '1' * 12
 CONTEXT = 'qa-workspace-2'
 DAEMON_ID = '00000000-0000-0000-0000-000000000002'
-SDK_SHA256 = os.environ.get('SDLC_MAINTENANCE_SDK_SHA256')
+SDK_SHA256 = os.environ.get('PDLC_MAINTENANCE_SDK_SHA256')
 TARGET = dict(docker_context=CONTEXT, daemon_id=DAEMON_ID, sdk_sha256=SDK_SHA256)
 
 
@@ -112,9 +112,9 @@ class DockerModel:
 class NativeSdkTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        path = os.environ.get('SDLC_MAINTENANCE_BASE')
+        path = os.environ.get('PDLC_MAINTENANCE_BASE')
         if not path:
-            raise RuntimeError('Pure SDK integration requires explicit SDLC_MAINTENANCE_BASE; no old Base fallback')
+            raise RuntimeError('Pure SDK integration requires explicit PDLC_MAINTENANCE_BASE; no old Base fallback')
         cls.sdk = q.load_sdk(path, sdk_sha256=SDK_SHA256)
 
     def setUp(self):

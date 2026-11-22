@@ -2,11 +2,11 @@
 
 use super::dto::Job;
 use super::{ApiError, ApiResult, AppState, pool};
-use crate::domain::JobStatus;
 use crate::store::{active_or_latest_attempt_id, append_job_log};
 use axum::Json;
 use axum::extract::{Path, State};
 use chrono::{DateTime, Utc};
+use cicd_domain::JobStatus;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, PgPool};
 use std::sync::Arc;
@@ -574,7 +574,7 @@ async fn refresh_statuses_tx(
 }
 
 #[utoipa::path(post, path="/api/v1/jobs/{job_id}/start", tag="jobs", params(("job_id"=Uuid, Path)), responses((status=200, body=ManualJobStartResult), (status=404), (status=409, description="job is not a waiting manual job")))]
-/// Starts a manual (`when: manual`) job — approval gate (GitLab parity).
+/// Starts a command job declared with `manual: true` in the current Forge recipe.
 pub(crate) async fn start_manual_job(
     State(state): State<Arc<AppState>>,
     Path(job_id): Path<Uuid>,

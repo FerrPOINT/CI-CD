@@ -356,7 +356,7 @@ async fn tls_live(origin: &str) -> Live {
         .unwrap();
     let authorization = format!("forge_sat_fixture_{}", Uuid::new_v4().simple());
     sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,principal_type,service_account_id,project_id,scopes) VALUES($1,'TLS chain fixture',$2,'fictional','service_account',$3,$4,ARRAY['api:read','api:write','git:read','git:write'])")
-        .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(&authorization)).bind(account).bind(project).execute(&pool).await.unwrap();
+        .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(&authorization)).bind(account).bind(project).execute(&pool).await.unwrap();
     let settings = Settings {
         provider: Provider::Gitlab,
         instance_url: origin.to_owned(),

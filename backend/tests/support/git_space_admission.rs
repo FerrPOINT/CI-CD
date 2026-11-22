@@ -53,35 +53,6 @@ async fn attach(
         .execute(pool)
         .await
         .unwrap();
-    let old = OwnerCommand {
-        schema_version: 1,
-        namespace: NamespaceRef {
-            registry_instance_id: space.registry_instance_id,
-            namespace_id: space.space_id,
-        },
-        resource: ResourceRef {
-            kind: ResourceKind::GitGroup,
-            instance_id: instance,
-            resource_id: group,
-        },
-        operation_id: Uuid::new_v4(),
-        generation: 1,
-        state: "active".into(),
-        create_spec: None,
-    };
-    let response = http
-        .put(format!(
-            "{}/api/v1/namespace-resources/git_group/{group}",
-            owner.origin
-        ))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
-        .json(&old)
-        .send()
-        .await
-        .unwrap();
-    let status = response.status();
-    let text = response.text().await.unwrap();
-    assert_eq!(status, 200, "fixture real legacy owner: {text}");
     let command = SpaceOwnerCommandV2 {
         schema_version: 2,
         space: space.clone(),
@@ -101,7 +72,7 @@ async fn attach(
             "{}/api/v2/spaces/{}/{}/owner-state",
             owner.origin, space.registry_instance_id, space.space_id
         ))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .json(&command)
         .send()
         .await
@@ -111,6 +82,12 @@ async fn attach(
     assert_eq!(status, 200, "fixture real v2 owner: {text}");
     let receipt: SpaceOwnerReadbackV2 = serde_json::from_str(&text).unwrap();
     assert!(receipt.matches(&command) && receipt.drained);
+    assert!(receipt.local_resource.is_none());
+    let attached = super::space_owner::send_attachment(&http, owner.origin, &command, group, &slug).await;
+    assert_eq!(attached.status(), reqwest::StatusCode::OK);
+    let resource: ResourceRef = attached.json().await.unwrap();
+    assert_eq!(resource.resource_id, group);
+    assert_eq!(resource.instance_id, instance);
     *owner.profile.write().unwrap() = saved;
     slug
 }
@@ -122,7 +99,7 @@ async fn catalog(
 ) -> cicd::repository_catalog::CatalogPage {
     let response = http
         .get(format!("{origin}/api/v1/catalog/repositories{query}"))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .send()
         .await
         .unwrap();
@@ -142,7 +119,7 @@ async fn detail(
 ) -> Option<cicd::repository_catalog::CatalogRepository> {
     let request = http
         .get(format!("{origin}/api/v1/catalog/repositories/{id}"))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .build()
         .unwrap();
     if id.contains('%') {
@@ -174,7 +151,7 @@ async fn group_page(
         .get(format!(
             "{origin}/api/v1/git-groups/{group}/repositories{query}"
         ))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .send()
         .await
         .unwrap();
@@ -195,7 +172,7 @@ async fn repository_read(
 ) -> serde_json::Value {
     let response = http
         .get(format!("{origin}{path}"))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .send()
         .await
         .unwrap();
@@ -221,6 +198,28 @@ async fn verify_repository_reads(
 ) {
     let (name, canonical, repository) = visible;
     let (hidden_name, hidden_id) = hidden;
+    for (repository, name) in [(repository, "Visible execution"), (hidden_id, "Hidden execution")] {
+        let configuration = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,name,repository_id,repository_url) VALUES($1,$2,$3,$4)")
+            .bind(configuration).bind(name).bind(repository)
+            .bind(format!("https://example.invalid/{repository}.git"))
+            .execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,status) VALUES($1,$2,'main','success')")
+            .bind(Uuid::new_v4()).bind(configuration).execute(pool).await.unwrap();
+    }
+    let path = "/api/v1/delivery-configurations?managed=true";
+    repository_read(http, origin, path, 403).await;
+    let human_role = std::mem::replace(&mut profile.write().unwrap().role, "admin".into());
+    let catalog = repository_read(http, origin, path, 200).await;
+    profile.write().unwrap().role = human_role;
+    let names = catalog["items"].as_array().unwrap();
+    assert!(names.iter().any(|entry| entry["name"] == "Visible execution"));
+    assert!(!names.iter().any(|entry| entry["name"] == "Hidden execution"));
+    let runs = repository_read(http, origin, "/api/v1/workspace-pipelines", 200).await;
+    let items = runs["items"].as_array().unwrap();
+    assert!(items.iter().any(|entry| entry["configuration_name"] == "Visible execution"));
+    assert!(!items.iter().any(|entry| entry["configuration_name"] == "Hidden execution"));
+    assert_eq!(repository_read(http, origin, "/api/v1/workspace-summary", 200).await["spaces"], 1);
     for (storage, id, title) in [
         (name, repository, "Allowed review"),
         (hidden_name, hidden_id, "Hidden review"),
@@ -255,10 +254,18 @@ async fn verify_repository_reads(
             "existing repository identity trigger is preserved"
         );
     }
-    let encoded = name.replace('-', "%2D");
-    let public_alias = format!("{canonical}%2Frepository");
-    for alias in [name, &encoded, &public_alias] {
-        let prefix = format!("/api/v1/repos/{alias}");
+    for retired in [
+        name.to_owned(),
+        name.replace('-', "%2D"),
+        hidden_name.to_owned(),
+        hidden_name.replace('-', "%2D"),
+    ] {
+        repository_read(http, origin, &format!("/api/v1/repos/{retired}/refs"), 404).await;
+    }
+    let public_name = format!("{canonical}%2Frepository");
+    let encoded = public_name.replace('-', "%2D");
+    for path in [&public_name, &encoded] {
+        let prefix = format!("/api/v1/repos/{path}");
         let refs = repository_read(http, origin, &format!("{prefix}/refs"), 200).await;
         assert!(
             refs.as_array()
@@ -334,7 +341,11 @@ async fn verify_repository_reads(
         .await;
         assert_eq!(detail["repository_id"], repository.to_string());
     }
-    for alias in [hidden_name.to_owned(), hidden_name.replace('-', "%2D")] {
+    let hidden_public: String = sqlx::query_scalar(
+        "SELECT g.slug||'/'||r.slug FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id WHERE r.id=$1",
+    ).bind(hidden_id).fetch_one(pool).await.unwrap();
+    let hidden_path = hidden_public.replace('/', "%2F");
+    for alias in [hidden_path.clone(), hidden_path.replace('-', "%2D")] {
         for tail in [
             "refs",
             "tree?ref=task/current",
@@ -380,7 +391,7 @@ async fn verify_repository_reads(
     repository_read(
         http,
         origin,
-        &format!("/api/v1/repos/{hidden_name}/tree"),
+        &format!("/api/v1/repos/{hidden_path}/tree"),
         403,
     )
     .await;
@@ -394,17 +405,89 @@ async fn verify_repository_reads(
     repository_read(
         http,
         origin,
-        &format!("/api/v1/repos/{name}/blob?ref=task/current&path=data"),
+        &format!("/api/v1/repos/{public_name}/blob?ref=task/current&path=data"),
         403,
     )
     .await;
     *profile.write().unwrap() = saved.clone();
     profile.write().unwrap().role = "service_account".into();
-    repository_read(http, origin, &format!("/api/v1/repos/{name}/pulls"), 403).await;
+    repository_read(
+        http,
+        origin,
+        &format!("/api/v1/repos/{public_name}/pulls"),
+        403,
+    )
+    .await;
     *profile.write().unwrap() = saved;
     println!(
-        "REST repository refs/tree/blob/tags/commits/compare/PR, aliases and encoded owner admission: PASS"
+        "REST canonical refs/tree/blob/tags/commits/compare/PR and encoded owner admission: PASS"
     );
+}
+
+async fn verify_workspace_pages(
+    pool: &PgPool,
+    http: &reqwest::Client,
+    origin: &str,
+    space: &SpaceRef,
+    foreign: &SpaceRef,
+    repository: Uuid,
+    foreign_repository: Uuid,
+) {
+    let list = repository_read(http, origin, "/api/v1/workspace-spaces?limit=1", 200).await;
+    assert_eq!(list["total"], 1);
+    assert_eq!(list["items"][0]["space_id"], space.space_id.to_string());
+    let next = repository_read(http, origin, "/api/v1/workspace-spaces?limit=1&offset=1", 200).await;
+    assert_eq!(next["total"], 1);
+    assert!(next["items"].as_array().unwrap().is_empty());
+    let base = format!("/api/v1/workspace-spaces/{}/{}", space.registry_instance_id, space.space_id);
+    let detail = repository_read(http, origin, &base, 200).await;
+    assert_eq!(detail["name"], "Space fixture");
+    assert_eq!(detail["registry_instance_id"], space.registry_instance_id.to_string());
+    repository_read(http, origin, &format!("/api/v1/workspace-spaces/{}/{}", foreign.registry_instance_id, foreign.space_id), 404).await;
+
+    let configuration = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,name,repository_id,repository_url) VALUES($1,'Space pagination',$2,'https://example.invalid/pagination.git')")
+        .bind(configuration).bind(repository).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,status) SELECT gen_random_uuid(),$1,'release',CASE WHEN n%2=0 THEN 'failed' ELSE 'success' END FROM generate_series(1,55) n")
+        .bind(configuration).execute(pool).await.unwrap();
+    let page = repository_read(http, origin, &format!("{base}/pipelines?git_ref=release&limit=50&offset=50"), 200).await;
+    assert_eq!(page["total"], 55);
+    let rows = page["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    assert!(rows.iter().all(|row| row["configuration_id"] == configuration.to_string()));
+    let success = repository_read(http, origin, &format!("{base}/pipelines?status=success&git_ref=release"), 200).await;
+    assert_eq!(success["total"], 28);
+    let summary = repository_read(http, origin, &format!("{base}/summary"), 200).await;
+    assert_eq!(summary["failed"], 27);
+    assert_eq!(summary["repositories"], 1);
+    for path in [
+        format!("{base}/pipelines?repository_id={foreign_repository}"),
+        format!("/api/v1/catalog/repositories/{repository}/pipelines?repository_id={foreign_repository}"),
+    ] {
+        repository_read(http, origin, &path, 409).await;
+    }
+    let environment = Uuid::new_v4();
+    sqlx::query("INSERT INTO environments(id,project_id,name,protected,required_approvals) VALUES($1,$2,'Production',true,2)")
+        .bind(environment).bind(configuration).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO deployments(id,environment_id,git_ref,status) SELECT gen_random_uuid(),$1,'release','success' FROM generate_series(1,55)")
+        .bind(environment).execute(pool).await.unwrap();
+    let approved = Uuid::new_v4();
+    sqlx::query("INSERT INTO deployments(id,environment_id,git_ref,status) VALUES($1,$2,'release','success')")
+        .bind(approved).bind(environment).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO deployment_approvals(id,deployment_id,decision,actor) SELECT gen_random_uuid(),$1,'approved','reviewer-'||n FROM generate_series(1,2) n")
+        .bind(approved).execute(pool).await.unwrap();
+    let filter = format!("environment_id={environment}&status=success&git_ref=release");
+    let pending = repository_read(http, origin, &format!("{base}/deployments?{filter}&approval_state=pending&limit=50&offset=50"), 200).await;
+    assert_eq!(pending["total"], 55);
+    let rows = pending["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    assert!(rows.iter().all(|row| row["environment_id"] == environment.to_string() && row["approval_state"] == "pending"));
+    for url in [format!("{base}/deployments"), format!("/api/v1/catalog/repositories/{repository}/deployments")] {
+        let page = repository_read(http, origin, &format!("{url}?{filter}&approval_state=approved"), 200).await;
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["items"][0]["id"], approved.to_string());
+        assert_eq!(page["items"][0]["approval_state"], "approved");
+    }
 }
 
 pub(super) async fn verify(
@@ -453,13 +536,14 @@ pub(super) async fn verify(
         );
     }
     let canonical = attach(pool, repository, &space, &owner_fixture).await;
+    let public_name = format!("{canonical}/repository");
+    let public_path = format!("{canonical}%2Frepository");
     let other = SpaceRef {
         registry_instance_id: space.registry_instance_id,
         space_id: Uuid::new_v4(),
     };
     let config = cicd::git_host::GitConfig {
         root: root.to_owned(),
-        token: None,
         internal_token: None,
     };
     let other_name = format!("public-{}", Uuid::new_v4().simple());
@@ -468,6 +552,7 @@ pub(super) async fn verify(
             .await
             .unwrap();
     let other_canonical = attach(pool, other_repo.id, &other, &owner_fixture).await;
+    let other_public = format!("{other_canonical}/repository");
     let unbound_name = format!("unbound-{}", Uuid::new_v4().simple());
     let unbound_repo =
         cicd::git_host::create_repository_core(pool, &config, &unbound_name, Some("public"))
@@ -540,20 +625,22 @@ pub(super) async fn verify(
         http.get(format!(
             "{origin}/git/{repository}/info/refs?service=git-upload-pack"
         ))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .send()
     };
-    // The old public behavior is distinct and remains available only while OFF.
+    // Application admission already requires an identity for public Git.
+    // Enabling Space admission below adds the resource-specific policy.
     assert_eq!(
         http.get(format!(
-            "{origin}/git/{other_name}/info/refs?service=git-upload-pack"
+            "{origin}/git/{other_public}/info/refs?service=git-upload-pack"
         ))
         .send()
         .await
         .unwrap()
         .status(),
-        200
+        401
     );
+    assert_eq!(read(other_public.clone()).await.unwrap().status(), 200);
     sqlx::query("UPDATE forge_space_admission_state SET active=true")
         .execute(pool)
         .await
@@ -566,7 +653,7 @@ pub(super) async fn verify(
         .execute(pool)
         .await
         .unwrap();
-    for alias in [name.to_owned(), format!("{canonical}/repository")] {
+    for alias in [public_name.clone(), format!("{public_name}.git")] {
         let response = read(alias).await.unwrap();
         assert_eq!(
             response.status(),
@@ -577,9 +664,9 @@ pub(super) async fn verify(
     }
     assert_eq!(
         http.get(format!(
-            "{origin}/git/{name}/info/refs?service=git-receive-pack"
+            "{origin}/git/{public_name}/info/refs?service=git-receive-pack"
         ))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .send()
         .await
         .unwrap()
@@ -587,20 +674,16 @@ pub(super) async fn verify(
         403,
         "common read does not upgrade a viewer"
     );
-    for alias in [
-        other_name.clone(),
-        format!("{other_canonical}/repository"),
-        unbound_name.clone(),
-    ] {
+    for alias in [other_public.clone(), unbound_name.clone()] {
         assert_eq!(
             read(alias).await.unwrap().status(),
             403,
-            "public/alias/unbound cannot bypass Space policy"
+            "public or unbound cannot bypass Space policy"
         );
     }
     assert_eq!(
         http.get(format!(
-            "{origin}/git/{other_name}/info/refs?service=git-upload-pack"
+            "{origin}/git/{other_public}/info/refs?service=git-upload-pack"
         ))
         .send()
         .await
@@ -609,21 +692,21 @@ pub(super) async fn verify(
         401,
         "public requires central identity after activation"
     );
-    let legacy = cicd::api::app_with_git_and_auth_secret(
+    let unauthenticated = cicd::api::app_with_git_and_auth_secret(
         Some(pool.clone()),
         cicd::git_host::GitConfig {
             root: root.to_owned(),
-            token: Some("fixture-legacy".into()),
             internal_token: None,
         },
         Some("fixture-auth-secret-not-a-live-secret".into()),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let legacy_origin = format!("http://{}", listener.local_addr().unwrap());
-    let legacy_server = tokio::spawn(async move { axum::serve(listener, legacy).await.unwrap() });
+    let unauthenticated_origin = format!("http://{}", listener.local_addr().unwrap());
+    let unauthenticated_server =
+        tokio::spawn(async move { axum::serve(listener, unauthenticated).await.unwrap() });
     assert_eq!(
         http.get(format!(
-            "{legacy_origin}/git/{name}/info/refs?service=git-upload-pack"
+            "{unauthenticated_origin}/git/{public_name}/info/refs?service=git-upload-pack"
         ))
         .header("x-git-token", "fixture-legacy")
         .send()
@@ -631,11 +714,11 @@ pub(super) async fn verify(
         .unwrap()
         .status(),
         401,
-        "configured legacy operator token is not common admission"
+        "obsolete header is not common admission"
     );
     assert_eq!(
         http.post(format!("{origin}/git/{other_name}/git-upload-pack"))
-            .bearer_auth("sdlc_pat_fixture_product_roles")
+            .bearer_auth("pdlc_pat_fixture_product_roles")
             .header("content-type", "application/x-git-upload-pack-request")
             .body("0000")
             .send()
@@ -647,9 +730,9 @@ pub(super) async fn verify(
     );
     assert_eq!(
         http.get(format!(
-            "{origin}/git/{name}/info/refs?service=git-upload-pack"
+            "{origin}/git/{public_name}/info/refs?service=git-upload-pack"
         ))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .header("x-forge-task-git-context", "{}")
         .send()
         .await
@@ -751,6 +834,7 @@ pub(super) async fn verify(
         &profile,
     )
     .await;
+    verify_workspace_pages(pool, &http, origin, &space, &other, repository, other_repo.id).await;
     repository_read(
         &http,
         origin,
@@ -763,13 +847,28 @@ pub(super) async fn verify(
         clone_url,
         format!("{origin}/git/{canonical}/repository.git")
     );
+    // Attach changes the clone URL: update the existing real consumer from catalog metadata.
+    let updated = tokio::process::Command::new("git")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .arg("-C")
+        .arg(root.join("client"))
+        .args(["remote", "set-url", "origin", &clone_url])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        updated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&updated.stderr)
+    );
     // The allowed side of RPC is exercised by a real clone while the local role is viewer.
     let cloned = tokio::process::Command::new("git")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")
         .arg("-c")
-        .arg("http.extraHeader=Authorization: Bearer sdlc_pat_fixture_product_roles")
+        .arg("http.extraHeader=Authorization: Bearer pdlc_pat_fixture_product_roles")
         .args(["clone", &clone_url])
         .arg(root.join("common-reader"))
         .output()
@@ -782,7 +881,7 @@ pub(super) async fn verify(
     );
     // all is evaluated for a Space created after the first admitted request.
     profile.write().unwrap().subject = all_subject;
-    assert_eq!(read(name.to_owned()).await.unwrap().status(), 200);
+    assert_eq!(read(public_name.clone()).await.unwrap().status(), 200);
     assert_eq!(
         catalog(&http, origin, "?limit=1").await.total,
         2,
@@ -804,7 +903,7 @@ pub(super) async fn verify(
     let reviews = repository_read(
         &http,
         origin,
-        &format!("/api/v1/repos/{other_name}/pulls"),
+        &format!("/api/v1/repos/{}/pulls", other_public.replace('/', "%2F")),
         200,
     )
     .await;
@@ -821,9 +920,11 @@ pub(super) async fn verify(
         cicd::git_host::create_repository_core(pool, &config, &future_name, Some("private"))
             .await
             .unwrap();
-    attach(pool, future_repo.id, &future, &owner_fixture).await;
+    let future_canonical = attach(pool, future_repo.id, &future, &owner_fixture).await;
+    let future_public = format!("{future_canonical}/repository");
+    assert_eq!(read(future_name).await.unwrap().status(), 404);
     assert_eq!(
-        read(future_name.clone()).await.unwrap().status(),
+        read(future_public.clone()).await.unwrap().status(),
         200,
         "all includes a future Space"
     );
@@ -839,7 +940,7 @@ pub(super) async fn verify(
         "selected filters the future catalog"
     );
     assert_eq!(
-        read(future_name).await.unwrap().status(),
+        read(future_public).await.unwrap().status(),
         403,
         "selected does not include the future Space"
     );
@@ -864,12 +965,18 @@ pub(super) async fn verify(
     );
 
     assert_eq!(
-        read(name.to_owned()).await.unwrap().status(),
+        read(public_name.clone()).await.unwrap().status(),
         403,
         "selected empty denies"
     );
     detail(&http, origin, &repository.to_string(), 404).await;
-    repository_read(&http, origin, &format!("/api/v1/repos/{name}/pulls"), 403).await;
+    repository_read(
+        &http,
+        origin,
+        &format!("/api/v1/repos/{public_path}/pulls"),
+        403,
+    )
+    .await;
 
     assert_eq!(
         group_page(&http, origin, visible_group, "?limit=1")
@@ -880,7 +987,7 @@ pub(super) async fn verify(
     *profile.write().unwrap() = human.clone();
     profile.write().unwrap().role = "service_account".into();
     assert_eq!(
-        read(name.to_owned()).await.unwrap().status(),
+        read(public_name.clone()).await.unwrap().status(),
         403,
         "human path does not accept machine identity"
     );
@@ -907,7 +1014,7 @@ pub(super) async fn verify(
             .arg("-C")
             .arg(root.join("client"))
             .arg("-c")
-            .arg("http.extraHeader=Authorization: Bearer sdlc_pat_fixture_product_roles")
+            .arg("http.extraHeader=Authorization: Bearer pdlc_pat_fixture_product_roles")
             .args(["push", "origin", "HEAD:refs/heads/task/common-space"])
             .output()
             .await
@@ -917,7 +1024,8 @@ pub(super) async fn verify(
     assert!(!missing_application_scope.status.success());
     assert!(
         String::from_utf8_lossy(&missing_application_scope.stderr).contains("403"),
-        "legacy git:write cannot replace central ci-cd:write"
+        "legacy git:write cannot replace central ci-cd:write: {}",
+        String::from_utf8_lossy(&missing_application_scope.stderr)
     );
     profile.write().unwrap().scopes = vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"];
     let pushed = tokio::process::Command::new("git")
@@ -927,7 +1035,7 @@ pub(super) async fn verify(
         .arg("-C")
         .arg(root.join("client"))
         .arg("-c")
-        .arg("http.extraHeader=Authorization: Bearer sdlc_pat_fixture_product_roles")
+        .arg("http.extraHeader=Authorization: Bearer pdlc_pat_fixture_product_roles")
         .args(["push", "origin", "HEAD:refs/heads/task/common-space"])
         .output()
         .await
@@ -968,7 +1076,7 @@ pub(super) async fn verify(
             "{origin}/api/v2/spaces/{}/{}/owner-state",
             space.registry_instance_id, space.space_id
         ))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .json(&command)
         .send()
         .await
@@ -983,15 +1091,15 @@ pub(super) async fn verify(
     );
     *profile.write().unwrap() = human;
     assert_eq!(
-        read(name.to_owned()).await.unwrap().status(),
+        read(public_name.clone()).await.unwrap().status(),
         200,
         "archive changes write lifecycle, not the original confirmed read visibility"
     );
     assert_eq!(
         http.get(format!(
-            "{origin}/git/{name}/info/refs?service=git-receive-pack"
+            "{origin}/git/{public_name}/info/refs?service=git-receive-pack"
         ))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .send()
         .await
         .unwrap()
@@ -1002,7 +1110,7 @@ pub(super) async fn verify(
     let saved = profile.read().unwrap().clone();
     profile.write().unwrap().scopes = vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"];
     let archived_write=http.post(format!("{origin}/api/v1/catalog/repositories/{repository}/pulls"))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .json(&serde_json::json!({"primary_task":{"tracker_instance_id":Uuid::new_v4(),"task_id":Uuid::new_v4()},"title":"archived denied","source_branch":"task/current","target_branch":"main"}))
         .send().await.unwrap();
     assert!(
@@ -1022,7 +1130,7 @@ pub(super) async fn verify(
     repository_read(
         &http,
         origin,
-        &format!("/api/v1/repos/{name}/blob?ref=task/current&path=data"),
+        &format!("/api/v1/repos/{public_path}/blob?ref=task/current&path=data"),
         200,
     )
     .await;
@@ -1044,7 +1152,7 @@ pub(super) async fn verify(
     let delayed = tokio::spawn(async move {
         client
             .get(url)
-            .bearer_auth("sdlc_pat_fixture_product_roles")
+            .bearer_auth("pdlc_pat_fixture_product_roles")
             .send()
             .await
     });
@@ -1090,7 +1198,7 @@ pub(super) async fn verify(
     let delayed = tokio::spawn(async move {
         delayed_http
             .get(delayed_url)
-            .bearer_auth("sdlc_pat_fixture_product_roles")
+            .bearer_auth("pdlc_pat_fixture_product_roles")
             .send()
             .await
     });
@@ -1159,9 +1267,9 @@ pub(super) async fn verify(
         }
     }
     owner_server.abort();
-    legacy_server.abort();
+    unauthenticated_server.abort();
     let _ = owner_server.await;
-    let _ = legacy_server.await;
+    let _ = unauthenticated_server.await;
     println!(
         "Git common Space admission: selected/all/future, public, aliases, real clone/RPC, legacy, unbound, roles and machine fences: PASS"
     );

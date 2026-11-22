@@ -725,7 +725,6 @@
       "corsAllowedOrigins": "Разрешённые origin браузера для общего Dashboard/API",
       "secretsKey": "Base64 AES-ключ для секретов проектов",
       "gitRoot": "Путь к bare-репозиториям",
-      "gitToken": "Опциональный токен Git Smart HTTP",
       "gitInternalToken": "Внутренний токен post-receive hook",
       "artifactsDir": "Локальное хранилище артефактов",
       "artifactRetentionDays": "TTL новых артефактов в днях",

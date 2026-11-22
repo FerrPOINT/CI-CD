@@ -2,7 +2,7 @@
 
 ## Kubernetes baseline и миграции
 
-[ADR-0042](adr/0042-native-main-migration-lineages.md) описывает объединённый baseline,
+[ADR-0042](adr/0042-production-migration-chain.md) описывает объединённый baseline,
 выбор SQLx history и запрет подмены checksums. Проверки native executor:
 [disposable qualification](KUBERNETES_EXECUTOR_NATIVE_TEST.md),
 [server canary](KUBERNETES_SERVER_CANARY.md),
@@ -141,7 +141,7 @@ Vite proxy направляет `/api` на `http://localhost:22801`; отдел
 | Compose database | `CICD_DATABASE_USER`, `CICD_DATABASE_PASSWORD`, `CICD_DATABASE_NAME`, `CICD_DATABASE_PORT` | PostgreSQL в Compose |
 | Публикация сервисов | `CICD_API_PORT`, `CICD_WEB_PORT`, `CICD_BIND` | Изменение host port или bind address |
 | Прямой backend запуск | `CICD_DATABASE_URL`, `RUST_LOG` | Сервер запущен вне Compose |
-| Git и embedded runner | `CICD_GIT_ROOT`, `CICD_GIT_TOKEN`, `CICD_GIT_INTERNAL_TOKEN`, `CICD_EMBEDDED_RUNNER_ENABLED`, `CICD_RUNNER_MODE`, `CICD_RUNNER_KEEP_WORKSPACE` | Local Git hosting и встроенное выполнение job |
+| Git и embedded runner | `CICD_GIT_ROOT`, `CICD_GIT_INTERNAL_TOKEN`, `CICD_EMBEDDED_RUNNER_ENABLED`, `CICD_RUNNER_MODE`, `CICD_RUNNER_KEEP_WORKSPACE` | Local Git hosting и встроенное выполнение job |
 | External runner | `CICD_API_URL`, `CICD_RUNNER_REGISTRATION_TOKEN`, `CICD_RUNNER_CREDENTIAL`, `CICD_RUNNER_NAME`, `CICD_RUNNER_TAGS`, `CICD_RUNNER_TOTAL_SLOTS`, `CICD_RUNNER_POLL_INTERVAL_SECONDS`, `CICD_RUNNER_NO_CHECKOUT`, `CICD_RUNNER_WORK_DIR`, `CICD_RUNNER_KEEP_WORKSPACE` | Отдельный `forge-runner` shell process поверх runner protocol MVP |
 | Secrets и artifacts | `CICD_SECRETS_KEY`, `CICD_ARTIFACTS_DIR` | Project secrets и локальные artifacts |
 | CLI | `CICD_API_URL`, `CICD_API_TOKEN`, `CICD_TIMEOUT_SECONDS`, `CICD_OUTPUT` | `cicd-cli` вне контейнера |
@@ -344,8 +344,8 @@ GitHub Actions workflows удалены. Автоматический запус
 
 | Область | Проверки по затронутому scope |
 |---|---|
-| Backend | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`; real PostgreSQL integration выполняется отдельно и последовательно через `cargo test --features integration --test integration_db -- --test-threads=1`. |
-| Frontend | Frozen install, `pnpm openapi:check`, `pnpm openapi:compat`, `pnpm test`, `pnpm lint`, `pnpm build`. |
+| Backend | Полный интеграционный профиль запускает `cargo fmt`, Clippy и `cargo test` со `--features cicd-server/integration,cicd-cli/integration`. Тесты в PostgreSQL выполняются последовательно на выделенной тестовой БД. Для точечного прогона используется `cargo test --features integration --test integration_db -- --test-threads=1`. |
+| Frontend | Frozen install, `pnpm openapi:check`, `pnpm test`, `pnpm lint`, `pnpm build`. |
 | Docs / hygiene | `python3 scripts/verify_docs.py --all`, `python3 -m unittest scripts.tests.test_ci_contract_checks scripts.tests.test_verify_docs scripts.tests.test_repository_hygiene`, `python3 scripts/check_repository_hygiene.py --ref HEAD`. |
 | Security / delivery | Существующие dependency audit, secret scan, SBOM drift, image scan, CLI, Compose и browser checks запускаются локально по scope. Backup/restore-проверки требуют собственного поручения и окружения. |
 
@@ -361,7 +361,7 @@ GitHub Actions workflows удалены. Автоматический запус
 | Gate | Требуемое evidence |
 |---|---|
 | `migration-test` | isolated test PostgreSQL, `cicd-migrate up/verify`, owner/runtime role matrix, prior-schema upgrade evidence, unconditional cleanup |
-| `openapi-contract` | current drift/codegen/backward compatibility checks плюс OpenAPI validate/examples gate |
+| `openapi-contract` | current drift/codegen checks и OpenAPI validate/examples gate |
 | Backend | workspace fmt/clippy/test/release build, domain/app/API contract tests |
 | CLI | help/config/output/exit-code contracts против real API |
 | Frontend | frozen lockfile, lint, Vitest, generated-client typecheck и production build |
@@ -389,7 +389,7 @@ backend/PG gate с `--locked`, обновите SBOM и сохраните но�
 
 ## OpenAPI и generated types
 
-OpenAPI-first artifact уже current: Rust `utoipa` annotations генерируют committed `openapi/openapi.yaml`, а committed frontend schema `frontend/src/api/schema.d.ts` регенерируется через `pnpm openapi:generate` и проверяется `pnpm openapi:check`; `pnpm openapi:compat` проверяет backward compatibility против base/default branch. Отдельный `cicd-api` crate и generated transport boundary остаются target.
+OpenAPI-first artifact уже current: Rust `utoipa` annotations генерируют committed `openapi/openapi.yaml`, а committed frontend schema `frontend/src/api/schema.d.ts` регенерируется через `pnpm openapi:generate` и проверяется `pnpm openapi:check`. Отдельный `cicd-api` crate и generated transport boundary остаются target.
 
 Текущий порядок при изменении API:
 
@@ -423,3 +423,40 @@ script witnesses также копируются из того же закреп
 postgres-delivery.py и три Base helper, сравниваемые через `include_bytes!`.
 Текущая корректировка:
 [план проверки](../plans/2026-10-10-production-backend-build.md).
+
+## Защита ввода секретов
+
+`frontend/src/pages/secrets/secrets.test.tsx` проверяет leave/reload guard,
+отмену перехода с сохранением введённого значения, отсутствие значения в browser
+storage, pristine replacement и снятие guard после подтверждённого сохранения
+или явной отмены формы. Для route guard используется настоящий Data Router.
+Component IAB на375/1920/2560 проверил настоящую SecretsPage и query hooks:
+leave/cancel сохраняет ввод и возвращает фокус, synthetic save error сохраняет
+форму, успешный retry очищает её и снимает guard. API/auth ports синтетические;
+реальные credentials, HTTP/backend и installed runtime не проверялись.
+
+## Восстановление замечаний PR
+
+Текущий merge-ready кандидат использует UI `134016412d01083394839cfd04f6ae5578212bc9`.
+На Node 22.22.2 прошли production build, 422 unit-теста в 52 файлах и lint.
+IAB повторно подтвердил HTTP 408 после принятия замечания, remount исходной команды,
+отказ readback HTTP 403 и последующее восстановление сохранённого результата:
+один POST, два readback, исходный operation ID сохранён. API port синтетический;
+проверка установленной страницы PR и backend permissions сюда не входит.
+Приведённые ниже результаты UI7794 относятся к предыдущему кандидату.
+
+Компонентные регрессии `frontend/src/pages/pull-request-detail/comments.test.tsx`
+проверяют HTTP 408/5xx/network, remount с исходными текстом/anchor/operation ID,
+readback принятого результата без второго POST, отказ чтения при неизвестной
+записи и определённый отказ POST. Журналы разделены по actor/repository/PR;
+соседний контекст не подхватывает незавершённую команду. Эти Vitest cases не
+являются приёмкой установленного API или UI.
+
+На UI7794 / Node22.22.2 прошли TypeScript и43 scoped tests в comments, API client,
+secrets и repository-sync leave. Проверен справочник UI. Подготовленный frontend
+совпадает с130 source inputs; у generated schema отличается только CRLF/LF.
+Component IAB на375/1920/2560 проверил настоящий PullComments с реальным
+usePullReviewContext и общим журналом Base: 408, remount, отказ GET403 и
+успешный readback исходного ключа; текст/anchor сохранены, запись одна.
+API/auth ports синтетические. Full PR page, backend permissions и installed
+acceptance остаются отдельными gates.

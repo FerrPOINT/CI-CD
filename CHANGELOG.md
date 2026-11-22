@@ -15,6 +15,20 @@
 
 ## [Unreleased]
 
+- Developer candidate Git использует только текущий development workspace и постоянную identity. Удалены прежние child/context callbacks и CLI prepare-checkout / prepare-candidate / push-candidate; действующие проверки назначения и точного кандидата сохранены.
+
+- Git Smart HTTP больше не принимает общий `CICD_GIT_TOKEN` и `x-git-token`
+  как operator bypass. Используется существующая JWT/PAT identity с Git scopes;
+  первая публикация protected default ref остаётся доступна admin. Старый параметр
+  нужно удалить из конфигурации: его наличие вызывает безопасную ошибку запуска.
+  Данные, внутренний callback token и обычные проверки прав сохраняются.
+- Обычный central-пользователь больше не получает роль admin из-за выключенной
+  application-access политики. Глобальная роль определяется свежим ответом Auth
+  во всех режимах; существующие профили, UUID и сохранённые роли не переписываются.
+- Проверка central credentials в Forge использует единый текущий SDK. Удалены
+  context-only bridge, отдельный HTTP-client introspection и ручной child clock.
+  Уже истёкший credential не получает новый срок из устаревшего ответа Auth.
+  Исходные task grants, finite child expiry и постоянные machine roots сохранены.
 - Проверка владельца при выдаче runner job использует соединение уже открытой
   транзакции: занятые остальные pool slots не вызывают вложенный acquire.
   Проверки доступа, project cap и COMMIT fence сохранены. Embedded completion
@@ -479,16 +493,12 @@
 - При открытии Dashboard остаточный legacy refresh token удаляется из
   localStorage до SSO callback.
 
-## [Unreleased]
-
 - Namespace cohort: стабильные refs, локальные binding projections и lifecycle guards; аддитивные migrations, совместимый rollback и отдельные execution v2 gates. Runtime-приёмка ещё не завершена.
 
 
 ### Added
 - Notification rules / preferences / template catalog (stage 4 item 1): миграция 0032, fan-out фильтрация, per-user mute/verbosity, `{{var}}`-шаблоны с воспроизводимым рендерингом.
 - Aggregation + quiet hours + destination alerts (stage 4 items 3+5): миграция 0033 — collapse повторов со счётчиком, quiet окна hold/drop с bypass-статусами, авто-алерты на dead-letter с acknowledge/авто-resolve.
-
-## [Unreleased]
 
 - Namespace cohort: стабильные refs, локальные binding projections и lifecycle guards; аддитивные migrations, совместимый rollback и отдельные execution v2 gates. Runtime-приёмка ещё не завершена.
 
