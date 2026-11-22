@@ -3,7 +3,7 @@ import { writeViewSelection, type ViewSelection } from '@pdlc/ui/lib'
 import { api } from './client'
 import type { components } from './schema'
 
-import type { ViewCatalogQuery } from '@pdlc/ui/ui'
+import type { SpaceViewCatalogQuery, ViewCatalogQuery } from '@pdlc/ui/ui'
 type ViewProjectPage = components['schemas']['ViewProjectPage']
 type PlatformSpacePage = components['schemas']['VisibleSpaceCatalogV2']
 type WorkspacePage = components['schemas']['WorkspaceSpacePage']
@@ -45,8 +45,9 @@ export function useViewProjects(query: ViewCatalogQuery, view: ViewSelection | n
   })
 }
 
-export function useViewSpaces(query: ViewCatalogQuery) {
+export function useViewSpaces(query: SpaceViewCatalogQuery) {
   const params = new URLSearchParams({ limit: String(query.limit), offset: String(query.offset), q: query.q })
+  if (query.view_spaces !== undefined) params.set('view_spaces', query.view_spaces)
   return useQuery({
     queryKey: ['platform-spaces', query],
     retry: false,

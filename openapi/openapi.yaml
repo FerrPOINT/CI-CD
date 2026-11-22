@@ -6290,6 +6290,12 @@ paths:
         schema:
           type: string
           maxLength: 200
+      - name: view_spaces
+        in: query
+        description: Include display labels for the selected space refs
+        required: false
+        schema:
+          type: string
       responses:
         '200':
           description: ''
@@ -11911,6 +11917,20 @@ components:
         state:
           $ref: '#/components/schemas/SpaceState'
       additionalProperties: false
+    SpaceCatalogOption:
+      type: object
+      required:
+      - space
+      - slug
+      - name
+      properties:
+        name:
+          type: string
+        slug:
+          type: string
+        space:
+          $ref: '#/components/schemas/SpaceRef'
+      additionalProperties: false
     SpaceMetadata:
       type: object
       required:
@@ -12685,6 +12705,12 @@ components:
           type: integer
           format: int32
           minimum: 0
+        selected_spaces:
+          type:
+          - array
+          - 'null'
+          items:
+            $ref: '#/components/schemas/SpaceCatalogOption'
         spaces:
           type: array
           items:

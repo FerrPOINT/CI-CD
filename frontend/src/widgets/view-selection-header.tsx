@@ -1,6 +1,7 @@
 import {
   EXACT_VIEW_PAGE,
   ViewSelectionHeader,
+  selectedSpaceOptions,
   useViewSelectionHeader,
 } from '@pdlc/ui/ui'
 import {
@@ -26,6 +27,7 @@ export function ForgeViewSelection() {
       state={state}
       spaces={{
         options: viewSpaceOptions(spaces.isError ? undefined : spaces.data),
+        selectedOptions: selectedSpaceOptions(spaces.isError ? undefined : spaces.data?.selected_spaces),
         total: spaces.data?.total,
         loading: spaces.isPending,
         failed: spaces.isError,

@@ -25,7 +25,7 @@ static SPACE_CATALOG: tokio::sync::OnceCell<SpaceCatalogClient> = tokio::sync::O
 
 #[utoipa::path(get,operation_id="forge_visible_platform_spaces",path="/api/v1/view-spaces",
     tag="workspace-spaces",params(("limit"=Option<i64>,Query,minimum=1,maximum=10),
-        ("offset"=Option<i64>,Query,minimum=0),("q"=Option<String>,Query,max_length=200)),
+        ("offset"=Option<i64>,Query,minimum=0),("q"=Option<String>,Query,max_length=200),("view_spaces"=Option<String>,Query,description="Include display labels for the selected space refs")),
     responses((status=200,body=VisibleSpaceCatalogV2),(status=400),(status=403),(status=503)))]
 pub(crate) async fn view_spaces(
     Extension(identity): Extension<VerifiedRequestIdentity>,

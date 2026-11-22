@@ -4624,6 +4624,11 @@ export interface components {
             space: components["schemas"]["SpaceRef"];
             state: components["schemas"]["SpaceState"];
         };
+        SpaceCatalogOption: {
+            name: string;
+            slug: string;
+            space: components["schemas"]["SpaceRef"];
+        };
         SpaceMetadata: {
             description: string;
             name: string;
@@ -4940,6 +4945,7 @@ export interface components {
             policy_revision: number;
             /** Format: int32 */
             schema_version: number;
+            selected_spaces?: components["schemas"]["SpaceCatalogOption"][] | null;
             spaces: components["schemas"]["SpaceCatalogEntry"][];
             /** Format: int64 */
             total: number;
@@ -11327,6 +11333,8 @@ export interface operations {
                 limit?: number;
                 offset?: number;
                 q?: string;
+                /** @description Include display labels for the selected space refs */
+                view_spaces?: string;
             };
             header?: never;
             path?: never;
