@@ -752,6 +752,106 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
 }
 
 #[tokio::test]
+async fn workspace_close_receipts_are_scoped_to_workspace_and_session() {
+    let f = Fixture::new().await;
+    sqlx::query("INSERT INTO project_memberships(project_id,user_id,role) VALUES($1,$2,'viewer')")
+        .bind(f.project)
+        .bind(f.actor)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let password = "WorkspaceFixturePass1!";
+    sqlx::query("INSERT INTO user_credentials(user_id,password_hash) VALUES($1,$2)")
+        .bind(f.actor)
+        .bind(cicd_app::auth::hash_password(password).unwrap())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let config = cicd::config::RuntimeConfig::from_env_source(|_| None, false)
+        .unwrap()
+        .with_auth_secret(Some(format!("workspace-fixture-{}", f.workspace)));
+    let app = cicd::api::app_with_git_and_config(
+        Some(f.pool.clone()),
+        config.git.to_git_config(),
+        None,
+        config,
+    )
+    .unwrap();
+    let (status, credentials) = http(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        json!({"username":f.actor.to_string(),"password":password}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let token = credentials["access_token"].as_str().unwrap();
+
+    let session = Uuid::new_v4();
+    let recover_session = Uuid::new_v4();
+    let ended = Uuid::new_v4();
+    let recovered = Uuid::new_v4();
+    for (id, workspace, session_id, action) in [
+        (ended, f.workspace, session, "end_session"),
+        (recovered, f.workspace, recover_session, "recover_session"),
+        (Uuid::new_v4(), f.other_workspace, session, "end_session"),
+    ] {
+        sqlx::query(
+            "INSERT INTO development_workspace_operations
+             (id,workspace_id,actor_id,owner_subject,request_hash,request,expected_version,state,result,finished_at)
+             VALUES ($1,$2,$3,$3,repeat('a',64),$4,1,'succeeded',$5,now())",
+        )
+        .bind(id)
+        .bind(workspace)
+        .bind(f.actor)
+        .bind(json!({"action":action,"session_id":session_id}))
+        .bind(json!({"state":"succeeded","sessionId":session_id}))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    }
+    let path = format!("/api/v1/development-workspaces/{}/operations", f.workspace);
+    for (session_id, expected) in [
+        (session, Some(ended)),
+        (recover_session, Some(recovered)),
+        (Uuid::new_v4(), None),
+    ] {
+        let (status, receipts) = http(
+            &app,
+            "GET",
+            &format!("{path}?closed_session_id={session_id}&limit=2"),
+            Some(token),
+            json!(null),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{receipts}");
+        let receipts = receipts.as_array().unwrap();
+        assert_eq!(receipts.len(), usize::from(expected.is_some()));
+        if let Some(id) = expected {
+            assert_eq!(receipts[0]["id"], id.to_string());
+        }
+    }
+    sqlx::query("DELETE FROM project_memberships WHERE project_id=$1 AND user_id=$2")
+        .bind(f.project)
+        .bind(f.actor)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let (status, _) = http(
+        &app,
+        "GET",
+        &format!("{path}?closed_session_id={session}"),
+        Some(token),
+        json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    drop(app);
+    f.close().await;
+}
+
+#[tokio::test]
 async fn public_api_preserves_original_commands_across_restart_and_revokes_project_access() {
     let f = Fixture::new().await;
     sqlx::query("INSERT INTO project_memberships(project_id,user_id,role) VALUES($1,$2,'developer'),($1,$3,'viewer')")
@@ -817,48 +917,6 @@ async fn public_api_preserves_original_commands_across_restart_and_revokes_proje
         .execute(&f.pool)
         .await
         .unwrap();
-    let recover_session = Uuid::new_v4();
-    let ended = Uuid::new_v4();
-    let recovered = Uuid::new_v4();
-    for (id, workspace, session_id, action) in [
-        (ended, f.workspace, session, "end_session"),
-        (recovered, f.workspace, recover_session, "recover_session"),
-        (Uuid::new_v4(), f.other_workspace, session, "end_session"),
-    ] {
-        sqlx::query(
-            "INSERT INTO development_workspace_operations
-             (id,workspace_id,actor_id,owner_subject,request_hash,request,expected_version,state,result,finished_at)
-             VALUES ($1,$2,$3,$3,repeat('a',64),$4,1,'succeeded',$5,now())",
-        )
-        .bind(id)
-        .bind(workspace)
-        .bind(f.actor)
-        .bind(json!({"action":action,"session_id":session_id}))
-        .bind(json!({"state":"succeeded","sessionId":session_id}))
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    }
-    for (session_id, expected) in [
-        (session, Some(ended)),
-        (recover_session, Some(recovered)),
-        (Uuid::new_v4(), None),
-    ] {
-        let (status, receipts) = http(
-            &app,
-            "GET",
-            &format!("{path}/operations?closed_session_id={session_id}&limit=2"),
-            Some(&tokens[1]),
-            json!(null),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{receipts}");
-        let receipts = receipts.as_array().unwrap();
-        assert_eq!(receipts.len(), usize::from(expected.is_some()));
-        if let Some(id) = expected {
-            assert_eq!(receipts[0]["id"], id.to_string());
-        }
-    }
     let pipeline = Uuid::new_v4();
     let deployment = Uuid::new_v4();
     sqlx::query(
