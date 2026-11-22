@@ -1921,7 +1921,7 @@ legacy-режима. Управление учётками выполняетс�
 ### API Tokens
 
 В центральном режиме эти legacy endpoints возвращают `403`: личные токены
-`sdlc_pat_...` выпускает Central Auth для scopes `ci-cd:read/write`, показывает
+`pdlc_pat_...` выпускает Central Auth для scopes `ci-cd:read/write`, показывает
 секрет один раз и проверяет срок/отзыв при каждом запросе. Service-account и
 runner credentials не являются пользовательскими токенами и остаются рабочими.
 

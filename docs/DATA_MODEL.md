@@ -1107,7 +1107,7 @@ Outgoing delivery создаёт `outbox_messages` на terminal pipeline events
 | `revoked_at` | TIMESTAMPTZ | NULL | — | Soft revoke; активные списки фильтруют `revoked_at IS NULL` |
 
 > Это legacy CI/CD PAT storage. При включённом Central Auth list/create/revoke
-> endpoints закрыты: личные `sdlc_pat_...` выпускает Central Auth и ими управляет
+> endpoints закрыты: личные `pdlc_pat_...` выпускает Central Auth и ими управляет
 > Admin Panel. Старые записи остаются для совместимости legacy-режима. Machine
 > service-account tokens ниже сохраняют отдельный жизненный цикл; без
 > `project_id` они аутентифицируются, но не получают доступ к проектам.
