@@ -794,21 +794,23 @@ async fn workspace_close_receipts_are_scoped_to_workspace_and_session() {
     let recover_session = Uuid::new_v4();
     let ended = Uuid::new_v4();
     let recovered = Uuid::new_v4();
-    for (id, workspace, session_id, action) in [
-        (ended, f.workspace, session, "end_session"),
-        (recovered, f.workspace, recover_session, "recover_session"),
-        (Uuid::new_v4(), f.other_workspace, session, "end_session"),
+    for (id, workspace, session_id, action, state) in [
+        (ended, f.workspace, session, "end_session", "succeeded"),
+        (recovered, f.workspace, recover_session, "recover_session", "succeeded"),
+        (Uuid::new_v4(), f.other_workspace, session, "end_session", "succeeded"),
+        (Uuid::new_v4(), f.workspace, session, "recover_session", "failed"),
     ] {
         sqlx::query(
             "INSERT INTO development_workspace_operations
              (id,workspace_id,actor_id,owner_subject,request_hash,request,expected_version,state,result,finished_at)
-             VALUES ($1,$2,$3,$3,repeat('a',64),$4,1,'succeeded',$5,now())",
+             VALUES ($1,$2,$3,$3,repeat('a',64),$4,1,$5,$6,now())",
         )
         .bind(id)
         .bind(workspace)
         .bind(f.actor)
         .bind(json!({"action":action,"session_id":session_id}))
-        .bind(json!({"state":"succeeded","sessionId":session_id}))
+        .bind(state)
+        .bind(json!({"state":state,"sessionId":session_id}))
         .execute(&f.pool)
         .await
         .unwrap();
