@@ -724,7 +724,6 @@
       "corsAllowedOrigins": "Browser origin allowlist for shared Dashboard/API",
       "secretsKey": "Base64 AES key for project secrets",
       "gitRoot": "Bare repository storage path",
-      "gitToken": "Optional Git Smart HTTP token",
       "gitInternalToken": "Internal post-receive hook token",
       "artifactsDir": "Local artifact storage path",
       "artifactRetentionDays": "TTL for new artifacts in days",

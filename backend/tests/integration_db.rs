@@ -19,6 +19,7 @@ use axum::{
 };
 use base64::Engine;
 use chrono::{Duration, Timelike, Utc};
+use pdlc_shared::space_lifecycle::DesiredSpaceState;
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgPoolOptions;
 use std::str::FromStr;
@@ -42,6 +43,17 @@ mod task_pipeline_http;
 
 #[path = "support/task_pipeline_migration.rs"]
 mod task_pipeline_migration;
+
+#[path = "support/current_repository_name.rs"]
+mod current_repository_name;
+
+#[path = "support/repository_browsing.rs"]
+mod repository_browsing;
+#[path = "support/current_space_group_migration.rs"]
+mod current_space_group_migration;
+
+#[path = "support/space_group_fixture.rs"]
+mod space_group_fixture;
 
 #[path = "support/task_credential_successor_migration.rs"]
 mod task_credential_successor_migration;
@@ -179,7 +191,7 @@ async fn authenticated_app_with_running(
         .expect("insert API test user");
     sqlx::query("INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)")
         .bind(user_id)
-        .bind(cicd::auth::hash_password(password).expect("hash password"))
+        .bind(cicd_app::auth::hash_password(password).expect("hash password"))
         .execute(&pool)
         .await
         .expect("insert API test credential");
@@ -268,7 +280,7 @@ async fn readiness_reports_database_and_migrations() {
 }
 
 #[tokio::test]
-async fn manual_runner_registration_cannot_forge_legacy_heartbeat() {
+async fn manual_runner_inventory_cannot_publish_a_heartbeat() {
     let pool = test_pool().await;
     let app = authenticated_app(pool).await;
     let response = app
@@ -297,7 +309,7 @@ async fn manual_runner_registration_cannot_forge_legacy_heartbeat() {
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::GONE);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
     let response = app
         .oneshot(Request::get("/api/v1/runners").body(Body::empty()).unwrap())
@@ -329,7 +341,7 @@ async fn authenticated_requests_reach_body_and_header_validation() {
         .expect("insert validation user");
     sqlx::query("INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)")
         .bind(user_id)
-        .bind(cicd::auth::hash_password(password).expect("hash password"))
+        .bind(cicd_app::auth::hash_password(password).expect("hash password"))
         .execute(&pool)
         .await
         .expect("insert validation credential");
@@ -429,7 +441,22 @@ async fn metrics_count_recent_terminal_jobs_by_finished_at() {
     .await
     .expect("insert terminal metric jobs");
 
-    cicd::metrics::refresh_state_gauges(&pool).await;
+    for enabled in [false, true] {
+        let mut runtime = cicd::config::RuntimeConfig::test_default();
+        runtime.runner.embedded_enabled = enabled;
+        let git = runtime.git.to_git_config();
+        let router =
+            cicd::api::app_with_git_and_config(Some(pool.clone()), git, None, runtime).unwrap();
+        let response = router
+            .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let text = std::str::from_utf8(&body).unwrap();
+        let expected = format!("forge_runner_embedded_enabled {}", u8::from(enabled));
+        assert!(text.lines().any(|line| line == expected));
+    }
 
     assert_eq!(
         cicd::metrics::JOBS_FAILED_24H.load(std::sync::atomic::Ordering::Relaxed),
@@ -567,86 +594,95 @@ async fn auth_tables_and_sessions_work() {
         .await
         .expect("insert user");
 
-    let hash = cicd::auth::hash_password("IntegrationPass1!").expect("hash password");
+    let hash = cicd_app::auth::hash_password("IntegrationPass1!").expect("hash password");
     sqlx::query("INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)")
         .bind(user_id)
         .bind(&hash)
         .execute(&pool)
         .await
         .expect("insert credential");
-    assert!(cicd::auth::verify_password(&hash, "IntegrationPass1!"));
+    assert!(cicd_app::auth::verify_password(&hash, "IntegrationPass1!"));
 
     // Session lifecycle: create -> valid -> rotate revokes old.
-    let refresh = cicd::auth::new_refresh_token();
-    let stored = cicd::auth::hash_token(&refresh);
-    let session_id = cicd::auth::create_session(&pool, user_id, &stored)
+    let refresh = cicd_app::auth::new_refresh_token();
+    let stored = cicd_app::auth::hash_token(&refresh);
+    let session_id = cicd_app::auth::create_session(&pool, user_id, &stored)
         .await
         .expect("create session");
-    let su = cicd::auth::session_user(&pool, &stored)
+    let su = cicd_app::auth::session_user(&pool, &stored)
         .await
         .expect("session user");
     assert_eq!(su.user_id, user_id);
     assert!(
-        cicd::auth::access_session_user(&pool, session_id, user_id)
+        cicd_app::auth::access_session_user(&pool, session_id, user_id)
             .await
             .is_ok()
     );
 
-    let (_uid, new_session_id, new_token) = cicd::auth::rotate_session(&pool, &stored)
+    let (_uid, new_session_id, new_token) = cicd_app::auth::rotate_session(&pool, &stored)
         .await
         .expect("rotate session");
-    assert!(cicd::auth::session_user(&pool, &stored).await.is_err());
+    assert!(cicd_app::auth::session_user(&pool, &stored).await.is_err());
     assert!(
-        cicd::auth::access_session_user(&pool, session_id, user_id)
+        cicd_app::auth::access_session_user(&pool, session_id, user_id)
             .await
             .is_err()
     );
-    let new_stored = cicd::auth::hash_token(&new_token);
-    assert!(cicd::auth::session_user(&pool, &new_stored).await.is_ok());
+    let new_stored = cicd_app::auth::hash_token(&new_token);
     assert!(
-        cicd::auth::access_session_user(&pool, new_session_id, user_id)
+        cicd_app::auth::session_user(&pool, &new_stored)
+            .await
+            .is_ok()
+    );
+    assert!(
+        cicd_app::auth::access_session_user(&pool, new_session_id, user_id)
             .await
             .is_ok()
     );
 
-    let (_uid, second_session_id, second_token) = cicd::auth::rotate_session(&pool, &new_stored)
-        .await
-        .expect("rotate session a second time");
-    assert!(cicd::auth::session_user(&pool, &new_stored).await.is_err());
-    let second_stored = cicd::auth::hash_token(&second_token);
+    let (_uid, second_session_id, second_token) =
+        cicd_app::auth::rotate_session(&pool, &new_stored)
+            .await
+            .expect("rotate session a second time");
     assert!(
-        cicd::auth::session_user(&pool, &second_stored)
+        cicd_app::auth::session_user(&pool, &new_stored)
+            .await
+            .is_err()
+    );
+    let second_stored = cicd_app::auth::hash_token(&second_token);
+    assert!(
+        cicd_app::auth::session_user(&pool, &second_stored)
             .await
             .is_ok()
     );
     assert!(
-        cicd::auth::access_session_user(&pool, second_session_id, user_id)
+        cicd_app::auth::access_session_user(&pool, second_session_id, user_id)
             .await
             .is_ok()
     );
 
-    let revoked = cicd::auth::revoke_session(&pool, &second_stored)
+    let revoked = cicd_app::auth::revoke_session(&pool, &second_stored)
         .await
         .expect("revoke session");
     assert_eq!(revoked, Some(user_id));
     assert!(
-        cicd::auth::session_user(&pool, &second_stored)
+        cicd_app::auth::session_user(&pool, &second_stored)
             .await
             .is_err()
     );
     assert!(
-        cicd::auth::access_session_user(&pool, second_session_id, user_id)
+        cicd_app::auth::access_session_user(&pool, second_session_id, user_id)
             .await
             .is_err()
     );
-    let revoked_again = cicd::auth::revoke_session(&pool, &second_stored)
+    let revoked_again = cicd_app::auth::revoke_session(&pool, &second_stored)
         .await
         .expect("revoke session idempotently");
     assert_eq!(revoked_again, None);
 
-    let disabled_refresh = cicd::auth::new_refresh_token();
-    let disabled_stored = cicd::auth::hash_token(&disabled_refresh);
-    cicd::auth::create_session(&pool, user_id, &disabled_stored)
+    let disabled_refresh = cicd_app::auth::new_refresh_token();
+    let disabled_stored = cicd_app::auth::hash_token(&disabled_refresh);
+    cicd_app::auth::create_session(&pool, user_id, &disabled_stored)
         .await
         .expect("create live session before disabling user");
 
@@ -657,7 +693,7 @@ async fn auth_tables_and_sessions_work() {
         .await
         .expect("disable user");
     assert!(
-        cicd::auth::session_user(&pool, &disabled_stored)
+        cicd_app::auth::session_user(&pool, &disabled_stored)
             .await
             .is_err()
     );
@@ -674,8 +710,8 @@ async fn auth_logout_endpoint_revokes_refresh_session() {
     let pool = test_pool().await;
     let user_id = Uuid::new_v4();
     let username = format!("it-logout-user-{}", user_id.simple());
-    let refresh = cicd::auth::new_refresh_token();
-    let stored = cicd::auth::hash_token(&refresh);
+    let refresh = cicd_app::auth::new_refresh_token();
+    let stored = cicd_app::auth::hash_token(&refresh);
 
     sqlx::query("INSERT INTO users (id, username, role) VALUES ($1, $2, 'admin')")
         .bind(user_id)
@@ -683,7 +719,7 @@ async fn auth_logout_endpoint_revokes_refresh_session() {
         .execute(&pool)
         .await
         .expect("insert user");
-    cicd::auth::create_session(&pool, user_id, &stored)
+    cicd_app::auth::create_session(&pool, user_id, &stored)
         .await
         .expect("create session");
 
@@ -701,7 +737,7 @@ async fn auth_logout_endpoint_revokes_refresh_session() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = response_json(response).await;
     assert_eq!(body["revoked"], true);
-    assert!(cicd::auth::session_user(&pool, &stored).await.is_err());
+    assert!(cicd_app::auth::session_user(&pool, &stored).await.is_err());
 
     let replay = app
         .oneshot(
@@ -738,7 +774,7 @@ async fn auth_cookie_refresh_requires_csrf_and_rotates_session() {
         .expect("insert user");
     sqlx::query("INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)")
         .bind(user_id)
-        .bind(cicd::auth::hash_password(password).expect("hash password"))
+        .bind(cicd_app::auth::hash_password(password).expect("hash password"))
         .execute(&pool)
         .await
         .expect("insert credential");
@@ -811,12 +847,12 @@ async fn auth_cookie_refresh_requires_csrf_and_rotates_session() {
     assert_ne!(new_refresh_cookie, refresh_cookie);
     assert_ne!(new_csrf_cookie, csrf_cookie);
     assert!(
-        cicd::auth::session_user(&pool, &cicd::auth::hash_token(&refresh_cookie))
+        cicd_app::auth::session_user(&pool, &cicd_app::auth::hash_token(&refresh_cookie))
             .await
             .is_err()
     );
     assert!(
-        cicd::auth::session_user(&pool, &cicd::auth::hash_token(&new_refresh_cookie))
+        cicd_app::auth::session_user(&pool, &cicd_app::auth::hash_token(&new_refresh_cookie))
             .await
             .is_ok()
     );
@@ -841,7 +877,7 @@ async fn auth_cookie_refresh_requires_csrf_and_rotates_session() {
     assert_set_cookie_contains(&logout_headers, "forge_refresh", "Max-Age=0");
     assert_set_cookie_contains(&logout_headers, "forge_csrf", "Max-Age=0");
     assert!(
-        cicd::auth::session_user(&pool, &cicd::auth::hash_token(&new_refresh_cookie))
+        cicd_app::auth::session_user(&pool, &cicd_app::auth::hash_token(&new_refresh_cookie))
             .await
             .is_err()
     );
@@ -868,7 +904,7 @@ async fn auth_cookie_refresh_reuse_revokes_family_and_access_token() {
         .expect("insert user");
     sqlx::query("INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)")
         .bind(user_id)
-        .bind(cicd::auth::hash_password(password).expect("hash password"))
+        .bind(cicd_app::auth::hash_password(password).expect("hash password"))
         .execute(&pool)
         .await
         .expect("insert credential");
@@ -917,7 +953,7 @@ async fn auth_cookie_refresh_reuse_revokes_family_and_access_token() {
         .expect("access token")
         .to_owned();
     assert!(
-        cicd::auth::session_user(&pool, &cicd::auth::hash_token(&current_refresh_cookie))
+        cicd_app::auth::session_user(&pool, &cicd_app::auth::hash_token(&current_refresh_cookie))
             .await
             .is_ok()
     );
@@ -936,7 +972,7 @@ async fn auth_cookie_refresh_reuse_revokes_family_and_access_token() {
         .unwrap();
     assert_eq!(reuse.status(), StatusCode::UNAUTHORIZED);
     assert!(
-        cicd::auth::session_user(&pool, &cicd::auth::hash_token(&current_refresh_cookie))
+        cicd_app::auth::session_user(&pool, &cicd_app::auth::hash_token(&current_refresh_cookie))
             .await
             .is_err()
     );
@@ -992,7 +1028,7 @@ async fn access_token_is_bound_to_active_session() {
     let user_id = Uuid::new_v4();
     let username = format!("it-session-bound-user-{}", user_id.simple());
     let password = "IntegrationPass1!";
-    let password_hash = cicd::auth::hash_password(password).expect("hash password");
+    let password_hash = cicd_app::auth::hash_password(password).expect("hash password");
 
     sqlx::query("INSERT INTO users (id, username, role) VALUES ($1, $2, 'admin')")
         .bind(user_id)
@@ -1115,7 +1151,7 @@ async fn scoped_api_tokens_limit_project_routes_and_soft_revoke() {
         .expect("insert token admin");
     sqlx::query("INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)")
         .bind(admin_id)
-        .bind(cicd::auth::hash_password(password).expect("hash password"))
+        .bind(cicd_app::auth::hash_password(password).expect("hash password"))
         .execute(&pool)
         .await
         .expect("insert token admin credential");
@@ -1289,7 +1325,7 @@ async fn scoped_api_tokens_limit_project_routes_and_soft_revoke() {
         .await
         .expect("cleanup token admin");
     fixture_cleanup::projects(&pool).await;
-    for table in ["repository_aliases", "repository_pr_counters"] {
+    for table in ["repository_pr_counters"] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE repository_id = ANY($1)"
         ))
@@ -2139,7 +2175,7 @@ async fn runner_terminal_receipt_is_owned_durable_and_does_not_acknowledge_expir
     ] {
         sqlx::query("INSERT INTO runners(id,name,credential_hash,credential_expires_at) VALUES($1,$2,$3,now()+interval '1 hour')")
             .bind(id).bind(format!("receipt-{id}"))
-            .bind(cicd::auth::hash_token(credential)).execute(&pool).await.unwrap();
+            .bind(cicd_app::auth::hash_token(credential)).execute(&pool).await.unwrap();
     }
     sqlx::query("INSERT INTO projects(id,name,repository_url) VALUES($1,$2,'https://example.invalid/source.git')")
         .bind(project).bind(format!("receipt-{project}")).execute(&pool).await.unwrap();
@@ -2165,7 +2201,7 @@ async fn runner_terminal_receipt_is_owned_durable_and_does_not_acknowledge_expir
         .bind(attempt).bind(job).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO job_leases(id,job_id,attempt_id,runner_id,runner_name,generation,lease_expires_at,acknowledged_at,lease_token_hash) VALUES($1,$2,$3,$4,'receipt-owner',1,now()+interval '1 minute',now(),$5)")
         .bind(lease).bind(job).bind(attempt).bind(runner)
-        .bind(cicd::auth::hash_token("receipt-lease-fixture"))
+        .bind(cicd_app::auth::hash_token("receipt-lease-fixture"))
         .execute(&pool).await.unwrap();
     let app = cicd::api::app_with_auth_secret(Some(pool.clone()), None);
     let url = format!("/api/v1/runner/leases/{lease}/receipt");
@@ -2456,7 +2492,7 @@ async fn external_runner_long_poll_wakes_when_work_is_enqueued() {
     )
     .bind(runner_id)
     .bind(format!("runner-long-poll-{}", namespace.simple()))
-    .bind(cicd::auth::hash_token(&credential))
+    .bind(cicd_app::auth::hash_token(&credential))
     .bind(serde_json::json!({"executorKinds": ["shell"]}))
     .execute(&pool)
     .await
@@ -2602,7 +2638,7 @@ async fn external_runner_long_poll_wakes_from_postgres_notify() {
     )
     .bind(runner_id)
     .bind(format!("runner-pg-notify-{}", namespace.simple()))
-    .bind(cicd::auth::hash_token(&credential))
+    .bind(cicd_app::auth::hash_token(&credential))
     .bind(serde_json::json!({"executorKinds": ["shell"]}))
     .execute(&pool)
     .await
@@ -2814,7 +2850,7 @@ async fn git_smart_http_uses_project_membership_when_auth_enabled() {
             .expect("insert git user");
         sqlx::query("INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)")
             .bind(user_id)
-            .bind(cicd::auth::hash_password(password).expect("hash password"))
+            .bind(cicd_app::auth::hash_password(password).expect("hash password"))
             .execute(&pool)
             .await
             .expect("insert git credential");
@@ -2833,7 +2869,6 @@ async fn git_smart_http_uses_project_membership_when_auth_enabled() {
         Some(pool.clone()),
         cicd::git_host::GitConfig {
             root: root.clone(),
-            token: None,
             internal_token: None,
         },
         Some(format!("git-auth-secret-{namespace}")),
@@ -2868,7 +2903,7 @@ async fn git_smart_http_uses_project_membership_when_auth_enabled() {
     )
     .bind(Uuid::new_v4())
     .bind("git-read-only")
-    .bind(cicd::auth::hash_token(&read_only_pat))
+    .bind(cicd_app::auth::hash_token(&read_only_pat))
     .bind("cicd_pat...test")
     .bind(developer_id)
     .bind(project_id)
@@ -3037,33 +3072,48 @@ async fn git_smart_http_uses_project_membership_when_auth_enabled() {
     assert_eq!(response.status(), StatusCode::OK);
 
     let legacy_token = format!("legacy-git-token-{namespace}");
-    let legacy_app = cicd::api::app_with_git_and_auth_secret(
+    let obsolete_header_app = cicd::api::app_with_git_and_auth_secret(
         Some(pool.clone()),
         cicd::git_host::GitConfig {
             root: root.clone(),
-            token: Some(legacy_token.clone()),
             internal_token: None,
         },
         Some(format!("git-auth-secret-{namespace}")),
     );
-    let response = legacy_app
-        .oneshot(
-            Request::get(format!(
-                "/git/{private_repo}.git/info/refs?service=git-receive-pack"
-            ))
-            .header("x-git-token", legacy_token)
-            .body(Body::empty())
-            .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    for (header, value) in [
+        ("x-git-token", legacy_token.clone()),
+        (
+            "authorization",
+            format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD
+                    .encode(format!("operator:{legacy_token}"))
+            ),
+        ),
+    ] {
+        let response = obsolete_header_app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/git/{private_repo}.git/info/refs?service=git-receive-pack"
+                ))
+                .header(header, value)
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "a shared Git secret is not an authenticated principal"
+        );
+    }
 
     let trusted_app = cicd::api::app_with_git_and_auth_secret(
         Some(pool.clone()),
         cicd::git_host::GitConfig {
             root: root.clone(),
-            token: None,
             internal_token: None,
         },
         None,
@@ -3085,7 +3135,6 @@ async fn git_smart_http_uses_project_membership_when_auth_enabled() {
         .expect("cleanup git users");
     fixture_cleanup::projects(&pool).await;
     for statement in [
-        "DELETE FROM repository_aliases WHERE repository_id IN (SELECT id FROM repository_catalog WHERE storage_name=ANY($1))",
         "DELETE FROM repository_pr_counters WHERE repository_id IN (SELECT id FROM repository_catalog WHERE storage_name=ANY($1))",
         "DELETE FROM repository_catalog WHERE storage_name=ANY($1)",
     ] {
@@ -3103,21 +3152,63 @@ async fn git_smart_http_uses_project_membership_when_auth_enabled() {
     let _ = tokio::fs::remove_dir_all(&root).await;
 }
 
+async fn commit_pipeline_recipe(worktree: &std::path::Path, recipe: &str) {
+    tokio::fs::write(worktree.join(".forge-ci.yml"), recipe)
+        .await
+        .expect("write pipeline fixture recipe");
+    let worktree = worktree.to_str().unwrap();
+    run_git(&["-C", worktree, "add", ".forge-ci.yml"], None).await;
+    run_git(
+        &[
+            "-C", worktree, "-c", "user.name=Forge CI", "-c", "user.email=ci@example.invalid",
+            "commit", "--quiet", "-m", "fixture recipe",
+        ],
+        None,
+    )
+    .await;
+}
+
+async fn pipeline_recipe_project(
+    pool: &sqlx::PgPool,
+    recipe: &str,
+) -> (tempfile::TempDir, Uuid, std::path::PathBuf, std::path::PathBuf) {
+    let root = tempfile::tempdir().expect("owned Git fixture");
+    let worktree = root.path().join("worktree");
+    let repository_id = Uuid::new_v4();
+    let name = format!("it_recipe_{}", repository_id.simple());
+    let bare_repo = root.path().join(format!("{name}.git"));
+    run_git(&["init", "--quiet", "--initial-branch=main"], Some(&worktree)).await;
+    commit_pipeline_recipe(&worktree, recipe).await;
+    run_git(&["clone", "--bare", "--quiet", worktree.to_str().unwrap()], Some(&bare_repo)).await;
+    sqlx::query("INSERT INTO repositories (id, name) VALUES ($1, $2)")
+        .bind(repository_id)
+        .bind(&name)
+        .execute(pool)
+        .await
+        .expect("register bare fixture repository");
+    let project_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects (id, name, repository_url, repository_id) VALUES ($1, $2, $3, $4)")
+        .bind(project_id)
+        .bind(format!("it-recipe-{project_id}"))
+        .bind(format!("http://127.0.0.1/git/{name}.git"))
+        .bind(repository_id)
+        .execute(pool)
+        .await
+        .expect("insert project");
+    (root, project_id, worktree, bare_repo)
+}
+
 #[tokio::test]
 async fn pipeline_trigger_replays_same_idempotency_key() {
     let pool = test_pool().await;
-    let project_id = Uuid::new_v4();
-    let name = format!("it-idempotency-{}", project_id.simple());
-
-    sqlx::query("INSERT INTO projects (id, name, repository_url) VALUES ($1, $2, $3)")
-        .bind(project_id)
-        .bind(&name)
-        .bind("https://example.invalid/repo.git")
-        .execute(&pool)
-        .await
-        .expect("insert project");
-
-    let app = authenticated_app(pool.clone()).await;
+    let (root, project_id, worktree, bare_repo) = pipeline_recipe_project(
+        &pool,
+        "version: 1\njobs:\n  build:\n    commands: [echo build]\n  test:\n    needs: [build]\n    commands: [echo test]\n",
+    ).await;
+    let app = authenticated_app_with_git(pool.clone(), cicd::git_host::GitConfig {
+        root: root.path().to_owned(),
+        ..Default::default()
+    }).await;
     let key = Uuid::new_v4().to_string();
     let body = r#"{"git_ref":"main","variables":{"deploy_env":"staging"}}"#;
     let first = app
@@ -3139,15 +3230,27 @@ async fn pipeline_trigger_replays_same_idempotency_key() {
         .expect("pipeline id")
         .to_owned();
     let plan = &first_body["plan"];
-    assert_eq!(plan["config_source"], "legacy_template");
-    assert_eq!(plan["parser_version"], "forge-legacy-linear/1");
+    assert_eq!(plan["config_source"], "repository");
+    assert_eq!(plan["parser_version"], "forge-dsl/1.0.0");
     assert_eq!(plan["git_ref"], "main");
-    assert_eq!(plan["plan"]["format"], "legacy-linear");
-    assert_eq!(plan["plan"]["stages"].as_array().unwrap().len(), 3);
-    assert_eq!(plan["plan"]["dependencies"].as_array().unwrap().len(), 2);
+    assert_eq!(plan["plan"]["format"], "v1-dag");
+    assert_eq!(plan["plan"]["jobs"].as_array().unwrap().len(), 2);
+    assert_eq!(plan["plan"]["dependencies"].as_array().unwrap().len(), 1);
     assert_eq!(plan["plan_sha256"].as_str().unwrap().len(), 64);
     assert_eq!(plan["config_sha256"].as_str().unwrap().len(), 64);
 
+    commit_pipeline_recipe(&worktree, "stages: []\n").await;
+    run_git(
+        &["-C", worktree.to_str().unwrap(), "push", "--quiet", bare_repo.to_str().unwrap(), "main"],
+        None,
+    ).await;
+    let refused = app.clone().oneshot(
+        Request::post(format!("/api/v1/projects/{project_id}/pipelines"))
+            .header("content-type", "application/json")
+            .header("Idempotency-Key", Uuid::new_v4().to_string())
+            .body(Body::from(body)).unwrap()
+    ).await.unwrap();
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
     let replay = app
         .clone()
         .oneshot(
@@ -3242,67 +3345,13 @@ async fn pipeline_trigger_replays_same_idempotency_key() {
 }
 
 #[tokio::test]
-async fn pipeline_trigger_rejects_invalid_legacy_timeout_without_persisting_jobs() {
+async fn pipeline_trigger_rejects_invalid_timeout_without_persisting_jobs() {
     let pool = test_pool().await;
-    let repository_id = Uuid::new_v4();
-    let repo_name = format!("it_invalid_timeout_{}", repository_id.simple());
-    let root = tempfile::tempdir().expect("owned Git fixture");
-    let worktree = root.path().join("worktree");
-    let bare_repo = root.path().join(format!("{repo_name}.git"));
-    run_git(
-        &["init", "--quiet", "--initial-branch=main"],
-        Some(&worktree),
+    let (root, project_id, _, _) = pipeline_recipe_project(
+        &pool,
+        "version: 1\njobs:\n  valid:\n    commands: [echo ok]\n  check:\n    commands: [echo ok]\n    timeout: private-duration-value\n",
     )
     .await;
-    tokio::fs::write(
-        worktree.join(".forge-ci.yml"),
-        "stages:\n  - name: private-stage-name\n    jobs:\n      - name: valid\n        command: echo ok\n      - name: private-job-name\n        command: echo ok\n        timeout: private-duration-value\n",
-    )
-    .await
-    .expect("write invalid legacy duration");
-    run_git(
-        &["-C", worktree.to_str().unwrap(), "add", ".forge-ci.yml"],
-        None,
-    )
-    .await;
-    run_git(
-        &[
-            "-C",
-            worktree.to_str().unwrap(),
-            "-c",
-            "user.name=Forge CI",
-            "-c",
-            "user.email=ci@example.invalid",
-            "commit",
-            "--quiet",
-            "-m",
-            "invalid duration fixture",
-        ],
-        None,
-    )
-    .await;
-    run_git(
-        &["clone", "--bare", "--quiet", worktree.to_str().unwrap()],
-        Some(&bare_repo),
-    )
-    .await;
-    sqlx::query("INSERT INTO repositories (id, name) VALUES ($1, $2)")
-        .bind(repository_id)
-        .bind(&repo_name)
-        .execute(&pool)
-        .await
-        .expect("register existing bare repository identity");
-    let project_id = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO projects (id, name, repository_url, repository_id) VALUES ($1, $2, $3, $4)",
-    )
-    .bind(project_id)
-    .bind(format!("it-invalid-timeout-{project_id}"))
-    .bind(format!("http://127.0.0.1/git/{repo_name}.git"))
-    .bind(repository_id)
-    .execute(&pool)
-    .await
-    .expect("insert project");
     let app = authenticated_app_with_git(
         pool.clone(),
         cicd::git_host::GitConfig {
@@ -3325,16 +3374,10 @@ async fn pipeline_trigger_rejects_invalid_legacy_timeout_without_persisting_jobs
     let body = response_json(response).await;
     assert_eq!(
         body["error"]["message"],
-        ".forge-ci.yml stages[0].jobs[1].timeout: требуется положительная длительность в секундах, минутах или часах"
+        ".forge-ci.yml v1 jobs.check.timeout must use a positive duration with unit s, m, h, or d"
     );
     let serialized = body.to_string();
-    for private in [
-        "private-stage-name",
-        "private-job-name",
-        "private-duration-value",
-    ] {
-        assert!(!serialized.contains(private));
-    }
+    assert!(!serialized.contains("private-duration-value"));
     let counts: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM pipelines), (SELECT count(*) FROM stages), \
          (SELECT count(*) FROM jobs), (SELECT count(*) FROM pipeline_plans), \
@@ -3396,6 +3439,7 @@ jobs:
   lint:
     commands: ["cargo fmt --check"]
     allow_failure: true
+    manual: true
   test:
     needs: [build, lint]
     image: rust:1.86
@@ -3507,6 +3551,8 @@ jobs:
     assert_eq!(plan["plan"]["format"], "v1-dag");
     assert_eq!(plan["plan"]["version"], 1);
     assert_eq!(plan["plan"]["jobs"].as_array().unwrap().len(), 3);
+    assert_eq!(plan["plan"]["jobs"][0]["manual"], false);
+    assert_eq!(plan["plan"]["jobs"][1]["manual"], true);
     assert_eq!(plan["plan"]["dependencies"].as_array().unwrap().len(), 2);
     assert_eq!(plan["plan"]["dependencies"][0]["from"], "build");
     assert_eq!(plan["plan"]["dependencies"][0]["to"], "test");
@@ -3556,8 +3602,8 @@ jobs:
     );
     assert_eq!(stages[1]["jobs"][0]["name"], "test");
 
-    let persisted_jobs = sqlx::query_as::<_, (String, Option<i32>, bool, String, Vec<String>, Vec<String>, Vec<String>, Vec<String>)>(
-        "SELECT j.name, j.timeout_seconds, j.allow_failure, j.command, j.required_tags, j.required_secrets, j.artifact_paths, q.required_tags \
+    let persisted_jobs = sqlx::query_as::<_, (String, Option<i32>, bool, String, Vec<String>, Vec<String>, Vec<String>, Vec<String>, bool)>(
+        "SELECT j.name, j.timeout_seconds, j.allow_failure, j.command, j.required_tags, j.required_secrets, j.artifact_paths, q.required_tags, j.manual \
          FROM jobs j JOIN stages s ON s.id = j.stage_id \
          JOIN job_queue q ON q.job_id = j.id \
          WHERE s.pipeline_id = $1 ORDER BY s.position, j.position",
@@ -3569,6 +3615,7 @@ jobs:
     assert_eq!(persisted_jobs[0].0, "build");
     assert_eq!(persisted_jobs[0].1, None);
     assert!(!persisted_jobs[0].2);
+    assert!(!persisted_jobs[0].8);
     assert_eq!(
         persisted_jobs[0].4,
         vec!["docker".to_string(), "linux".to_string()]
@@ -3581,6 +3628,7 @@ jobs:
     );
     assert_eq!(persisted_jobs[1].0, "lint");
     assert!(persisted_jobs[1].2);
+    assert!(persisted_jobs[1].8);
     assert_eq!(
         persisted_jobs[1].4,
         vec!["docker".to_string(), "linux".to_string()]
@@ -4856,7 +4904,7 @@ async fn cancel_pipeline_signals_external_runner_until_confirmed() {
     )
     .bind(runner_id)
     .bind(format!("runner-{}", namespace.simple()))
-    .bind(cicd::auth::hash_token(&runner_credential))
+    .bind(cicd_app::auth::hash_token(&runner_credential))
     .execute(&pool)
     .await
     .expect("insert runner");
@@ -4871,7 +4919,7 @@ async fn cancel_pipeline_signals_external_runner_until_confirmed() {
     .bind(job_id)
     .bind(attempt_id)
     .bind(runner_id)
-    .bind(cicd::auth::hash_token(&lease_token))
+    .bind(cicd_app::auth::hash_token(&lease_token))
     .execute(&pool)
     .await
     .expect("insert external lease");
@@ -5051,7 +5099,7 @@ async fn cancel_pipeline_signals_external_runner_until_confirmed() {
     .bind(job_id)
     .bind(attempt_id)
     .bind(runner_id)
-    .bind(cicd::auth::hash_token(&format!("stale-{lease_token}")))
+    .bind(cicd_app::auth::hash_token(&format!("stale-{lease_token}")))
     .execute(&pool)
     .await
     .expect("insert stale active external lease");
@@ -5217,7 +5265,14 @@ async fn embedded_runner_closes_lease_when_prepare_fails() {
     .await
     .expect("insert attempt");
 
-    cicd::runner::run_job(pool.clone(), job_id, cicd::runner::RunningJobs::default()).await;
+    let runtime = cicd::config::RuntimeConfig::test_default();
+    cicd::runner::run_job_with_config(
+        pool.clone(),
+        job_id,
+        cicd::runner::RunningJobs::default(),
+        cicd::runner::RuntimeRunnerConfig::from_config(&runtime),
+    )
+    .await;
 
     let (job_status, job_finished_at): (String, Option<chrono::DateTime<chrono::Utc>>) =
         sqlx::query_as("SELECT status, finished_at FROM jobs WHERE id = $1")
@@ -5663,7 +5718,7 @@ async fn unacknowledged_external_lease_is_requeued_after_ack_deadline() {
     )
     .bind(runner_id)
     .bind(format!("runner-ack-timeout-{}", namespace.simple()))
-    .bind(cicd::auth::hash_token(&runner_credential))
+    .bind(cicd_app::auth::hash_token(&runner_credential))
     .execute(&pool)
     .await
     .expect("insert runner");
@@ -5678,7 +5733,7 @@ async fn unacknowledged_external_lease_is_requeued_after_ack_deadline() {
     .bind(job_id)
     .bind(attempt_id)
     .bind(runner_id)
-    .bind(cicd::auth::hash_token(&lease_token))
+    .bind(cicd_app::auth::hash_token(&lease_token))
     .execute(&pool)
     .await
     .expect("insert unacknowledged lease");
@@ -6031,7 +6086,7 @@ async fn queue_timeout_keeps_old_work_when_compatible_protocol_runner_exists() {
     )
     .bind(runner_id)
     .bind(format!("runner-queue-compatible-{}", namespace.simple()))
-    .bind(cicd::auth::hash_token(&runner_credential))
+    .bind(cicd_app::auth::hash_token(&runner_credential))
     .execute(&pool)
     .await
     .expect("insert compatible runner");
@@ -6124,7 +6179,7 @@ async fn stale_runner_without_active_lease_is_marked_offline() {
     )
     .bind(runner_id)
     .bind(format!("runner-stale-idle-{}", namespace.simple()))
-    .bind(cicd::auth::hash_token(&runner_credential))
+    .bind(cicd_app::auth::hash_token(&runner_credential))
     .execute(&pool)
     .await
     .expect("insert stale runner");
@@ -6218,7 +6273,7 @@ async fn stale_runner_with_active_unexpired_lease_is_not_marked_offline() {
     )
     .bind(runner_id)
     .bind(format!("runner-stale-lease-{}", namespace.simple()))
-    .bind(cicd::auth::hash_token(&runner_credential))
+    .bind(cicd_app::auth::hash_token(&runner_credential))
     .execute(&pool)
     .await
     .expect("insert runner");
@@ -6233,7 +6288,7 @@ async fn stale_runner_with_active_unexpired_lease_is_not_marked_offline() {
     .bind(job_id)
     .bind(attempt_id)
     .bind(runner_id)
-    .bind(cicd::auth::hash_token(&lease_token))
+    .bind(cicd_app::auth::hash_token(&lease_token))
     .execute(&pool)
     .await
     .expect("insert active lease");
@@ -7879,7 +7934,7 @@ async fn artifact_upload_sessions_resume_and_complete() {
     let runner_id = Uuid::parse_str(registered["runnerId"].as_str().unwrap()).unwrap();
     let lease_id = Uuid::new_v4();
     let lease_token = format!("lease-token-{}", namespace.simple());
-    let lease_token_hash = cicd::auth::hash_token(&lease_token);
+    let lease_token_hash = cicd_app::auth::hash_token(&lease_token);
     sqlx::query("UPDATE jobs SET status = 'running' WHERE id = $1")
         .bind(job_id)
         .execute(&pool)
@@ -8691,7 +8746,7 @@ async fn service_account_tokens_authenticate_as_machine_principal() {
 
     sqlx::query("INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)")
         .bind(admin_id)
-        .bind(cicd::auth::hash_password("IntegrationPass1!").expect("hash password"))
+        .bind(cicd_app::auth::hash_password("IntegrationPass1!").expect("hash password"))
         .execute(&pool)
         .await
         .expect("insert credential");
@@ -8970,7 +9025,7 @@ async fn tenants_crud_and_project_scoping() {
         .expect("insert admin");
     sqlx::query("INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)")
         .bind(admin_id)
-        .bind(cicd::auth::hash_password("IntegrationPass1!").expect("hash password"))
+        .bind(cicd_app::auth::hash_password("IntegrationPass1!").expect("hash password"))
         .execute(&pool)
         .await
         .expect("insert credential");
@@ -8985,7 +9040,7 @@ async fn tenants_crud_and_project_scoping() {
         .expect("insert viewer");
     sqlx::query("INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)")
         .bind(user_id)
-        .bind(cicd::auth::hash_password("IntegrationPass1!").expect("hash password"))
+        .bind(cicd_app::auth::hash_password("IntegrationPass1!").expect("hash password"))
         .execute(&pool)
         .await
         .expect("insert credential");
@@ -9464,18 +9519,21 @@ async fn migration_catalog_accepts_historical_data_and_rejects_missing_versions(
         .cloned()
         .collect();
     assert_eq!(serde_json::json!(preserved_history), history);
-    let preserved: (Uuid, String, String, String) = sqlx::query_as(
-        "SELECT d.request_key, pp.config_source, pp.config_sha256, pp.plan_sha256 FROM deployments d JOIN pipeline_plans pp ON pp.pipeline_id = d.pipeline_id WHERE d.id = $1",
-    ).bind(deployment).fetch_one(&pool).await.unwrap();
-    assert_eq!(
-        preserved,
-        (
-            request_key,
-            "deployment".into(),
-            config_hash.clone(),
-            plan_hash.clone()
-        )
-    );
+    let preserved: (Uuid, bool, serde_json::Value) = sqlx::query_as(
+        "SELECT d.request_key, EXISTS(SELECT 1 FROM pipeline_plans pp WHERE pp.pipeline_id=d.pipeline_id),
+                a.evidence->'planning_snapshot'
+         FROM deployments d JOIN audit_log a ON a.resource_id=d.pipeline_id
+         WHERE d.id=$1 AND a.action='pipeline.plan_retired'",
+    )
+    .bind(deployment)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(preserved.0, request_key);
+    assert!(!preserved.1);
+    assert_eq!(preserved.2["config_source"], "deployment");
+    assert_eq!(preserved.2["config_sha256"], config_hash);
+    assert_eq!(preserved.2["plan_sha256"], plan_hash);
     let app = authenticated_app(pool.clone()).await;
     let plan = app
         .clone()
@@ -9488,9 +9546,7 @@ async fn migration_catalog_accepts_historical_data_and_rejects_missing_versions(
         .unwrap();
     assert_eq!(plan.status(), StatusCode::OK);
     let plan = response_json(plan).await;
-    assert_eq!(plan["plan"]["config_source"], "deployment");
-    assert_eq!(plan["plan"]["config_sha256"], config_hash);
-    assert_eq!(plan["plan"]["plan_sha256"], plan_hash);
+    assert!(plan["plan"].is_null());
     let deployments = app
         .oneshot(
             Request::get(format!("/api/v1/environments/{environment}/deployments"))
@@ -9659,7 +9715,7 @@ async fn migration_catalog_39_does_not_backfill_historical_terminal_authority() 
     let lease = Uuid::new_v4();
     let runner = Uuid::new_v4();
     sqlx::query("INSERT INTO runners(id,name,credential_hash,credential_expires_at) VALUES($1,'historical-owner',$2,now()+interval '1 hour')")
-        .bind(runner).bind(cicd::auth::hash_token("historical-owner-fixture"))
+        .bind(runner).bind(cicd_app::auth::hash_token("historical-owner-fixture"))
         .execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO projects(id,name,repository_url) VALUES($1,'historical-terminal','https://example.invalid/source.git')")
         .bind(project).execute(&pool).await.unwrap();
@@ -9685,7 +9741,7 @@ async fn migration_catalog_39_does_not_backfill_historical_terminal_authority() 
         .bind(attempt).bind(job).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO job_leases(id,job_id,attempt_id,runner_id,runner_name,generation,lease_expires_at,acknowledged_at,completed_at,lease_status,terminal_status,lease_token_hash) VALUES($1,$2,$3,$4,'historical-owner',1,now(),now(),now(),'completed','success',$5)")
         .bind(lease).bind(job).bind(attempt).bind(runner)
-        .bind(cicd::auth::hash_token("historical-lease-fixture"))
+        .bind(cicd_app::auth::hash_token("historical-lease-fixture"))
         .execute(&pool).await.unwrap();
     let original: serde_json::Value =
         sqlx::query_scalar("SELECT to_jsonb(l) FROM job_leases l WHERE id=$1")
@@ -9731,13 +9787,13 @@ async fn migration_catalog_39_does_not_backfill_historical_terminal_authority() 
 
 #[tokio::test]
 async fn namespace_git_shares_human_access_without_project_memberships() {
-    use pdlc_shared::resource_context::{NamespaceRef, OwnerCommand, ResourceKind, ResourceRef};
     let pool = test_pool().await;
     let group = Uuid::new_v4();
     let repository = Uuid::new_v4();
     let project = Uuid::new_v4();
     let foreign = Uuid::new_v4();
     let name = format!("shared_{}", repository.simple());
+    let public_name = format!("shared-{}/{name}", group.simple());
     let root = std::env::temp_dir().join(format!("forge-namespace-human-{repository}"));
     tokio::fs::create_dir_all(&root).await.unwrap();
     run_git(
@@ -9745,36 +9801,14 @@ async fn namespace_git_shares_human_access_without_project_memberships() {
         Some(&root.join(format!("{name}.git"))),
     )
     .await;
-    let command = OwnerCommand {
-        schema_version: 1,
-        namespace: NamespaceRef {
-            registry_instance_id: std::env::var("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")
-                .expect("explicit namespace test registry")
-                .parse()
-                .unwrap(),
-            namespace_id: Uuid::new_v4(),
-        },
-        resource: ResourceRef {
-            kind: ResourceKind::GitGroup,
-            instance_id: std::env::var("CICD_NAMESPACE__INSTANCE_ID")
-                .expect("explicit namespace test instance")
-                .parse()
-                .unwrap(),
-            resource_id: group,
-        },
-        operation_id: Uuid::new_v4(),
-        generation: 1,
-        state: "active".into(),
-        create_spec: None,
-    };
-    sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Shared')")
-        .bind(group)
-        .bind(format!("shared-{}", group.simple()))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'active',$4)")
-        .bind(group).bind(command.namespace.registry_instance_id).bind(command.namespace.namespace_id).bind(serde_json::to_value(&command).unwrap()).execute(&pool).await.unwrap();
+    let mut command = space_group_fixture::attach(
+        space_group_fixture::state(&pool),
+        Uuid::new_v4(),
+        group,
+        &format!("shared-{}", group.simple()),
+        "Shared",
+    )
+    .await;
     sqlx::query("INSERT INTO repositories(id,name,visibility) VALUES($1,$2,'private')")
         .bind(repository)
         .bind(&name)
@@ -9803,7 +9837,7 @@ async fn namespace_git_shares_human_access_without_project_memberships() {
             .unwrap();
         sqlx::query("INSERT INTO user_credentials(user_id,password_hash) VALUES($1,$2)")
             .bind(id)
-            .bind(cicd::auth::hash_password("SharedPass1!").unwrap())
+            .bind(cicd_app::auth::hash_password("SharedPass1!").unwrap())
             .execute(&pool)
             .await
             .unwrap();
@@ -9822,7 +9856,6 @@ async fn namespace_git_shares_human_access_without_project_memberships() {
         Some(pool.clone()),
         cicd::git_host::GitConfig {
             root: root.clone(),
-            token: None,
             internal_token: None,
         },
         Some(format!("shared-secret-{repository}")),
@@ -9839,6 +9872,30 @@ async fn namespace_git_shares_human_access_without_project_memberships() {
         "SharedPass1!",
     )
     .await;
+    let retired = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/git/{name}.git/info/refs?service=git-upload-pack"))
+                .header("authorization", format!("Bearer {developer_access}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(retired.status(), StatusCode::NOT_FOUND);
+    let duplicate_suffix = app
+        .clone()
+        .oneshot(
+            Request::get(format!(
+                "/git/{public_name}.git.git/info/refs?service=git-upload-pack"
+            ))
+            .header("authorization", format!("Bearer {developer_access}"))
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(duplicate_suffix.status(), StatusCode::NOT_FOUND);
     for (access, service, status) in [
         (&developer_access, "git-upload-pack", StatusCode::OK),
         (&viewer_access, "git-upload-pack", StatusCode::OK),
@@ -9848,10 +9905,12 @@ async fn namespace_git_shares_human_access_without_project_memberships() {
         let response = app
             .clone()
             .oneshot(
-                Request::get(format!("/git/{name}.git/info/refs?service={service}"))
-                    .header("authorization", format!("Bearer {access}"))
-                    .body(Body::empty())
-                    .unwrap(),
+                Request::get(format!(
+                    "/git/{public_name}.git/info/refs?service={service}"
+                ))
+                .header("authorization", format!("Bearer {access}"))
+                .body(Body::empty())
+                .unwrap(),
             )
             .await
             .unwrap();
@@ -9901,12 +9960,12 @@ async fn namespace_git_shares_human_access_without_project_memberships() {
             Uuid::new_v4().simple()
         );
         sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,user_id,project_id,scopes,expires_at) VALUES($1,'shared-test',$2,'test',$3,$4,$5,now()+interval '1 day')")
-            .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(&token)).bind(developer).bind(scoped_project).bind(scope).execute(&pool).await.unwrap();
+            .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(&token)).bind(developer).bind(scoped_project).bind(scope).execute(&pool).await.unwrap();
         let response = app
             .clone()
             .oneshot(
                 Request::get(format!(
-                    "/git/{name}.git/info/refs?service=git-receive-pack"
+                    "/git/{public_name}.git/info/refs?service=git-receive-pack"
                 ))
                 .header("authorization", format!("Bearer {token}"))
                 .body(Body::empty())
@@ -9939,14 +9998,8 @@ async fn namespace_git_shares_human_access_without_project_memberships() {
     );
     let schedule = response_json(response).await;
     let schedule_id = schedule["id"].as_str().unwrap();
-    let archived = OwnerCommand {
-        generation: 2,
-        operation_id: Uuid::new_v4(),
-        state: "archived".into(),
-        ..command
-    };
-    sqlx::query("UPDATE forge_namespace_bindings SET generation=2,state='archived',command=$2 WHERE resource_id=$1")
-        .bind(group).bind(serde_json::to_value(archived).unwrap()).execute(&pool).await.unwrap();
+    space_group_fixture::next(&mut command, DesiredSpaceState::Archived);
+    assert!(space_group_fixture::apply(space_group_fixture::state(&pool), command).await.drained);
     for (method, path) in [
         ("POST", format!("/api/v1/projects/{project}/schedules")),
         ("PATCH", format!("/api/v1/schedules/{schedule_id}")),
@@ -9985,7 +10038,7 @@ async fn namespace_git_shares_human_access_without_project_memberships() {
         .clone()
         .oneshot(
             Request::get(format!(
-                "/git/{name}.git/info/refs?service=git-receive-pack"
+                "/git/{public_name}.git/info/refs?service=git-receive-pack"
             ))
             .header("authorization", format!("Bearer {developer_access}"))
             .body(Body::empty())
@@ -9996,10 +10049,12 @@ async fn namespace_git_shares_human_access_without_project_memberships() {
     assert_eq!(response.status(), StatusCode::CONFLICT);
     let response = app
         .oneshot(
-            Request::get(format!("/git/{name}.git/info/refs?service=git-upload-pack"))
-                .header("authorization", format!("Bearer {viewer_access}"))
-                .body(Body::empty())
-                .unwrap(),
+            Request::get(format!(
+                "/git/{public_name}.git/info/refs?service=git-upload-pack"
+            ))
+            .header("authorization", format!("Bearer {viewer_access}"))
+            .body(Body::empty())
+            .unwrap(),
         )
         .await
         .unwrap();
@@ -10015,46 +10070,12 @@ async fn workspace_fixture(
     pool: &sqlx::PgPool,
     namespace: Uuid,
     slug: &str,
-) -> (Uuid, Uuid, pdlc_shared::resource_context::OwnerCommand) {
-    use pdlc_shared::resource_context::{NamespaceRef, OwnerCommand, ResourceKind, ResourceRef};
+) -> (Uuid, Uuid, pdlc_shared::space_lifecycle::SpaceOwnerCommandV2) {
     let group = Uuid::new_v4();
     let repository = Uuid::new_v4();
-    let registry: Uuid = std::env::var("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")
-        .unwrap()
-        .parse()
-        .unwrap();
-    let instance: Uuid = std::env::var("CICD_NAMESPACE__INSTANCE_ID")
-        .unwrap()
-        .parse()
-        .unwrap();
-    let command = OwnerCommand {
-        schema_version: 1,
-        namespace: NamespaceRef {
-            registry_instance_id: registry,
-            namespace_id: namespace,
-        },
-        resource: ResourceRef {
-            instance_id: instance,
-            kind: ResourceKind::GitGroup,
-            resource_id: group,
-        },
-        operation_id: Uuid::new_v4(),
-        generation: 1,
-        state: "active".into(),
-        create_spec: None,
-    };
-    sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Same project')")
-        .bind(group)
-        .bind(slug)
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'active',$4)").bind(group).bind(registry).bind(namespace).bind(serde_json::to_value(&command).unwrap()).execute(pool).await.unwrap();
-    sqlx::query("UPDATE git_groups SET namespace_managed=true WHERE id=$1")
-        .bind(group)
-        .execute(pool)
-        .await
-        .unwrap();
+    let command = space_group_fixture::attach(
+        space_group_fixture::state(pool), namespace, group, slug, "Same project",
+    ).await;
     sqlx::query("INSERT INTO repositories(id,name,visibility) VALUES($1,$2,'private')")
         .bind(repository)
         .bind(format!("external_{}", repository.simple()))
@@ -10062,53 +10083,90 @@ async fn workspace_fixture(
         .await
         .unwrap();
     sqlx::query("UPDATE repository_catalog SET group_id=$2,slug='api',kind='external',storage_name=NULL,ready=true,external_url='https://example.test/api.git' WHERE id=$1").bind(repository).bind(group).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO forge_workspace_projects(registry_instance_id,namespace_id,tracker_instance_id,tracker_project_id,generation,name,project_key,state,observed_at) VALUES($1,$2,$3,$4,1,'Same project','SAME','active',now())").bind(registry).bind(namespace).bind(Uuid::new_v4()).bind(Uuid::new_v4()).execute(pool).await.unwrap();
-    sqlx::query(
-        "INSERT INTO forge_workspace_catalog_sync(id,observed_at) VALUES(true,now()) ON CONFLICT DO NOTHING",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
     (group, repository, command)
 }
 
 #[tokio::test]
-async fn workspace_catalog_and_execution_pages_use_identities_beyond_first_page() {
+async fn catalog_write_lease_requires_an_active_confirmed_group() {
     let pool = test_pool().await;
-    let first = Uuid::new_v4();
-    let second = Uuid::new_v4();
-    let (_, repo_a, command) = workspace_fixture(&pool, first, "group-a").await;
-    let (_, repo_b, _) = workspace_fixture(&pool, second, "group-b").await;
+    let (group, repository, _) = workspace_fixture(&pool, Uuid::new_v4(), "write-admission").await;
+    let state = space_group_fixture::state(&pool);
+    for lifecycle in ["active", "archiving", "archived"] {
+        sqlx::query("UPDATE forge_space_catalog SET state=$2 WHERE group_id=$1")
+            .bind(group)
+            .bind(lifecycle)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let lease = cicd::repository_catalog::catalog_write_lease(&state, repository).await;
+        if lifecycle == "active" {
+            lease
+                .expect("active confirmed group admits the writer")
+                .rollback()
+                .await
+                .unwrap();
+        } else {
+            let error = lease
+                .err()
+                .expect("closed lifecycle must reject admission before any effect");
+            let response = axum::response::IntoResponse::into_response(error);
+            assert_eq!(response.status(), StatusCode::CONFLICT, "{lifecycle}");
+            assert_eq!(
+                response_json(response).await["error"]["message"],
+                "namespace_resource_read_only",
+                "{lifecycle}"
+            );
+        }
+    }
+
+    let pending_group = Uuid::new_v4();
+    let standalone = Uuid::new_v4();
+    sqlx::query("INSERT INTO repositories(id,name,visibility) VALUES($1,$2,'private')")
+        .bind(standalone)
+        .bind(format!("admission-{}", standalone.simple()))
+        .execute(&pool)
+        .await
+        .unwrap();
+    cicd::repository_catalog::catalog_write_lease(&state, standalone)
+        .await
+        .expect("a standalone repository does not require a group projection")
+        .rollback()
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Unconfirmed group')")
+        .bind(pending_group)
+        .bind(format!("unconfirmed-{}", pending_group.simple()))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE repository_catalog SET group_id=$2 WHERE id=$1")
+        .bind(standalone)
+        .bind(pending_group)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let error = cicd::repository_catalog::catalog_write_lease(&state, standalone)
+        .await
+        .err()
+        .expect("an unconfirmed group must not inherit standalone write admission");
+    let response = axum::response::IntoResponse::into_response(error);
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        response_json(response).await["error"]["message"],
+        "namespace_projection_missing"
+    );
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn repository_and_configuration_catalogs_paginate_managed_records() {
+    let pool = test_pool().await;
+    let (_, repo_a, _) = workspace_fixture(&pool, Uuid::new_v4(), "group-a").await;
+    let (_, repo_b, _) = workspace_fixture(&pool, Uuid::new_v4(), "group-b").await;
     let config_a = Uuid::new_v4();
     let config_b = Uuid::new_v4();
     for (configuration, repository) in [(config_a, repo_a), (config_b, repo_b)] {
         sqlx::query("INSERT INTO projects(id,name,repository_id,repository_url) VALUES($1,'Build',$2,'https://example.test/api.git')").bind(configuration).bind(repository).execute(&pool).await.unwrap();
-    }
-    for index in 0..55 {
-        sqlx::query(
-            "INSERT INTO pipelines(id,project_id,git_ref,status) VALUES($1,$2,'release', $3)",
-        )
-        .bind(Uuid::new_v4())
-        .bind(config_a)
-        .bind(if index % 2 == 0 { "success" } else { "failed" })
-        .execute(&pool)
-        .await
-        .unwrap();
-    }
-    sqlx::query(
-        "INSERT INTO pipelines(id,project_id,git_ref,status) VALUES($1,$2,'foreign','success')",
-    )
-    .bind(Uuid::new_v4())
-    .bind(config_b)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let environment = Uuid::new_v4();
-    sqlx::query("INSERT INTO environments(id,project_id,name,url) VALUES($1,$2,'Production','https://example.test')")
-        .bind(environment).bind(config_a).execute(&pool).await.unwrap();
-    for _ in 0..55 {
-        sqlx::query("INSERT INTO deployments(id,environment_id,git_ref,status) VALUES($1,$2,'release','success')")
-            .bind(Uuid::new_v4()).bind(environment).execute(&pool).await.unwrap();
     }
     let app = authenticated_app(pool.clone()).await;
     let request = |path: String| Request::get(path).body(Body::empty()).unwrap();
@@ -10144,99 +10202,13 @@ async fn workspace_catalog_and_execution_pages_use_identities_beyond_first_page(
         all_configs["total"], 3,
         "default legacy catalog keeps unbound configurations"
     );
-    let page = app
-        .clone()
-        .oneshot(request(
-            "/api/v1/workspace-projects?limit=1&offset=1".into(),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(page.status(), StatusCode::OK);
-    let page = response_json(page).await;
-    assert_eq!(page["total"], 2);
-    assert_eq!(page["items"].as_array().unwrap().len(), 1);
-    let base = format!(
-        "/api/v1/workspace-projects/{}/{}",
-        command.namespace.registry_instance_id, first
-    );
-    let page = app
-        .clone()
-        .oneshot(request(format!("{base}/pipelines?limit=50&offset=50")))
-        .await
-        .unwrap();
-    assert_eq!(page.status(), StatusCode::OK);
-    let page = response_json(page).await;
-    assert_eq!(page["total"], 55);
-    assert_eq!(page["items"].as_array().unwrap().len(), 5);
-    assert!(
-        page["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| row["repository_id"] == repo_a.to_string()
-                && row["configuration_id"] == config_a.to_string())
-    );
-    let page = app
-        .clone()
-        .oneshot(request(format!(
-            "{base}/pipelines?status=success&git_ref=release"
-        )))
-        .await
-        .unwrap();
-    assert_eq!(response_json(page).await["total"], 28);
-    let summary = app
-        .clone()
-        .oneshot(request(format!("{base}/summary")))
-        .await
-        .unwrap();
-    let summary = response_json(summary).await;
-    assert_eq!(summary["repositories"], 1);
-    assert_eq!(summary["configurations"], 1);
-    assert_eq!(summary["failed"], 27);
-    let deployments = app
-        .clone()
-        .oneshot(request(format!(
-            "{base}/deployments?limit=50&offset=50&status=success&git_ref=release"
-        )))
-        .await
-        .unwrap();
-    assert_eq!(deployments.status(), StatusCode::OK);
-    let deployments = response_json(deployments).await;
-    assert_eq!(deployments["total"], 55);
-    assert_eq!(deployments["items"].as_array().unwrap().len(), 5);
-    assert!(
-        deployments["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| row["repository_id"] == repo_a.to_string()
-                && row["environment_id"] == environment.to_string())
-    );
-    for path in [
-        format!("{base}/pipelines?repository_id={repo_b}"),
-        format!("{base}/pipelines?configuration_id={config_b}"),
-        format!("/api/v1/catalog/repositories/{repo_a}/pipelines?repository_id={repo_b}"),
-    ] {
-        assert_eq!(
-            app.clone().oneshot(request(path)).await.unwrap().status(),
-            StatusCode::CONFLICT
-        );
-    }
-    sqlx::query("UPDATE forge_workspace_projects SET observed_at=now()-interval '1 hour',name='Renamed' WHERE namespace_id=$1").bind(first).execute(&pool).await.unwrap();
-    let renamed = response_json(app.oneshot(request(base)).await.unwrap()).await;
-    assert_eq!(renamed["name"], "Renamed");
-    assert_eq!(renamed["stale"], true);
-    assert_eq!(
-        renamed["group_id"],
-        command.resource.resource_id.to_string()
-    );
 }
 
 #[tokio::test]
-async fn workspace_deployment_approval_states_match_environment_history() {
+async fn deployment_approval_states_match_environment_history() {
     let pool = test_pool().await;
     let namespace = Uuid::new_v4();
-    let (_, repository, command) = workspace_fixture(&pool, namespace, "approval-states").await;
+    let (_, repository, _) = workspace_fixture(&pool, namespace, "approval-states").await;
     let configuration = Uuid::new_v4();
     sqlx::query("INSERT INTO projects(id,name,repository_id,repository_url) VALUES($1,'Deploy',$2,'https://example.test/api.git')")
         .bind(configuration).bind(repository).execute(&pool).await.unwrap();
@@ -10290,92 +10262,6 @@ async fn workspace_deployment_approval_states_match_environment_history() {
         }
     }
     assert_eq!(canonical, expected);
-    let project_path = format!(
-        "/api/v1/workspace-projects/{}/{namespace}/deployments",
-        command.namespace.registry_instance_id
-    );
-    for (environment, approval, total) in [
-        (protected, "pending", 1),
-        (protected, "approved", 1),
-        (unprotected, "not_required", 1),
-        (unprotected, "approved", 0),
-    ] {
-        let response = app
-            .clone()
-            .oneshot(
-                Request::get(format!(
-                    "{project_path}?environment_id={environment}&approval_state={approval}&limit=1"
-                ))
-                .body(Body::empty())
-                .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let page = response_json(response).await;
-        assert_eq!(page["total"], total);
-        for row in page["items"].as_array().unwrap() {
-            assert_eq!(row["environment_id"], environment.to_string());
-            assert_eq!(row["approval_state"], approval);
-        }
-    }
-    let response = app
-        .clone()
-        .oneshot(
-            Request::get(format!(
-                "{project_path}?environment_id={protected}&limit=1&offset=1"
-            ))
-            .body(Body::empty())
-            .unwrap(),
-        )
-        .await
-        .unwrap();
-    let page = response_json(response).await;
-    assert_eq!(page["total"], 3);
-    assert_eq!(page["items"].as_array().unwrap().len(), 1);
-    for suffix in [
-        "approval_state=unknown".to_owned(),
-        format!("environment_id={}", Uuid::new_v4()),
-    ] {
-        let response = app
-            .clone()
-            .oneshot(
-                Request::get(format!("{project_path}?{suffix}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert!(response.status().is_client_error());
-    }
-    for path in [
-        format!(
-            "/api/v1/workspace-projects/{}/{namespace}/deployments?limit=100",
-            command.namespace.registry_instance_id
-        ),
-        format!("/api/v1/catalog/repositories/{repository}/deployments?limit=100"),
-    ] {
-        let response = app
-            .clone()
-            .oneshot(Request::get(path).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let page = response_json(response).await;
-        assert_eq!(page["total"], 4);
-        let actual: std::collections::BTreeMap<_, _> = page["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| {
-                (
-                    row["id"].as_str().unwrap().to_owned(),
-                    row["approval_state"].as_str().unwrap().to_owned(),
-                )
-            })
-            .collect();
-        assert_eq!(actual, canonical);
-    }
 }
 
 #[tokio::test]
@@ -10533,7 +10419,7 @@ async fn deployment_maintenance_follows_owned_execution_and_preserves_manual_his
 async fn delivery_configurations_replay_and_archive_preserve_identity_and_history() {
     let pool = test_pool().await;
     let namespace = Uuid::new_v4();
-    let (group, repository, mut command) =
+    let (_, repository, mut command) =
         workspace_fixture(&pool, namespace, "delivery-group").await;
     let app = authenticated_app(pool.clone()).await;
     let operation = Uuid::new_v4();
@@ -10606,27 +10492,26 @@ async fn delivery_configurations_replay_and_archive_preserve_identity_and_histor
         app.clone().oneshot(delete).await.unwrap().status(),
         StatusCode::CONFLICT
     );
-    command.generation = 2;
-    command.operation_id = Uuid::new_v4();
-    command.state = "archived".into();
-    sqlx::query("UPDATE forge_namespace_bindings SET state='archived',generation=2,command=$2 WHERE resource_id=$1").bind(group).bind(serde_json::to_value(&command).unwrap()).execute(&pool).await.unwrap();
+    space_group_fixture::next(&mut command, DesiredSpaceState::Archived);
+    assert!(space_group_fixture::apply(space_group_fixture::state(&pool), command).await.drained);
     assert_eq!(
-        app.clone().oneshot(create()).await.unwrap().status(),
-        StatusCode::CONFLICT,
-        "the creating POST retains the archive write guard, including original-key retries"
-    );
-    let readback = app
-        .clone()
-        .oneshot(get(format!(
-            "/api/v1/catalog/repositories/{repository}/delivery-config-operations/{operation}"
-        )))
-        .await
-        .unwrap();
-    assert_eq!(readback.status(), StatusCode::OK);
-    assert_eq!(
-        response_json(readback).await,
+        response_json(app.clone().oneshot(create()).await.unwrap()).await,
         a,
-        "the original actor reads the immutable operation through its readback endpoint after archive"
+        "original replay remains readable after archive"
+    );
+    let changed_payload =
+        serde_json::json!({"operation_id":operation,"name":"Changed","default_branch":"main"});
+    let request = Request::post(format!(
+        "/api/v1/catalog/repositories/{repository}/delivery-configs"
+    ))
+    .header("content-type", "application/json")
+    .body(Body::from(changed_payload.to_string()))
+    .unwrap();
+    let conflict = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        response_json(conflict).await["error"]["message"],
+        "delivery_operation_payload_conflict"
     );
     let fresh =
         serde_json::json!({"operation_id":Uuid::new_v4(),"name":"Second","default_branch":"main"});
@@ -10649,6 +10534,17 @@ async fn delivery_configurations_replay_and_archive_preserve_identity_and_histor
     )
     .await;
     assert_eq!(replay, a);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM delivery_configuration_operations WHERE repository_id=$1",
+        )
+        .bind(repository)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1,
+        "replay and rejected mutations preserve one committed operation"
+    );
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pipelines WHERE project_id=$1")
             .bind(id.parse::<Uuid>().unwrap())
@@ -10725,30 +10621,20 @@ async fn workspace_push_decision_survives_policy_changes_and_disabled_replays() 
 }
 
 #[tokio::test]
-async fn workspace_corrupted_binding_rejects_catalog_and_repository_writes() {
+async fn corrupted_binding_rejects_repository_configuration_writes() {
     let pool = test_pool().await;
     let (group, repository, command) =
         workspace_fixture(&pool, Uuid::new_v4(), "corrupt-binding").await;
     let app = authenticated_app(pool.clone()).await;
     let mut corrupt = serde_json::to_value(&command).unwrap();
-    corrupt["resource"]["instance_id"] = serde_json::json!(Uuid::new_v4());
-    sqlx::query("UPDATE forge_namespace_bindings SET command=$2 WHERE resource_id=$1")
+    corrupt["participant_instance_id"] = serde_json::json!(Uuid::new_v4());
+    sqlx::query("UPDATE forge_space_catalog SET command=$2 WHERE group_id=$1")
         .bind(group)
         .bind(corrupt)
         .execute(&pool)
         .await
         .unwrap();
-    let response = app
-        .clone()
-        .oneshot(
-            Request::get("/api/v1/workspace-projects")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let create = Request::post(format!(
+    let create = || Request::post(format!(
         "/api/v1/catalog/repositories/{repository}/delivery-configs"
     ))
     .header("content-type", "application/json")
@@ -10758,21 +10644,17 @@ async fn workspace_corrupted_binding_rejects_catalog_and_repository_writes() {
     ))
     .unwrap();
     assert_eq!(
-        app.clone().oneshot(create).await.unwrap().status(),
+        app.clone().oneshot(create()).await.unwrap().status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
-    sqlx::query("UPDATE forge_namespace_bindings SET command=$2 WHERE resource_id=$1")
+    sqlx::query("UPDATE forge_space_catalog SET command=$2 WHERE group_id=$1")
         .bind(group)
         .bind(serde_json::to_value(&command).unwrap())
         .execute(&pool)
         .await
         .unwrap();
     assert_eq!(
-        app.oneshot(
-            Request::get("/api/v1/workspace-projects")
-                .body(Body::empty())
-                .unwrap()
-        )
+        app.oneshot(create())
         .await
         .unwrap()
         .status(),
@@ -10780,77 +10662,6 @@ async fn workspace_corrupted_binding_rejects_catalog_and_repository_writes() {
     );
 }
 
-#[tokio::test]
-async fn workspace_first_refresh_unavailable_is_distinct_from_verified_empty_catalog() {
-    let pool = test_pool().await;
-    let app = authenticated_app(pool.clone()).await;
-    for path in [
-        "/api/v1/workspace-projects",
-        "/api/v1/workspace-summary",
-        "/api/v1/workspace-pipelines",
-    ] {
-        assert_eq!(
-            app.clone()
-                .oneshot(Request::get(path).body(Body::empty()).unwrap())
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-    }
-    sqlx::query("INSERT INTO forge_workspace_catalog_sync(id,observed_at) VALUES(true,now())")
-        .execute(&pool)
-        .await
-        .unwrap();
-    for path in [
-        "/api/v1/workspace-projects",
-        "/api/v1/workspace-summary",
-        "/api/v1/workspace-pipelines",
-    ] {
-        assert_eq!(
-            app.clone()
-                .oneshot(Request::get(path).body(Body::empty()).unwrap())
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::OK
-        );
-    }
-}
-
-#[tokio::test]
-async fn workspace_failed_reader_preserves_identity_and_marks_retained_metadata_stale() {
-    let pool = test_pool().await;
-    let namespace = Uuid::new_v4();
-    let (_, repository, command) = workspace_fixture(&pool, namespace, "reader-outage").await;
-    assert!(
-        cicd::workspace_projects::refresh_checked(&pool)
-            .await
-            .is_err()
-    );
-    let context = cicd::workspace_projects::ensure_context(
-        &pool,
-        command.namespace.registry_instance_id,
-        namespace,
-    )
-    .await
-    .unwrap();
-    assert!(context.stale);
-    assert_eq!(context.name, "Same project");
-    let app = authenticated_app(pool.clone()).await;
-    let response=app.oneshot(Request::post(format!("/api/v1/catalog/repositories/{repository}/delivery-configs"))
-        .header("content-type","application/json")
-        .body(Body::from(serde_json::json!({"operation_id":Uuid::new_v4(),"name":"Retained CI","default_branch":"main"}).to_string())).unwrap()).await.unwrap();
-    assert_eq!(
-        response.status(),
-        StatusCode::OK,
-        "Metadata outage does not close valid local active admission"
-    );
-    assert_eq!(
-        response_json(response).await["repository_id"],
-        repository.to_string()
-    );
-}
 
 #[tokio::test]
 async fn legacy_configuration_delete_preserves_history_and_allows_empty_configuration() {

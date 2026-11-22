@@ -1,5 +1,17 @@
 # AGENTS.md — Forge CI/CD
 
+## Главный архитектурный закон
+
+Перед разработкой и ревью читать [главный закон Base](https://github.com/FerrPOINT/services-base/blob/a25aefd6381088aef3f1d7b2f30b8e4aa2fc5e0f/docs/REPO_STANDARDS.md#current-contract-and-modes),
+принятый владельцем 2026-11-16: одна актуальная реализация, контракт и источник
+истины. Никаких дубликатов, соседних legacy-версий, compatibility-обёрток и fallback
+на старое, включая readers. Данные переводятся штатной миграцией в актуальную
+модель; заменённые структуры и код удаляются. Бизнес-данные, аудит и применённые
+миграции сохраняются по закону Base, без старого parser/verifier рядом.
+Это главный критерий приёмки; зелёные тесты его не заменяют. Прежние разрешения
+переходной совместимости отменены; существующее нарушение фиксируется как долг,
+а не исключение. Закон не разрешает удалять данные или менять production.
+
 ## Docker и Kubernetes
 
 Поддерживаются обычный Docker/Compose без Kubernetes и Kubernetes. Общие API,
@@ -62,7 +74,7 @@ cd frontend && pnpm build
 
 - [ ] Изменения соответствуют существующей архитектуре и не затёрли чужую работу.
 - [ ] Backend-проверки проходят: fmt, clippy, test, release build.
-- [ ] Frontend-проверки проходят: `pnpm openapi:check`, `pnpm openapi:compat --base-ref origin/main`, `pnpm test`, `pnpm build`.
+- [ ] `pnpm openapi:check`, `pnpm test` и `pnpm build` проходят. При смене API все действующие consumers используют актуальный контракт.
 - [ ] `docker compose config` и `docker compose build` успешны при изменении контейнеров.
 - [ ] Для новых endpoint выполнена curl-проверка; для UI-изменений сделаны актуальные screenshots при необходимости.
 - [ ] Документация, `.env.example` и ADR обновлены, если изменились контракт, конфигурация или решение.
@@ -192,8 +204,8 @@ namespace, а не сырую query-строку. Смена вкладки и p
 ## Единое пространство PDLC
 
 [Согласованный план](docs/plans/unified-spaces-20261019.md) вводит M:N и общий read admission. До полного
-совместимого cohort это цель, не установленное поведение. Строгие V1/V2 и
-applied migrations сохранять; ProjectRef/SpaceRef/V3 отдельны. Полный gate на
+совместимого cohort это цель, не установленное поведение. Переход к актуальному контракту требует
+миграции и удаления старых readers; applied migrations неизменны. Полный gate на
 интегрированной вехе, в ходе реализации scoped checks. Runtime не активировать
 по готовности одного продукта; не выбирать первый Project/Space неявно.
 Git deadline передавать как private proof с исходным fixed clock до native IO

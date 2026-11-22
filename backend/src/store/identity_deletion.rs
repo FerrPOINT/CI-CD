@@ -1,10 +1,10 @@
 //! Durable owner fences. Every owned reference writer is guarded by migration 0105.
 use pdlc_shared::identity_lifecycle::{
-    DeletionRequest, OwnerFreezeReceipt, OwnerReferenceSummary, OwnerReleaseReceipt,
+    DeletionError, DeletionRequest, IdentityDeletionWindow, OwnerDeletionOperation,
+    OwnerFreezeReceipt, OwnerFreezeTransition, OwnerReferenceSummary, OwnerReleaseReceipt,
 };
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Row, Transaction};
-use uuid::Uuid;
 
 const OWNER: &str = "ci-cd";
 const SOURCES: &[&str] = &[
@@ -59,6 +59,15 @@ pub enum OwnerError {
     #[error("identity_deletion_storage_unavailable")]
     Storage,
 }
+fn protocol(error: DeletionError) -> OwnerError {
+    match error {
+        DeletionError::Invalid => OwnerError::Invalid,
+        DeletionError::ReceiptConflict
+        | DeletionError::ReceiptMismatch
+        | DeletionError::NotReady
+        | DeletionError::WrongPhase => OwnerError::Conflict,
+    }
+}
 fn storage(error: sqlx::Error) -> OwnerError {
     if error.as_database_error().is_some_and(|error| {
         error.code().as_deref() == Some("42501")
@@ -70,42 +79,22 @@ fn storage(error: sqlx::Error) -> OwnerError {
     }
 }
 
-/// Original machine-request freshness only; this does not grant human or native access.
-#[derive(Clone, Copy)]
-pub struct IdentityDeletionWindow {
-    clock: crate::git_host::GitDeadline,
-}
-impl IdentityDeletionWindow {
-    pub fn restricted(deadline: std::time::Instant, valid_until: i64) -> Result<Self, OwnerError> {
-        Ok(Self {
-            clock: crate::git_host::GitDeadline::native(deadline)
-                .map_err(|_| OwnerError::Expired)?
-                .cap_until(valid_until),
-        })
-    }
-    pub(crate) fn confirmed(
-        source: &pdlc_auth_core::service_bridge::VerifiedCentralToken,
-    ) -> Result<Self, OwnerError> {
-        let confirmation = source
-            .confirmation_validity()
-            .map_err(|_| OwnerError::Expired)?;
-        let clock =
-            crate::git_host::GitDeadline::identity(source).cap_until(confirmation.valid_until);
-        clock.require().map_err(|_| OwnerError::Expired)?;
-        Ok(Self { clock })
-    }
-    pub fn is_current(&self) -> bool {
-        self.clock.current()
-    }
-    async fn bind(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), OwnerError> {
-        self.clock.bind_commit_clock(tx).await.map_err(|_| {
-            if self.is_current() {
+async fn bind_window(
+    tx: &mut Transaction<'_, Postgres>,
+    window: &IdentityDeletionWindow,
+) -> Result<(), OwnerError> {
+    crate::git_host::GitDeadline::native(window.deadline())
+        .map_err(|_| OwnerError::Expired)?
+        .cap_until(window.valid_until())
+        .bind_commit_clock(tx)
+        .await
+        .map_err(|_| {
+            if window.is_current() {
                 OwnerError::Storage
             } else {
                 OwnerError::Expired
             }
         })
-    }
 }
 
 #[derive(Clone)]
@@ -171,7 +160,7 @@ impl IdentityDeletionStore {
         .execute(&mut *tx)
         .await
         .map_err(storage)?;
-        window.bind(&mut tx).await?;
+        bind_window(&mut tx, window).await?;
         lock(&mut tx).await?;
         let bound: Option<String> =
             sqlx::query_scalar("SELECT issuer FROM identity_legacy_issuer WHERE singleton")
@@ -218,46 +207,45 @@ impl IdentityDeletionStore {
         if !window.is_current() {
             return Err(OwnerError::Expired);
         }
-        if let Some(row) = verify_operation(&mut tx, request).await? {
-            if row.try_get::<String, _>("state").map_err(storage)? != "frozen" {
-                return Err(OwnerError::Conflict);
+        let existing = verify_operation(&mut tx, request).await?;
+        let (active, revision, reference_count) = if existing.is_some() {
+            (false, 0, 0)
+        } else {
+            let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM identity_deletion_operations WHERE issuer=$1 AND subject=$2 AND state='frozen')")
+                .bind(&request.identity.issuer).bind(&request.identity.subject)
+                .fetch_one(&mut *tx).await.map_err(storage)?;
+            if active {
+                (true, 0, 0)
+            } else {
+                let reference_count = count(&mut tx, request).await?;
+                (false, revision(&mut tx).await?, reference_count)
             }
-            let result = OwnerFreezeReceipt {
-                request: request.clone(),
-                owner: OWNER.into(),
-                fence: row.try_get("fence").map_err(storage)?,
-                revision: row.try_get::<i64, _>("revision").map_err(storage)? as u64,
-                reference_count: row.try_get::<i64, _>("reference_count").map_err(storage)? as u64,
-            };
-            if !window.is_current() {
-                return Err(OwnerError::Expired);
+        };
+        let transition = OwnerDeletionOperation::freeze(
+            request,
+            OWNER,
+            existing,
+            active,
+            revision,
+            reference_count,
+        )
+        .map_err(protocol)?;
+        let receipt = match transition {
+            OwnerFreezeTransition::Replay(receipt) => receipt,
+            OwnerFreezeTransition::Insert(receipt) => {
+                sqlx::query("INSERT INTO identity_deletion_operations(operation_id,issuer,subject,inventory_revision,request,state,fence,revision,reference_count) VALUES($1,$2,$3,$4,$5,'frozen',$6,$7,$8)")
+                    .bind(request.operation_id).bind(&request.identity.issuer).bind(&request.identity.subject)
+                    .bind(request.inventory_revision).bind(serde_json::to_value(request).map_err(|_|OwnerError::Invalid)?)
+                    .bind(receipt.fence).bind(receipt.revision as i64).bind(receipt.reference_count as i64)
+                    .execute(&mut *tx).await.map_err(storage)?;
+                receipt
             }
-            tx.commit().await.map_err(storage)?;
-            return Ok(result);
-        }
-        let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM identity_deletion_operations WHERE issuer=$1 AND subject=$2 AND state='frozen')")
-            .bind(&request.identity.issuer).bind(&request.identity.subject).fetch_one(&mut *tx).await.map_err(storage)?;
-        if active {
-            return Err(OwnerError::Conflict);
-        }
-        let reference_count = count(&mut tx, request).await?;
-        let revision = revision(&mut tx).await?;
-        let fence = Uuid::new_v4();
-        sqlx::query("INSERT INTO identity_deletion_operations(operation_id,issuer,subject,inventory_revision,request,state,fence,revision,reference_count) VALUES($1,$2,$3,$4,$5,'frozen',$6,$7,$8)")
-            .bind(request.operation_id).bind(&request.identity.issuer).bind(&request.identity.subject)
-            .bind(request.inventory_revision).bind(serde_json::to_value(request).map_err(|_|OwnerError::Invalid)?)
-            .bind(fence).bind(revision as i64).bind(reference_count as i64).execute(&mut *tx).await.map_err(storage)?;
+        };
         if !window.is_current() {
             return Err(OwnerError::Expired);
         }
         tx.commit().await.map_err(storage)?;
-        Ok(OwnerFreezeReceipt {
-            request: request.clone(),
-            owner: OWNER.into(),
-            fence,
-            revision,
-            reference_count,
-        })
+        Ok(receipt)
     }
 
     pub async fn release(
@@ -269,9 +257,9 @@ impl IdentityDeletionStore {
         if !window.is_current() {
             return Err(OwnerError::Expired);
         }
-        // The trusted coordinator serializes cancellation against finalization.
-        // A release receipt is durable even if the original freeze never arrived.
-        verify_operation(&mut tx, request).await?;
+        let existing = verify_operation(&mut tx, request).await?;
+        let receipt =
+            OwnerDeletionOperation::release(request, OWNER, existing.as_ref()).map_err(protocol)?;
         let revision = revision(&mut tx).await?;
         sqlx::query("INSERT INTO identity_deletion_operations(operation_id,issuer,subject,inventory_revision,request,state,fence,revision,reference_count) VALUES($1,$2,$3,$4,$5,'released',NULL,$6,0) ON CONFLICT(operation_id) DO UPDATE SET state='released',fence=NULL")
             .bind(request.operation_id).bind(&request.identity.issuer).bind(&request.identity.subject)
@@ -281,11 +269,7 @@ impl IdentityDeletionStore {
             return Err(OwnerError::Expired);
         }
         tx.commit().await.map_err(storage)?;
-        Ok(OwnerReleaseReceipt {
-            request: request.clone(),
-            owner: OWNER.into(),
-            cancelled: true,
-        })
+        Ok(receipt)
     }
 }
 async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), OwnerError> {
@@ -311,16 +295,25 @@ async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), OwnerError> {
 async fn verify_operation(
     tx: &mut Transaction<'_, Postgres>,
     request: &DeletionRequest,
-) -> Result<Option<sqlx::postgres::PgRow>, OwnerError> {
-    let row=sqlx::query("SELECT request,state,fence,revision,reference_count FROM identity_deletion_operations WHERE operation_id=$1")
+) -> Result<Option<OwnerDeletionOperation>, OwnerError> {
+    let row = sqlx::query("SELECT request,state,fence,revision,reference_count FROM identity_deletion_operations WHERE operation_id=$1")
         .bind(request.operation_id).fetch_optional(&mut **tx).await.map_err(storage)?;
-    if let Some(row) = &row {
-        let value: Value = row.try_get("request").map_err(storage)?;
-        if value != serde_json::to_value(request).map_err(|_| OwnerError::Invalid)? {
-            return Err(OwnerError::Conflict);
-        }
-    }
-    Ok(row)
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let value: Value = row.try_get("request").map_err(storage)?;
+    let stored = serde_json::from_value(value).map_err(|_| OwnerError::Storage)?;
+    let operation = OwnerDeletionOperation::restore(
+        stored,
+        OWNER,
+        &row.try_get::<String, _>("state").map_err(storage)?,
+        row.try_get("fence").map_err(storage)?,
+        row.try_get("revision").map_err(storage)?,
+        row.try_get("reference_count").map_err(storage)?,
+    )
+    .map_err(|_| OwnerError::Storage)?;
+    operation.verify_request(request, OWNER).map_err(protocol)?;
+    Ok(Some(operation))
 }
 async fn revision(tx: &mut Transaction<'_, Postgres>) -> Result<u64, OwnerError> {
     let value: i64 = sqlx::query_scalar("SELECT nextval('identity_reference_revision')")

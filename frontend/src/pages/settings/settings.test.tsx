@@ -34,6 +34,8 @@ describe("SettingsPage", () => {
     expect(screen.getByText(":22801")).toBeInTheDocument();
     expect(screen.getByText(":22802")).toBeInTheDocument();
     expect(screen.getByText("PostgreSQL 17")).toBeInTheDocument();
+    expect(screen.queryByText("CICD_GIT_TOKEN")).not.toBeInTheDocument();
+    expect(screen.getByText("CICD_GIT_INTERNAL_TOKEN")).toBeInTheDocument();
   });
 
   it("filters variables by key and description and can clear the search", () => {

@@ -71,16 +71,6 @@ pub async fn claim_task_preparation(
         .bind(pipeline).bind(sqlx::types::Json(request)).execute(conn).await?.rows_affected() == 1)
 }
 
-pub async fn task_project_matches(
-    conn: &mut PgConnection,
-    project: Uuid,
-    intent: &TaskWorkspaceIntent,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects p JOIN repository_catalog r ON r.id=p.repository_id JOIN forge_namespace_bindings b ON b.resource_id=r.group_id JOIN forge_workspace_projects w ON w.registry_instance_id=b.registry_instance_id AND w.namespace_id=b.namespace_id WHERE p.id=$1 AND r.id=$2 AND r.kind='hosted' AND r.ready AND b.state='active' AND w.state='active' AND w.tracker_instance_id::text=$3 AND w.tracker_project_id=$4)")
-        .bind(project).bind(intent.repository_id).bind(&intent.binding.tracker_instance_id)
-        .bind(intent.binding.tracker_project_id).fetch_one(conn).await
-}
-
 pub async fn task_attempt_submitted(
     conn: &mut PgConnection,
     pipeline: Uuid,

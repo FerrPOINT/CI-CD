@@ -314,6 +314,39 @@ it("hides cached registration controls when profile access is revoked", async ()
   cache.clear();
 });
 
+it("registers the explicitly selected Tracker project and preserves it after a lost reply", async () => {
+  const tracker = "99999999-9999-4999-8999-999999999999";
+  const selectedProject = { tracker_instance_id: tracker, project_id: actor };
+  vi.mocked(service.targets).mockResolvedValue({ can_register: true, items: [{
+    id, repository_id: repository, configuration_id: configuration, profile_id: id,
+    environment_id: workspace.environment_id, environment_hash: workspace.environment_hash,
+    name: "R1 profile", kind: "existing", profile_hash: workspace.profile_hash,
+    profile: workspace.profile, repositories: [],
+  }] });
+  vi.spyOn(service, "trackerProjects").mockResolvedValue({ total: 2, items: [
+    { project: { tracker_instance_id: tracker, project_id: id }, key: "OLD", name: "Archived", archived: true },
+    { project: selectedProject, key: "ACTIVE", name: "Chosen", archived: false },
+  ] });
+  const register = vi.spyOn(service, "register")
+    .mockRejectedValueOnce(new ApiError({ kind: "network", message: "reply lost" }))
+    .mockResolvedValueOnce({ ...operation, state: "queued" });
+  mount();
+  const profile = await screen.findByLabelText("Профиль и место размещения");
+  fireEvent.keyDown(profile, { key: "Enter" });
+  fireEvent.click(await screen.findByRole("option", { name: "R1 profile · подключить" }));
+  fireEvent.change(screen.getByLabelText("Название окружения"), { target: { value: "Explicit workspace" } });
+  expect(screen.getByRole("button", { name: "Подключить окружение" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: /Проект Tracker/ }));
+  expect(await screen.findByRole("button", { name: /OLD/ })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "ACTIVE · Chosen" }));
+  fireEvent.click(screen.getByRole("button", { name: "Подключить окружение" }));
+  await screen.findByText(/Исходная операция/);
+  fireEvent.click(screen.getByRole("button", { name: "Подключить окружение" }));
+  await waitFor(() => expect(register).toHaveBeenCalledTimes(2));
+  expect(register.mock.calls[0][1].tracker_project).toEqual(selectedProject);
+  expect(register.mock.calls[1]).toEqual(register.mock.calls[0]);
+});
+
 it("retains the exact UUID, version and payload after a lost reply", async () => {
   const submit = vi
     .spyOn(service, "submit")

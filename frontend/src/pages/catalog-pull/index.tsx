@@ -22,12 +22,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { withNamespaceLocation } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
 import type { components } from "@/api/schema";
-import { useNamespaceContext } from "@/widgets/namespace-context";
+import { useNamespaceRef } from "@/widgets/namespace-context";
 import { PullComments } from "@/pages/pull-request-detail/comments";
 export function CatalogPullPage() {
   const { search } = useLocation();
   const { id, number } = useParams();
-  const { ref, malformed } = useNamespaceContext();
+  const { ref, malformed } = useNamespaceRef();
   const cache = useQueryClient();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -148,7 +148,7 @@ export function CatalogPullPage() {
         {pr.source_branch} → {pr.target_branch} · {pr.status}
       </p>
       <p>{pr.description}</p>
-      {id && <PullComments namespace={ref} repositoryId={id} number={pr.number} repo={pr.repository_name} />}
+      {id && <PullComments namespace={ref} repositoryId={id} number={pr.number} repo={repository.data.public_name} />}
       {error && (
         <Notice role="alert" tone="danger" appearance="inline">
           {error}
@@ -158,7 +158,7 @@ export function CatalogPullPage() {
         <Link
           className="block"
           to={withNamespaceLocation(
-            `/repositories/${encodeURIComponent(pr.repository_name)}/pulls/${pr.number}`,
+            `/repositories/${encodeURIComponent(repository.data.public_name)}/pulls/${pr.number}`,
             ref,
           )}
         >

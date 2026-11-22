@@ -188,6 +188,7 @@ async fn exercise(pool: sqlx::PgPool, negative: bool) {
     query.source_commit = commit.clone();
     query.request_hash = receipt.request_hash.clone();
     query.registry_instance_id = Uuid::parse_str(REGISTRY).unwrap();
+    query.namespace_id = Uuid::new_v4();
     let repository = receipt.request.repository_id;
     let pipeline = query.source_pipeline_id;
     // Owner identity is immutable after insertion; provision the real fixture
@@ -196,13 +197,13 @@ async fn exercise(pool: sqlx::PgPool, negative: bool) {
         &pool,
         &stored,
         pipeline,
-        query.registry_instance_id,
+        &pdlc_shared::space_access::SpaceRef {
+            registry_instance_id: query.registry_instance_id,
+            space_id: query.namespace_id,
+        },
         Uuid::parse_str(INSTANCE).unwrap(),
     )
     .await;
-    let namespace: Uuid = sqlx::query_scalar("SELECT b.namespace_id FROM repository_catalog r JOIN forge_namespace_bindings b ON b.resource_id=r.group_id WHERE r.id=$1 AND b.registry_instance_id=$2")
-        .bind(repository).bind(query.registry_instance_id).fetch_one(&pool).await.unwrap();
-    query.namespace_id = namespace;
     sqlx::query("UPDATE projects SET name=$2 WHERE id=$1")
         .bind(query.project_id)
         .bind(&query.delivery_configuration_name)
@@ -358,18 +359,18 @@ async fn exercise(pool: sqlx::PgPool, negative: bool) {
     let uri = url(repository, &query);
     assert_eq!(get(&app, &uri, None).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(
-        get(&app, &uri, Some("sdlc_pat_foreign")).await.0,
+        get(&app, &uri, Some("pdlc_pat_foreign")).await.0,
         StatusCode::FORBIDDEN
     );
     if negative {
         let mut mismatch = query.clone();
         mismatch.project_id = foreign_project;
-        let (status, body) = get(&app, &url(repository, &mismatch), Some("sdlc_pat_reader")).await;
+        let (status, body) = get(&app, &url(repository, &mismatch), Some("pdlc_pat_reader")).await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(body.to_string().contains("devops_project_mapping_mismatch"));
         let mut mismatch = query.clone();
         mismatch.assignment_id = Uuid::new_v4();
-        let (status, body) = get(&app, &url(repository, &mismatch), Some("sdlc_pat_reader")).await;
+        let (status, body) = get(&app, &url(repository, &mismatch), Some("pdlc_pat_reader")).await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(
             body.to_string()
@@ -377,7 +378,7 @@ async fn exercise(pool: sqlx::PgPool, negative: bool) {
         );
     }
     for _ in 0..2 {
-        let (status, body) = get(&app, &uri, Some("sdlc_pat_reader")).await;
+        let (status, body) = get(&app, &uri, Some("pdlc_pat_reader")).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["schema"], "forge/namespace-devops-evidence/v1");
         assert_eq!(body["source"]["repository_id"], repository.to_string());
@@ -426,7 +427,7 @@ async fn exercise(pool: sqlx::PgPool, negative: bool) {
         let text = body.to_string();
         for private in [
             "encrypted_child",
-            "sdlc_pat_",
+            "pdlc_pat_",
             "fixture-private-ciphertext",
             "historical-private-child-must-not-be-opened",
             root.0.to_str().unwrap(),
@@ -518,8 +519,8 @@ async fn isolated(selector: &str, negative: bool) {
             "x":"XWEILsoYXdKJKnoeOa43PCI4APkASpJhoE2lp5xsq6s","y":"SZrHPij6p6aveE0oBNfd4Vlg3eQyFSCV_2joRUzRLxk"}]})) }))
         .route("/auth/tokens/introspect", get_handler(|headers: HeaderMap| async move {
         let subject = match headers.get("authorization").and_then(|h| h.to_str().ok()) {
-            Some("Bearer sdlc_pat_reader") => READER,
-            Some("Bearer sdlc_pat_foreign") => "00000000-0000-0000-0000-000000000008",
+            Some("Bearer pdlc_pat_reader") => READER,
+            Some("Bearer pdlc_pat_foreign") => "00000000-0000-0000-0000-000000000008",
             _ => return (StatusCode::UNAUTHORIZED, Json(json!({}))),
         };
         (StatusCode::OK, Json(json!({"sub":subject,"email":"fixture@example.invalid","scopes":["ci-cd:read"],"display_name":"Fixture"})))
@@ -538,6 +539,9 @@ async fn isolated(selector: &str, negative: bool) {
         .env("CICD_NAMESPACE__OWNER_SUBJECTS", "")
         .env("CICD_NAMESPACE__INSTANCE_ID", INSTANCE)
         .env("CICD_NAMESPACE__REGISTRY_INSTANCE_ID", REGISTRY)
+        .env_remove("CICD_NAMESPACE__TRACKER_URL")
+        .env_remove("CICD_NAMESPACE__TRACKER_INSTANCE_ID")
+        .env_remove("CICD_NAMESPACE__TRACKER_TOKEN_FILE")
         .env("NO_PROXY", "127.0.0.1,localhost")
         .env("no_proxy", "127.0.0.1,localhost")
         .kill_on_drop(true);

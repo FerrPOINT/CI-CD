@@ -140,7 +140,6 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     tokio::fs::create_dir_all(&root).await.unwrap();
     let config = cicd::git_host::GitConfig {
         root: root.join("repositories"),
-        token: None,
         internal_token: None,
     };
     let bare = config.root.join("fixture.git");
@@ -162,15 +161,14 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
         VALUES($1,'fixture',$2,'fixture',$3,$4,ARRAY['git:read','git:write'])",
     )
     .bind(token_id)
-    .bind(cicd::auth::hash_token(token))
+    .bind(cicd_app::auth::hash_token(token))
     .bind(local)
     .bind(project)
     .execute(&pool)
     .await
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let transport = format!("http://{}", listener.local_addr().unwrap());
-    let issuer = "https://central.example.test".to_string();
+    let issuer = format!("http://{}", listener.local_addr().unwrap());
     let owner = Arc::new(RwLock::new(Owner {
         subject,
         issuer: issuer.clone(),
@@ -197,14 +195,8 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
         std::env::set_var("CICD_NAMESPACE__REGISTRY_INSTANCE_ID", registry.to_string());
         std::env::set_var("CICD_NAMESPACE__INSTANCE_ID", instance.to_string());
         std::env::set_var("CICD_AUTH__CENTRAL_ISSUER", &issuer);
-        std::env::set_var(
-            "CICD_AUTH__CENTRAL_JWKS_URI",
-            format!("{transport}/oidc/jwks"),
-        );
-        std::env::set_var(
-            "CICD_SPACES__ADMISSION_URL",
-            format!("{transport}/admission"),
-        );
+        std::env::set_var("CICD_AUTH__CENTRAL_JWKS_URI", format!("{issuer}/oidc/jwks"));
+        std::env::set_var("CICD_SPACES__ADMISSION_URL", format!("{issuer}/admission"));
         std::env::set_var("CICD_SPACES__ADMISSION_TOKEN", "fixture-space-reader");
         std::env::set_var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_REQUIRED", "true");
         std::env::set_var(
@@ -432,7 +424,7 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,user_id,project_id,scopes) VALUES($1,'retry-actor',$2,'fixture',$3,$4,ARRAY['api:read','api:write'])").bind(Uuid::new_v4()).bind(cicd::auth::hash_token(other_token)).bind(other_local).bind(project).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,user_id,project_id,scopes) VALUES($1,'retry-actor',$2,'fixture',$3,$4,ARRAY['api:read','api:write'])").bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(other_token)).bind(other_local).bind(project).execute(&pool).await.unwrap();
     owner.write().unwrap().subject = other;
     owner.write().unwrap().applications = vec!["ci-cd".into()];
     let response = http
@@ -653,7 +645,7 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
         .unwrap();
     let runner = Uuid::new_v4();
     let runner_token = "cicd_runner_owned_fixture";
-    sqlx::query("INSERT INTO runners(id,name,status,credential_hash,credential_expires_at,capabilities,last_seen_at) VALUES($1,'owned-protocol','online',$2,now()+interval '1 hour',$3,now())").bind(runner).bind(cicd::auth::hash_token(runner_token)).bind(json!({"executorKinds":["shell"]})).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO runners(id,name,status,credential_hash,credential_expires_at,capabilities,last_seen_at) VALUES($1,'owned-protocol','online',$2,now()+interval '1 hour',$3,now())").bind(runner).bind(cicd_app::auth::hash_token(runner_token)).bind(json!({"executorKinds":["shell"]})).execute(&pool).await.unwrap();
     let poll_url = format!("{origin}/api/v1/runner/work:poll");
     let poll = json!({"protocolVersion":1,"capacity":{"freeSlots":1},"waitSeconds":0,"tags":[]});
     owner.write().unwrap().applications.clear();
@@ -1049,6 +1041,7 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     assert_eq!(response.status(), StatusCode::OK);
     let review: serde_json::Value = response.json().await.unwrap();
     let action = format!("{collection}/{}/action", review["number"].as_i64().unwrap());
+    task_reader.abort();
     let hook = bare.join("hooks/reference-transaction");
     let original_hook = tokio::fs::read(&hook).await.ok();
     let hook_script = format!(
@@ -1188,7 +1181,7 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
         VALUES($1,'global-fixture',$2,'fixture',$3,ARRAY['api:read','api:write'])",
     )
     .bind(Uuid::new_v4())
-    .bind(cicd::auth::hash_token(global_token))
+    .bind(cicd_app::auth::hash_token(global_token))
     .bind(local)
     .execute(&pool)
     .await
@@ -1272,11 +1265,19 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     // Compose independent owner-app and space policies using the same stored PAT.
     // These are owned fixture projections, never writes to an installed catalog.
     use pdlc_shared::space_access::SpaceRef;
+    let visible = SpaceRef {
+        registry_instance_id: registry,
+        space_id: Uuid::new_v4(),
+    };
+    let hidden = SpaceRef {
+        registry_instance_id: registry,
+        space_id: Uuid::new_v4(),
+    };
+    owner.write().unwrap().spaces = vec![visible.clone()];
     let hidden_repo = cicd::git_host::create_repository_core(
         &pool,
         &cicd::git_host::GitConfig {
             root: root.join("repositories"),
-            token: None,
             internal_token: None,
         },
         "hidden",
@@ -1284,26 +1285,23 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     )
     .await
     .unwrap();
-    for (storage, repository) in [("fixture", repo.id), ("hidden", hidden_repo.id)] {
-        let (bound_repository, bound_registry, namespace) =
-            pull_fixture::scope(&pool, storage).await;
-        assert_eq!(bound_repository, repository);
-        assert_eq!(bound_registry, registry);
-        let group: Uuid = sqlx::query_scalar("SELECT group_id FROM repository_catalog WHERE id=$1")
-            .bind(repository)
-            .fetch_one(&pool)
+    for (repository, space) in [(repo.id, visible), (hidden_repo.id, hidden)] {
+        let group = Uuid::new_v4();
+        sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Owned fixture space')")
+            .bind(group)
+            .bind(format!("fixture-{}", group.simple()))
+            .execute(&pool)
             .await
             .unwrap();
-        let space = SpaceRef {
-            registry_instance_id: registry,
-            space_id: namespace,
-        };
-        if repository == repo.id {
-            owner.write().unwrap().spaces = vec![space.clone()];
-        }
+        sqlx::query("UPDATE repository_catalog SET group_id=$1 WHERE id=$2")
+            .bind(group)
+            .bind(repository)
+            .execute(&pool)
+            .await
+            .unwrap();
         let operation = Uuid::new_v4();
         let command =
-            json!({"schema_version":2,"space":space,"operation_id":operation,"revision":1});
+            json!({"schema_version":2,"space":space,"operation_id":operation,"revision":1,"participant_instance_id":instance});
         sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command) VALUES($1,$2,$3,1,'active',$4,$5)")
             .bind(registry).bind(space.space_id).bind(group).bind(operation).bind(command).execute(&pool).await.unwrap();
     }
@@ -1312,7 +1310,7 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
         .await
         .unwrap();
     sqlx::query("UPDATE api_tokens SET scopes=ARRAY['api:read','api:write','git:read','git:write'] WHERE token_hash=$1")
-        .bind(cicd::auth::hash_token(global_token)).execute(&pool).await.unwrap();
+        .bind(cicd_app::auth::hash_token(global_token)).execute(&pool).await.unwrap();
     for (path, credential, expected) in [
         (
             "/git/fixture/info/refs?service=git-upload-pack".to_string(),
@@ -1437,7 +1435,6 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
             .status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
-    task_reader.abort();
     app_task.abort();
     reader_task.abort();
     pool.close().await;

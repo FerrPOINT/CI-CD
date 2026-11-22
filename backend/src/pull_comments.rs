@@ -15,9 +15,9 @@ use uuid::Uuid;
 
 use crate::{
     api::{ApiError, AppState},
-    auth::AccessClaims,
     space_admission::{RepositoryWrite, require_write},
 };
+use cicd_app::auth::AccessClaims;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]

@@ -117,18 +117,10 @@ pub fn render() -> String {
 
 /// K6.1: load pipeline/job/runner state counts into the gauges. Failures are
 /// tolerated (metrics must never 5xx); gauges keep their last value.
-pub async fn refresh_state_gauges(pool: &sqlx::PgPool) {
+pub async fn refresh_state_gauges(pool: &sqlx::PgPool, embedded_runner_enabled: bool) {
     use sqlx::Row;
 
-    RUNNERS_EMBEDDED_ENABLED.store(
-        u64::from(
-            crate::runner::embedded_runner_enabled_from_env(
-                std::env::var("CICD_EMBEDDED_RUNNER_ENABLED").ok(),
-            )
-            .unwrap_or(false),
-        ),
-        Ordering::Relaxed,
-    );
+    RUNNERS_EMBEDDED_ENABLED.store(u64::from(embedded_runner_enabled), Ordering::Relaxed);
     let ok = |row: &sqlx::postgres::PgRow, col: &str| -> u64 {
         row.try_get::<i64, _>(col)
             .map(|v| v.max(0) as u64)

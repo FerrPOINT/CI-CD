@@ -113,25 +113,6 @@ fn malformed_or_truncated_policy_never_becomes_an_empty_success() {
 }
 
 #[test]
-fn catalog_source_requires_exact_active_namespace_and_ready_hosted_identity() {
-    let namespace = query().namespace();
-    let group = Uuid::new_v4();
-    let command: OwnerCommand =
-        serde_json::from_value(json!({"schema_version":1,"namespace":namespace,
-        "resource":{"kind":"git_group","instance_id":Uuid::new_v4(),"resource_id":group},
-        "operation_id":Uuid::new_v4(),"generation":1,"state":"active"}))
-        .unwrap();
-    validate_catalog(&command, &namespace, group, "hosted", true).unwrap();
-    assert!(validate_catalog(&command, &query().namespace(), group, "hosted", true).is_err());
-    assert!(validate_catalog(&command, &namespace, Uuid::new_v4(), "hosted", true).is_err());
-    assert!(validate_catalog(&command, &namespace, group, "external", true).is_err());
-    assert!(validate_catalog(&command, &namespace, group, "hosted", false).is_err());
-    let mut archived = command;
-    archived.state = "archived".into();
-    assert!(validate_catalog(&archived, &namespace, group, "hosted", true).is_err());
-}
-
-#[test]
 fn old_catalog_wire_shape_is_unchanged_and_source_has_no_git_grant() {
     let old = crate::repository_catalog::VerifiedRepository {
         namespace: query().namespace(),
@@ -250,6 +231,7 @@ async fn native_missing_branch_has_no_head_tag_fallback() {
         .await
         .is_err()
     );
+
 }
 
 #[tokio::test]

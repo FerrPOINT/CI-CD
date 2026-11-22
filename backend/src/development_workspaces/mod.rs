@@ -15,10 +15,11 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
 };
-pub(crate) use catalog::delivery_environment;
 pub use catalog::{SourceRepository, TargetChoice};
+pub(crate) use catalog::delivery_environment;
 use cicd_domain::development_workspace::WorkspaceAction;
 use cicd_infra::development_workspace::{self as store, Operation, Session, Workspace};
+use pdlc_shared::space_access::{ProjectRef, SpaceRef, SpaceState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -53,12 +54,27 @@ pub struct DevelopmentWorkspaceTargets {
     pub denied_reason: Option<String>,
 }
 
+#[derive(Serialize, utoipa::ToSchema)]
+struct WorkspaceTrackerProject {
+    project: ProjectRef,
+    key: String,
+    name: String,
+    archived: bool,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct WorkspaceTrackerProjectPage {
+    items: Vec<WorkspaceTrackerProject>,
+    total: u64,
+}
+
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RegisterWorkspace {
     pub id: Uuid,
     pub operation_id: Uuid,
     pub catalog_target_id: Uuid,
+    pub tracker_project: ProjectRef,
     pub name: String,
     pub create: bool,
 }
@@ -156,19 +172,10 @@ async fn enqueue(
         return Ok(original);
     }
     // Adoption is an atomic metadata effect, using the current locked selection.
-    let current = if matches!(action, WorkspaceAction::AdoptProfile { .. }) {
-        Some(
-            sqlx::query_as::<_, Workspace>(
-                "SELECT * FROM development_workspaces WHERE id=$1 FOR UPDATE",
-            )
-            .bind(workspace.id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(ApiError::internal)?,
-        )
-    } else {
-        None
-    };
+    let current = if matches!(action,WorkspaceAction::AdoptProfile { .. }) {
+        Some(sqlx::query_as::<_,Workspace>("SELECT * FROM development_workspaces WHERE id=$1 FOR UPDATE")
+            .bind(workspace.id).fetch_one(&mut **tx).await.map_err(ApiError::internal)?)
+    } else { None };
     let workspace = current.as_ref().unwrap_or(workspace);
     if machine_authority.is_some()
         && matches!(action, WorkspaceAction::BeginSession { .. })
@@ -180,49 +187,29 @@ async fn enqueue(
     }
     let mut plan = catalog::operation_plan(state, workspace, action)?;
     if let WorkspaceAction::AdoptProfile { .. } = action {
-        let (instance, project) =
-            tracker_project_binding(&mut **tx, workspace.repository_id).await?;
-        if (instance, project) != (workspace.tracker_instance_id, workspace.tracker_project_id) {
-            return Err(ApiError::conflict(
-                "workspace_tracker_project_binding_changed",
-            ));
-        }
+        let space = workspace_space(&mut **tx, workspace.repository_id).await?;
+        tracker::require_project(&space, ProjectRef {
+            tracker_instance_id: workspace.tracker_instance_id,
+            project_id: workspace.tracker_project_id,
+        }).await?;
         // The exact original native observation seals the physical descriptor;
         // a mutable catalog file alone cannot replace that identity.
-        let observed: Option<String> = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT execution_plan->>'runtimeHash' FROM development_workspace_operations
+        let observed:Option<String> = sqlx::query_scalar::<_,Option<String>>("SELECT execution_plan->>'runtimeHash' FROM development_workspace_operations
             WHERE id=$1 AND workspace_id=$2 AND state='succeeded' AND result=$3
-            AND request->>'action' IN ('register','create','observe','start','stop')",
-        )
-        .bind(
-            workspace.observation["operationId"]
-                .as_str()
-                .and_then(|id| id.parse::<Uuid>().ok()),
-        )
-        .bind(workspace.id)
-        .bind(&workspace.observation)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(ApiError::internal)?
-        .flatten();
-        if observed.as_deref() != plan["profileAdoption"]["runtimeHash"].as_str()
-            || observed.is_none()
-        {
-            return Err(ApiError::conflict(
-                "workspace_original_runtime_identity_unconfirmed",
-            ));
+            AND request->>'action' IN ('register','create','observe','start','stop')")
+            .bind(workspace.observation["operationId"].as_str().and_then(|id|id.parse::<Uuid>().ok()))
+            .bind(workspace.id).bind(&workspace.observation).fetch_optional(&mut **tx).await.map_err(ApiError::internal)?.flatten();
+        if observed.as_deref() != plan["profileAdoption"]["runtimeHash"].as_str() || observed.is_none() {
+            return Err(ApiError::conflict("workspace_original_runtime_identity_unconfirmed"));
         }
     }
     if machine_authority.is_some()
         && let WorkspaceAction::Prepare { sources, .. } = action
     {
-        let configured: Vec<catalog::SourceRepository> =
-            serde_json::from_value(plan["repositories"].take())
-                .map_err(|_| ApiError::conflict("workspace_profile_invalid"))?;
+        let configured: Vec<catalog::SourceRepository> = serde_json::from_value(plan["repositories"].take())
+            .map_err(|_| ApiError::conflict("workspace_profile_invalid"))?;
         let group = catalog::project_source_group(&mut **tx, workspace.repository_id).await?;
-        group.require_tracker_project(workspace)?;
-        let bindings =
-            catalog::project_sources(&mut **tx, &group, &workspace.profile, &configured).await?;
+        let bindings = catalog::project_sources(&mut **tx, &group, &workspace.profile, &configured).await?;
         catalog::require_source_bindings(&bindings, sources)?;
         plan["repositories"] = serde_json::to_value(bindings)
             .map_err(|_| ApiError::conflict("workspace_profile_invalid"))?;
@@ -238,13 +225,10 @@ async fn enqueue(
             return Err(ApiError::conflict("workspace_environment_target_drift"));
         }
         let selected = catalog::delivery_environment(&plan)?.unwrap_or(workspace.environment_id);
-        let environment = if selected == workspace.environment_id {
-            source_environment
-        } else {
+        let environment = if selected == workspace.environment_id { source_environment } else {
             catalog::execution_target(&mut **tx, selected, workspace.project_id).await?
         };
-        plan["environmentHash"] =
-            serde_json::json!(store::request_hash(&environment).map_err(error)?);
+        plan["environmentHash"] = serde_json::json!(store::request_hash(&environment).map_err(error)?);
         plan["environment"] = environment;
     }
     if let Some(authority) = machine_authority {
@@ -275,6 +259,10 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(
             "/api/v1/projects/{project_id}/development-workspace-profiles",
             get(profiles),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/development-workspace-tracker-projects",
+            get(registration_projects),
         )
         .route("/api/v1/development-workspaces/{workspace_id}", get(detail))
         .route(
@@ -343,6 +331,48 @@ pub(crate) async fn profiles(
     }))
 }
 
+#[utoipa::path(get,path="/api/v1/projects/{project_id}/development-workspace-tracker-projects",params(("project_id"=Uuid,Path),Page),responses((status=200,body=WorkspaceTrackerProjectPage)),tag="development-workspaces")]
+pub(crate) async fn registration_projects(
+    State(state): State<Arc<AppState>>,
+    Path(project): Path<Uuid>,
+    Query(page): Query<Page>,
+    Extension(identity): Extension<VerifiedRequestIdentity>,
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
+    principal_access(&identity, false)?;
+    if machine::principal(&identity) || !can_maintain(pool(&state)?, &identity, project).await? {
+        return Err(ApiError::forbidden());
+    }
+    let (limit, offset) = page.bounds()?;
+    let offset = u32::try_from(offset).map_err(|_| ApiError::bad_request("invalid_page"))?;
+    let repository = configuration_repository(&state, project).await?;
+    let space = workspace_space(pool(&state)?, repository).await?;
+    let proof = identity.confirm_spaces(
+        crate::space_admission::client().await?, std::slice::from_ref(&space),
+    ).await?;
+    let admission = proof.admission().map_err(crate::space_admission::owner_error)?;
+    let actor = proof.read_delegation().map_err(crate::space_admission::owner_error)?;
+    if !admission.spaces.iter().any(|item| item.space == space && item.state == SpaceState::Active)
+        || !admission.can_read_space(
+        &actor.identity, &space, chrono::Utc::now().timestamp(), actor.validity.valid_until,
+    ) {
+        return Err(ApiError::forbidden());
+    }
+    let result = tracker::registration_projects(
+        space, actor, admission.policy_revision, limit as u32, offset,
+    ).await?;
+    let page = WorkspaceTrackerProjectPage {
+        items: result.projects.into_iter().map(|item| WorkspaceTrackerProject {
+            project: item.links.project,
+            key: item.key,
+            name: item.name,
+            archived: item.lifecycle.archived,
+        }).collect(),
+        total: result.total,
+    };
+    crate::space_admission::read_response(proof, Json(page).into_response())
+}
+
 #[derive(Deserialize, utoipa::IntoParams)]
 pub(crate) struct WorkspaceRead {
     wait_for_session: Option<Uuid>,
@@ -358,9 +388,7 @@ pub(crate) async fn detail(
     principal_access(&identity, false)?;
     if let Some(session_id) = query.wait_for_session {
         let mut changes = crate::dispatch_signal::subscribe_workspace_operations();
-        while store::session(pool(&state)?, id)
-            .await
-            .map_err(error)?
+        while store::session(pool(&state)?, id).await.map_err(error)?
             .is_some_and(|session| session.id == session_id)
         {
             crate::dispatch_signal::workspace_changed(&mut changes, id, None).await?;
@@ -426,16 +454,11 @@ pub(crate) async fn detail(
     }))
 }
 
-async fn tracker_project_binding<'e, E>(
-    executor: E,
+pub(crate) async fn workspace_space<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     repository: Uuid,
-) -> Result<(Uuid, Uuid), ApiError>
-where
-    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
-{
-    sqlx::query_as("SELECT w.tracker_instance_id,w.tracker_project_id FROM repository_catalog r JOIN forge_namespace_bindings b ON b.resource_id=r.group_id JOIN forge_workspace_projects w ON w.registry_instance_id=b.registry_instance_id AND w.namespace_id=b.namespace_id WHERE r.id=$1 AND w.state='active'")
-        .bind(repository).fetch_optional(executor).await.map_err(ApiError::internal)?
-        .ok_or_else(||ApiError::conflict("workspace_tracker_project_binding_required"))
+) -> Result<SpaceRef, ApiError> {
+    Ok(catalog::project_source_group(executor, repository).await?.space)
 }
 
 #[utoipa::path(post,path="/api/v1/projects/{project_id}/development-workspaces",params(("project_id"=Uuid,Path)),request_body=RegisterWorkspace,responses((status=200,body=Operation)),tag="development-workspaces")]
@@ -450,6 +473,7 @@ pub(crate) async fn register(
     if input.id.is_nil()
         || input.operation_id.is_nil()
         || input.catalog_target_id.is_nil()
+        || !input.tracker_project.valid()
         || input.name.trim() != input.name
         || input.name.is_empty()
         || input.name.len() > 128
@@ -479,6 +503,8 @@ pub(crate) async fn register(
         if existing.project_id != project
             || existing.name != input.name
             || existing.catalog_target_id != input.catalog_target_id
+            || existing.tracker_instance_id != input.tracker_project.tracker_instance_id
+            || existing.tracker_project_id != input.tracker_project.project_id
         {
             return Err(ApiError::conflict("workspace_registration_conflict"));
         }
@@ -490,15 +516,11 @@ pub(crate) async fn register(
         {
             return Err(ApiError::conflict("workspace_target_binding_mismatch"));
         }
-        let environment_owner: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM development_workspaces WHERE environment_id=$1")
-                .bind(choice.environment_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(ApiError::internal)?;
-        if environment_owner.is_some() {
-            return Err(ApiError::conflict("workspace_environment_already_owned"));
-        }
+        let environment_owner:Option<Uuid> = sqlx::query_scalar("SELECT id FROM development_workspaces WHERE environment_id=$1")
+            .bind(choice.environment_id).fetch_optional(&mut *tx).await.map_err(ApiError::internal)?;
+        if environment_owner.is_some() { return Err(ApiError::conflict("workspace_environment_already_owned")); }
+        let space = workspace_space(&mut *tx, repository).await?;
+        tracker::require_project(&space, input.tracker_project.clone()).await?;
         let environment_matches = sqlx::query(
             "UPDATE environments SET purpose='workspace_target' WHERE id=$1 AND project_id=$2",
         )
@@ -517,8 +539,6 @@ pub(crate) async fn register(
         } else {
             choice.id
         };
-        let (tracker_instance, tracker_project) =
-            tracker_project_binding(&mut *tx, repository).await?;
         let catalog_hash = store::request_hash(
             &serde_json::to_value(&choice)
                 .map_err(|_| ApiError::conflict("invalid_workspace_catalog"))?,
@@ -527,7 +547,8 @@ pub(crate) async fn register(
         sqlx::query("INSERT INTO development_workspaces(id,project_id,repository_id,name,profile_id,target_id,catalog_target_id,profile_hash,profile,created_by,tracker_instance_id,tracker_project_id,environment_id,catalog_hash,public_origin,environment_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)")
             .bind(input.id).bind(project).bind(repository).bind(&input.name).bind(choice.profile_id).bind(target)
             .bind(choice.id).bind(choice.profile_hash).bind(choice.profile).bind(identity.claims.sub)
-            .bind(tracker_instance).bind(tracker_project).bind(choice.environment_id).bind(catalog_hash).bind(choice.public_origin).bind(choice.environment_hash)
+            .bind(input.tracker_project.tracker_instance_id).bind(input.tracker_project.project_id)
+            .bind(choice.environment_id).bind(catalog_hash).bind(choice.public_origin).bind(choice.environment_hash)
             .execute(&mut *tx).await.map_err(ApiError::internal)?;
     }
     let action = if input.create {
@@ -540,14 +561,7 @@ pub(crate) async fn register(
         .fetch_one(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
-    crate::api::projects_routes::enroll_default_agents(
-        &state,
-        &mut tx,
-        project,
-        repository,
-        Some(&identity),
-    )
-    .await?;
+    crate::api::projects_routes::enroll_default_agents(&state,&mut tx,project,repository,Some(&identity)).await?;
     let operation = enqueue(
         &state,
         &mut tx,
@@ -708,15 +722,10 @@ pub(crate) async fn operation(
 ) -> Result<Json<Operation>, ApiError> {
     principal_access(&identity, false)?;
     let pool = pool(&state)?;
-    let mut changes = query
-        .wait_for_terminal
-        .then(crate::dispatch_signal::subscribe_workspace_operations);
+    let mut changes = query.wait_for_terminal.then(crate::dispatch_signal::subscribe_workspace_operations);
     loop {
         let saved = store::operation(pool, id, operation).await.map_err(error)?;
-        let Some(changes) = changes
-            .as_mut()
-            .filter(|_| matches!(saved.state.as_str(), "queued" | "running"))
-        else {
+        let Some(changes) = changes.as_mut().filter(|_| matches!(saved.state.as_str(), "queued" | "running")) else {
             identity.original_deadline()?;
             return Ok(Json(saved));
         };

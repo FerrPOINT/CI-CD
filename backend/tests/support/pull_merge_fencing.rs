@@ -108,7 +108,6 @@ impl Case {
             pool.clone(),
             cicd::git_host::GitConfig {
                 root: root.clone(),
-                token: None,
                 internal_token: None,
             },
         )

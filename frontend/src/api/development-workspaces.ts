@@ -11,6 +11,7 @@ export type WorkspaceOperation =
 export type WorkspaceCommand = components["schemas"]["WorkspaceAction"];
 export type OperationRequest = components["schemas"]["OperationRequest"];
 export type RegisterWorkspace = components["schemas"]["RegisterWorkspace"];
+export type WorkspaceTrackerProject = components["schemas"]["WorkspaceTrackerProject"];
 const path = (id: string) =>
   `/development-workspaces/${encodeURIComponent(id)}`;
 export const developmentWorkspaceKeys = {
@@ -34,6 +35,8 @@ export const developmentWorkspaceKeys = {
   detail: (id: string) => ["development-workspace", id] as const,
   targets: (project: string) =>
     ["development-workspace-targets", project] as const,
+  trackerProjects: (project: string, offset: number) =>
+    ["development-workspace-tracker-projects", project, offset] as const,
   operations: (id: string) => ["development-workspace-operations", id] as const,
 };
 export const developmentWorkspaces = {
@@ -65,6 +68,11 @@ export const developmentWorkspaces = {
   targets: (project: string, signal?: AbortSignal) =>
     api<components["schemas"]["DevelopmentWorkspaceTargets"]>(
       `/projects/${encodeURIComponent(project)}/development-workspace-profiles`,
+      { signal },
+    ),
+  trackerProjects: (project: string, offset: number, signal?: AbortSignal) =>
+    api<components["schemas"]["WorkspaceTrackerProjectPage"]>(
+      `/projects/${encodeURIComponent(project)}/development-workspace-tracker-projects?limit=20&offset=${offset}`,
       { signal },
     ),
   detail: (id: string, signal?: AbortSignal) =>

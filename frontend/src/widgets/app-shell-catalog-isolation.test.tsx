@@ -32,6 +32,10 @@ vi.mock("@/shared/auth/auth-provider", () => ({
   useAuth: () => ({ session: { username: "QA" }, logout: vi.fn() }),
 }));
 
+vi.mock("@/api/client", () => ({
+  api: async () => ({ items: [], total: 0 }),
+}));
+
 const catalogUrl = "https://admin.own.test/api/v1/runtime/services";
 const catalog = {
   services: [
@@ -94,7 +98,6 @@ function expectNoDestination(menu: HTMLElement) {
 }
 
 beforeEach(() => {
- vi.stubEnv("VITE_NAMESPACE_ENABLED", "false");
  vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "true");
 });
 afterEach(() => {

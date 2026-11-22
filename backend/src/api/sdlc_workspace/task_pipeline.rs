@@ -12,6 +12,26 @@ use std::{path::Path as FsPath, time::Instant};
 pub(crate) mod read_detail;
 pub(crate) mod renewal;
 
+pub(crate) async fn task_project_matches(
+    conn: &mut sqlx::PgConnection,
+    config: &SdlcWorkspaceConfig,
+    project: Uuid,
+    intent: &TaskWorkspaceIntent,
+) -> Result<bool, ApiError> {
+    let repository: Option<Uuid> = sqlx::query_scalar(
+        "SELECT repository_id FROM projects WHERE id=$1 AND repository_id=$2 FOR SHARE",
+    ).bind(project).bind(intent.repository_id).fetch_optional(&mut *conn)
+        .await.map_err(ApiError::internal)?;
+    let Some(repository) = repository else { return Ok(false); };
+    let space = crate::development_workspaces::workspace_space(conn, repository).await?;
+    let binding = &intent.binding;
+    let tracker = Uuid::parse_str(&binding.tracker_instance_id).map_err(|_| ApiError::forbidden())?;
+    let (task, _) = crate::development_workspaces::tracker::read_task(
+        &config.tracker_owner, &space, tracker, binding.tracker_project_id, &binding.task_id.to_string(),
+    ).await?;
+    Ok(task == binding.task_id)
+}
+
 pub(crate) struct Submission {
     pub subject: Uuid,
     pub token: Option<Uuid>,
@@ -159,8 +179,9 @@ async fn tracker_bound(
     if context.is_some_and(|context| !context.native_matches(&value)) {
         return Err(ApiError::conflict("Original native task run changed"));
     }
-    current(&value, intent)
-        .map_err(|_| ApiError::conflict("Текущее назначение Tracker не совпадает"))?;
+    current(&value, intent).map_err(|_| {
+        ApiError::conflict("Текущее назначение Tracker не совпадает")
+    })?;
     crate::task_owner::intersect(
         value["receipt"]["task"]["owner_subject"]
             .as_str()
@@ -212,9 +233,7 @@ async fn authorize_child(
     stored: &StoredCredential,
 ) -> Result<Option<Instant>, ApiError> {
     let child_until = stored.verify(config, secrets, project, intent).await?;
-    if !ledger::task_project_matches(conn, project, intent)
-        .await
-        .map_err(ApiError::internal)?
+    if !task_project_matches(conn, config, project, intent).await?
     {
         return Err(ApiError::conflict(
             "Task project/repository mapping changed",
@@ -235,9 +254,7 @@ where
     if Instant::now() >= child_until {
         return Err(ApiError::forbidden());
     }
-    let until = tracker
-        .await?
-        .map_or(child_until, |owner_until| child_until.min(owner_until));
+    let until = tracker.await?.map_or(child_until, |owner_until| child_until.min(owner_until));
     if Instant::now() >= until {
         return Err(ApiError::forbidden());
     }
@@ -296,9 +313,7 @@ async fn authorize_keys(
     if valid.is_none() {
         return Err(ApiError::forbidden());
     }
-    if !ledger::task_project_matches(conn, project, intent)
-        .await
-        .map_err(ApiError::internal)?
+    if !task_project_matches(conn, config, project, intent).await?
     {
         return Err(ApiError::conflict(
             "Task project/repository mapping изменён",
@@ -321,9 +336,7 @@ pub(crate) async fn admit(
     }
     let mut tx = pool(state)?.begin().await.map_err(ApiError::internal)?;
     authorize(&mut tx, state, claims, project, "api:write").await?;
-    if !ledger::task_project_matches(&mut tx, project, &intent)
-        .await
-        .map_err(ApiError::internal)?
+    if !task_project_matches(&mut tx, &state.config.sdlc_workspace, project, &intent).await?
     {
         return Err(ApiError::conflict(
             "Task project/repository mapping не совпадает",

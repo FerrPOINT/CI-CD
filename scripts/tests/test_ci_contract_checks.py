@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @unittest.skipUnless(shutil.which("pwsh"), "PowerShell 7 is required for native QA preflight")
 class DeliveryPinPreflightTests(unittest.TestCase):
-    def selected_pin(self) -> str:
+    def selected_pin(self, namespace: bool) -> str:
         with tempfile.TemporaryDirectory(prefix="forge-pin-preflight-") as directory:
             root = Path(directory)
             repo, base = root / "CI-CD", root / "services-base"
@@ -21,7 +21,9 @@ class DeliveryPinPreflightTests(unittest.TestCase):
             (base / "scripts").mkdir(parents=True)
             script = repo / "scripts/verify-task-delivery.ps1"
             script.write_bytes((ROOT / "scripts/verify-task-delivery.ps1").read_bytes())
-            (repo / ".base-revision").write_text("selected-sdk\n", encoding="ascii")
+            (repo / ".base-revision").write_text("current-sdk\n", encoding="ascii")
+            if namespace:
+                (repo / ".namespace-base-revision").write_text("namespace-sdk\n", encoding="ascii")
             # Stop at the Base contract boundary, before any Docker operation.
             marker = base / "selected.json"
             (base / "scripts/verify_base_revision.py").write_text(
@@ -41,8 +43,17 @@ class DeliveryPinPreflightTests(unittest.TestCase):
             self.assertIn("Pinned Base validation failed", result.stderr)
             return json.loads(marker.read_text(encoding="utf-8"))
 
-    def test_base_pin_is_used_before_any_docker_operation(self):
-        self.assertEqual(self.selected_pin(), ".base-revision")
+    def test_retired_pin_cannot_override_sdk_before_any_docker_operation(self):
+        self.assertEqual(self.selected_pin(True), ".base-revision")
+
+    def test_current_sdk_pin_is_used_without_a_namespace_pin(self):
+        self.assertEqual(self.selected_pin(False), ".base-revision")
+
+    def test_delivery_source_hashes_cover_the_explicit_sdk_pin(self):
+        script = (ROOT / "scripts/verify-task-delivery.ps1").read_text(encoding="utf-8")
+        source_hashes = script.split("function SourceHashes", 1)[1].split("$before = SourceHashes", 1)[0]
+        self.assertIn("$hashes['CI-CD/' + $selectedPinName]", source_hashes)
+        self.assertNotIn("'.base-revision'", source_hashes)
 
     def test_source_hashes_include_the_selected_pin_even_when_untracked(self):
         script = (ROOT / "scripts/verify-task-delivery.ps1").read_text(encoding="utf-8")
@@ -55,7 +66,9 @@ class DeliveryPinPreflightTests(unittest.TestCase):
             (repo / "scripts").mkdir()
             (base / "scripts").mkdir()
             (repo / ".base-revision").write_text("selected-sdk\n", encoding="ascii")
+            (repo / "README.md").write_text("tracked source\n", encoding="ascii")
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
             subprocess.run(["git", "init", "-q", str(base)], check=True)
             selected_pin = repo / ".base-revision"
             ps_quote = lambda value: "'" + str(value).replace("'", "''") + "'"

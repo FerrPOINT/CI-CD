@@ -103,9 +103,9 @@ struct AttemptSpec {
     timeout_seconds: i32,
     workspace: WorkspaceSpec,
     #[serde(default)]
-    image_publish: Option<cicd::domain::image_publish::ImagePublishSpec>,
+    image_publish: Option<cicd_domain::image_publish::ImagePublishSpec>,
     #[serde(default)]
-    helm_deploy: Option<cicd::domain::helm_deploy::DeploymentOffer>,
+    helm_deploy: Option<cicd_domain::helm_deploy::DeploymentOffer>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1547,7 +1547,7 @@ async fn upload_terminal_artifacts(
     if offer.attempt.artifacts.is_empty() {
         return Ok(());
     }
-    let names = cicd::domain::artifact_names::declared_artifact_names(&offer.attempt.artifacts)
+    let names = cicd_domain::artifact_names::declared_artifact_names(&offer.attempt.artifacts)
         .map_err(anyhow::Error::msg)?;
     let workspace = tokio::fs::canonicalize(workspace)
         .await
@@ -2838,7 +2838,7 @@ mod tests {
     #[test]
     fn declared_artifact_name_preserves_relative_context() {
         assert_eq!(
-            cicd::domain::artifact_names::artifact_name_from_declared_path(
+            cicd_domain::artifact_names::artifact_name_from_declared_path(
                 "target/release/app.tar.gz"
             ),
             "target__release__app.tar.gz"

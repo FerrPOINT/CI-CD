@@ -92,26 +92,19 @@ async fn multiple_sync_populated_migration_preserves_legacy_journal_and_readback
         .execute(&pool)
         .await
         .unwrap();
-    use pdlc_shared::resource_context::{NamespaceRef, OwnerCommand, ResourceKind, ResourceRef};
+    // This prior schema already supported a current Space projection.
     let registry = Uuid::new_v4();
-    let namespace = Uuid::new_v4();
-    let command = OwnerCommand {
-        schema_version: 1,
-        namespace: NamespaceRef {
-            registry_instance_id: registry,
-            namespace_id: namespace,
-        },
-        resource: ResourceRef {
-            instance_id: Uuid::new_v4(),
-            kind: ResourceKind::GitGroup,
-            resource_id: group,
-        },
-        operation_id: Uuid::new_v4(),
-        generation: 1,
-        state: "archived".into(),
-        create_spec: None,
-    };
-    sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'archived',$4)").bind(group).bind(registry).bind(namespace).bind(serde_json::to_value(command).unwrap()).execute(&pool).await.unwrap();
+    let space = Uuid::new_v4();
+    let operation = Uuid::new_v4();
+    let command = serde_json::json!({
+        "schema_version":2, "space":{"registry_instance_id":registry,"space_id":space},
+        "participant_instance_id":Uuid::new_v4(), "operation_id":operation,
+        "revision":1, "desired_state":"archived",
+        "metadata":{"slug":"migration-space","name":"Archived migration fixture",
+                    "description":"","responsible_subject":"migration-owner"}
+    });
+    sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command) VALUES($1,$2,$3,1,'archived',$4,$5)")
+        .bind(registry).bind(space).bind(group).bind(operation).bind(command).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO identity_deletion_operations(operation_id,issuer,subject,inventory_revision,request,state,fence,revision,reference_count) VALUES($1,'https://auth.example.test','frozen-fixture',$2,'{}','frozen',$3,1,1)").bind(Uuid::new_v4()).bind(Uuid::new_v4()).bind(Uuid::new_v4()).execute(&pool).await.unwrap();
     catalog.run(&pool).await.unwrap();
     let preserved:(Uuid,i64,String,bool)=sqlx::query_as("SELECT id,version,encrypted_credential,dirty FROM repository_sync_connections WHERE repository_id=$1").bind(repository).fetch_one(&pool).await.unwrap();
@@ -893,51 +886,26 @@ async fn multiple_sync_connections_cannot_cross_repository_boundaries() {
 // Regressions for confirmed general-review failures.
 #[tokio::test]
 async fn multiple_sync_archived_v2_space_does_not_block_healthy_schedule() {
-    use pdlc_shared::resource_context::{NamespaceRef, OwnerCommand, ResourceKind, ResourceRef};
-    use pdlc_shared::space_access::SpaceRef;
-    use pdlc_shared::space_lifecycle::{DesiredSpaceState, SpaceMetadata, SpaceOwnerCommandV2};
+    use crate::space_group_fixture as space_fixture;
     let (pool, store, repository, access, secrets) = fixture().await;
     let foreign = Uuid::new_v4();
     let group = Uuid::new_v4();
-    let registry = Uuid::new_v4();
-    let space = Uuid::new_v4();
-    let instance = Uuid::new_v4();
     sqlx::query("INSERT INTO repositories(id,name) VALUES($1,$2)")
         .bind(foreign)
         .bind(format!("review-healthy-{foreign}"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Review archived Space')")
-        .bind(group)
-        .bind(format!("review-{group}"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    let state = space_fixture::state(&pool);
+    let mut owner = space_fixture::attach(
+        state.clone(), Uuid::new_v4(), group, &format!("review-{group}"), "Review archived Space",
+    ).await;
     sqlx::query("UPDATE repository_catalog SET group_id=$2 WHERE id=$1")
         .bind(repository)
         .bind(group)
         .execute(&pool)
         .await
         .unwrap();
-    let legacy = OwnerCommand {
-        schema_version: 1,
-        namespace: NamespaceRef {
-            registry_instance_id: registry,
-            namespace_id: space,
-        },
-        resource: ResourceRef {
-            instance_id: instance,
-            kind: ResourceKind::GitGroup,
-            resource_id: group,
-        },
-        operation_id: Uuid::new_v4(),
-        generation: 1,
-        state: "active".into(),
-        create_spec: None,
-    };
-    sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'active',$4)")
-        .bind(group).bind(registry).bind(space).bind(serde_json::to_value(legacy).unwrap()).execute(&pool).await.unwrap();
     for repo in [repository, foreign] {
         app::save(
             &store,
@@ -952,25 +920,8 @@ async fn multiple_sync_archived_v2_space_does_not_block_healthy_schedule() {
         .unwrap();
         store.signal(repo).await.unwrap();
     }
-    let archived = SpaceOwnerCommandV2 {
-        schema_version: 2,
-        space: SpaceRef {
-            registry_instance_id: registry,
-            space_id: space,
-        },
-        participant_instance_id: instance,
-        operation_id: Uuid::new_v4(),
-        revision: 2,
-        desired_state: DesiredSpaceState::Archived,
-        metadata: SpaceMetadata {
-            slug: "review-space".into(),
-            name: "Review archived Space".into(),
-            description: String::new(),
-            responsible_subject: "fixture-subject".into(),
-        },
-    };
-    sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command) VALUES($1,$2,$3,2,'archived',$4,$5)")
-        .bind(registry).bind(space).bind(group).bind(archived.operation_id).bind(serde_json::to_value(archived).unwrap()).execute(&pool).await.unwrap();
+    space_fixture::next(&mut owner, DesiredSpaceState::Archived);
+    assert!(space_fixture::apply(state, owner).await.drained);
     let state: String = sqlx::query_scalar("SELECT forge_effective_group_state($1)")
         .bind(group)
         .fetch_one(&pool)
@@ -1015,7 +966,7 @@ async fn multiple_sync_routes_reject_unconfirmed_local_admin_when_common_policy_
         .unwrap();
     let token = "cicd_fixture_review_local_admin";
     sqlx::query("INSERT INTO api_tokens(id,name,token_hash,token_hint,principal_type,user_id,scopes) VALUES($1,'Review local principal',$2,'fixture','user',$3,ARRAY['api:read','api:write','git:write'])")
-        .bind(Uuid::new_v4()).bind(cicd::auth::hash_token(token)).bind(actor).execute(&pool).await.unwrap();
+        .bind(Uuid::new_v4()).bind(cicd_app::auth::hash_token(token)).bind(actor).execute(&pool).await.unwrap();
     let root = std::env::temp_dir().join(format!("forge-review-admission-{repository}"));
     std::fs::create_dir(&root).unwrap();
     let storage: String =

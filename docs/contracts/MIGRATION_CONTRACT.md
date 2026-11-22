@@ -22,14 +22,13 @@
 
 Migration `0002_runtime_role.sql` выдаёт DML и default privileges для объектов `forge_owner` в schema `forge`. Нельзя использовать superuser, `forge_owner` или owner credentials в API/worker container. Каждая production connection имеет `search_path = forge, public`; domain tables в `public` запрещены.
 
-## 3. Типы изменений и совместимость
+## 3. Переход на актуальную схему
 
-| Фаза | Допустимое изменение | Правило rollout |
-|---|---|---|
-| Expand | Новая table, nullable column, additive index/API | Сначала schema, затем backward-compatible application. |
-| Backfill | Идемпотентное обновление малыми batch | Progress хранится в `migration_progress`; restart продолжает работу. |
-| Contract | `NOT NULL`, FK, CHECK, switch read/write path | Только после verified backfill и совместимого периода. |
-| Drop | Удаление legacy column/table/index | Только после usage evidence, approved backup и compatibility deadline. |
+При замене формата данных останавливаются writers, новая версия миграции
+переносит записи и проверяет связи, права и инварианты, затем удаляет прежнее
+рабочее представление. Обновлённые readers и writers запускаются после
+подтверждения результата. При длительном переносе прогресс принадлежит
+миграции. В актуальной схеме остаются бизнес-данные и свидетельства аудита.
 
 Большой `CREATE INDEX CONCURRENTLY` располагается в отдельном SQL file с `-- no-transaction`; он выполняется в maintenance window, имеет resumable progress и сопровождается runbook. Migration не выполняет network I/O, не зависит от application memory и не содержит secret.
 
@@ -79,7 +78,7 @@ just migrate-verify
 just db-test-down
 ```
 
-Hosted backend job поднимает PostgreSQL service и запускает `cargo fmt -p cicd-server -p cicd-domain -p cicd-cli -p cicd-migrate -p cicd-app -p cicd-infra -p cicd-api -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test --features integration --test integration_db -- --test-threads=1` и OpenAPI drift. Expanded `migration-test` lifecycle (owner/runtime matrix, prior-schema upgrade и unconditional cleanup) остаётся target; release build и compatibility checks запускаются локально по scope. CI использует SQLx 0.8.x в pinned Rust toolchain; generated migration artifacts, если будут введены, обязаны оставлять чистый `git diff`.
+Hosted backend job поднимает PostgreSQL service и запускает `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test --features integration --test integration_db -- --test-threads=1` и OpenAPI drift. Expanded `migration-test` lifecycle (owner/runtime matrix, prior-schema upgrade и unconditional cleanup) остаётся target; release build и compatibility checks запускаются локально по scope. CI использует SQLx 0.8.x в pinned Rust toolchain; generated migration artifacts, если будут введены, обязаны оставлять чистый `git diff`.
 
 Минимальная migration suite содержит: empty bootstrap, upgrade от предыдущей released schema, legacy mismatch без history mutation, runtime DDL denial, checksum mismatch failure и concurrent migrator/advisory-lock behavior.
 
@@ -88,8 +87,8 @@ Hosted backend job поднимает PostgreSQL service и запускает `
 - Migration job запускается до новых application pods; rollout не продолжается при pending/failed/unknown migration state.
 - Production migration сначала проходит на clean DB и representative prior schema в isolated environment, затем получает verified pre-migration backup и reviewed forward recovery procedure.
 - Автоматический down/rollback SQL в production запрещён. Ошибочная migration не маскируется ручным `DELETE` из SQLx history.
-- При сбое deployment останавливается. Восстановление допускается только через безопасную forward migration либо restore проверенного backup до известной compatibility boundary.
-- Destructive или contract migration требует expand/backfill/dual-read/dual-write периода, migration progress, compatibility deadline и явного rollback/restore runbook.
+- При сбое deployment останавливается. Для восстановления применяют исправляющую миграцию либо проверенный backup вместе с соответствующим ему выпуском приложения.
+- Миграция с удалением прежней схемы требует проверки заполненных данных до переключения и явного rollback/restore runbook.
 - После restore обязательно выполняются migration verify, application smoke и audit записи о решении/результате recovery.
 
 ## 8. Проверяемые требования

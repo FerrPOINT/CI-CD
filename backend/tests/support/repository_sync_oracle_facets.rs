@@ -104,7 +104,7 @@ async fn manual_mode_real_receive_and_merge_stay_idle_beyond_interval_then_manua
         .unwrap();
     sqlx::query("INSERT INTO user_credentials(user_id,password_hash) VALUES($1,$2)")
         .bind(developer)
-        .bind(cicd::auth::hash_password(password).unwrap())
+        .bind(cicd_app::auth::hash_password(password).unwrap())
         .execute(&f.pool)
         .await
         .unwrap();
@@ -121,7 +121,6 @@ async fn manual_mode_real_receive_and_merge_stay_idle_beyond_interval_then_manua
     assert_eq!(f.manual().await.state, "success");
     let git_config = cicd::git_host::GitConfig {
         root: f.root.clone(),
-        token: None,
         internal_token: None,
     };
     cicd::git_host::ensure_post_receive_hooks(&f.pool, &git_config).await;

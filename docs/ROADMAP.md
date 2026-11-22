@@ -72,7 +72,7 @@ Deliverables:
 
 - Current MVP: `project_memberships`, project members API/UI, list filtering и deny-before-load для project-owned routes;
 - Current MVP: refresh session rotation and logout/revoke, включая фиксацию `revoked_at`, `replaced_by`, `family_id`, reuse detection и немедленную инвалидизацию session-bound access JWT;
-- Current MVP: Git Smart HTTP read/write checks через legacy `CICD_GIT_TOKEN` либо JWT/PAT + project membership по связанному repository URL;
+- Current MVP: Git Smart HTTP read/write checks через JWT/PAT + project membership по связанному repository URL;
 - Current MVP: scoped PAT с обязательным `project_id`, scopes `api:read|api:write|git:read|git:write`, expiry/revoke/last-used и без глобального доступа по умолчанию;
 - Current MVP: повторное использование уже заменённого refresh token отзывает session family и один раз повышает `users.token_version`;
 - Target follow-up: service-account tokens, scoped Git credentials, tenant-bound repository mapping и delivery routes с repository/project binding;

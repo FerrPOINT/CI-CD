@@ -3,8 +3,8 @@ import http.server
 import json
 import signal
 import sys
+import time
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
 
 mode = sys.argv[1]
 data = json.loads(Path('/fixture-input/identities.json').read_text())
@@ -14,25 +14,36 @@ if mode == 'application':
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if mode == 'application':
-            result = {'marker': Path('/data/marker').read_text()}
+            self.reply({'marker': Path('/data/marker').read_text()})
         else:
-            url = urlsplit(self.path)
-            if url.path == '/api/v1/namespace-projects':
-                self.send_error(503, 'Fixture retains its seeded project projection')
-                return
-            query = parse_qs(url.query)
-            assert self.headers.get('Authorization') == 'Bearer synthetic-tracker-reader'
-            assert query['registry_instance_id'] == [data['registry']]
-            assert query['namespace_id'] == [data['namespace']]
-            namespace = {'registry_instance_id': data['registry'], 'namespace_id': data['namespace']}
-            if url.path == '/api/v1/namespace-tasks':
-                result = [{'namespace': namespace, 'task': {'tracker_instance_id': data['tracker'],
-                    'task_id': data['task']}, 'task_key': data.get('task_key', 'FIXTURE-7'), 'label': 'Fixture task'}]
-            else:
-                assert url.path == '/api/v1/namespace-tasks/' + data['task']
-                result = {'schema_version': 1, 'namespace': namespace, 'tracker_instance_id': data['tracker'],
-                    'project_id': data['tracker_project'], 'task_id': data['task'],
-                    'task_key': data.get('task_key', 'FIXTURE-7'), 'state': 'active'}
+            self.send_error(404)
+
+    def do_POST(self):
+        if mode != 'tracker' or self.path != '/api/v2/project-contexts/readback':
+            self.send_error(404)
+            return
+        assert self.headers.get('Authorization') == 'Bearer synthetic-tracker-reader'
+        query = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        space = {'registry_instance_id': data['registry'], 'space_id': data['namespace']}
+        task = {'tracker_instance_id': data['tracker'], 'task_id': data['task']}
+        key = data.get('task_key', 'FIXTURE-7')
+        project = {'tracker_instance_id': data['tracker'], 'project_id': data['tracker_project']}
+        assert query['space'] == space
+        if query['selector'] == {'kind': 'project', 'project': project}:
+            task, key = None, None
+        elif query['selector'] not in (
+            {'kind': 'task', 'task': task},
+            {'kind': 'task_key', 'tracker_instance_id': data['tracker'], 'task_key': key},
+        ):
+            self.send_error(404)
+            return
+        now = int(time.time())
+        self.reply({'space': space, 'task': task, 'task_key': key,
+                    'project': project,
+                    'links_revision': 1, 'lifecycle_revision': 1, 'archived': False,
+                    'validity': {'observed_at': now, 'valid_until': now + 30}})
+
+    def reply(self, result):
         payload = json.dumps(result).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')

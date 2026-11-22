@@ -32,7 +32,7 @@ Forge CI/CD развивается из MVP control plane в безопасну�
 | Auth/RBAC | При `CICD_AUTH_SECRET` включены login/JWT/scoped PAT, argon2id credentials, sessions, route-level global roles и project memberships; без секрета остаётся trusted-network mode. Tenant scope, service-account/scoped Git credentials и production session policy остаются target. |
 | Frontend | React 19/Vite/TanStack Query; около 20 маршрутов + `/login`. DTO генерируются в `frontend/src/api/schema.d.ts`, API wrapper/hooks остаются handwritten. |
 | CLI | `backend/cli` уже отдельный package и работает через HTTP; реализованы runtime/platform группы `project`, `pipeline`, `job`, `runner`, `secret`, `artifact`, `environment`, `deployment`, `schedule`, `webhook`, `notification`, `outbox`, `report`, `audit`, `user`, `member`, `token`; есть `--api-url`/`CICD_API_URL`, `--token`/`CICD_API_TOKEN`, `--timeout-seconds`/`CICD_TIMEOUT_SECONDS`, `--output json|table`/`CICD_OUTPUT` и real-API smoke в CI, включая JWT/PAT auth-mode, RBAC denial и project-scoped read-only PAT. Profiles (`config.toml`), NDJSON, stable exit codes and shell completions are current. OS keyring, generated transport client, request tracing and extended redaction fixtures remain target. |
-| Observability | Есть `/api/v1/health`, `/api/v1/readiness`, `/metrics` with database state gauges, `TraceLayer`, tracing and opt-in OTLP export (`SDLC_OTLP_ENDPOINT`). The `observability` compose profile provides Prometheus, Grafana and Alertmanager with external webhook routing; API--CLI trace correlation remains target. |
+| Observability | Есть `/api/v1/health`, `/api/v1/readiness`, `/metrics` with database state gauges, `TraceLayer`, tracing and opt-in OTLP export (`PDLC_OTLP_ENDPOINT`). The `observability` compose profile provides Prometheus, Grafana and Alertmanager with external webhook routing; API--CLI trace correlation remains target. |
 | Quality | GitHub Actions workflows удалены. Локальные gates сохраняют docs/hygiene, backend fmt/clippy/workspace tests с real PostgreSQL integration и OpenAPI drift, frontend generated-client check/test/lint/build. Compose smoke, browser E2E/axe/performance и dependency/security scans остаются локальными проверками по необходимости. |
 
 ## 3. Целевые принципы
@@ -148,37 +148,11 @@ TanStack Query hooks не должны полностью генерироват
 | Correlation | Ответы содержат `X-Request-Id`; клиент может передать `X-Request-Id`, иначе сервер генерирует его. |
 | Security | В OpenAPI явно указывается security scheme и requirement каждой операции. Исключения: liveness, readiness, version metadata и при необходимости metrics endpoint в отдельной network zone. |
 
-### 5.3 Версионирование и совместимость
+### 5.3 Изменение контракта
 
-`/api/v1` остаётся активной версией до реально несовместимого изменения.
-
-В рамках одной версии разрешено:
-
-- добавить endpoint;
-- добавить optional request field;
-- добавить response field;
-- добавить новый optional filter;
-- добавить новый enum value при documented fallback-политике;
-- исправить явно ошибочную реализацию без изменения documented semantics.
-
-В рамках одной версии запрещено:
-
-- удалить или переименовать поле;
-- сделать optional field required;
-- изменить тип, формат или смысл существующего поля;
-- изменить ошибку/статус так, что клиент меняет ветку поведения;
-- заменить error envelope;
-- сделать незашищённый endpoint защищённым без периода migration/deprecation.
-
-Для breaking changes создаётся `/api/v2`; `v1` и `v2` работают параллельно не менее шести месяцев. У deprecated endpoints:
-
-- есть `deprecated: true` в OpenAPI;
-- есть replacement в описании операции;
-- добавляется `Sunset` header по RFC 8594;
-- CLI печатает предупреждение в `stderr`;
-- usage метрика и structured log позволяют проверить фактическое потребление.
-
-CI сравнивает текущий bundled contract с contract из default branch через `oasdiff` или эквивалент. Breaking change допустим только при одновременном добавлении нового versioned path и migration guide.
+Порядок обновления API описан в [HTTP API contract](contracts/API_CONTRACT.md#3-изменение-контракта).
+Поставка включает согласованное переключение вызывающего кода, миграцию
+затронутых данных и удаление заменённых операций.
 
 ### 5.4 Единый error envelope
 
@@ -744,7 +718,7 @@ Target `/health/*` routes остаются будущим split для productio
 |---|---|---|
 | Contract | OpenAPI validate, lint, bundle, examples validation | Неизвестная schema, отсутствующие error/security responses, invalid examples. |
 | Contract compatibility | Diff against default branch | Breaking change в `v1`. |
-| Backend static | `cargo fmt -p cicd-server -p cicd-domain -p cicd-cli -p cicd-migrate -p cicd-app -p cicd-infra -p cicd-api -- --check`, clippy workspace/all-targets, release build | Formatting, warning или release build failure. |
+| Backend static | `cargo fmt --all -- --check`, clippy workspace/all-targets, release build | Formatting, warning или release build failure. |
 | Backend test | Domain/app unit, real PostgreSQL integration, API contract | Любой failing test или недоступная required migration. |
 | CLI | Help snapshot/contract, config precedence, output and exit-code tests | Изменён public CLI behaviour без explicit update. |
 | Frontend static | frozen lockfile, lint, TypeScript build | Lint/type/build failure. |
@@ -756,7 +730,7 @@ Target `/health/*` routes остаются будущим split для productio
 Rust workspace commands должны перейти на:
 
 ```bash
-cargo fmt -p cicd-server -p cicd-domain -p cicd-cli -p cicd-migrate -p cicd-app -p cicd-infra -p cicd-api -- --check
+cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 cargo build --workspace --release

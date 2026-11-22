@@ -254,7 +254,7 @@ fn recipe_image_selectors(bytes: &[u8]) -> anyhow::Result<BTreeMap<String, Image
                 (Some(image), None) => {
                     let image = image.as_str().context("image ID required")?;
                     ensure!(
-                        crate::domain::image_build::valid_image_id(image),
+                        cicd_domain::image_build::valid_image_id(image),
                         "immutable dependency ID required"
                     );
                     ImageSelector::Literal(image.into())
@@ -386,7 +386,7 @@ pub(crate) struct PreparedDeployment {
     rendered_sha256: String,
     artifact_path: String,
     commands_sha256: String,
-    task_intent: crate::domain::sdlc_workspace::TaskWorkspaceIntent,
+    task_intent: cicd_domain::sdlc_workspace::TaskWorkspaceIntent,
 }
 
 impl PreparedDeployment {
@@ -1042,7 +1042,7 @@ async fn current_plan(
         task.project_id == source.project_id
             && task.intent.repository_id == source.repository_id
             && task.intent.source_commit == source.source_commit
-            && task.intent.role == crate::domain::sdlc_workspace::WorkspaceRole::Devops,
+            && task.intent.role == cicd_domain::sdlc_workspace::WorkspaceRole::Devops,
         "registry requires the actual DevOps task intent"
     );
     Ok((plan, row.try_get("name")?))

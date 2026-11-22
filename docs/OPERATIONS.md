@@ -576,7 +576,7 @@ cd /opt/dev/CI-CD
 
 docker run --rm --entrypoint /bin/bash -v "$PWD/backend:/workspace" \
   -w /workspace rust:1.88-bookworm \
-  -lc '/usr/local/cargo/bin/cargo fmt -p cicd-server -p cicd-domain -p cicd-cli -p cicd-migrate -p cicd-app -p cicd-infra -p cicd-api -- --check && /usr/local/cargo/bin/cargo clippy --workspace --all-targets -- -D warnings && /usr/local/cargo/bin/cargo test --workspace && /usr/local/cargo/bin/cargo build --release --workspace'
+  -lc '/usr/local/cargo/bin/cargo fmt --all -- --check && /usr/local/cargo/bin/cargo clippy --workspace --all-targets -- -D warnings && /usr/local/cargo/bin/cargo test --workspace && /usr/local/cargo/bin/cargo build --release --workspace'
 
 cd frontend
 pnpm install --frozen-lockfile

@@ -1,10 +1,8 @@
 //! Read the existing Tracker lifecycle; never claim, renew, release or dispatch.
 use super::{files::sha, probes::TaskExecutionPolicy};
-use crate::{
-    api::{ApiError, AppState},
-    domain::{sdlc_workspace::WorkspaceOperationReceipt, task_delivery::TaskDeliveryFence},
-};
+use crate::api::{ApiError, AppState};
 use anyhow::ensure;
+use cicd_domain::{sdlc_workspace::WorkspaceOperationReceipt, task_delivery::TaskDeliveryFence};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -165,11 +163,11 @@ fn validate_source(
         "accepted Developer result does not bind this build"
     );
     match original.request.role {
-        crate::domain::sdlc_workspace::WorkspaceRole::Developer => ensure!(
+        cicd_domain::sdlc_workspace::WorkspaceRole::Developer => ensure!(
             accepted["assignment_id"] == json!(original.request.binding.assignment_id),
             "build assignment changed"
         ),
-        crate::domain::sdlc_workspace::WorkspaceRole::Devops => ensure!(
+        cicd_domain::sdlc_workspace::WorkspaceRole::Devops => ensure!(
             original.request.binding.assignment_id == fence.assignment_id
                 && original.request.binding.execution_id == fence.execution_id
                 && original.request.binding.assignment_hash == fence.assignment_hash
@@ -217,13 +215,6 @@ pub(crate) async fn read_lifecycle(
     task: uuid::Uuid,
 ) -> Result<(Instant, Value), ApiError> {
     read_task(config, task, "lifecycle").await
-}
-
-pub(crate) async fn read_source_binding(
-    config: &crate::config::SdlcWorkspaceConfig,
-    task: uuid::Uuid,
-) -> Result<(Instant, Value), ApiError> {
-    read_task(config, task, "source-binding").await
 }
 
 async fn read_task(
@@ -360,8 +351,8 @@ pub(super) async fn read_bound(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::sdlc_workspace::*;
     use chrono::Utc;
+    use cicd_domain::sdlc_workspace::*;
     use uuid::Uuid;
 
     fn fixture() -> (

@@ -126,7 +126,7 @@ struct TaskAuthority<'a> {
 
 #[derive(Clone, Copy)]
 enum TaskCredential<'a> {
-    Sat(&'a crate::auth::AccessClaims),
+    Sat(&'a cicd_app::auth::AccessClaims),
     Child(&'a delegated::Session),
 }
 
@@ -401,7 +401,7 @@ impl Owner {
             policy
                 .transport_image
                 .as_deref()
-                .is_none_or(crate::domain::image_build::valid_image_id),
+                .is_none_or(cicd_domain::image_build::valid_image_id),
             "owner transport image must be immutable"
         );
         policy.checks.validate()?;
@@ -1382,7 +1382,7 @@ fn task_owner(state: &AppState, project: Uuid) -> anyhow::Result<Owner> {
 
 pub(super) async fn execute_task(
     state: Arc<AppState>,
-    claims: &crate::auth::AccessClaims,
+    claims: &cicd_app::auth::AccessClaims,
     connection: &mut sqlx::PgConnection,
     project: Uuid,
     command: &DeliveryCommand,
@@ -2144,8 +2144,8 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), historical_bytes);
     }
 
-    fn task_fence() -> crate::domain::task_delivery::TaskDeliveryFence {
-        crate::domain::task_delivery::TaskDeliveryFence {
+    fn task_fence() -> cicd_domain::task_delivery::TaskDeliveryFence {
+        cicd_domain::task_delivery::TaskDeliveryFence {
             development_result_id: Uuid::new_v4(),
             assignment_id: Uuid::new_v4(),
             execution_id: Uuid::new_v4(),
@@ -2292,7 +2292,7 @@ mod child_diagnostic_tests {
                 "owner engine command failed"
             );
             assert_eq!(error.downcast_ref::<ChildFailure>().is_some(), effect);
-            assert!(!format!("{error:?}").contains("private-token-sql-path"));
+            assert!(!format!("{error:?}").contains("private"));
         }
         for reason in [
             "unsupported_mutable_data_or_migration",

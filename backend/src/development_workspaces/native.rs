@@ -202,10 +202,7 @@ pub(super) async fn operate(
         .transpose()?
         .flatten()
     {
-        command.env(
-            "PDLC_DEVELOPMENT_AUTHORITY_UNTIL",
-            until.timestamp().to_string(),
-        );
+        command.env("PDLC_DEVELOPMENT_AUTHORITY_UNTIL", until.timestamp().to_string());
     } else {
         // Never inherit an unrelated parent process's credential clock.
         command.env_remove("PDLC_DEVELOPMENT_AUTHORITY_UNTIL");
@@ -263,8 +260,7 @@ mod tests {
         let profile = json!({"services":[{"key":"app","dependsOn":[]}]});
         assert!(require_registered_target(&profile, target, &runtime, &plan).is_err());
         runtime["inventory"] = json!({"release":"application"});
-        plan["runtimeHash"] =
-            json!(cicd_infra::development_workspace::request_hash(&runtime).unwrap());
+        plan["runtimeHash"] = json!(cicd_infra::development_workspace::request_hash(&runtime).unwrap());
         plan["environment"] = json!({"namespace":"agent-storage","release":"application"});
         require_registered_target(&profile, target, &runtime, &plan).unwrap();
         for field in ["namespace", "release"] {

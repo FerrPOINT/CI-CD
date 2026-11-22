@@ -1,15 +1,20 @@
 # Интеграция CI-CD с Base
 
-## SDK: действующий контракт подтверждённых полномочий
+## Текущий source-кандидат: один SDK pin
 
-SDK закреплён на `1b7aa3d52b4133d1c533744a02f0478158a1f44e`, уже принятом
-Fleet. Код Forge использует `VerifiedCentralToken.confirmation_validity()`,
-необязательный credential deadline и `with_human_request` с проверенным токеном.
-Прежний pin `5f5bcb5e41d7289ded05bca72b212d58e49c445d` этих контрактов
-не содержит. Исправлен источник зависимости; адаптеры авторизации и старый
-протокол не добавлены. Cargo manifests используемых Rust SDK-пакетов между
-этими SHA совпадают. Независимые UI/skills pins и producer cohort Base CLI
-сохранены. Компиляция и PostgreSQL gate учитываются отдельно.
+SDK и Namespace contracts выбираются только по `.base-revision`; UI — отдельно
+по `.base-ui-revision`. Старый overlay pin удалён. Build/release metadata Hub
+содержат Base SDK и Base UI; отдельной версии Namespace SDK нет. Одинаковый SHA
+SDK/UI не создаёт два snapshot: упаковка объединяет необходимые файлы.
+Объявленные pins, подготовка зависимостей, lockfiles, native checks и IAB —
+разные gates. Новые source pins не подтверждают установку или прежние результаты
+на новом кандидате; итоговая квалификация остаётся открытой.
+
+Native Compose QA использует имена хостовых настроек из запечатанного
+пакета Base: `SDLC_RESOURCE_REGISTRY` для общего реестра,
+`SDLC_MIN_FREE_GIB` для порога свободного места и `SDLC_DOCKER_EXECUTABLE`
+для явного пути к Docker CLI. SDK для этой проверки выбирается по точному
+SHA-256 `compose_helpers.py`.
 
 ## UI0.3.33 — общая адаптивная шапка
 
@@ -125,12 +130,17 @@ SDK и skills pins независимы и этим обновлением не 
 
 Датированные разделы ниже описывают историю квалификаций. Текущий pin сам по себе не подтверждает установку или authenticated-приёмку.
 
-Сборка и проверка Rust используют Base SHA из [`.base-revision`](../.base-revision).
-Checkout Base должен лежать соседним каталогом `services-base`. Перед standalone build
-выполните из корня продукта:
+Единственный SDK SHA закреплён в [`.base-revision`](../.base-revision).
+Namespace contracts входят в этот SDK; запасного SDK baseline нет.
+`scripts/build.py` вызывает общий preflight `scripts/build_product.py` из Base:
+SDK-сборка выбирает `.base-revision`, frontend-only — `.base-ui-revision`.
+Отсутствующий pin или неверный/dirty checkout прекращает сборку.
+`main` Base не является воспроизводимой зависимостью. Checkout Base должен лежать соседним каталогом
+`services-base`. Перед standalone build выполнить из корня продукта:
 
 ```sh
-python3 ../services-base/scripts/verify_base_revision.py --base ../services-base --revision .base-revision
+pin=.base-revision
+python3 ../services-base/scripts/verify_base_revision.py --base ../services-base --revision "$pin"
 python3 scripts/build.py
 ```
 
@@ -167,7 +177,7 @@ login-тестами; локальные fixture-проверки не заме�
 
 ## Отдельный UI pin и размещение в Base
 
-`.base-ui-revision` закрепляет frontend Base; `.base-revision` остаётся SDK pin.
+`.base-ui-revision` закрепляет Base UI. Backend использует `.namespace-base-revision`.
 Frontend job CI проверяет UI checkout независимо от backend jobs. Для frontend
 сборки используйте `python scripts/build.py frontend` и соседний UI checkout
 на точном SHA. Совместную пересборку backend и UI с разными pins выполняйте
@@ -178,8 +188,8 @@ UI pin `e0759e070326c905f365182d0107f8c87a2e67f6` принимает Base #245:
 Ошибка или пустой каталог не разрешают переходы по встроенным адресам другого
 стенда. Полученный каталог задаёт точные URL; продуктовая навигация и project
 scope сохраняются. Регрессия рендерит настоящий `AppShell` и Base provider,
-проверяя ожидание, отказ и получение каталога. SDK/Rust pin, API, данные,
-credentials и `VITE_NAMESPACE_ENABLED` этим UI-обновлением не меняются.
+проверяя ожидание, отказ и получение каталога. Это UI-обновление сохранило
+закреплённый SDK, API, данные и credentials.
 Прежний переход `/users` использует тот же каталог и переносит namespace в
 Admin, сохраняя UI base path. Пока адрес не подтверждён, действие недоступно.
 Неиспользуемый build argument `VITE_ADMIN_UI_URL` удалён: настройка назначения
@@ -503,3 +513,31 @@ Base qualification: 17 hook tests, 69 primitive checks и 37 search assertions.
 IAB Base/Forge source-compositions: 24 theme/width cases плюс три intent/error
 cases; это не полная authenticated-приёмка продуктов. Полный интеграционный gate,
 Rust search transport, hosted CI и публикация остаются отдельными стадиями.
+
+## Текущий журнал команд UI
+
+UI pin принимает Base `6e442a2ed03b374a90e9719cfd0615efaaf454ce`.
+`useSessionCommand` предоставляет только `command`, `capture(payload)` и
+`clear(original)`. Операция подтверждает исходный сохранённый payload:
+поздний ACK прежней команды не удаляет новое намерение в том же экране.
+Передавать в `clear` нужно оригинал журнала, не результат нормализации DTO.
+Неизвестный исход записи сохраняет исходную команду для штатного readback.
+Подготовка окружения и итоговая квалификация этого pin учитываются отдельно.
+
+## Единый README verifier
+
+Base `scripts/verify_readme.py --root .` исполняет универсальные проверки;
+продукт хранит только `readme-requirements.json`. Forge docs aggregator вызывает
+тот же CLI. Контракт и negative tests принадлежат Base; SDK adoption и actual
+docs gate проверяются отдельно от исходных изменений и UI pin.
+
+## Общая механика Rust CLI
+
+`pdlc_cli_core::command` владеет `read_text`, `text_input`, `check_destination`,
+`save_download`, `redact`, `ErrorFormat` и `parse_error`. Вызовы прямые, локальных
+копий этих helpers нет. Файлы сохраняются через synced tempfile и atomic
+persist/persist_noclobber; замена требует явного overwrite. Продукт сохраняет
+свои команды, payload validation и правила отображения HTTP-ошибок своего API.
+Общие parser flags скрывают token/value/password/secret; Forge дополнительно
+объявляет `--variable`. Переход требует принятия соответствующего SDK pin;
+source edits не означают, что прежний SDK уже содержит этот модуль.

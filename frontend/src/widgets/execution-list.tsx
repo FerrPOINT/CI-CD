@@ -73,7 +73,7 @@ export function ExecutionList({
   const path = repositoryId
     ? `/catalog/repositories/${repositoryId}/${deployment ? "deployments" : "pipelines"}`
     : namespace
-      ? `/workspace-projects/${workspaceKey(namespace)}/${deployment ? "deployments" : "pipelines"}`
+      ? `/workspace-spaces/${workspaceKey(namespace)}/${deployment ? "deployments" : "pipelines"}`
       : "/workspace-pipelines";
   const list = useQuery({
     queryKey: [

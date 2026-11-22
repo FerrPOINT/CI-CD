@@ -7,10 +7,9 @@ use axum::{
     routing::get,
 };
 use pdlc_auth_core::service_bridge::{VerifiedBridgeError, VerifiedCentralToken};
-use pdlc_shared::resource_context::{NamespaceRef, OwnerCommand};
+use pdlc_shared::resource_context::NamespaceRef;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::Row;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use uuid::Uuid;
 
@@ -224,49 +223,16 @@ async fn repository_path(
     connection: &mut sqlx::PgConnection,
     grant: &Grant,
 ) -> Result<PathBuf, ApiError> {
-    let own_instance = std::env::var("CICD_NAMESPACE__INSTANCE_ID")
-        .ok()
-        .and_then(|value| value.parse::<Uuid>().ok())
-        .filter(|id| !id.is_nil())
-        .ok_or_else(unavailable)?;
-    if grant.forge_instance_id != own_instance {
+    let (_, instance, row) = crate::registered_source::registered_repository(
+        connection,
+        grant.repository,
+        &grant.namespace,
+    )
+    .await?;
+    if grant.forge_instance_id != instance {
         return Err(ApiError::forbidden());
     }
-    let row = sqlx::query(
-        "SELECT r.group_id,r.kind,r.ready,r.storage_name,b.command FROM repository_catalog r
-        JOIN forge_namespace_bindings b ON b.resource_id=r.group_id WHERE r.id=$1",
-    )
-    .bind(grant.repository)
-    .fetch_optional(connection)
-    .await
-    .map_err(ApiError::internal)?
-    .ok_or_else(ApiError::not_found)?;
-    let command: OwnerCommand =
-        serde_json::from_value(row.try_get("command").map_err(ApiError::internal)?)
-            .map_err(|_| unavailable())?;
-    crate::namespace::validate_projection(&command)?;
-    crate::registered_source::validate_catalog(
-        &command,
-        &grant.namespace,
-        row.try_get("group_id").map_err(ApiError::internal)?,
-        &row.try_get::<String, _>("kind")
-            .map_err(ApiError::internal)?,
-        row.try_get("ready").map_err(ApiError::internal)?,
-    )?;
-    let storage: String = row.try_get("storage_name").map_err(ApiError::internal)?;
-    if crate::git_host::validate_repo_name(&storage).map_err(ApiError::bad_request)? != storage {
-        return Err(unavailable());
-    }
-    let root = tokio::fs::canonicalize(&state.git.root)
-        .await
-        .map_err(|_| unavailable())?;
-    let path = tokio::fs::canonicalize(root.join(format!("{storage}.git")))
-        .await
-        .map_err(|_| unavailable())?;
-    if !path.starts_with(&root) || path == root {
-        return Err(unavailable());
-    }
-    Ok(path)
+    crate::registered_source::registered_repository_path(state, &row).await
 }
 fn valid_commit(value: &str) -> bool {
     value.len() == 40

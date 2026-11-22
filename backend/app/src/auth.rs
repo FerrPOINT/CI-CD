@@ -562,8 +562,7 @@ mod tests {
 
     #[test]
     fn local_jwt_never_accepts_a_missing_or_null_expiry() {
-        let pair = issue_access_with_secret(Uuid::new_v4(), "admin", Uuid::new_v4(), "test-secret")
-            .unwrap();
+        let pair = issue_access_with_secret(Uuid::new_v4(), "admin", Uuid::new_v4(), "test-secret").unwrap();
         let claims = verify_access_with_secret(&pair.access_token, "test-secret").unwrap();
         let original = serde_json::to_value(claims).unwrap();
         for missing in [false, true] {
@@ -573,9 +572,7 @@ mod tests {
             } else {
                 wire["exp"] = serde_json::Value::Null;
             }
-            let token =
-                jsonwebtoken::encode(&Header::default(), &wire, &encoding_secret("test-secret"))
-                    .unwrap();
+            let token = jsonwebtoken::encode(&Header::default(), &wire, &encoding_secret("test-secret")).unwrap();
             assert!(verify_access_with_secret(&token, "test-secret").is_err());
         }
     }

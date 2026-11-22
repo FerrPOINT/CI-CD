@@ -4,8 +4,7 @@
 Analyst получает `repository_id` и `base_ref` из контекста Tracker. Forge
 читает исходники из текущей основной ветки.
 
-В этой исторической проверке SDK был закреплён на SHA
-`8bfb35abdedf02c13ed64c2e270106311a0127e2`. UI и skills pins независимы.
+Активный SDK pin — единственный `.base-revision`. UI и skills pins независимы.
 Base предоставляет `ApiClient::request_segments`; Forge передаёт имя
 репозитория одним сегментом URL. Это позволяет читать `group/repo`, сохраняя
 проверки origin, API prefix и запрет traversal. HTTP API сервера не меняется.
@@ -36,9 +35,8 @@ cicd-cli repository blob --repo "$REPOSITORY" --git-ref "$BASE_REF" --path docs/
 Сборка нового CLI не означает обновление Fleet или установленной платформы.
 
 CLI использует `ApiClient::request_segments` из Base для полного имени репозитория.
-Собирать его с точной SDK-версией из `.base-revision`; прежний pin без этого
-метода несовместим. SDK проверяется вместе с CLI и сервером, отдельно от
-namespace/UI/skills pins.
+Версия Rust SDK закреплена в `.namespace-base-revision`. SDK проверяется
+вместе с CLI и сервером.
 
 Воспроизводимая подготовка принадлежит Base: `scripts/analyst_qa.py` создаёт
 изолированные источники и назначения, а `scripts/analyst_tools_qa.py products`

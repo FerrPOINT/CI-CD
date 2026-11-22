@@ -224,7 +224,7 @@ class Owner:
             _docker=['/usr/local/bin/docker'], _daemon_id=p['daemonId'])
         base_root = plain(p['baseRoot'])
         bind_base_sources(base_root, packet['baseSources'])
-        from scripts import platform_backup, platform_postgres
+        from pdlc_operator.backup import platform as platform_backup, postgres as platform_postgres
         self.base, self.pg = platform_backup, platform_postgres
         require(Path(self.base.__file__).resolve().is_relative_to(Path(p['baseRoot']).resolve()), 'pinned_utility_import_mismatch')
         # Bind the pinned utility consumer to bounded, fixed-daemon subprocess transport.

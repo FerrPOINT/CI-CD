@@ -280,7 +280,6 @@ pub async fn list_commits(
     let path = resolve_repo_path(&state, &repo).await?;
     let (limit, offset) = params.page();
     let ref_spec = params.branch.unwrap_or_else(|| "HEAD".into());
-    let ref_spec = resolve_view_ref(&path, &ref_spec).await;
     Ok(Json(read_commits(&path, &ref_spec, limit, offset).await?))
 }
 
@@ -671,7 +670,16 @@ pub async fn list_pull_requests(
     AxumPath(repo): AxumPath<String>,
 ) -> Result<Json<Vec<PullRequest>>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let repo = crate::repository_catalog::resolve_storage(pool, &repo).await?;
+    let repo = crate::repository_catalog::resolve_hosted(pool, &repo)
+        .await?
+        .storage;
+    Ok(Json(list_for_repository(pool, &repo).await?))
+}
+
+pub(crate) async fn list_for_repository(
+    pool: &PgPool,
+    repo: &str,
+) -> Result<Vec<PullRequest>, ApiError> {
     let prs = sqlx::query_as::<_, PullRequest>(
         "SELECT id, repository_id, repository_name, number, title, description, source_branch, target_branch, status, created_by, created_at, updated_at, merged_at, merge_commit_sha, primary_tracker_instance_id, primary_task_id \
          FROM pull_requests WHERE repository_name = $1 ORDER BY number DESC",
@@ -680,7 +688,7 @@ pub async fn list_pull_requests(
     .fetch_all(pool)
     .await
     .map_err(ApiError::internal)?;
-    Ok(Json(prs))
+    Ok(prs)
 }
 
 #[utoipa::path(
@@ -696,7 +704,9 @@ pub async fn list_pull_request_page(
     Query(params): Query<PullRequestListParams>,
 ) -> Result<Json<PullRequestPage>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let repo = crate::repository_catalog::resolve_storage(pool, &repo).await?;
+    let repo = crate::repository_catalog::resolve_hosted(pool, &repo)
+        .await?
+        .storage;
     let params = params.normalize()?;
     let total = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM pull_requests \
@@ -750,7 +760,17 @@ pub async fn get_pull_request(
     AxumPath((repo, number)): AxumPath<(String, i32)>,
 ) -> Result<Json<PullRequest>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let repo = crate::repository_catalog::resolve_storage(pool, &repo).await?;
+    let repo = crate::repository_catalog::resolve_hosted(pool, &repo)
+        .await?
+        .storage;
+    Ok(Json(get_for_repository(pool, &repo, number).await?))
+}
+
+pub(crate) async fn get_for_repository(
+    pool: &PgPool,
+    repo: &str,
+    number: i32,
+) -> Result<PullRequest, ApiError> {
     let pr = sqlx::query_as::<_, PullRequest>(
         "SELECT id, repository_id, repository_name, number, title, description, source_branch, target_branch, status, created_by, created_at, updated_at, merged_at, merge_commit_sha, primary_tracker_instance_id, primary_task_id \
          FROM pull_requests WHERE repository_name = $1 AND number = $2",
@@ -761,7 +781,7 @@ pub async fn get_pull_request(
     .await
     .map_err(ApiError::internal)?
     .ok_or_else(ApiError::not_found)?;
-    Ok(Json(pr))
+    Ok(pr)
 }
 
 #[utoipa::path(
@@ -775,31 +795,52 @@ pub async fn get_pull_request(
 pub(crate) async fn create_pull_request(
     State(state): State<std::sync::Arc<AppState>>,
     AxumPath(repo): AxumPath<String>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     permit: Option<axum::Extension<RepositoryWrite>>,
     identity: Option<axum::Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
     Json(mut input): Json<CreatePullRequest>,
 ) -> Result<Json<PullRequest>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let repository = crate::repository_catalog::resolve_storage(pool, &repo).await?;
-    let requested =
-        crate::repository_catalog::resolve_storage(pool, &input.repository_name).await?;
+    let repository = crate::repository_catalog::resolve_hosted(pool, &repo)
+        .await?
+        .storage;
+    let requested = crate::repository_catalog::resolve_hosted(pool, &input.repository_name)
+        .await?
+        .storage;
     if repository != requested {
         return Err(ApiError::bad_request("repository_identity_mismatch"));
     }
     input.repository_name = repository;
+    create_in_repository(
+        state,
+        claims.map(|v| v.0),
+        permit.map(|v| v.0),
+        identity.map(|v| v.0),
+        input,
+    )
+    .await
+}
+
+pub(crate) async fn create_in_repository(
+    state: std::sync::Arc<AppState>,
+    claims: Option<cicd_app::auth::AccessClaims>,
+    permit: Option<RepositoryWrite>,
+    identity: Option<crate::api::authz_mw::VerifiedRequestIdentity>,
+    mut input: CreatePullRequest,
+) -> Result<Json<PullRequest>, ApiError> {
+    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let _namespace_lease =
         crate::repository_catalog::write_lease(&state, &input.repository_name).await?;
     let native = identity
         .as_ref()
-        .filter(|i| crate::development_workspaces::machine::principal(&i.0));
+        .filter(|i| crate::development_workspaces::machine::principal(i));
     if claims.as_ref().is_some_and(|c| c.role == "service_account") && native.is_none() {
         return Err(ApiError::forbidden());
     }
     let write = if native.is_some() {
         None
     } else {
-        RepositoryWrite::for_repository(pool, &input.repository_name, permit.map(|p| p.0)).await?
+        RepositoryWrite::for_repository(pool, &input.repository_name, permit).await?
     };
     let mut transaction = pool.begin().await.map_err(ApiError::internal)?;
     let native_clock = if let Some(identity) = native {
@@ -807,7 +848,7 @@ pub(crate) async fn create_pull_request(
             crate::development_workspaces::machine::lock_repository(
                 &mut transaction,
                 &input.repository_name,
-                &identity.0,
+                identity,
                 true,
             )
             .await?,
@@ -836,7 +877,7 @@ pub(crate) async fn create_pull_request(
     }
     input.source_branch = source_name;
     input.target_branch = target_name;
-    let actor = claims.as_ref().ok_or_else(ApiError::forbidden)?.0.sub;
+    let actor = claims.as_ref().ok_or_else(ApiError::forbidden)?.sub;
     let (repository_id, namespace, task_key) =
         crate::task_links::verify_primary_task(pool, &input.repository_name, &input.primary_task)
             .await?;
@@ -857,7 +898,7 @@ pub(crate) async fn create_pull_request(
     .await
     .map_err(ApiError::internal)?;
     require_write(write.as_ref())?;
-    let author = match (confirmed_author, claims.as_ref().map(|c| &c.0)) {
+    let author = match (confirmed_author, claims.as_ref()) {
         (Some(username), _) => username,
         (None, Some(claims)) if claims.service_account_name.is_some() => {
             claims.service_account_name.clone().unwrap_or_default()
@@ -929,10 +970,22 @@ pub async fn pr_action(
     extensions: axum::http::Extensions,
     Json(input): Json<PrAction>,
 ) -> Result<Json<PullRequest>, ApiError> {
+    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
+    let storage = crate::repository_catalog::resolve_hosted(pool, &repo).await?.storage;
+    act_in_repository(state, storage, number, extensions, input).await
+}
+
+pub(crate) async fn act_in_repository(
+    state: std::sync::Arc<AppState>,
+    repo: String,
+    number: i32,
+    extensions: axum::http::Extensions,
+    input: PrAction,
+) -> Result<Json<PullRequest>, ApiError> {
     use crate::development_workspaces::machine;
     let permit = extensions.get::<RepositoryWrite>().cloned();
     let authority = extensions.get::<pdlc_auth_core::http_authority::RequestAuthority>();
-    let claims = extensions.get::<crate::auth::AccessClaims>();
+    let claims = extensions.get::<cicd_app::auth::AccessClaims>();
     let native = extensions
         .get::<crate::api::authz_mw::VerifiedRequestIdentity>()
         .filter(|identity| machine::principal(identity))
@@ -993,9 +1046,9 @@ async fn pr_action_owned(
 ) -> Result<Json<PullRequest>, ApiError> {
     use crate::development_workspaces::machine;
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let repo = crate::repository_catalog::resolve_storage(pool, &repo).await?;
     let _namespace_lease = crate::repository_catalog::write_lease(&state, &repo).await?;
-    let path = resolve_repo_path(&state, &repo).await?;
+    let name = crate::git_host::validate_repo_name(&repo).map_err(ApiError::bad_request)?;
+    let path = state.git.root.join(format!("{name}.git"));
     let write = if native.is_some() {
         None
     } else {
@@ -1039,7 +1092,9 @@ async fn pr_action_owned(
     } else {
         None
     };
-    require_write(write.as_ref())?;
+    if machine_session.is_none() {
+        require_write(write.as_ref())?;
+    }
     if let Some(attempt) = cicd_infra::pull_merge::active(&mut transaction, pr.id)
         .await
         .map_err(ApiError::internal)?
@@ -1252,8 +1307,7 @@ async fn pr_action_owned(
                     return Err(ApiError::conflict("pull request is not open"));
                 }
                 if let Some(identity) = &native {
-                    let session =
-                        machine::lock_merge_session(&mut transaction, &pr, identity, &path).await?;
+                    let session = machine::lock_merge_session(&mut transaction, &pr, identity, &path).await?;
                     let current_candidate = session.tested_head(&pr).await?;
                     if current_candidate != source.oid {
                         return Err(ApiError::conflict(
@@ -1600,37 +1654,16 @@ async fn publish_merge(
 
 async fn resolve_repo_path(state: &AppState, raw: &str) -> Result<PathBuf, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let storage = crate::repository_catalog::resolve_storage(pool, raw).await?;
+    let storage = crate::repository_catalog::resolve_hosted(pool, raw)
+        .await?
+        .storage;
     let name = crate::git_host::validate_repo_name(&storage).map_err(ApiError::bad_request)?;
     Ok(state.git.root.join(format!("{name}.git")))
 }
 
-/// Resolves a user ref for bare repos: HEAD may be unset after fresh pushes,
-/// so fall back to main, then master only for the implicit HEAD.
-async fn resolve_view_ref(path: &std::path::Path, raw: &str) -> String {
-    let candidates: Vec<&str> = if raw == "HEAD" {
-        vec![raw, "main", "master"]
-    } else {
-        vec![raw]
-    };
-    for candidate in candidates {
-        let ok = tokio::process::Command::new("git")
-            .arg(format!("--git-dir={}", path.display()))
-            .args(["rev-parse", "--verify", &format!("{candidate}^{{commit}}")])
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-        if ok {
-            return candidate.to_string();
-        }
-    }
-    raw.to_string()
-}
-
 // ---- Code browsing: tree + blob (P0 git-server parity) ----
 
-#[utoipa::path(get, path = "/api/v1/repos/{repo}/tree", tag = "git", params(("repo" = String, Path), ("ref" = Option<String>, Query), ("path" = Option<String>, Query), ("limit" = Option<usize>, Query), ("offset" = Option<usize>, Query), ("search" = Option<String>, Query)), responses((status = 200, body = [TreeEntry])))]
+#[utoipa::path(get, path = "/api/v1/repos/{repo}/tree", tag = "git", params(("repo" = String, Path), ("ref" = Option<String>, Query), ("path" = Option<String>, Query), ("limit" = Option<usize>, Query), ("offset" = Option<usize>, Query), ("search" = Option<String>, Query)), responses((status = 200, body = [TreeEntry]), (status = 404, description = "Repository, ref or object not found")))]
 pub async fn list_tree(
     State(state): State<std::sync::Arc<AppState>>,
     AxumPath(repo): AxumPath<String>,
@@ -1642,7 +1675,6 @@ pub async fn list_tree(
         .as_deref()
         .filter(|r| !r.is_empty())
         .unwrap_or("HEAD");
-    let git_ref = resolve_view_ref(&path, git_ref).await;
     let subpath = params.path.as_deref().unwrap_or("");
     let spec = if subpath.is_empty() {
         git_ref.to_string()
@@ -1892,7 +1924,7 @@ impl TreeQuery {
     }
 }
 
-#[utoipa::path(get, path = "/api/v1/repos/{repo}/blob", tag = "git", params(("repo" = String, Path), ("ref" = Option<String>, Query), ("path" = String, Query)), responses((status = 200, body = BlobContent)))]
+#[utoipa::path(get, path = "/api/v1/repos/{repo}/blob", tag = "git", params(("repo" = String, Path), ("ref" = Option<String>, Query), ("path" = String, Query)), responses((status = 200, body = BlobContent), (status = 404, description = "Repository, ref or object not found")))]
 pub async fn get_blob(
     State(state): State<std::sync::Arc<AppState>>,
     AxumPath(repo): AxumPath<String>,
@@ -1904,8 +1936,7 @@ pub async fn get_blob(
         .as_deref()
         .filter(|r| !r.is_empty())
         .unwrap_or("HEAD");
-    let git_ref = resolve_view_ref(&path, git_ref).await;
-    Ok(Json(read_blob_content(&path, &git_ref, params.path).await?))
+    Ok(Json(read_blob_content(&path, git_ref, params.path).await?))
 }
 
 pub(crate) async fn read_blob_content(

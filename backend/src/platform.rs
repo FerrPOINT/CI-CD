@@ -41,10 +41,6 @@ pub fn routes() -> Router<Arc<AppState>> {
             axum::routing::delete(delete_runner),
         )
         .route(
-            "/api/v1/runners/{runner_id}/heartbeat",
-            post(runner_heartbeat),
-        )
-        .route(
             "/api/v1/projects/{project_id}/secrets",
             get(list_secrets).post(create_secret),
         )
@@ -218,7 +214,7 @@ async fn list_runners(State(state): State<Arc<AppState>>) -> ApiResult<Vec<Runne
 #[utoipa::path(post, path = "/api/v1/runners", tag = "runners", request_body = RegisterRunner, responses((status = 200, body = Runner), (status = 400)))]
 async fn register_runner(
     State(state): State<Arc<AppState>>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     Json(input): Json<RegisterRunner>,
 ) -> ApiResult<Runner> {
     let claims = claims.ok_or_else(ApiError::unauthorized)?.0;
@@ -241,17 +237,11 @@ async fn register_runner(
     tx.commit().await.map_err(ApiError::internal)?;
     Ok(Json(runner))
 }
-#[utoipa::path(post, path = "/api/v1/runners/{runner_id}/heartbeat", tag = "runners", params(("runner_id" = Uuid, Path)), responses((status = 410, description = "Legacy heartbeat is disabled; use the credential-authenticated runner protocol")))]
-async fn runner_heartbeat() -> Result<StatusCode, ApiError> {
-    Err(ApiError::gone(
-        "legacy heartbeat is disabled; use /api/v1/runner/heartbeat",
-    ))
-}
 #[utoipa::path(delete, path = "/api/v1/runners/{runner_id}", tag = "runners", params(("runner_id" = Uuid, Path)), responses((status = 200), (status = 404)))]
 async fn delete_runner(
     State(state): State<Arc<AppState>>,
     Path(runner_id): Path<Uuid>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
 ) -> ApiResult<serde_json::Value> {
     let claims = claims.ok_or_else(ApiError::unauthorized)?.0;
     let actor = claims.sub.to_string();
@@ -300,7 +290,7 @@ async fn list_secrets(
 async fn create_secret(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     Json(input): Json<CreateSecret>,
 ) -> ApiResult<SecretMetadata> {
     let claims = claims.ok_or_else(ApiError::unauthorized)?.0;
@@ -329,7 +319,7 @@ async fn create_secret(
 async fn delete_secret(
     State(state): State<Arc<AppState>>,
     Path(secret_id): Path<Uuid>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
 ) -> ApiResult<serde_json::Value> {
     let claims = claims.ok_or_else(ApiError::unauthorized)?.0;
     let actor = claims.sub.to_string();
@@ -772,7 +762,7 @@ pub async fn artifact_retention_loop_with_config(pool: PgPool, artifacts: Artifa
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
 pub(crate) struct Environment {
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<crate::domain::helm_deploy::KubernetesTarget>)]
+    #[schema(value_type = Option<cicd_domain::helm_deploy::KubernetesTarget>)]
     kubernetes_target: Option<serde_json::Value>,
     id: Uuid,
     project_id: Uuid,
@@ -786,7 +776,7 @@ pub(crate) struct Environment {
 }
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub(crate) struct CreateEnvironment {
-    kubernetes_target: Option<crate::domain::helm_deploy::KubernetesTarget>,
+    kubernetes_target: Option<cicd_domain::helm_deploy::KubernetesTarget>,
     name: String,
     url: Option<String>,
     #[serde(default)]
@@ -797,7 +787,7 @@ pub(crate) struct CreateEnvironment {
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub(crate) struct UpdateEnvironment {
     #[serde(default, deserialize_with = "nullable_kubernetes_target")]
-    kubernetes_target: Option<Option<crate::domain::helm_deploy::KubernetesTarget>>,
+    kubernetes_target: Option<Option<cicd_domain::helm_deploy::KubernetesTarget>>,
     name: Option<String>,
     url: Option<String>,
     status: Option<String>,
@@ -806,11 +796,11 @@ pub(crate) struct UpdateEnvironment {
 }
 fn nullable_kubernetes_target<'de, D>(
     deserializer: D,
-) -> Result<Option<Option<crate::domain::helm_deploy::KubernetesTarget>>, D::Error>
+) -> Result<Option<Option<cicd_domain::helm_deploy::KubernetesTarget>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    <Option<crate::domain::helm_deploy::KubernetesTarget> as serde::Deserialize>::deserialize(
+    <Option<cicd_domain::helm_deploy::KubernetesTarget> as serde::Deserialize>::deserialize(
         deserializer,
     )
     .map(Some)
@@ -991,7 +981,7 @@ async fn list_deployments(
 async fn get_deployment_request(
     State(state): State<Arc<AppState>>,
     Path((environment, key)): Path<(Uuid, Uuid)>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
 ) -> ApiResult<Deployment> {
     let actor = claims.ok_or_else(ApiError::unauthorized)?.0.sub.to_string();
     let db = pool(&state)?;
@@ -1014,7 +1004,7 @@ async fn get_deployment(
 async fn cancel_deployment(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
 ) -> Result<(StatusCode, Json<Deployment>), ApiError> {
     let claims = claims.ok_or_else(ApiError::unauthorized)?.0;
     let db = pool(&state)?;
@@ -1072,7 +1062,7 @@ async fn cancel_deployment(
 async fn create_deployment(
     State(state): State<Arc<AppState>>,
     Path(environment_id): Path<Uuid>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     Json(input): Json<CreateDeployment>,
 ) -> ApiResult<Deployment> {
     let claims = claims.ok_or_else(ApiError::unauthorized)?.0;
@@ -1123,7 +1113,7 @@ async fn create_deployment(
             .fetch_one(&mut *tx)
             .await
             .map_err(ApiError::internal)?;
-            if !crate::domain::image_build::valid_commit(git_ref) || !valid {
+            if !cicd_domain::image_build::valid_commit(git_ref) || !valid {
                 return Err(ApiError::conflict(
                     "Completed publication pipeline for this project and exact commit required",
                 ));
@@ -1271,7 +1261,7 @@ async fn list_deployment_approvals(
 #[utoipa::path(post, path = "/api/v1/deployments/{deployment_id}/approvals", tag = "environments", request_body = RecordDeploymentApproval, params(("deployment_id" = Uuid, Path)), responses((status = 200, body = Deployment), (status = 400), (status = 404), (status = 409)))]
 async fn record_deployment_approval(
     State(state): State<Arc<AppState>>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     Path(deployment_id): Path<Uuid>,
     Json(input): Json<RecordDeploymentApproval>,
 ) -> ApiResult<Deployment> {
@@ -1312,7 +1302,7 @@ async fn record_deployment_approval(
 async fn rollback_deployment(
     State(state): State<Arc<AppState>>,
     Path(deployment_id): Path<Uuid>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     Json(input): Json<RollbackDeployment>,
 ) -> ApiResult<Deployment> {
     let claims = claims.ok_or_else(ApiError::unauthorized)?.0;
@@ -1363,10 +1353,10 @@ async fn rollback_deployment(
         .unwrap_or(source.git_ref.as_str())
         .to_owned();
     if let Some(value) = source.runtime_input.as_ref() {
-        let snapshot: crate::domain::helm_deploy::DeploymentOffer =
+        let snapshot: cicd_domain::helm_deploy::DeploymentOffer =
             serde_json::from_value(value.clone())
                 .map_err(|_| ApiError::conflict("Rollback deployment snapshot is invalid"))?;
-        let observed: crate::domain::helm_deploy::DeploymentObservation = serde_json::from_value(
+        let observed: cicd_domain::helm_deploy::DeploymentObservation = serde_json::from_value(
             source
                 .runtime_receipt
                 .clone()
@@ -2621,7 +2611,7 @@ async fn replace_notification_rules(
 async fn put_notification_preferences(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
-    claims: axum::Extension<crate::auth::AccessClaims>,
+    claims: axum::Extension<cicd_app::auth::AccessClaims>,
     Json(input): Json<NotificationPreferenceInput>,
 ) -> ApiResult<NotificationPreference> {
     for channel in &input.muted_channels {
@@ -2657,7 +2647,7 @@ async fn put_notification_preferences(
 async fn get_notification_preferences(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
-    claims: axum::Extension<crate::auth::AccessClaims>,
+    claims: axum::Extension<cicd_app::auth::AccessClaims>,
 ) -> ApiResult<Option<NotificationPreference>> {
     let row = sqlx::query_as::<_, NotificationPreference>(
         "SELECT id, user_id, project_id, muted_channels, verbosity, created_at, updated_at \
@@ -3370,7 +3360,7 @@ async fn create_user(
     let pool = pool(&state)?;
     let user: User = sqlx::query_as("INSERT INTO users (id, username, role, enabled) VALUES ($1, $2, $3, $4) RETURNING id, username, role, enabled, created_at").bind(Uuid::new_v4()).bind(input.username.trim()).bind(input.role).bind(input.enabled.unwrap_or(true)).fetch_one(pool).await.map_err(ApiError::internal)?;
     if let Some(password) = input.password.as_deref().filter(|p| !p.is_empty()) {
-        let hash = crate::auth::hash_password(password)
+        let hash = cicd_app::auth::hash_password(password)
             .map_err(|_| ApiError::bad_request("password hashing failed"))?;
         sqlx::query("INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)")
             .bind(user.id)
@@ -3395,7 +3385,7 @@ async fn update_user(
     }
     let pool = pool(&state)?;
     if let Some(password) = input.password.as_deref().filter(|p| !p.is_empty()) {
-        let hash = crate::auth::hash_password(password)
+        let hash = cicd_app::auth::hash_password(password)
             .map_err(|_| ApiError::bad_request("password hashing failed"))?;
         sqlx::query("INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2) ON CONFLICT (user_id) DO UPDATE SET password_hash = EXCLUDED.password_hash, updated_at = now()")
             .bind(id)
@@ -3454,7 +3444,7 @@ async fn list_tokens(State(state): State<Arc<AppState>>) -> ApiResult<Vec<ApiTok
 #[utoipa::path(post, path = "/api/v1/api-tokens", tag = "tokens", request_body = CreateToken, responses((status = 200, body = CreatedToken), (status = 400)))]
 async fn create_token(
     State(state): State<Arc<AppState>>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     Json(input): Json<CreateToken>,
 ) -> ApiResult<CreatedToken> {
     if std::env::var_os("CICD_AUTH__CENTRAL_JWKS_URI").is_some() {
@@ -3812,14 +3802,14 @@ mod tests {
     #[test]
     fn artifact_names_reject_path_and_header_breakers() {
         assert!(valid_artifact_name("report.txt"));
-        assert!(valid_artifact_name("отчёт.txt"));
+        assert!(valid_artifact_name("РѕС‚С‡С‘С‚.txt"));
         assert!(!valid_artifact_name("../report.txt"));
         assert!(!valid_artifact_name("bad\"name.txt"));
         assert!(!valid_artifact_name("bad\nname.txt"));
     }
     #[test]
     fn artifact_content_disposition_is_header_safe() {
-        let header = artifact_content_disposition("отчёт final.txt");
+        let header = artifact_content_disposition("РѕС‚С‡С‘С‚ final.txt");
         assert!(header.is_ascii());
         assert!(header.contains("filename=\""));
         assert!(header.contains("filename*=UTF-8''"));
@@ -3988,7 +3978,7 @@ fn default_member_role() -> String {
 }
 
 fn require_admin_claims(
-    claims: &Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: &Option<axum::Extension<cicd_app::auth::AccessClaims>>,
 ) -> Result<(), ApiError> {
     match claims {
         Some(axum::Extension(c)) if c.role == crate::authz::Role::Admin.as_str() => Ok(()),
@@ -4000,7 +3990,7 @@ fn require_admin_claims(
 #[utoipa::path(get, path = "/api/v1/admin/tenants", tag = "tenants", responses((status = 200, body = [Tenant])))]
 async fn list_tenants(
     State(state): State<Arc<AppState>>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
 ) -> ApiResult<Vec<Tenant>> {
     require_admin_claims(&claims)?;
     let db = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
@@ -4018,7 +4008,7 @@ async fn list_tenants(
 #[utoipa::path(post, path = "/api/v1/admin/tenants", tag = "tenants", request_body = CreateTenantInput, responses((status = 201, body = Tenant)))]
 async fn create_tenant(
     State(state): State<Arc<AppState>>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     axum::Json(input): axum::Json<CreateTenantInput>,
 ) -> Result<(StatusCode, Json<Tenant>), ApiError> {
     require_admin_claims(&claims)?;
@@ -4059,7 +4049,7 @@ async fn create_tenant(
 #[utoipa::path(get, path = "/api/v1/admin/tenants/{tenant_id}", tag = "tenants", responses((status = 200, body = Tenant)))]
 async fn get_tenant(
     State(state): State<Arc<AppState>>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     Path(tenant_id): Path<Uuid>,
 ) -> ApiResult<Tenant> {
     require_admin_claims(&claims)?;
@@ -4078,7 +4068,7 @@ async fn get_tenant(
 #[utoipa::path(post, path = "/api/v1/admin/tenants/{tenant_id}/memberships", tag = "tenants", request_body = TenantMembershipInput, responses((status = 201)))]
 async fn add_tenant_membership(
     State(state): State<Arc<AppState>>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     Path(tenant_id): Path<Uuid>,
     axum::Json(input): axum::Json<TenantMembershipInput>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
@@ -4108,7 +4098,7 @@ async fn add_tenant_membership(
 #[utoipa::path(delete, path = "/api/v1/admin/tenants/{tenant_id}/memberships/{user_id}", tag = "tenants", responses((status = 204)))]
 async fn remove_tenant_membership(
     State(state): State<Arc<AppState>>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     Path((tenant_id, user_id)): Path<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
     require_admin_claims(&claims)?;
@@ -4125,7 +4115,7 @@ async fn remove_tenant_membership(
 #[utoipa::path(get, path = "/api/v1/admin/service-accounts", tag = "service-accounts", responses((status = 200, body = [ServiceAccount])))]
 async fn list_service_accounts(
     State(state): State<Arc<AppState>>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
 ) -> ApiResult<Vec<ServiceAccount>> {
     require_admin_claims(&claims)?;
     Ok(Json(
@@ -4149,7 +4139,7 @@ pub(crate) struct CreateServiceAccount {
 #[utoipa::path(post, path = "/api/v1/admin/service-accounts", tag = "service-accounts", request_body = CreateServiceAccount, responses((status = 201, body = ServiceAccount), (status = 400), (status = 403)))]
 async fn create_service_account(
     State(state): State<Arc<AppState>>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     Json(input): Json<CreateServiceAccount>,
 ) -> Result<(StatusCode, Json<ServiceAccount>), ApiError> {
     require_admin_claims(&claims)?;
@@ -4199,7 +4189,7 @@ pub(crate) struct UpdateServiceAccount {
 #[utoipa::path(patch, path = "/api/v1/admin/service-accounts/{account_id}", tag = "service-accounts", request_body = UpdateServiceAccount, params(("account_id" = Uuid, Path)), responses((status = 200, body = ServiceAccount), (status = 404), (status = 403)))]
 async fn update_service_account(
     State(state): State<Arc<AppState>>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     Path(account_id): Path<Uuid>,
     Json(input): Json<UpdateServiceAccount>,
 ) -> Result<Json<ServiceAccount>, ApiError> {
@@ -4254,7 +4244,7 @@ pub(crate) struct IssuedServiceAccountToken {
 #[utoipa::path(post, path = "/api/v1/admin/service-accounts/{account_id}/tokens", tag = "service-accounts", request_body = IssueServiceAccountToken, params(("account_id" = Uuid, Path)), responses((status = 201, body = IssuedServiceAccountToken), (status = 404), (status = 403)))]
 async fn issue_service_account_token(
     State(state): State<Arc<AppState>>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     Path(account_id): Path<Uuid>,
     Json(input): Json<IssueServiceAccountToken>,
 ) -> Result<(StatusCode, Json<IssuedServiceAccountToken>), ApiError> {
@@ -4338,7 +4328,7 @@ async fn issue_service_account_token(
 #[utoipa::path(get, path = "/api/v1/auth/principal", tag = "auth", responses((status = 200), (status = 401)))]
 pub(crate) async fn auth_principal(
     State(state): State<Arc<AppState>>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
 ) -> ApiResult<serde_json::Value> {
     let _ = &state;
     let Some(axum::Extension(claims)) = claims else {

@@ -276,15 +276,6 @@ fi
         write_private(&target, script.as_bytes()).map_err(io_error)
     }
 
-    pub(super) fn task_candidate(
-        &self,
-        authorization: &crate::task_git::Authorization,
-        internal: &str,
-        port: u16,
-    ) -> Result<(), ApiError> {
-        crate::task_git::hooks::install(&self.directory, authorization, internal, port)
-    }
-
     pub(super) fn developer_candidate(
         &self,
         authorization: &crate::development_workspaces::machine_git::Authorization,

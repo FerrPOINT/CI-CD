@@ -11,8 +11,10 @@ use axum::http::{HeaderMap, header};
 use base64::Engine;
 use cicd_infra::development_workspace as store;
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path};
+use std::{fs, io::Write, path::Path};
 use uuid::Uuid;
+
+use crate::repository_catalog::{HostedRepository, resolve_hosted};
 
 const PURPOSE: &str = "forge/development-workspace-git/v1";
 
@@ -34,9 +36,7 @@ struct Ticket {
 
 // Required nullable field: explicit null carries the same persistent root;
 // an absent field is corrupt custody, never an unbounded default.
-fn required_bound<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<i64>, D::Error> {
+fn required_bound<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
     Option::<i64>::deserialize(deserializer)
 }
 
@@ -72,7 +72,7 @@ pub(crate) async fn admit(
     repo: &str,
     headers: &HeaderMap,
     write: bool,
-) -> Result<Option<Authorization>, ApiError> {
+) -> Result<Option<(HostedRepository, Authorization)>, ApiError> {
     let Some(raw) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -110,22 +110,16 @@ pub(crate) async fn admit(
     let workspace = store::workspace(pool, workspace_id)
         .await
         .map_err(super::error)?;
-    let storage = crate::repository_catalog::resolve_storage(pool, repo).await?;
+    let repository = resolve_hosted(pool, repo).await?;
     let session = store::session(pool, workspace_id)
         .await
         .map_err(super::error)?
         .filter(|s| s.actor_id == identity.claims.sub && s.owner_subject == subject)
         .ok_or_else(ApiError::forbidden)?;
-    let assignment: WorkspaceAssignment = serde_json::from_value(
-        session
-            .machine_assignment
-            .clone()
-            .ok_or_else(ApiError::forbidden)?,
-    )
-    .map_err(|_| ApiError::forbidden())?;
-    if !assignment.is_developer() {
-        return Err(ApiError::forbidden());
-    }
+    let assignment: WorkspaceAssignment =
+        serde_json::from_value(session.machine_assignment.clone().ok_or_else(ApiError::forbidden)?)
+            .map_err(|_| ApiError::forbidden())?;
+    if !assignment.is_developer() { return Err(ApiError::forbidden()); }
     let verified = identity.central.ok_or_else(ApiError::forbidden)?;
     let issuer = verified.issuer.clone();
     let proof = machine::confirm_identity(
@@ -142,19 +136,21 @@ pub(crate) async fn admit(
         },
     )
     .await?;
-    let repository: Uuid = sqlx::query_scalar(
-        "SELECT id FROM repository_catalog
-         WHERE storage_name=$1 AND group_id=$2 AND kind='hosted' AND ready",
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM repository_catalog
+         WHERE id=$1 AND group_id=$2 AND kind='hosted' AND ready)",
     )
-    .bind(storage)
+    .bind(repository.id)
     .bind(proof.source_group)
-    .fetch_optional(pool)
+    .fetch_one(pool)
     .await
-    .map_err(ApiError::internal)?
-    .ok_or_else(ApiError::forbidden)?;
+    .map_err(ApiError::internal)?;
+    if !allowed {
+        return Err(ApiError::forbidden());
+    }
     let prepared_commit = if write {
-        machine::repository_access(pool, identity.claims.sub, repository, true).await?;
-        Some(prepared_source(&workspace, &session, repository)?.to_owned())
+        machine::repository_access(pool, identity.claims.sub, repository.id, true).await?;
+        Some(prepared_source(&workspace, &session, repository.id)?.to_owned())
     } else {
         None
     };
@@ -162,7 +158,7 @@ pub(crate) async fn admit(
         let ticket = Ticket {
             purpose: PURPOSE.into(),
             workspace: workspace_id,
-            repository,
+            repository: repository.id,
             actor: identity.claims.sub,
             subject,
             issuer,
@@ -179,12 +175,15 @@ pub(crate) async fn admit(
     } else {
         None
     };
-    Ok(Some(Authorization {
-        deadline: proof.clock,
-        source: proof.assignment.source,
-        sealed,
-        prepared_commit,
-    }))
+    Ok(Some((
+        repository,
+        Authorization {
+            deadline: proof.clock,
+            source: proof.assignment.source,
+            sealed,
+            prepared_commit,
+        },
+    )))
 }
 
 fn prepared_source<'a>(
@@ -195,26 +194,20 @@ fn prepared_source<'a>(
     if workspace.preparation != "prepared" || session.sources != workspace.sources {
         return Err(ApiError::forbidden());
     }
-    session
-        .sources
-        .as_array()
-        .and_then(|sources| {
-            sources
-                .iter()
-                .find(|source| source["repository_id"] == repository.to_string())
-        })
+    session.sources.as_array()
+        .and_then(|sources| sources.iter().find(|source| source["repository_id"] == repository.to_string()))
         .and_then(|source| source["commit"].as_str())
         .filter(|commit| commit.len() == 40 && commit.bytes().all(|c| c.is_ascii_hexdigit()))
         .ok_or_else(ApiError::forbidden)
 }
 
 #[utoipa::path(post,operation_id="forge_development_workspace_git_check",path="/api/v1/internal/development-workspace-git-check",tag="git",
-    request_body=CandidateCheck,responses((status=200,body=crate::task_git::CandidateCheckReadback),(status=400),(status=401),(status=403),(status=409),(status=422),(status=503)))]
+    request_body=CandidateCheck,responses((status=200,body=CandidateCheckReadback),(status=400),(status=401),(status=403),(status=409),(status=422),(status=503)))]
 pub(crate) async fn callback(
     axum::extract::State(state): axum::extract::State<std::sync::Arc<AppState>>,
     headers: HeaderMap,
     axum::Json(request): axum::Json<CandidateCheck>,
-) -> Result<axum::Json<crate::task_git::CandidateCheckReadback>, ApiError> {
+) -> Result<axum::Json<CandidateCheckReadback>, ApiError> {
     check_callback(&state, &headers, request)
         .await
         .map(axum::Json)
@@ -224,7 +217,7 @@ async fn check_callback(
     state: &AppState,
     headers: &HeaderMap,
     request: CandidateCheck,
-) -> Result<crate::task_git::CandidateCheckReadback, ApiError> {
+) -> Result<CandidateCheckReadback, ApiError> {
     let internal = state
         .git
         .internal_token
@@ -244,11 +237,7 @@ async fn check_callback(
         crate::platform::decrypt_secret(&request.developer_workspace, &state.config.secrets)
             .map_err(|_| ApiError::forbidden())?;
     let ticket: Ticket = serde_json::from_str(&plain).map_err(|_| ApiError::forbidden())?;
-    if ticket.purpose != PURPOSE
-        || ticket
-            .until
-            .is_some_and(|until| chrono::Utc::now().timestamp() >= until)
-    {
+    if ticket.purpose != PURPOSE || ticket.until.is_some_and(|until| chrono::Utc::now().timestamp() >= until) {
         return Err(ApiError::forbidden());
     }
     let pool = super::pool(state)?;
@@ -260,16 +249,10 @@ async fn check_callback(
         .map_err(super::error)?
         .filter(|s| s.actor_id == ticket.actor && s.owner_subject == ticket.subject)
         .ok_or_else(ApiError::forbidden)?;
-    let current: WorkspaceAssignment = serde_json::from_value(
-        session
-            .machine_assignment
-            .clone()
-            .ok_or_else(ApiError::forbidden)?,
-    )
-    .map_err(|_| ApiError::forbidden())?;
-    if !current.is_developer() {
-        return Err(ApiError::forbidden());
-    }
+    let current: WorkspaceAssignment =
+        serde_json::from_value(session.machine_assignment.clone().ok_or_else(ApiError::forbidden)?)
+            .map_err(|_| ApiError::forbidden())?;
+    if !current.is_developer() { return Err(ApiError::forbidden()); }
     ticket.assignment.require_same(&current)?;
     let verified = crate::central_auth::try_verified_central(&ticket.token)
         .await?
@@ -306,11 +289,78 @@ async fn check_callback(
     } else {
         proof.clock.require()?;
     }
-    Ok(crate::task_git::CandidateCheckReadback {
+    Ok(CandidateCheckReadback {
         verified: true,
         triggered: false,
     })
 }
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct CandidateCheckReadback {
+    pub verified: bool,
+    pub triggered: bool,
+}
+
+fn error() -> ApiError {
+    ApiError::service_unavailable("Private workspace Git hook unavailable")
+}
+
+fn quote(path: &Path) -> Result<String, ApiError> {
+    Ok(format!(
+        "'{}'",
+        path.to_str().ok_or_else(error)?.replace('\'', "'\\''")
+    ))
+}
+
+fn write(path: &Path, data: &[u8], executable: bool) -> Result<(), ApiError> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(if executable { 0o700 } else { 0o600 });
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
+    options
+        .open(path)
+        .and_then(|mut f| {
+            f.write_all(data)?;
+            f.sync_all()
+        })
+        .map_err(|_| error())
+}
+
+// Includes exact-line checking again at reference-transaction/prepared, after custom hooks.
+const CHECK: &str = r#"set -eu
+umask 077
+export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_OPTIONAL_LOCKS=0
+cat > "$dir/task-updates"
+deny() {
+    printf 'Forge: %s\n' "$1" >&2
+    exit 1
+}
+cmp -s "$dir/task-updates" "$dir/expected-update" || deny 'Git update does not match the authorized candidate.'
+read -r old new ref < "$dir/expected-update"
+default=$(git symbolic-ref --quiet HEAD) || deny 'Repository default branch could not be confirmed.'
+test "$default" != "$ref" || deny 'The candidate cannot update the default branch.'
+test "$(git cat-file -t "$new")" = commit || deny 'The candidate commit is missing in the received pack.'
+base=$(cat "$dir/base")
+git merge-base --is-ancestor "$base" "$new" || deny 'The candidate is not based on the assigned commit.'
+if test "$old" = 0000000000000000000000000000000000000000; then
+    if git show-ref --verify --quiet "$ref"; then
+        deny 'The candidate branch appeared during the push.'
+    else
+        test "$?" -eq 1 || deny 'The candidate branch could not be verified.'
+    fi
+else
+    test "$(git rev-parse --verify "$ref")" = "$old" || deny 'The candidate branch moved during the push.'
+    git merge-base --is-ancestor "$old" "$new" || deny 'The candidate branch update must fast-forward.'
+fi
+curl --disable --silent --fail --max-time 3 --max-redirs 0 --noproxy '*' --proto '=http' \
+    --header @"$dir/child-headers" --header 'content-type: application/json' \
+    --data-binary @"$dir/context.json" "$callback" >/dev/null 2>&1 || deny "Assignment verification failed (curl $?)."
+"#;
 
 const PRE_RECEIVE: &str = r#"set -eu
 umask 077
@@ -335,7 +385,6 @@ pub(crate) fn install(
     internal: &str,
     port: u16,
 ) -> Result<(), ApiError> {
-    use crate::task_git::hooks::{CHECK, quote, write};
     let error = || ApiError::service_unavailable("Private workspace Git hook unavailable");
     if internal.is_empty() || !internal.bytes().all(|b| b.is_ascii_graphic()) || port == 0 {
         return Err(error());
@@ -409,31 +458,26 @@ pub(crate) fn install(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    pub(crate) fn authorization(
-        source: serde_json::Value,
-        deadline: GitDeadline,
-        prepared_commit: &str,
-    ) -> Authorization {
+    pub(crate) fn authorization(source: serde_json::Value, deadline: GitDeadline) -> Authorization {
         Authorization {
             source,
             deadline,
             sealed: Some("synthetic-server-ciphertext".into()),
-            prepared_commit: Some(prepared_commit.into()),
+            prepared_commit: Some("a".repeat(40)),
         }
     }
     #[test]
     fn private_git_check_cannot_fall_back_to_an_ordinary_pipeline_notification() {
         let body = serde_json::json!({"developer_workspace":"synthetic-ciphertext"});
         assert!(serde_json::from_value::<CandidateCheck>(body.clone()).is_ok());
-        assert!(serde_json::from_value::<crate::task_git::CandidateCheck>(body.clone()).is_err());
-        assert!(serde_json::from_value::<crate::task_git::PushRequest>(body).is_err());
+        assert!(serde_json::from_value::<crate::git_host::GitPushEvent>(body).is_err());
         for body in [
             serde_json::json!({"developer_workspace":123}),
             serde_json::json!({"developer_workspace":"synthetic-ciphertext","task_candidate":{}}),
             serde_json::json!({"developer_workspace":"synthetic-ciphertext","ref":"main"}),
         ] {
             assert!(serde_json::from_value::<CandidateCheck>(body.clone()).is_err());
-            assert!(serde_json::from_value::<crate::task_git::PushRequest>(body).is_err());
+            assert!(serde_json::from_value::<crate::git_host::GitPushEvent>(body).is_err());
         }
     }
     #[test]
@@ -457,23 +501,13 @@ pub(crate) mod tests {
                 stage: "Development".into(),
                 source: serde_json::json!({}),
             },
-            token: "sdlc_pat_fixture_same_root".into(),
+            token: "pdlc_pat_fixture_same_root".into(),
             until: None,
         };
         let mut wire = serde_json::to_value(ticket).unwrap();
-        assert_eq!(
-            serde_json::from_value::<Ticket>(wire.clone())
-                .unwrap()
-                .until,
-            None
-        );
+        assert_eq!(serde_json::from_value::<Ticket>(wire.clone()).unwrap().until, None);
         wire["until"] = serde_json::json!(123);
-        assert_eq!(
-            serde_json::from_value::<Ticket>(wire.clone())
-                .unwrap()
-                .until,
-            Some(123)
-        );
+        assert_eq!(serde_json::from_value::<Ticket>(wire.clone()).unwrap().until, Some(123));
         wire["until"] = serde_json::json!("never");
         assert!(serde_json::from_value::<Ticket>(wire.clone()).is_err());
         wire.as_object_mut().unwrap().remove("until");
@@ -497,3 +531,7 @@ pub(crate) mod tests {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "machine_git_native_tests.rs"]
+mod native_tests;

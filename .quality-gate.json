@@ -6,7 +6,8 @@
       "docs/**",
       "*.md",
       "LICENSE",
-      "plans/**"
+      "plans/**",
+      "readme-requirements.json"
     ],
     "frontend": [
       "frontend/**",
@@ -98,7 +99,6 @@
         "-m",
         "unittest",
         "scripts.tests.test_postgres_rejection",
-        "scripts.tests.test_base_stand_backup",
         "scripts.tests.test_backend_dockerfile",
         "scripts.tests.test_verify_docs",
         "-q"
@@ -138,7 +138,6 @@
         "backend/Cargo.toml",
         "backend/*/Cargo.toml",
         "scripts/tests/test_build_selection.py",
-        "scripts/tests/test_base_stand_backup.py",
         "scripts/tests/test_postgres_rejection.py",
         "scripts/tests/test_performance_selection.py"
       ]
@@ -342,7 +341,7 @@
         "-euo",
         "pipefail",
         "-c",
-        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace -- --test-threads=1"
+        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets --features cicd-server/integration,cicd-cli/integration -- -D warnings; cargo test --locked --workspace --features cicd-server/integration,cicd-cli/integration -- --test-threads=1"
       ],
       "cwd": "backend",
       "inputs": [
@@ -959,7 +958,7 @@
         "-euo",
         "pipefail",
         "-c",
-        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace -- --test-threads=1"
+        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets --features cicd-server/integration,cicd-cli/integration -- -D warnings; cargo test --locked --workspace --features cicd-server/integration,cicd-cli/integration -- --test-threads=1"
       ],
       "cwd": "backend",
       "inputs": [
@@ -1002,7 +1001,7 @@
         "-euo",
         "pipefail",
         "-c",
-        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace -- --test-threads=1"
+        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets --features cicd-server/integration,cicd-cli/integration -- -D warnings; cargo test --locked --workspace --features cicd-server/integration,cicd-cli/integration -- --test-threads=1"
       ],
       "cwd": "backend",
       "inputs": [
@@ -1045,7 +1044,7 @@
         "-euo",
         "pipefail",
         "-c",
-        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace -- --test-threads=1"
+        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets --features cicd-server/integration,cicd-cli/integration -- -D warnings; cargo test --locked --workspace --features cicd-server/integration,cicd-cli/integration -- --test-threads=1"
       ],
       "cwd": "backend",
       "inputs": [
@@ -1088,7 +1087,7 @@
         "-euo",
         "pipefail",
         "-c",
-        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace -- --test-threads=1"
+        "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets --features cicd-server/integration,cicd-cli/integration -- -D warnings; cargo test --locked --workspace --features cicd-server/integration,cicd-cli/integration -- --test-threads=1"
       ],
       "cwd": "backend",
       "inputs": [

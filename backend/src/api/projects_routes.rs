@@ -14,7 +14,7 @@ use uuid::Uuid;
 #[utoipa::path(post, path="/api/v1/projects", tag="projects", request_body=CreateProject, responses((status=200, body=Project), (status=400, description="validation error")))]
 pub(crate) async fn create_project(
     State(state): State<Arc<AppState>>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     Json(input): Json<CreateProject>,
 ) -> ApiResult<Project> {
     if input.name.trim().is_empty() || input.repository_url.trim().is_empty() {
@@ -50,7 +50,7 @@ pub(crate) async fn create_project(
 #[utoipa::path(get, path="/api/v1/projects", tag="projects", params(PageParams), responses((status=200, body=[Project])))]
 pub(crate) async fn list_projects(
     State(state): State<Arc<AppState>>,
-    claims: Option<axum::Extension<crate::auth::AccessClaims>>,
+    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     axum::extract::Query(page): axum::extract::Query<PageParams>,
 ) -> ApiResult<Vec<Project>> {
     let (limit, offset) = page.bounded();
@@ -426,20 +426,9 @@ pub(crate) async fn enroll_default_agents(
     }) {
         return Err(ApiError::forbidden());
     }
-    let binding: Option<(Uuid, Uuid, Uuid)> = sqlx::query_as("SELECT r.group_id,b.registry_instance_id,b.namespace_id FROM projects p JOIN repository_catalog r ON r.id=p.repository_id JOIN forge_namespace_bindings b ON b.resource_id=r.group_id JOIN forge_workspace_projects w ON w.registry_instance_id=b.registry_instance_id AND w.namespace_id=b.namespace_id WHERE p.id=$1 AND r.id=$2 AND r.ready AND b.state='active' AND w.state='active' FOR UPDATE OF p FOR SHARE OF r,b,w")
+    let binding: Option<Uuid> = sqlx::query_scalar("SELECT p.id FROM projects p JOIN repository_catalog r ON r.id=p.repository_id JOIN forge_space_catalog c ON c.group_id=r.group_id WHERE p.id=$1 AND r.id=$2 AND r.ready AND c.state='active' FOR UPDATE OF p FOR SHARE OF r,c")
         .bind(project).bind(repository).fetch_optional(&mut **tx).await.map_err(ApiError::internal)?;
-    let (group, registry, namespace) =
-        binding.ok_or_else(|| ApiError::conflict("default_agent_project_binding_required"))?;
-    let command = crate::namespace::binding_on(&mut **tx, group)
-        .await?
-        .ok_or_else(|| ApiError::conflict("default_agent_project_binding_required"))?;
-    if command.state != "active"
-        || command.resource.resource_id != group
-        || command.namespace.registry_instance_id != registry
-        || command.namespace.namespace_id != namespace
-    {
-        return Err(ApiError::conflict("default_agent_project_binding_changed"));
-    }
+    binding.ok_or_else(|| ApiError::conflict("default_agent_project_binding_required"))?;
     for (subject, profession) in subjects {
         let user: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE central_sub=$1 AND role='service_account' AND enabled FOR SHARE")
             .bind(subject.to_string()).fetch_optional(&mut **tx).await.map_err(ApiError::internal)?;

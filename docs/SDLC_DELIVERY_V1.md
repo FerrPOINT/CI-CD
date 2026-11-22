@@ -138,7 +138,7 @@ Existing blocked ledger/API не вызывают primitive и не меняют
 Нет новой migration, runner execution, scheduler, model commands или credentials.
 Этот исторический filesystem slice сам не реализует Tracker source binding.
 Counterpart теперь реализован в [Task Tracker #165](https://github.com/FerrPOINT/task-tracker/pull/165);
-текущий контракт описан в [task candidate Git](OWN_TASK_CANDIDATE_GIT.md).
+текущий контракт описан в [Git назначенного workspace](DEVELOPMENT_WORKSPACES.md).
 Наличие исходников не подтверждает установку совместимого Tracker или live admission:
 включать HTTP preparation только по caller payload по-прежнему запрещено.
 Полный native admission нужен перед agent dispatch, не для изолированной

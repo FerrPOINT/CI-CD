@@ -40,7 +40,7 @@ async fn post(
 ) -> Value {
     let response = http
         .post(format!("{origin}{path}"))
-        .bearer_auth("sdlc_pat_fixture_product_roles")
+        .bearer_auth("pdlc_pat_fixture_product_roles")
         .json(input)
         .send()
         .await
@@ -90,7 +90,7 @@ async fn delayed_post(
     tokio::spawn(async move {
         client
             .post(url)
-            .bearer_auth("sdlc_pat_fixture_product_roles")
+            .bearer_auth("pdlc_pat_fixture_product_roles")
             .json(&input)
             .send()
             .await
@@ -117,6 +117,9 @@ pub(super) async fn verify(
 ) {
     let (name, repository, canonical) = visible;
     let (hidden_name, hidden_id) = hidden;
+    let hidden_public: String = sqlx::query_scalar(
+        "SELECT g.slug||'/'||r.slug FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id WHERE r.id=$1",
+    ).bind(hidden_id).fetch_one(pool).await.unwrap();
     let saved = profile.read().unwrap().clone();
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(8))
@@ -160,7 +163,10 @@ pub(super) async fn verify(
         .unwrap();
     for path in [
         format!("/api/v1/catalog/repositories/{hidden_id}/pulls"),
-        format!("/api/v1/repos/{}/pulls", hidden_name.replace('-', "%2D")),
+        format!(
+            "/api/v1/repos/{}/pulls",
+            hidden_public.replace('/', "%2F").replace('-', "%2D")
+        ),
     ] {
         post(&http, origin, &path, &input, 403).await;
     }
@@ -256,15 +262,17 @@ pub(super) async fn verify(
     );
     println!("PR create/action scopes, owner aliases, viewer denial and SQL expiry rollback: PASS");
     // Task-link metadata is the same repository-owned resource, not a separate bypass.
+    let primary: Value = sqlx::query_scalar("SELECT jsonb_build_object('tracker_instance_id',primary_tracker_instance_id,'task_id',primary_task_id) FROM pull_requests WHERE repository_id=$1 AND number=1")
+        .bind(repository).fetch_one(pool).await.unwrap();
     let tracker = Uuid::new_v4();
     let task = Uuid::new_v4();
     let inserted=sqlx::query(
-        "INSERT INTO pull_task_links(pull_request_id,repository_id,tracker_instance_id,task_id,registry_instance_id,namespace_id,source_commit_sha,created_by_user_id,task_key_snapshot) SELECT p.id,p.repository_id,$2,$3,b.registry_instance_id,b.namespace_id,$4,u.id,'TASK-42' FROM pull_requests p JOIN repository_catalog r ON r.id=p.repository_id JOIN forge_namespace_bindings b ON b.resource_id=r.group_id JOIN users u ON u.central_sub=$5 WHERE p.repository_id=$1 AND p.number=1",
+        "INSERT INTO pull_task_links(pull_request_id,repository_id,tracker_instance_id,task_id,registry_instance_id,namespace_id,source_commit_sha,created_by_user_id,task_key_snapshot) SELECT p.id,p.repository_id,$2,$3,b.registry_instance_id,b.space_id,$4,u.id,'TASK-42' FROM pull_requests p JOIN repository_catalog r ON r.id=p.repository_id JOIN forge_space_catalog b ON b.group_id=r.group_id JOIN users u ON u.central_sub=$5 WHERE p.repository_id=$1 AND p.number=1",
     ).bind(repository).bind(tracker).bind(task).bind(&base).bind(saved.subject.to_string()).execute(pool).await.unwrap();
     assert_eq!(inserted.rows_affected(), 1);
     for (path, expected) in [
         (
-            format!("/api/v1/catalog/repositories/{repository}/pulls/1/tasks?limit=1"),
+            format!("/api/v1/catalog/repositories/{repository}/pulls/1/tasks"),
             200,
         ),
         (
@@ -274,7 +282,7 @@ pub(super) async fn verify(
     ] {
         let response = http
             .get(format!("{origin}{path}"))
-            .bearer_auth("sdlc_pat_fixture_product_roles")
+            .bearer_auth("pdlc_pat_fixture_product_roles")
             .send()
             .await
             .unwrap();
@@ -283,8 +291,25 @@ pub(super) async fn verify(
         assert_eq!(status.as_u16(), expected, "task links: {text}");
         if expected == 200 {
             let value: Value = serde_json::from_str(&text).unwrap();
-            assert_eq!(value[0]["task_key"], "TASK-42");
-            assert_eq!(value[0]["task"]["task_id"], task.to_string());
+            let links = value.as_array().unwrap();
+            assert_eq!(
+                links.len(),
+                2,
+                "primary and additional task links are retained"
+            );
+            let added = links
+                .iter()
+                .find(|link| {
+                    link["task"]["task_id"] == task.to_string()
+                        && link["task"]["tracker_instance_id"] == tracker.to_string()
+                })
+                .unwrap();
+            assert_eq!(added["task_key"], "TASK-42");
+            assert!(
+                links
+                    .iter()
+                    .any(|link| link["task"] == primary && link["task_key"] == "FIXTURE-1")
+            );
         } else {
             assert!(!text.contains("TASK-42"));
         }
@@ -328,7 +353,7 @@ pub(super) async fn verify(
     )
     .await;
     let inserted = sqlx::query(
-        "INSERT INTO pull_task_links(pull_request_id,repository_id,tracker_instance_id,task_id,registry_instance_id,namespace_id,source_commit_sha,created_by_user_id,task_key_snapshot) SELECT p.id,p.repository_id,$2,$3,b.registry_instance_id,b.namespace_id,$4,u.id,'HIDDEN-42' FROM pull_requests p JOIN repository_catalog r ON r.id=p.repository_id JOIN forge_namespace_bindings b ON b.resource_id=r.group_id JOIN users u ON u.central_sub=$5 WHERE p.repository_id=$1 AND p.number=1",
+        "INSERT INTO pull_task_links(pull_request_id,repository_id,tracker_instance_id,task_id,registry_instance_id,namespace_id,source_commit_sha,created_by_user_id,task_key_snapshot) SELECT p.id,p.repository_id,$2,$3,b.registry_instance_id,b.space_id,$4,u.id,'HIDDEN-42' FROM pull_requests p JOIN repository_catalog r ON r.id=p.repository_id JOIN forge_space_catalog b ON b.group_id=r.group_id JOIN users u ON u.central_sub=$5 WHERE p.repository_id=$1 AND p.number=1",
     ).bind(hidden_id).bind(tracker).bind(task).bind(&hidden_base).bind(saved.subject.to_string()).execute(pool).await.unwrap();
     assert_eq!(inserted.rows_affected(), 1);
     post(

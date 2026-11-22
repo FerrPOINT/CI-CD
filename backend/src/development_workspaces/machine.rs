@@ -5,9 +5,9 @@ use super::{
 };
 use crate::{
     api::{ApiError, AppState, authz_mw::VerifiedRequestIdentity},
-    auth::AccessClaims,
     git_host::GitDeadline,
 };
+use cicd_app::auth::AccessClaims;
 use cicd_domain::development_workspace::WorkspaceAction;
 use cicd_infra::development_workspace::{self as store, Workspace};
 use pdlc_auth_core::service_bridge::VerifiedCentralToken;
@@ -142,14 +142,9 @@ fn target(method: &str, path: &str) -> Option<Target> {
         {
             Some(Target::Storage)
         }
-        [
-            "catalog",
-            "repositories",
-            repository,
-            "pulls",
-            number,
-            "action",
-        ] if method == "POST" && number.parse::<u32>().is_ok_and(|n| n > 0) => {
+        ["catalog", "repositories", repository, "pulls", number, "action"]
+            if method == "POST" && number.parse::<u32>().is_ok_and(|n| n > 0) =>
+        {
             Some(Target::Repository(canonical(repository)?))
         }
         [
@@ -281,9 +276,7 @@ pub(crate) async fn authenticate(
         },
         Target::Storage => {
             let storage = decoded_repository.ok_or_else(ApiError::forbidden)?;
-            let storage = crate::repository_catalog::resolve_storage(pool, storage).await?;
-            let repository = sqlx::query_scalar("SELECT id FROM repository_catalog WHERE storage_name=$1")
-                .bind(storage).fetch_one(pool).await.map_err(ApiError::internal)?;
+            let repository = crate::repository_catalog::resolve_hosted(pool, storage).await?.id;
             repository_access(pool, actor, repository, method != "GET").await?;
             None
         },
@@ -340,11 +333,8 @@ async fn repository_membership(
 ) -> Result<(), ApiError> {
     let select = "SELECT p.id FROM repository_catalog r
         LEFT JOIN git_groups g ON g.id=r.group_id
-        LEFT JOIN forge_namespace_bindings b ON b.resource_id=g.id
-        LEFT JOIN forge_workspace_projects w USING (registry_instance_id,namespace_id)
         JOIN repository_catalog source ON CASE WHEN g.namespace_managed THEN
-            source.group_id=g.id AND r.ready AND b.state='active' AND w.state='active'
-            AND forge_effective_group_state(g.id)='active'
+            source.group_id=g.id AND r.ready AND forge_effective_group_state(g.id)='active'
         ELSE source.id=r.id END
         JOIN projects p ON p.repository_id=source.id
         JOIN project_memberships m ON m.project_id=p.id
@@ -388,14 +378,7 @@ pub(crate) async fn lock_repository(
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(ApiError::forbidden)?;
-    repository_membership(
-        &mut **tx,
-        repository,
-        identity.claims.sub,
-        code_write,
-        Some(subject),
-    )
-    .await?;
+    repository_membership(&mut **tx, repository, identity.claims.sub, code_write, Some(subject)).await?;
     let clock = GitDeadline::identity(verified);
     clock.bind_commit_clock(tx).await?;
     Ok(clock)
@@ -405,16 +388,13 @@ pub(crate) struct MergeSession {
     pub(crate) clock: GitDeadline,
     workspace: Workspace,
     assignment: WorkspaceAssignment,
-    namespace: pdlc_shared::resource_context::NamespaceRef,
+    space: pdlc_shared::space_access::SpaceRef,
 }
 
 impl MergeSession {
-    pub(crate) async fn tested_head(
-        &self,
-        pr: &crate::pulls::PullRequest,
-    ) -> Result<String, ApiError> {
+    pub(crate) async fn tested_head(&self, pr: &crate::pulls::PullRequest) -> Result<String, ApiError> {
         let (assignment, _, candidate) = tracker::read_assignment(
-            &self.namespace,
+            &self.space,
             &self.workspace,
             self.assignment.task_id,
             self.assignment.machine_subject,
@@ -423,11 +403,9 @@ impl MergeSession {
         .await?;
         assignment.require_same(&self.assignment)?;
         candidate
-            .and_then(|pulls| {
-                pulls.into_iter().find(|pull| {
-                    pull.pull_request_id == pr.id && Some(pull.repository_id) == pr.repository_id
-                })
-            })
+            .and_then(|pulls| pulls.into_iter().find(|pull| {
+                pull.pull_request_id == pr.id && Some(pull.repository_id) == pr.repository_id
+            }))
             .map(|pull| pull.head_sha)
             .ok_or_else(ApiError::forbidden)
     }
@@ -441,11 +419,9 @@ pub(crate) async fn lock_merge_session(
 ) -> Result<MergeSession, ApiError> {
     let verified = identity.central.as_ref().ok_or_else(ApiError::forbidden)?;
     let subject = require_token(verified, true)?;
-    let (Some(repository), Some(task), Some(tracker)) = (
-        pr.repository_id,
-        pr.primary_task_id,
-        pr.primary_tracker_instance_id,
-    ) else {
+    let (Some(repository), Some(task), Some(tracker)) =
+        (pr.repository_id, pr.primary_task_id, pr.primary_tracker_instance_id)
+    else {
         return Err(ApiError::forbidden());
     };
     let id: Uuid = sqlx::query_scalar(
@@ -474,9 +450,7 @@ pub(crate) async fn lock_merge_session(
     .await
     .map_err(ApiError::internal)?
     .ok_or_else(ApiError::forbidden)?;
-    let workspace = store::workspace(&mut **tx, id)
-        .await
-        .map_err(super::error)?;
+    let workspace = store::workspace(&mut **tx, id).await.map_err(super::error)?;
     let saved =
         owned_session_assignment(tx, &workspace, identity.claims.sub, subject, None).await?;
     let (source, target) = (branch_ref(&pr.source_branch), branch_ref(&pr.target_branch));
@@ -492,15 +466,9 @@ pub(crate) async fn lock_merge_session(
         return Err(ApiError::forbidden());
     }
     let group = catalog::project_source_group(&mut **tx, repository).await?;
-    group.require_tracker_project(&workspace)?;
     let clock = GitDeadline::identity(verified);
     clock.bind_commit_clock(tx).await?;
-    Ok(MergeSession {
-        clock,
-        workspace,
-        assignment: saved,
-        namespace: group.namespace,
-    })
+    Ok(MergeSession { clock, workspace, assignment: saved, space: group.space })
 }
 
 fn branch_ref(branch: &str) -> String {
@@ -584,42 +552,21 @@ pub(super) async fn seal(
     let subject = require_token(verified, true)?;
     let pool = super::pool(state)?;
     project_access(pool, identity.claims.sub, workspace.project_id, true).await?;
-    let group = catalog::project_source_group(
-        &mut *pool.acquire().await.map_err(ApiError::internal)?,
-        workspace.repository_id,
-    )
-    .await?;
-    group.require_tracker_project(workspace)?;
-    let namespace = group.namespace;
+    let space = super::workspace_space(pool, workspace.repository_id).await?;
     let access = AssignmentAccess::for_action(action);
     let mut connection = pool.acquire().await.map_err(ApiError::internal)?;
     let assignment = if let AssignmentAccess::OwnedSession(session) = access {
-        owned_session_assignment(
-            &mut connection,
-            workspace,
-            identity.claims.sub,
-            subject,
-            Some(session),
-        )
-        .await?
+        owned_session_assignment(&mut connection, workspace, identity.claims.sub, subject, Some(session)).await?
     } else {
         let saved = if matches!(action, WorkspaceAction::BeginSession { .. }) {
             None
         } else {
-            Some(
-                owned_session_assignment(
-                    &mut connection,
-                    workspace,
-                    identity.claims.sub,
-                    subject,
-                    None,
-                )
-                .await?,
-            )
+            Some(owned_session_assignment(&mut connection, workspace, identity.claims.sub, subject, None).await?)
         };
         let task = if let WorkspaceAction::BeginSession { task } = action {
             tracker::read_task(
-                &namespace,
+                &state.config.sdlc_workspace.tracker_owner,
+                &space,
                 workspace.tracker_instance_id,
                 workspace.tracker_project_id,
                 task,
@@ -630,30 +577,13 @@ pub(super) async fn seal(
             saved.as_ref().ok_or_else(ApiError::forbidden)?.task_id
         };
         let (assignment, preparation, _) =
-            tracker::read_assignment(&namespace, workspace, task, subject, access).await?;
+            tracker::read_assignment(&space, workspace, task, subject, access).await?;
         if let Some(saved) = saved {
             assignment.require_same(&saved)?;
         }
         if let Some(preparation) = preparation {
-            require_preparation_source(
-                &mut connection,
-                workspace.id,
-                &assignment,
-                &preparation,
-                operation,
-                action,
-            )
-            .await?;
-            require_preparation_checkout(
-                &state.git.root,
-                &mut connection,
-                workspace,
-                &assignment,
-                &preparation,
-                operation,
-                action,
-            )
-            .await?;
+            require_preparation_source(&mut connection, workspace.id, &assignment, &preparation, operation, action).await?;
+            require_preparation_checkout(&state.git.root, &mut connection, workspace, &assignment, &preparation, operation, action).await?;
         }
         assignment
     };
@@ -732,15 +662,7 @@ pub(super) async fn verify(
     )
     .await?;
     if let Some(preparation) = &proof.preparation {
-        require_preparation_source(
-            connection,
-            workspace.id,
-            &proof.assignment,
-            preparation,
-            operation,
-            action,
-        )
-        .await?;
+        require_preparation_source(connection, workspace.id, &proof.assignment, preparation, operation, action).await?;
     }
     Ok(proof)
 }
@@ -760,18 +682,13 @@ fn checkpoint_source<'a>(
         .next()
         .filter(|_| primary.next().is_none())
         .ok_or_else(ApiError::forbidden)?;
-    if preparation
-        .commit
-        .as_deref()
-        .is_none_or(|commit| source.commit == commit)
-    {
+    if preparation.commit.as_deref().is_none_or(|commit| source.commit == commit) {
         return Ok(None);
     }
     if !assignment.is_developer()
-        || !local
-            .repositories
-            .iter()
-            .any(|repo| repo.key == source.key && repo.commit == source.commit && !repo.dirty)
+        || !local.repositories.iter().any(|repo| {
+            repo.key == source.key && repo.commit == source.commit && !repo.dirty
+        })
     {
         return Err(ApiError::forbidden());
     }
@@ -791,8 +708,7 @@ fn require_checkpoint_session(
         || current["workspace_id"] != workspace.to_string()
         || current["task_id"] != assignment.task_id.to_string()
         || !current["ended_at"].is_null()
-        || current["machine_assignment"]
-            != serde_json::to_value(assignment).map_err(|_| ApiError::forbidden())?
+        || current["machine_assignment"] != serde_json::to_value(assignment).map_err(|_| ApiError::forbidden())?
         || previous["workspace_id"] != workspace.to_string()
         || previous["task_id"] != assignment.task_id.to_string()
         || previous["ended_at"].as_str().is_none()
@@ -801,17 +717,12 @@ fn require_checkpoint_session(
         || begin["workspace_id"] != workspace.to_string()
         || begin["request"]["action"] != "begin_session"
         || begin["request"]["task"] != assignment.task_id.to_string()
-        || begin["state"] != "succeeded"
-        || begin["result"]["state"] != "succeeded"
+        || begin["state"] != "succeeded" || begin["result"]["state"] != "succeeded"
         || begin["result"]["sessionId"] != previous["id"]
         || close["workspace_id"] != workspace.to_string()
-        || !matches!(
-            close["request"]["action"].as_str(),
-            Some("end_session" | "recover_session")
-        )
+        || !matches!(close["request"]["action"].as_str(), Some("end_session" | "recover_session"))
         || close["request"]["session_id"] != previous["id"]
-        || close["state"] != "succeeded"
-        || close["result"]["state"] != "succeeded"
+        || close["state"] != "succeeded" || close["result"]["state"] != "succeeded"
         || close["result"]["sessionId"] != previous["id"]
     {
         return Err(ApiError::forbidden());
@@ -827,9 +738,7 @@ async fn require_preparation_source(
     operation: Uuid,
     action: &WorkspaceAction,
 ) -> Result<(), ApiError> {
-    if checkpoint_source(assignment, preparation, action)?.is_none() {
-        return Ok(());
-    }
+    if checkpoint_source(assignment, preparation, action)?.is_none() { return Ok(()); }
     require_preceding_checkpoint(connection, workspace, assignment, operation).await
 }
 
@@ -868,28 +777,16 @@ pub(super) async fn require_preparation_checkout(
     operation: Uuid,
     action: &WorkspaceAction,
 ) -> Result<(), ApiError> {
-    let WorkspaceAction::Prepare { sources, .. } = action else {
-        return Ok(());
-    };
-    let source = sources
-        .iter()
-        .find(|source| source.repository_id == workspace.repository_id)
+    let WorkspaceAction::Prepare { sources, .. } = action else { return Ok(()); };
+    let source = sources.iter().find(|source| source.repository_id == workspace.repository_id)
         .ok_or_else(ApiError::forbidden)?;
-    let repository: String =
-        sqlx::query_scalar("SELECT storage_name FROM repository_catalog WHERE id=$1")
-            .bind(workspace.repository_id)
-            .fetch_one(&mut *connection)
-            .await
-            .map_err(ApiError::internal)?;
-    let candidate = assignment.source["candidate_ref"]
-        .as_str()
-        .ok_or_else(ApiError::forbidden)?;
+    let repository: String = sqlx::query_scalar("SELECT storage_name FROM repository_catalog WHERE id=$1")
+        .bind(workspace.repository_id).fetch_one(&mut *connection).await.map_err(ApiError::internal)?;
+    let candidate = assignment.source["candidate_ref"].as_str().ok_or_else(ApiError::forbidden)?;
     if let Some(previous) = preparation.commit.as_deref() {
         return confirm_checkpoint(root, &repository, previous, candidate, &source.commit).await;
     }
-    let base = assignment.source["base_ref"]
-        .as_str()
-        .ok_or_else(ApiError::forbidden)?;
+    let base = assignment.source["base_ref"].as_str().ok_or_else(ApiError::forbidden)?;
     if branch_contains(root, &repository, &source.commit, base).await? {
         return Ok(());
     }
@@ -897,13 +794,8 @@ pub(super) async fn require_preparation_checkout(
     super::worker::confirm_commit(root, &repository, &source.commit, Some(candidate)).await
 }
 
-async fn confirm_checkpoint(
-    root: &std::path::Path,
-    repository: &str,
-    expected: &str,
-    candidate: &str,
-    commit: &str,
-) -> Result<(), ApiError> {
+async fn confirm_checkpoint(root: &std::path::Path, repository: &str, expected: &str,
+    candidate: &str, commit: &str) -> Result<(), ApiError> {
     super::worker::confirm_commit(root, repository, commit, Some(candidate)).await?;
     if !branch_contains(root, repository, expected, commit).await? {
         return Err(ApiError::forbidden());
@@ -911,24 +803,16 @@ async fn confirm_checkpoint(
     Ok(())
 }
 
-async fn branch_contains(
-    root: &std::path::Path,
-    repository: &str,
-    ancestor: &str,
-    reference: &str,
-) -> Result<bool, ApiError> {
-    let name =
-        crate::git_host::validate_repo_name(repository).map_err(|_| ApiError::forbidden())?;
+async fn branch_contains(root: &std::path::Path, repository: &str, ancestor: &str,
+    reference: &str) -> Result<bool, ApiError> {
+    let name = crate::git_host::validate_repo_name(repository).map_err(|_| ApiError::forbidden())?;
     let mut command = tokio::process::Command::new("git");
-    command
-        .arg("--git-dir")
-        .arg(root.join(format!("{name}.git")))
+    command.arg("--git-dir").arg(root.join(format!("{name}.git")))
         .args(["merge-base", "--is-ancestor", ancestor, reference])
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_NO_LAZY_FETCH", "1")
         .kill_on_drop(true);
-    let output = tokio::time::timeout(std::time::Duration::from_secs(5), command.output())
-        .await
+    let output = tokio::time::timeout(std::time::Duration::from_secs(5), command.output()).await
         .map_err(|_| ApiError::service_unavailable("workspace_source_observation_timeout"))?
         .map_err(|_| ApiError::conflict("workspace_source_unavailable"))?;
     match output.status.code() {
@@ -952,13 +836,8 @@ async fn owned_session_assignment(
          WHERE workspace_id=$1 AND actor_id=$2 AND owner_subject=$3
            AND ended_at IS NULL AND ($4::uuid IS NULL OR id=$4)",
     )
-    .bind(workspace.id)
-    .bind(actor)
-    .bind(subject)
-    .bind(session)
-    .fetch_optional(connection)
-    .await
-    .map_err(ApiError::internal)?;
+    .bind(workspace.id).bind(actor).bind(subject).bind(session)
+    .fetch_optional(connection).await.map_err(ApiError::internal)?;
     let (task, saved) = row.ok_or_else(ApiError::forbidden)?;
     let saved: WorkspaceAssignment = serde_json::from_value(saved.ok_or_else(ApiError::forbidden)?)
         .map_err(|_| ApiError::forbidden())?;
@@ -989,16 +868,11 @@ pub(super) async fn confirm_identity(
     }
     project_access(&mut *connection, actor, workspace.project_id, write).await?;
     let group = catalog::project_source_group(&mut *connection, workspace.repository_id).await?;
-    group.require_tracker_project(workspace)?;
     let (assignment, preparation) = if let AssignmentAccess::OwnedSession(session) = access {
-        (
-            owned_session_assignment(connection, workspace, actor, subject, Some(session)).await?,
-            None,
-        )
+        (owned_session_assignment(connection, workspace, actor, subject, Some(session)).await?, None)
     } else {
         let (assignment, preparation, _) =
-            tracker::read_assignment(&group.namespace, workspace, saved.task_id, subject, access)
-                .await?;
+            tracker::read_assignment(&group.space, workspace, saved.task_id, subject, access).await?;
         (assignment, preparation)
     };
     assignment.require_same(saved)?;
@@ -1050,14 +924,9 @@ mod tests {
 
     fn checkpoint_assignment(repository: Uuid, workspace: Uuid) -> WorkspaceAssignment {
         WorkspaceAssignment {
-            task_id: Uuid::new_v4(),
-            assignment_id: Uuid::new_v4(),
-            execution_id: Uuid::new_v4(),
-            agent_id: Uuid::new_v4(),
-            version: 7,
-            machine_subject: Uuid::new_v4(),
-            requirement_revision: 9,
-            stage: "Development".into(),
+            task_id: Uuid::new_v4(), assignment_id: Uuid::new_v4(), execution_id: Uuid::new_v4(),
+            agent_id: Uuid::new_v4(), version: 7, machine_subject: Uuid::new_v4(),
+            requirement_revision: 9, stage: "Development".into(),
             source: json!({"repository_id":repository,"development_workspace_id":workspace,
                 "candidate_ref":"refs/heads/sdlc/task"}),
         }
@@ -1065,42 +934,19 @@ mod tests {
 
     #[test]
     fn checkpoint_preparation_keeps_actual_source_and_requires_exact_closed_task_custody() {
-        use cicd_domain::development_workspace::{
-            LocalPreparation, LocalRepository, SelectedSource,
-        };
-        let workspace = Uuid::new_v4();
-        let repository = Uuid::new_v4();
-        let assignment = checkpoint_assignment(repository, workspace);
-        let preparation = super::super::assignment::WorkspacePreparation {
-            commit: Some("a".repeat(40)),
-        };
-        let action = WorkspaceAction::Prepare {
-            sources: vec![SelectedSource {
-                key: "app".into(),
-                repository_id: repository,
-                commit: "b".repeat(40),
-            }],
-            local: LocalPreparation {
-                machine_id: Uuid::new_v4(),
-                profile_hash: "c".repeat(64),
-                tools: vec![],
-                repositories: vec![LocalRepository {
-                    key: "app".into(),
-                    commit: "b".repeat(40),
-                    dirty: false,
-                }],
-            },
+        use cicd_domain::development_workspace::{LocalPreparation, LocalRepository, SelectedSource};
+        let workspace=Uuid::new_v4();let repository=Uuid::new_v4();
+        let assignment=checkpoint_assignment(repository,workspace);
+        let preparation=super::super::assignment::WorkspacePreparation {commit:Some("a".repeat(40))};
+        let action=WorkspaceAction::Prepare {
+            sources:vec![SelectedSource {key:"app".into(),repository_id:repository,commit:"b".repeat(40)}],
+            local:LocalPreparation {machine_id:Uuid::new_v4(),profile_hash:"c".repeat(64),tools:vec![],
+                repositories:vec![LocalRepository {key:"app".into(),commit:"b".repeat(40),dirty:false}]},
         };
         action.validate().unwrap();
-        assert_eq!(
-            checkpoint_source(&assignment, &preparation, &action)
-                .unwrap()
-                .unwrap()
-                .commit,
-            "b".repeat(40)
-        );
-        let previous = Uuid::new_v4();
-        let proof = json!({"unresolved":false,
+        assert_eq!(checkpoint_source(&assignment,&preparation,&action).unwrap().unwrap().commit,"b".repeat(40));
+        let previous=Uuid::new_v4();
+        let proof=json!({"unresolved":false,
             "current":{"id":Uuid::new_v4(),"workspace_id":workspace,"task_id":assignment.task_id,
                 "ended_at":null,"machine_assignment":assignment},
             "previous":{"id":previous,"workspace_id":workspace,"task_id":assignment.task_id,
@@ -1109,294 +955,113 @@ mod tests {
                 "state":"succeeded","result":{"state":"succeeded","sessionId":previous}},
             "close":{"id":Uuid::new_v4(),"workspace_id":workspace,"request":{"action":"recover_session","session_id":previous},
                 "state":"succeeded","result":{"state":"succeeded","sessionId":previous}}});
-        require_checkpoint_session(&proof, workspace, &assignment).unwrap();
-        let mut ordinary = action.clone();
-        if let WorkspaceAction::Prepare { sources, local } = &mut ordinary {
-            sources[0].commit = "a".repeat(40);
-            local.repositories[0].commit = "a".repeat(40);
+        require_checkpoint_session(&proof,workspace,&assignment).unwrap();
+        let mut ordinary=action.clone();
+        if let WorkspaceAction::Prepare {sources,local}= &mut ordinary {
+            sources[0].commit="a".repeat(40);local.repositories[0].commit="a".repeat(40);
         }
-        assert!(
-            checkpoint_source(&assignment, &preparation, &ordinary)
-                .unwrap()
-                .is_none()
-        );
-        for (pointer, value) in [
-            ("/unresolved", json!(true)),
-            ("/previous/task_id", json!(Uuid::new_v4())),
-            ("/previous/ended_at", Value::Null),
-            ("/begin/state", json!("unknown")),
-            ("/begin/request/task", json!(Uuid::new_v4())),
-            ("/close/state", json!("unknown")),
-            ("/close/request/session_id", json!(Uuid::new_v4())),
-            (
-                "/current/machine_assignment/assignment_id",
-                json!(Uuid::new_v4()),
-            ),
-            ("/current/machine_assignment/version", json!(8)),
+        assert!(checkpoint_source(&assignment,&preparation,&ordinary).unwrap().is_none());
+        for (pointer,value) in [
+            ("/unresolved",json!(true)),("/previous/task_id",json!(Uuid::new_v4())),
+            ("/previous/ended_at",Value::Null),("/begin/state",json!("unknown")),
+            ("/begin/request/task",json!(Uuid::new_v4())),("/close/state",json!("unknown")),
+            ("/close/request/session_id",json!(Uuid::new_v4())),
+            ("/current/machine_assignment/assignment_id",json!(Uuid::new_v4())),
+            ("/current/machine_assignment/version",json!(8)),
         ] {
-            let mut invalid = proof.clone();
-            *invalid.pointer_mut(pointer).unwrap() = value;
-            assert!(
-                require_checkpoint_session(&invalid, workspace, &assignment).is_err(),
-                "accepted {pointer}"
-            );
+            let mut invalid=proof.clone();*invalid.pointer_mut(pointer).unwrap()=value;
+            assert!(require_checkpoint_session(&invalid,workspace,&assignment).is_err(),"accepted {pointer}");
         }
-        for (pointer, value) in [
-            ("/sources/0/repository_id", json!(Uuid::new_v4())),
-            ("/local/repositories/0/dirty", json!(true)),
-            ("/local/repositories/0/commit", json!("d".repeat(40))),
-        ] {
-            let mut raw = serde_json::to_value(&action).unwrap();
-            *raw.pointer_mut(pointer).unwrap() = value;
-            let invalid = serde_json::from_value(raw).unwrap();
-            assert!(
-                checkpoint_source(&assignment, &preparation, &invalid).is_err(),
-                "accepted {pointer}"
-            );
+        for (pointer,value) in [("/sources/0/repository_id",json!(Uuid::new_v4())),
+            ("/local/repositories/0/dirty",json!(true)),("/local/repositories/0/commit",json!("d".repeat(40)))] {
+            let mut raw=serde_json::to_value(&action).unwrap();*raw.pointer_mut(pointer).unwrap()=value;
+            let invalid=serde_json::from_value(raw).unwrap();
+            assert!(checkpoint_source(&assignment,&preparation,&invalid).is_err(),"accepted {pointer}");
         }
     }
 
     #[tokio::test]
     async fn checkpoint_preparation_requires_published_candidate_and_real_starting_ancestry() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
-        let repo = root.join("checkpoint.git");
-        let run = |args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .arg("--git-dir")
-                .arg(&repo)
-                .args([
-                    "-c",
-                    "user.name=Fixture",
-                    "-c",
-                    "user.email=fixture@example.test",
-                ])
-                .args(args)
-                .stdin(std::process::Stdio::null())
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "git failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+        let directory=tempfile::tempdir().unwrap();let root=directory.path();
+        let repo=root.join("checkpoint.git");
+        let run=|args:&[&str]| {
+            let output=std::process::Command::new("git").arg("--git-dir").arg(&repo)
+                .args(["-c","user.name=Fixture","-c","user.email=fixture@example.test"])
+                .args(args).stdin(std::process::Stdio::null()).output().unwrap();
+            assert!(output.status.success(),"git failed: {}",String::from_utf8_lossy(&output.stderr));
             String::from_utf8(output.stdout).unwrap().trim().to_owned()
         };
-        run(&["init", "--bare"]);
-        let tree = run(&["mktree"]);
-        let base = run(&["commit-tree", &tree, "-m", "base"]);
-        let checkpoint = run(&["commit-tree", &tree, "-p", &base, "-m", "checkpoint"]);
-        let next = run(&["commit-tree", &tree, "-p", &checkpoint, "-m", "next"]);
-        let foreign = run(&["commit-tree", &tree, "-m", "foreign"]);
-        let branch = "refs/heads/sdlc/task";
-        run(&["update-ref", branch, &checkpoint]);
-        confirm_checkpoint(root, "checkpoint", &base, branch, &checkpoint)
-            .await
-            .unwrap();
-        assert!(
-            confirm_checkpoint(root, "checkpoint", &base, branch, &next)
-                .await
-                .is_err()
-        );
-        run(&["update-ref", branch, &foreign]);
-        assert!(
-            confirm_checkpoint(root, "checkpoint", &base, branch, &foreign)
-                .await
-                .is_err()
-        );
-        run(&["update-ref", branch, &next]);
-        confirm_checkpoint(root, "checkpoint", &checkpoint, branch, &next)
-            .await
-            .unwrap();
-        assert!(
-            confirm_checkpoint(root, "checkpoint", &foreign, branch, &next)
-                .await
-                .is_err()
-        );
+        run(&["init","--bare"]);let tree=run(&["mktree"]);
+        let base=run(&["commit-tree",&tree,"-m","base"]);
+        let checkpoint=run(&["commit-tree",&tree,"-p",&base,"-m","checkpoint"]);
+        let next=run(&["commit-tree",&tree,"-p",&checkpoint,"-m","next"]);
+        let foreign=run(&["commit-tree",&tree,"-m","foreign"]);
+        let branch="refs/heads/sdlc/task";run(&["update-ref",branch,&checkpoint]);
+        confirm_checkpoint(root,"checkpoint",&base,branch,&checkpoint).await.unwrap();
+        assert!(confirm_checkpoint(root,"checkpoint",&base,branch,&next).await.is_err());
+        run(&["update-ref",branch,&foreign]);
+        assert!(confirm_checkpoint(root,"checkpoint",&base,branch,&foreign).await.is_err());
+        run(&["update-ref",branch,&next]);
+        confirm_checkpoint(root,"checkpoint",&checkpoint,branch,&next).await.unwrap();
+        assert!(confirm_checkpoint(root,"checkpoint",&foreign,branch,&next).await.is_err());
     }
 
     #[tokio::test]
     #[ignore = "requires owned CICD_TEST_DATABASE_URL PostgreSQL 17 fixture"]
-    async fn checkpoint_preparation_after_profile_adoption_reads_closed_custody_not_latest_operation()
-     {
-        use cicd_domain::development_workspace::{
-            LocalPreparation, LocalRepository, SelectedSource,
-        };
-        use sqlx::{Connection, postgres::PgConnectOptions};
+    async fn checkpoint_preparation_after_profile_adoption_reads_closed_custody_not_latest_operation() {
+        use cicd_domain::development_workspace::{LocalPreparation, LocalRepository, SelectedSource};
+        use sqlx::{Connection,postgres::PgConnectOptions};
         use std::str::FromStr;
-        let options = PgConnectOptions::from_str(
-            &std::env::var("CICD_TEST_DATABASE_URL")
-                .expect("explicit owned PostgreSQL fixture required"),
-        )
-        .unwrap();
-        assert!(
-            options
-                .get_database()
-                .is_some_and(|name| name.starts_with("forge_test_")),
-            "refuse a working database"
-        );
-        let mut connection = PgConnection::connect_with(&options).await.unwrap();
+        let options=PgConnectOptions::from_str(&std::env::var("CICD_TEST_DATABASE_URL")
+            .expect("explicit owned PostgreSQL fixture required")).unwrap();
+        assert!(options.get_database().is_some_and(|name|name.starts_with("forge_test_")),"refuse a working database");
+        let mut connection=PgConnection::connect_with(&options).await.unwrap();
         sqlx::raw_sql("CREATE TEMP TABLE development_workspace_sessions(id uuid,workspace_id uuid,task_id uuid,
             machine_assignment jsonb,started_at timestamptz,ended_at timestamptz);
             CREATE TEMP TABLE development_workspace_operations(id uuid,workspace_id uuid,request jsonb,
             state text,result jsonb,created_at timestamptz);")
             .execute(&mut connection).await.unwrap();
-        let workspace = Uuid::new_v4();
-        let repository = Uuid::new_v4();
-        let previous = Uuid::new_v4();
-        let current = Uuid::new_v4();
-        let operation = Uuid::new_v4();
-        let assignment = checkpoint_assignment(repository, workspace);
-        let preparation = super::super::assignment::WorkspacePreparation {
-            commit: Some("a".repeat(40)),
-        };
-        let action = WorkspaceAction::Prepare {
-            sources: vec![SelectedSource {
-                key: "app".into(),
-                repository_id: repository,
-                commit: "b".repeat(40),
-            }],
-            local: LocalPreparation {
-                machine_id: Uuid::new_v4(),
-                profile_hash: "c".repeat(64),
-                tools: vec![],
-                repositories: vec![LocalRepository {
-                    key: "app".into(),
-                    commit: "b".repeat(40),
-                    dirty: false,
-                }],
-            },
+        let workspace=Uuid::new_v4();let repository=Uuid::new_v4();let previous=Uuid::new_v4();
+        let current=Uuid::new_v4();let operation=Uuid::new_v4();
+        let assignment=checkpoint_assignment(repository,workspace);
+        let preparation=super::super::assignment::WorkspacePreparation {commit:Some("a".repeat(40))};
+        let action=WorkspaceAction::Prepare {
+            sources:vec![SelectedSource {key:"app".into(),repository_id:repository,commit:"b".repeat(40)}],
+            local:LocalPreparation {machine_id:Uuid::new_v4(),profile_hash:"c".repeat(64),tools:vec![],
+                repositories:vec![LocalRepository {key:"app".into(),commit:"b".repeat(40),dirty:false}]},
         };
         sqlx::query("INSERT INTO development_workspace_sessions VALUES($1,$2,$3,NULL,now()-interval '4 minutes',now()-interval '3 minutes'),
             ($4,$2,$3,$5,now()-interval '1 minute',NULL)")
             .bind(previous).bind(workspace).bind(assignment.task_id).bind(current)
             .bind(serde_json::to_value(&assignment).unwrap()).execute(&mut connection).await.unwrap();
-        for (id, request, result, minutes, state) in [
-            (
-                previous,
-                json!({"action":"begin_session","task":assignment.task_id}),
-                json!({"state":"succeeded","sessionId":previous}),
-                4,
-                "succeeded",
-            ),
-            (
-                Uuid::new_v4(),
-                json!({"action":"recover_session","session_id":previous}),
-                json!({"state":"succeeded","sessionId":previous}),
-                3,
-                "succeeded",
-            ),
-            (
-                Uuid::new_v4(),
-                json!({"action":"adopt_profile","catalog_target_id":Uuid::new_v4()}),
-                json!({"state":"succeeded","profileHash":"c".repeat(64)}),
-                2,
-                "succeeded",
-            ),
-            (
-                operation,
-                serde_json::to_value(&action).unwrap(),
-                Value::Null,
-                0,
-                "running",
-            ),
+        for (id,request,result,minutes,state) in [
+            (previous,json!({"action":"begin_session","task":assignment.task_id}),json!({"state":"succeeded","sessionId":previous}),4,"succeeded"),
+            (Uuid::new_v4(),json!({"action":"recover_session","session_id":previous}),json!({"state":"succeeded","sessionId":previous}),3,"succeeded"),
+            (Uuid::new_v4(),json!({"action":"adopt_profile","catalog_target_id":Uuid::new_v4()}),json!({"state":"succeeded","profileHash":"c".repeat(64)}),2,"succeeded"),
+            (operation,serde_json::to_value(&action).unwrap(),Value::Null,0,"running"),
         ] {
             sqlx::query("INSERT INTO development_workspace_operations VALUES($1,$2,$3,$4,$5,now()-$6::bigint*interval '1 minute')")
                 .bind(id).bind(workspace).bind(request).bind(state).bind(result).bind(i64::from(minutes))
                 .execute(&mut connection).await.unwrap();
         }
         for _ in 0..2 {
-            require_preparation_source(
-                &mut connection,
-                workspace,
-                &assignment,
-                &preparation,
-                operation,
-                &action,
-            )
-            .await
-            .unwrap();
+            require_preparation_source(&mut connection,workspace,&assignment,&preparation,operation,&action).await.unwrap();
         }
-        let count: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM development_workspace_operations")
-                .fetch_one(&mut connection)
-                .await
-                .unwrap();
-        assert_eq!(count, 4);
-        let unknown = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO development_workspace_operations VALUES($1,$2,'{}','unknown',NULL,now())",
-        )
-        .bind(unknown)
-        .bind(workspace)
-        .execute(&mut connection)
-        .await
-        .unwrap();
-        assert!(
-            require_preparation_source(
-                &mut connection,
-                workspace,
-                &assignment,
-                &preparation,
-                operation,
-                &action
-            )
-            .await
-            .is_err()
-        );
-        sqlx::query("DELETE FROM development_workspace_operations WHERE id=$1")
-            .bind(unknown)
-            .execute(&mut connection)
-            .await
-            .unwrap();
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM development_workspace_operations")
+            .fetch_one(&mut connection).await.unwrap();assert_eq!(count,4);
+        let unknown=Uuid::new_v4();
+        sqlx::query("INSERT INTO development_workspace_operations VALUES($1,$2,'{}','unknown',NULL,now())")
+            .bind(unknown).bind(workspace).execute(&mut connection).await.unwrap();
+        assert!(require_preparation_source(&mut connection,workspace,&assignment,&preparation,operation,&action).await.is_err());
+        sqlx::query("DELETE FROM development_workspace_operations WHERE id=$1").bind(unknown).execute(&mut connection).await.unwrap();
         sqlx::query("UPDATE development_workspace_sessions SET task_id=$2 WHERE id=$1")
-            .bind(previous)
-            .bind(Uuid::new_v4())
-            .execute(&mut connection)
-            .await
-            .unwrap();
-        assert!(
-            require_preparation_source(
-                &mut connection,
-                workspace,
-                &assignment,
-                &preparation,
-                operation,
-                &action
-            )
-            .await
-            .is_err()
-        );
+            .bind(previous).bind(Uuid::new_v4()).execute(&mut connection).await.unwrap();
+        assert!(require_preparation_source(&mut connection,workspace,&assignment,&preparation,operation,&action).await.is_err());
         sqlx::query("UPDATE development_workspace_sessions SET task_id=$2 WHERE id=$1")
-            .bind(previous)
-            .bind(assignment.task_id)
-            .execute(&mut connection)
-            .await
-            .unwrap();
-        let mut stale = assignment.clone();
-        stale.version += 1;
-        assert!(
-            require_preparation_source(
-                &mut connection,
-                workspace,
-                &stale,
-                &preparation,
-                operation,
-                &action
-            )
-            .await
-            .is_err()
-        );
-        require_preparation_source(
-            &mut connection,
-            workspace,
-            &assignment,
-            &preparation,
-            operation,
-            &action,
-        )
-        .await
-        .unwrap();
+            .bind(previous).bind(assignment.task_id).execute(&mut connection).await.unwrap();
+        let mut stale=assignment.clone();stale.version+=1;
+        assert!(require_preparation_source(&mut connection,workspace,&stale,&preparation,operation,&action).await.is_err());
+        require_preparation_source(&mut connection,workspace,&assignment,&preparation,operation,&action).await.unwrap();
     }
 
     #[test]

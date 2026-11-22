@@ -1,6 +1,11 @@
-//! Manual sessions read task metadata through the existing registered namespace reader.
-use crate::api::ApiError;
-use pdlc_shared::resource_context::{NamespaceRef, TaskCatalogItem};
+//! Exact Tracker owner reads for task metadata and workspace assignment.
+use crate::{api::ApiError, config::TrackerOwnerConfig};
+use pdlc_shared::{
+    project_spaces::{ProjectContextSelector, ProjectSpaceContextBatch, ProjectSpaceContextQuery,
+        ProjectSpaceOwnerQuery, ProjectSpaceOwnerReadback, ProjectSpaceOwnerSelector},
+    resource_context::{NamespaceRef, TaskRef},
+    space_access::{ProjectRef, SpaceReadDelegation, SpaceRef},
+};
 use reqwest::{Client, StatusCode, Url};
 use serde_json::Value;
 use std::time::Duration;
@@ -10,20 +15,25 @@ fn unavailable() -> ApiError {
     ApiError::service_unavailable("workspace_tracker_reader_unavailable")
 }
 
-pub(super) async fn read_task(
-    namespace: &NamespaceRef,
+fn owner_config() -> TrackerOwnerConfig {
+    TrackerOwnerConfig::from_source(|key| std::env::var(key).ok())
+}
+
+pub(crate) async fn read_task(
+    config: &TrackerOwnerConfig,
+    space: &SpaceRef,
     tracker_instance: Uuid,
     project: Uuid,
     identifier: &str,
 ) -> Result<(Uuid, String), ApiError> {
-    let (client, base, token) = reader(namespace, tracker_instance).await?;
+    let (client, base, token) = reader(config, space, tracker_instance).await?;
     tokio::time::timeout(
         Duration::from_secs(3),
         resolve(
             &client,
             &base,
             &token,
-            namespace,
+            space,
             tracker_instance,
             Some(project),
             identifier,
@@ -34,23 +44,17 @@ pub(super) async fn read_task(
 }
 
 async fn reader(
-    namespace: &NamespaceRef,
+    config: &TrackerOwnerConfig,
+    space: &SpaceRef,
     tracker_instance: Uuid,
 ) -> Result<(Client, Url, String), ApiError> {
-    let registered = |name| {
-        std::env::var(name)
-            .ok()
-            .and_then(|v| v.parse::<Uuid>().ok())
-            .filter(|v| !v.is_nil())
-    };
-    if registered("CICD_NAMESPACE__TRACKER_INSTANCE_ID") != Some(tracker_instance)
-        || registered("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")
-            != Some(namespace.registry_instance_id)
+    if config.tracker_instance_id != Some(tracker_instance)
+        || config.registry_instance_id != Some(space.registry_instance_id)
     {
         return Err(unavailable());
     }
-    let raw = std::env::var("CICD_NAMESPACE__TRACKER_URL").map_err(|_| unavailable())?;
-    let base = Url::parse(&raw).map_err(|_| unavailable())?;
+    let raw = config.origin.as_deref().ok_or_else(unavailable)?;
+    let base = Url::parse(raw).map_err(|_| unavailable())?;
     if !matches!(base.scheme(), "http" | "https")
         || base.host_str().is_none()
         || !base.username().is_empty()
@@ -61,7 +65,7 @@ async fn reader(
     {
         return Err(unavailable());
     }
-    let path = std::env::var("CICD_NAMESPACE__TRACKER_TOKEN_FILE").map_err(|_| unavailable())?;
+    let path = config.token_file.as_ref().ok_or_else(unavailable)?;
     let token = tokio::fs::read_to_string(path)
         .await
         .map_err(|_| unavailable())?;
@@ -83,24 +87,21 @@ pub(crate) async fn read_namespace_task(
     tracker: Uuid,
     identifier: &str,
 ) -> Result<(Uuid, String), ApiError> {
-    let (client, base, token) = reader(namespace, tracker).await?;
+    let space = SpaceRef {
+        registry_instance_id: namespace.registry_instance_id,
+        space_id: namespace.namespace_id,
+    };
+    let (client, base, token) = reader(&owner_config(), &space, tracker).await?;
     tokio::time::timeout(
         Duration::from_secs(3),
-        resolve(&client, &base, &token, namespace, tracker, None, identifier),
+        resolve(&client, &base, &token, &space, tracker, None, identifier),
     )
     .await
     .map_err(|_| unavailable())?
 }
 
-#[derive(serde::Deserialize)]
-pub(super) struct TestedPullRequest {
-    pub repository_id: Uuid,
-    pub pull_request_id: Uuid,
-    pub head_sha: String,
-}
-
 pub(super) async fn read_assignment(
-    namespace: &NamespaceRef,
+    space: &SpaceRef,
     workspace: &cicd_infra::development_workspace::Workspace,
     task: Uuid,
     subject: Uuid,
@@ -109,22 +110,24 @@ pub(super) async fn read_assignment(
     (
         super::assignment::WorkspaceAssignment,
         Option<super::assignment::WorkspacePreparation>,
-        Option<Vec<TestedPullRequest>>,
+        Option<Vec<pdlc_shared::task_delivery::DeliveryPullRequest>>,
     ),
     ApiError,
 > {
-    let (client, base, token) = reader(namespace, workspace.tracker_instance_id).await?;
-    let mut url = base
-        .join(&format!("api/v1/namespace-tasks/{task}"))
+    let (client, base, token) = reader(&owner_config(), space, workspace.tracker_instance_id).await?;
+    let url = base
+        .join("api/v2/project-contexts/execution")
         .map_err(|_| unavailable())?;
-    url.query_pairs_mut()
-        .append_pair(
-            "registry_instance_id",
-            &namespace.registry_instance_id.to_string(),
-        )
-        .append_pair("namespace_id", &namespace.namespace_id.to_string())
-        .append_pair("include_execution", "true");
-    let context = get(&client, url, &token).await?;
+    let tracker_instance_id = workspace.tracker_instance_id;
+    let context = read_reply(
+        client.post(url).json(&serde_json::json!({
+            "space": space,
+            "project": ProjectRef { tracker_instance_id, project_id: workspace.tracker_project_id },
+            "task": TaskRef { tracker_instance_id, task_id: task },
+        })),
+        &token,
+    )
+    .await?;
     let forge = std::env::var("CICD_NAMESPACE__INSTANCE_ID")
         .ok()
         .and_then(|s| s.parse::<Uuid>().ok())
@@ -135,7 +138,7 @@ pub(super) async fn read_assignment(
     }
     let (assignment, preparation) = super::assignment::WorkspaceAssignment::read(
         &context,
-        namespace,
+        space,
         workspace.tracker_instance_id,
         workspace.tracker_project_id,
         task,
@@ -144,15 +147,15 @@ pub(super) async fn read_assignment(
         workspace.id,
         access,
     )?;
-    let tested_pull_requests =
-        serde_json::from_value(context["execution"]["tested_pull_requests"].clone())
-            .map_err(|_| unavailable())?;
+    let tested_pull_requests = serde_json::from_value(
+        context["execution"]["tested_pull_requests"].clone(),
+    )
+    .map_err(|_| unavailable())?;
     Ok((assignment, preparation, tested_pull_requests))
 }
 
-async fn get(client: &Client, url: Url, token: &str) -> Result<Value, ApiError> {
-    let mut response = client
-        .get(url)
+async fn read_reply(request: reqwest::RequestBuilder, token: &str) -> Result<Value, ApiError> {
+    let mut response = request
         .bearer_auth(token)
         .header("accept-encoding", "identity")
         .header("cache-control", "no-store")
@@ -184,186 +187,176 @@ async fn get(client: &Client, url: Url, token: &str) -> Result<Value, ApiError> 
     serde_json::from_slice(&bytes).map_err(|_| unavailable())
 }
 
+pub(crate) async fn require_project(space: &SpaceRef, project: ProjectRef) -> Result<(), ApiError> {
+    let tracker = project.tracker_instance_id;
+    let (client, base, token) = reader(&owner_config(), space, tracker).await?;
+    let query = ProjectSpaceOwnerQuery {
+        space: space.clone(),
+        selector: ProjectSpaceOwnerSelector::Project { project },
+    };
+    let proof = owner_readback(&client, &base, &token, &query).await?;
+    if proof.archived {
+        return Err(ApiError::conflict("workspace_tracker_project_archived"));
+    }
+    Ok(())
+}
+
+pub(super) async fn registration_projects(
+    space: SpaceRef,
+    actor: SpaceReadDelegation,
+    policy_revision: i64,
+    limit: u32,
+    offset: u32,
+) -> Result<ProjectSpaceContextBatch, ApiError> {
+    let config = owner_config();
+    let tracker = config.tracker_instance_id.ok_or_else(unavailable)?;
+    let (client, base, token) = reader(&config, &space, tracker).await?;
+    let query = ProjectSpaceContextQuery {
+        schema_version: 1,
+        tracker_instance_id: tracker,
+        actor,
+        policy_revision,
+        selector: ProjectContextSelector::Spaces { spaces: vec![space], limit, offset },
+    };
+    let url = base.join("api/v2/project-contexts/query").map_err(|_| unavailable())?;
+    let value = read_reply(client.post(url).json(&query), &token).await?;
+    let result: ProjectSpaceContextBatch = serde_json::from_value(value).map_err(|_| unavailable())?;
+    if !result.valid_for(&query, chrono::Utc::now().timestamp()) {
+        return Err(unavailable());
+    }
+    Ok(result)
+}
+
 async fn resolve(
     client: &Client,
     base: &Url,
     token: &str,
-    namespace: &NamespaceRef,
+    space: &SpaceRef,
     tracker_instance: Uuid,
     project: Option<Uuid>,
     identifier: &str,
 ) -> Result<(Uuid, String), ApiError> {
-    if identifier.is_empty()
-        || identifier.len() > 128
-        || !identifier
-            .bytes()
-            .all(|v| v.is_ascii_alphanumeric() || b"-_.:".contains(&v))
-    {
-        return Err(ApiError::bad_request("workspace_task_reference_invalid"));
-    }
-    let endpoint = |path: &str| -> Result<Url, ApiError> {
-        let mut url = base.join(path).map_err(|_| unavailable())?;
-        url.query_pairs_mut()
-            .append_pair(
-                "registry_instance_id",
-                &namespace.registry_instance_id.to_string(),
-            )
-            .append_pair("namespace_id", &namespace.namespace_id.to_string());
-        Ok(url)
+    let selector = match identifier.parse::<Uuid>() {
+        Ok(task_id) => ProjectSpaceOwnerSelector::Task {
+            task: TaskRef { tracker_instance_id: tracker_instance, task_id },
+        },
+        Err(_) => ProjectSpaceOwnerSelector::TaskKey {
+            tracker_instance_id: tracker_instance,
+            task_key: identifier.into(),
+        },
     };
-    let explicit = identifier.parse::<Uuid>().ok();
-    let task = if let Some(id) = explicit {
-        if id.is_nil() {
-            return Err(ApiError::bad_request("workspace_task_reference_invalid"));
-        }
-        id
-    } else {
-        let mut found = None;
-        let mut seen = std::collections::BTreeSet::new();
-        for offset in (0..10000).step_by(50) {
-            let mut url = endpoint("api/v1/namespace-tasks")?;
-            url.query_pairs_mut()
-                .append_pair("offset", &offset.to_string());
-            let page: Vec<TaskCatalogItem> = serde_json::from_value(get(client, url, token).await?)
-                .map_err(|_| unavailable())?;
-            if page.len() > 50 {
-                return Err(unavailable());
-            }
-            for item in &page {
-                if item.namespace != *namespace
-                    || item.task.tracker_instance_id != tracker_instance
-                    || item.task.task_id.is_nil()
-                    || !seen.insert(item.task.task_id)
-                {
-                    return Err(unavailable());
-                }
-                if item.task_key == identifier && found.replace(item.task.task_id).is_some() {
-                    return Err(unavailable());
-                }
-            }
-            if found.is_some() || page.len() < 50 {
-                break;
-            }
-        }
-        found.ok_or_else(|| ApiError::bad_request("workspace_task_not_in_project"))?
+    let query = ProjectSpaceOwnerQuery {
+        space: space.clone(),
+        selector,
     };
-    let value = get(
-        client,
-        endpoint(&format!("api/v1/namespace-tasks/{task}"))?,
-        token,
-    )
-    .await?;
-    if value["schema_version"] != 1
-        || value["namespace"] != serde_json::to_value(namespace).map_err(|_| unavailable())?
-        || value["tracker_instance_id"] != tracker_instance.to_string()
-        || project.is_some_and(|project| value["project_id"] != project.to_string())
-        || value["task_id"] != task.to_string()
-        || value["state"] != "active"
-    {
+    let proof = owner_readback(client, base, token, &query).await?;
+    if project.is_some_and(|expected| expected != proof.project.project_id) {
         return Err(ApiError::conflict("workspace_task_context_changed"));
     }
-    let key = value["task_key"]
-        .as_str()
-        .filter(|v| !v.is_empty() && v.len() <= 128)
-        .ok_or_else(unavailable)?;
-    if explicit.is_none() && key != identifier {
-        return Err(ApiError::conflict("workspace_task_identity_changed"));
+    match (proof.task, proof.task_key) {
+        (Some(task), Some(key)) => Ok((task.task_id, key)),
+        _ => Err(unavailable()),
     }
-    Ok((task, key.to_owned()))
+}
+
+async fn owner_readback(
+    client: &Client,
+    base: &Url,
+    token: &str,
+    query: &ProjectSpaceOwnerQuery,
+) -> Result<ProjectSpaceOwnerReadback, ApiError> {
+    let tracker = query.selector.tracker_instance_id();
+    if !query.valid_for(tracker) {
+        return Err(ApiError::bad_request("workspace_tracker_context_invalid"));
+    }
+    let url = base.join("api/v2/project-contexts/readback").map_err(|_| unavailable())?;
+    let value = read_reply(client.post(url).json(query), token).await?;
+    let proof: ProjectSpaceOwnerReadback = serde_json::from_value(value).map_err(|_| unavailable())?;
+    if !proof.valid_for(query, tracker, chrono::Utc::now().timestamp()) {
+        return Err(ApiError::conflict("workspace_tracker_context_changed"));
+    }
+    Ok(proof)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{Json, Router, extract::Request, routing::get};
+    use axum::{Json, Router, http::HeaderMap, routing::post};
     use serde_json::json;
     #[tokio::test]
     async fn namespace_reader_resolves_keys_and_uuids_and_refuses_foreign_or_inactive_context() {
         for (key_lookup, changed) in [
             (true, "none"),
             (false, "none"),
-            (true, "paged"),
             (true, "project"),
-            (false, "state"),
-            (true, "namespace"),
+            (false, "archive"),
+            (false, "uuid"),
+            (true, "space"),
+            (true, "key"),
+            (true, "expired"),
         ] {
-            let namespace = NamespaceRef {
+            let space = SpaceRef {
                 registry_instance_id: Uuid::new_v4(),
-                namespace_id: Uuid::new_v4(),
+                space_id: Uuid::new_v4(),
             };
             let instance = Uuid::new_v4();
             let project = Uuid::new_v4();
             let task = Uuid::new_v4();
-            let key = format!("PROJECT{}-17", &project.simple().to_string()[..6]);
-            let item = json!({"namespace":namespace,"task":{"tracker_instance_id":instance,"task_id":task},"task_key":key,"label":"A manual development task"});
-            let mut context = json!({"schema_version":1,"namespace":namespace,"tracker_instance_id":instance,
-                "project_id":project,"task_id":task,"task_key":key,"state":"active"});
+            let key = "PROJECT-17".to_owned();
+            let now = chrono::Utc::now().timestamp();
+            let mut context = json!({
+                "space": space,
+                "project":{"tracker_instance_id":instance,"project_id":project},
+                "task":{"tracker_instance_id":instance,"task_id":task},"task_key":key,
+                "links_revision":2,"lifecycle_revision":1,"archived":false,
+                "validity":{"observed_at":now,"valid_until":now+30}
+            });
+            let expected_selector = if key_lookup {
+                json!({"kind":"task_key","tracker_instance_id":instance,"task_key":key})
+            } else {
+                json!({"kind":"task","task":{"tracker_instance_id":instance,"task_id":task}})
+            };
+            let expected = json!({"space":context["space"],"selector":expected_selector});
             match changed {
-                "project" => context["project_id"] = json!(Uuid::new_v4()),
-                "state" => context["state"] = json!("suspended"),
-                "namespace" => context["namespace"]["namespace_id"] = json!(Uuid::new_v4()),
+                "project" => context["project"]["project_id"] = json!(Uuid::new_v4()),
+                "archive" => context["archived"] = json!(true),
+                "uuid" => context["task"]["task_id"] = json!(Uuid::new_v4()),
+                "space" => context["space"]["space_id"] = json!(Uuid::new_v4()),
+                "key" => context["task_key"] = json!("PROJECT-18"),
+                "expired" => context["validity"]["valid_until"] = json!(now),
                 _ => {}
             }
-            let expected = namespace.clone();
-            let app = Router::new().fallback(get(move |request: Request| {
-                let item = item.clone();
-                let context = context.clone();
-                let expected = expected.clone();
-                async move {
-                    assert_eq!(
-                        request.headers()["authorization"],
-                        "Bearer fixture-namespace-reader"
-                    );
-                    let pairs: std::collections::BTreeMap<_, _> =
-                        Url::parse(&format!("http://fixture{}", request.uri()))
-                            .unwrap()
-                            .query_pairs()
-                            .into_owned()
-                            .collect();
-                    assert_eq!(pairs["namespace_id"], expected.namespace_id.to_string());
-                    assert_eq!(
-                        pairs["registry_instance_id"],
-                        expected.registry_instance_id.to_string()
-                    );
-                    if request.uri().path() == "/api/v1/namespace-tasks" {
-                        if changed == "paged" && pairs["offset"] == "0" {
-                            Json(Value::Array((0..50).map(|index|json!({
-                                "namespace":expected,"task":{"tracker_instance_id":instance,"task_id":Uuid::new_v4()},
-                                "task_key":format!("ANOTHER-{index}"),"label":"Another task"
-                            })).collect()))
-                        } else {
-                            Json(json!([item]))
-                        }
-                    } else {
-                        assert_eq!(
-                            request.uri().path(),
-                            format!("/api/v1/namespace-tasks/{task}")
-                        );
+            let app = Router::new().route("/api/v2/project-contexts/readback", post(
+                move |headers: HeaderMap, Json(input): Json<Value>| {
+                    let context = context.clone();
+                    let expected = expected.clone();
+                    async move {
+                        assert_eq!(headers["authorization"], "Bearer fixture-namespace-reader");
+                        assert_eq!(input, expected);
                         Json(context)
                     }
-                }
-            }));
+                },
+            ));
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+            let private = tempfile::tempdir().unwrap();
+            let token_file = private.path().join("tracker-reader");
+            std::fs::write(&token_file, "fixture-namespace-reader").unwrap();
+            let config = TrackerOwnerConfig {
+                registry_instance_id: Some(space.registry_instance_id),
+                tracker_instance_id: Some(instance),
+                origin: Some(format!("http://{}", listener.local_addr().unwrap())),
+                token_file: Some(token_file),
+            };
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             let identifier = if key_lookup {
                 key.clone()
             } else {
                 task.to_string()
             };
-            let result = resolve(
-                &Client::new(),
-                &base,
-                "fixture-namespace-reader",
-                &namespace,
-                instance,
-                Some(project),
-                &identifier,
-            )
-            .await;
+            let result = read_task(&config, &space, instance, project, &identifier).await;
             server.abort();
             let _ = server.await;
-            if matches!(changed, "none" | "paged") {
+            if changed == "none" {
                 assert_eq!(result.unwrap(), (task, key));
             } else {
                 let error = result.unwrap_err();

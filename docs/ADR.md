@@ -57,6 +57,7 @@ Proposed / Accepted / Deprecated / Superseded by ADR-NNNN
 | ADR-0019 | [Локальная подготовка workspace без producer authority](adr/0019-local-pinned-workspace-preparation.md) | Proposed (source primitive) | 2026-10-04 |
 | ADR-0020 | [Owner-local manifest delivery и rollback](adr/0020-owner-local-manifest-delivery.md) | Proposed (source implemented) | 2026-10-08 |
 | ADR-0021 | [Owner-local OCI и read-only data](adr/0021-owner-local-oci-readonly-data.md) | Proposed (source implementation) | 2026-10-08 |
+| ADR-0048 | [Единственный исполняемый план pipeline](adr/0048-current-pipeline-plans.md) | Реализовано в исходниках | 2026-11-17 |
 
 ---
 

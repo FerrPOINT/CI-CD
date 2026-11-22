@@ -12,6 +12,7 @@
 | Generated code | Не редактируется вручную; regeneration и `git diff --exit-code` обязательны в CI. |
 | Handwritten transport | `frontend/src/api/client.ts` и feature-level wrappers оборачивают generated schema для headers, error decoding, binary upload/download и SSE. Artifact download использует Bearer-aware `downloadArtifact()` с single refresh/retry и terminal-401 handling; страница не должна использовать plain `<a>` для protected binary endpoint. Generated transport остаётся target. |
 | UI policy | Query keys, cache invalidation, retry, redirect, toast и presentation errors не генерируются. |
+| PR comment recovery | До POST исходный intent сохраняется через журнал Base в пределах actor/repository/PR. HTTP 408, 5xx и transport failure сохраняют тот же operation ID; после remount сначала выполняется readback. Отказ GET не доказывает отказ прежнего POST. Журнал очищается только после точного owner acknowledgment либо определённого отказа самого POST. |
 | Raw fetch | Page, widget и feature не вызывают raw `fetch`; используют entity/feature API поверх typed transport. |
 | DTO duplication | Для migrated operation запрещены ручные DTO и hand-written serialization. |
 | Внутренние API | Operation с `x-forge-internal: true` не доступна из browser client. |
@@ -151,7 +152,7 @@ Toast служит только вторичным кратким подтвер
 
 | Область | Минимальная проверка |
 |---|---|
-| Generated contract | `pnpm openapi:generate`, `pnpm openapi:check`, `pnpm openapi:compat --base-ref origin/main` и clean git diff. |
+| Generated contract | `pnpm openapi:generate`, `pnpm openapi:check` и clean git diff. |
 | Error mapping | Envelope, non-JSON HTTP, network и cancellation формируют разные `ApiError`. |
 | Query keys | Same logical parameters дают equal key; UI/transient values в key не попадают. |
 | Invalidation | Каждая mutation invalidates только утверждённые scopes; нет global invalidation. |

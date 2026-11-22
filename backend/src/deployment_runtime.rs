@@ -1,12 +1,9 @@
 //! Typed environment deployments reuse the existing history and artifact store.
-use crate::{
-    api::ApiError,
-    config::ArtifactsConfig,
-    domain::{
-        helm_deploy::{DeploymentOffer, HelmDeploySpec, KubernetesTarget},
-        image_publish::ImagePublishSpec,
-        published_image::PublishedImage,
-    },
+use crate::{api::ApiError, config::ArtifactsConfig};
+use cicd_domain::{
+    helm_deploy::{DeploymentOffer, HelmDeploySpec, KubernetesTarget},
+    image_publish::ImagePublishSpec,
+    published_image::PublishedImage,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -28,15 +25,13 @@ pub(crate) async fn prepare(
     plan: &Value,
     spec: &HelmDeploySpec,
 ) -> Result<Option<DeploymentOffer>, ApiError> {
-    use crate::domain::helm_deploy::{DeploymentObservation, ReleaseMetadata, RollbackRelease};
+    use cicd_domain::helm_deploy::{DeploymentObservation, ReleaseMetadata, RollbackRelease};
     spec.validate().map_err(ApiError::conflict)?;
-    let source_delivery: Option<(Uuid, Uuid, Value)> =
-        if plan["config_source"] == "development_workspace" {
-            // The trigger and operation variables commit with pipeline creation.
-            // Human creation may precede the worker's pipeline_id projection.
-            Some(
-                sqlx::query_as(
-                    "SELECT o.id,w.id,o.execution_plan FROM development_workspace_operations o
+    let source_delivery: Option<(Uuid, Uuid, Value)> = if plan["config_source"] == "development_workspace" {
+        // The trigger and operation variables commit with pipeline creation.
+        // Human creation may precede the worker's pipeline_id projection.
+        Some(sqlx::query_as(
+            "SELECT o.id,w.id,o.execution_plan FROM development_workspace_operations o
              JOIN development_workspaces w ON w.id=o.workspace_id
              JOIN pipelines p ON p.id=$1 AND p.project_id=w.project_id
              JOIN pipeline_triggers t ON t.pipeline_id=p.id AND t.project_id=p.project_id
@@ -46,16 +41,9 @@ pub(crate) async fn prepare(
              AND w.retired_at IS NULL
              AND (o.pipeline_id IS NULL OR o.pipeline_id=p.id)
              FOR UPDATE OF w",
-                )
-                .bind(pipeline_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(ApiError::internal)?
-                .ok_or_else(|| ApiError::conflict("workspace_delivery_requires_session_owner"))?,
-            )
-        } else {
-            None
-        };
+        ).bind(pipeline_id).fetch_optional(&mut **tx).await.map_err(ApiError::internal)?
+            .ok_or_else(|| ApiError::conflict("workspace_delivery_requires_session_owner"))?)
+    } else { None };
     // The instance row is the common delivery/lifecycle fence. Admission is
     // checked before Helm can apply replicas from an ordinary manifest.
     let workspace: Option<(Uuid,String,String,String)> = sqlx::query_as(
@@ -67,22 +55,13 @@ pub(crate) async fn prepare(
         if desired != "running" || observed != "running" {
             return Err(ApiError::conflict("workspace_must_be_running_for_delivery"));
         }
-        if source_delivery
-            .as_ref()
-            .is_some_and(|(_, source, _)| *source != workspace)
-        {
-            return Err(ApiError::conflict(
-                "workspace_delivery_requires_session_owner",
-            ));
+        if source_delivery.as_ref().is_some_and(|(_, source, _)| *source != workspace) {
+            return Err(ApiError::conflict("workspace_delivery_requires_session_owner"));
         }
     }
     // Source authority belongs to the original workspace even when the app is
     // delivered into an independent project environment with no runtime owner.
-    if let Some(workspace) = source_delivery
-        .as_ref()
-        .map(|(_, workspace, _)| *workspace)
-        .or(workspace_id)
-    {
+    if let Some(workspace) = source_delivery.as_ref().map(|(_, workspace, _)| *workspace).or(workspace_id) {
         let blocked: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM development_workspace_operations WHERE workspace_id=$1
              AND state IN ('queued','running','unknown') AND (pipeline_id IS NULL OR pipeline_id<>$2)
@@ -191,9 +170,8 @@ pub(crate) async fn prepare(
         // the Helm effect; a delayed job must not adopt an edited environment.
         if crate::development_workspaces::delivery_environment(&saved)? != Some(spec.environment_id)
             || saved["environment"] != target_config
-            || saved["environmentHash"]
-                != cicd_infra::development_workspace::request_hash(&target_config)
-                    .map_err(crate::development_workspaces::error)?
+            || saved["environmentHash"] != cicd_infra::development_workspace::request_hash(&target_config)
+                .map_err(crate::development_workspaces::error)?
         {
             return Err(ApiError::conflict("workspace_environment_target_drift"));
         }
@@ -568,7 +546,7 @@ async fn artifact(
     )
     .bind(job)
     .bind(attempt)
-    .bind(crate::domain::artifact_names::artifact_name_from_declared_path(name))
+    .bind(cicd_domain::artifact_names::artifact_name_from_declared_path(name))
     .fetch_optional(&mut **tx)
     .await
     .map_err(ApiError::internal)?
@@ -598,7 +576,7 @@ pub(crate) async fn finish(
     lease: Uuid,
     generation: i64,
     outcome: &str,
-    observation: Option<&crate::domain::helm_deploy::DeploymentObservation>,
+    observation: Option<&cicd_domain::helm_deploy::DeploymentObservation>,
 ) -> Result<(), ApiError> {
     let row: Option<(Uuid, Uuid, Value)> = sqlx::query_as(
         "SELECT id,environment_id,runtime_input FROM deployments
@@ -661,15 +639,14 @@ fn require_immutable_plan(
     config_source: &str,
     commit: &str,
 ) -> Result<(), ApiError> {
-    let encoded = serde_json::to_vec(plan)
-        .map_err(|_| ApiError::conflict("Invalid publication execution plan"))?;
-    if plan["format"] != "v1-dag"
-        || plan["version"] != 1
-        || plan["resolved_commit_sha"] != commit
-        || plan["config_source"] != config_source
-        || format!("{:x}", Sha256::digest(encoded)) != plan_hash
-        || format!("{:x}", Sha256::digest(raw_config.as_bytes())) != config_hash
-    {
+    if !crate::execution_plan::matches_snapshot(
+        plan,
+        config_source,
+        commit,
+        raw_config,
+        plan_hash,
+        config_hash,
+    ) {
         return Err(ApiError::conflict(
             "Publication pipeline differs from its immutable execution plan",
         ));
@@ -704,8 +681,7 @@ pub(crate) async fn workspace_observation(
     }
     let raw = serde_json::to_string(recipe).map_err(|_| unavailable())?;
     let hash = format!("{:x}", Sha256::digest(raw.as_bytes()));
-    type ObservationRow = (Uuid, Uuid, Uuid, Uuid, Value, Value, Value, String);
-    let rows: Vec<ObservationRow> = sqlx::query_as(
+    let rows: Vec<(Uuid, Uuid, Uuid, Uuid, Value, Value, Value, String)> = sqlx::query_as(
         "SELECT d.id,d.environment_id,a.id,j.id,d.runtime_input,d.runtime_receipt,pp.plan,pp.plan_sha256
          FROM development_workspace_operations o
          JOIN development_workspaces w ON w.id=o.workspace_id
@@ -754,7 +730,7 @@ pub(crate) async fn workspace_observation(
     }
     let offer: DeploymentOffer =
         serde_json::from_value(input.clone()).map_err(|_| unavailable())?;
-    let observation: crate::domain::helm_deploy::DeploymentObservation =
+    let observation: cicd_domain::helm_deploy::DeploymentObservation =
         serde_json::from_value(observed.clone()).map_err(|_| unavailable())?;
     offer.validate().map_err(|_| unavailable())?;
     if offer.deployment_id != *id

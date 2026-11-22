@@ -54,7 +54,7 @@ mod tests {
     };
     use std::{
         sync::{
-            Arc, RwLock,
+            Arc, Mutex, RwLock,
             atomic::{AtomicUsize, Ordering},
         },
         time::{Duration, Instant},
@@ -70,6 +70,7 @@ mod tests {
         delay_ms: u64,
         unavailable: bool,
         calls: Arc<AtomicUsize>,
+        observed_until: Arc<Mutex<Option<Instant>>>,
     }
     async fn decision(
         State(state): State<Arc<RwLock<Owner>>>,
@@ -90,6 +91,8 @@ mod tests {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
         let now = chrono::Utc::now();
+        *owner.observed_until.lock().unwrap() =
+            Some(Instant::now() + Duration::from_millis(owner.expiry_ms.try_into().unwrap()));
         tokio::time::sleep(Duration::from_millis(owner.delay_ms)).await;
         Json(serde_json::json!({"schema_version":1,"decisions":[{"schema_version":1,"issuer":owner.issuer,"subject":owner.subject,"role":owner.role,"applications":owner.apps,"revision":1,"enforced":true,"observed_at":now,"expires_at":now+chrono::Duration::milliseconds(owner.expiry_ms)}]})).into_response()
     }
@@ -99,6 +102,7 @@ mod tests {
         let issuer = format!("http://{}", listener.local_addr().unwrap());
         let owner = Uuid::new_v4();
         let calls = Arc::new(AtomicUsize::new(0));
+        let observed_until = Arc::new(Mutex::new(None));
         let state = Arc::new(RwLock::new(Owner {
             subject: owner,
             issuer: issuer.clone(),
@@ -108,6 +112,7 @@ mod tests {
             delay_ms: 0,
             unavailable: false,
             calls: calls.clone(),
+            observed_until: observed_until.clone(),
         }));
         let router = Router::new()
             .route(
@@ -119,7 +124,6 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let client = pdlc_auth_core::application_access_client::ApplicationAccessClient::new(
             &issuer,
-            &format!("{issuer}/oidc/jwks"),
             "fixture-restricted-forge-owner".into(),
             Duration::from_secs(2),
         )
@@ -167,7 +171,10 @@ mod tests {
         let until = admit_http(&client, owner, started + Duration::from_secs(30))
             .await
             .unwrap();
-        assert!(until <= started + Duration::from_millis(140));
+        assert!(
+            until <= observed_until.lock().unwrap().unwrap(),
+            "admission cannot outlive the actual owner observation"
+        );
         state.write().unwrap().expiry_ms = 30000;
         state.write().unwrap().delay_ms = 100;
         assert_eq!(
