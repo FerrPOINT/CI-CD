@@ -220,6 +220,10 @@ pub(crate) async fn read_view_catalog(
     mut requested: Option<Vec<SpaceRef>>,
     view: &ViewSelection,
 ) -> Result<(CatalogRead, Option<ViewRepositories>), ApiError> {
+    if view.projects.as_deref() == Some(&[]) {
+        // Preserve exact route checks without loading unrelated spaces for an empty view.
+        requested.get_or_insert_default();
+    }
     let projects = view.projects.as_deref().filter(|projects| !projects.is_empty());
     if let (None, Some(projects)) = (&view.spaces, projects) {
         // Tracker owns the project associations. Resolve them before reading the Forge projection.

@@ -172,7 +172,11 @@ export function PullRequestDetailPage() {
         </div>
         <Button
           variant="outline"
-          onClick={() => setSearchParams({}, { replace: true })}
+          onClick={() => setSearchParams((current) => {
+            const next = new URLSearchParams(current);
+            next.delete("view");
+            return next;
+          }, { replace: true })}
         >
           <ArrowLeft className="h-4 w-4" /> {t("common.back")}
         </Button>

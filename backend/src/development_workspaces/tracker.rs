@@ -5,7 +5,7 @@ use pdlc_shared::{
         ProjectSpaceOwnerQuery, ProjectSpaceOwnerReadback, ProjectSpaceOwnerSelector},
     resource_context::{NamespaceRef, TaskRef},
     space_access::{ProjectRef, SpaceReadDelegation, SpaceRef},
-    view_selection::{ViewRepositories, ViewRepositoryQuery, ViewSelection},
+    view_selection::{VIEW_REPOSITORY_PAGE_SIZE, ViewRepositories, ViewRepositoryQuery, ViewSelection},
 };
 use reqwest::{Client, StatusCode, Url};
 use serde_json::Value;
@@ -213,19 +213,42 @@ pub(crate) async fn view_repositories(
     }
     let forge = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?;
     let (client, base, token) = reader(&config, registry, tracker).await?;
-    let query = ViewRepositoryQuery {
+    let mut query = ViewRepositoryQuery {
         tracker_instance_id: tracker,
         forge_instance_id: forge,
         actor,
         policy_revision,
         spaces,
         projects,
+        after: None,
     };
     let url = base.join("api/v2/project-repositories/query").map_err(|_| unavailable())?;
-    let value = read_bounded_reply(client.post(url).json(&query), &token, 1024 * 1024, ApiError::forbidden()).await?;
-    let result: ViewRepositories = serde_json::from_value(value).map_err(|_| unavailable())?;
-    if !result.valid_for(&query, chrono::Utc::now().timestamp()) {
-        return Err(unavailable());
+    let read = async |query: &ViewRepositoryQuery| -> Result<ViewRepositories, ApiError> {
+        let value = read_bounded_reply(
+            client.post(url.clone()).json(query), &token,
+            ViewRepositories::MAX_RESPONSE_BYTES, ApiError::forbidden(),
+        ).await?;
+        let page: ViewRepositories = serde_json::from_value(value).map_err(|_| unavailable())?;
+        if !page.valid_for(query, chrono::Utc::now().timestamp()) {
+            return Err(unavailable());
+        }
+        Ok(page)
+    };
+    let mut result = read(&query).await?;
+    let mut page_len = result.bindings.len();
+    while page_len == VIEW_REPOSITORY_PAGE_SIZE {
+        query.after = result.bindings.last().cloned();
+        let page = read(&query).await?;
+        if page.spaces != result.spaces {
+            return Err(unavailable());
+        }
+        result.validity.valid_until = result.validity.valid_until.min(page.validity.valid_until);
+        result.validity.observed_at = result.validity.observed_at.min(page.validity.observed_at);
+        if !result.validity.valid_at(chrono::Utc::now().timestamp(), query.actor.validity.valid_until) {
+            return Err(ApiError::forbidden());
+        }
+        page_len = page.bindings.len();
+        result.bindings.extend(page.bindings);
     }
     Ok(result)
 }
