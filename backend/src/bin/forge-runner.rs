@@ -258,9 +258,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         vec![cicd::quiescence::CustodyRoot::workspace(root.clone())],
     )?;
     cicd::quiescence::wait_for_enrollment().await?;
-    if !cli.reconcile_workspaces {
-        ensure_no_unresolved_workspaces(&root)?;
-    }
     let base = normalize_api_base(&cli.api_url);
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(45))
@@ -272,20 +269,19 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     let credential = ensure_credential(&client, &base, &cli).await?;
     drop(startup);
 
+    // Recover with the original owner before accepting any work.
+    reconcile_workspaces(
+        &client,
+        &base,
+        &credential,
+        &root,
+        cli.keep_workspace,
+        kubernetes_mode(),
+    )
+    .await?;
     if cli.reconcile_workspaces {
-        reconcile_workspaces(
-            &client,
-            &base,
-            &credential,
-            &root,
-            cli.keep_workspace,
-            kubernetes_mode(),
-        )
-        .await?;
         return Ok(());
     }
-    // A local ACK file is recovery metadata, not fresh server authority.
-    reconcile_workspaces(&client, &base, &credential, &root, true, kubernetes_mode()).await?;
 
     loop {
         let Ok(_effect) = cicd::quiescence::enter(true) else {
@@ -534,6 +530,7 @@ async fn ensure_credential(
     {
         return Ok(credential.to_owned());
     }
+    ensure_no_unresolved_workspaces(&workspace_root(cli))?;
     let registration_token = cli
         .registration_token
         .as_deref()
@@ -2363,6 +2360,52 @@ mod tests {
             "fencingToken": offer.fencing_token, "leaseStatus": "completed",
             "terminalStatus": "success", "completedAt": Utc::now(), "terminalAcknowledged": true
         })
+    }
+
+    #[tokio::test]
+    async fn startup_polls_only_after_the_original_workspace_is_confirmed() {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+
+        for acknowledged in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let offer = test_offer("this-must-never-run", 5);
+            let workspace = cicd::runner_workspace::OwnedWorkspace::create(
+                root.path(), offer.attempt.id, offer.lease_id, offer.fencing_token,
+            ).unwrap();
+            workspace.create_empty_checkout().unwrap();
+            workspace.record_completion("success").unwrap();
+            drop(workspace);
+
+            let mut receipt = receipt_body(&offer);
+            receipt["terminalAcknowledged"] = json!(acknowledged);
+            let polled = Arc::new(AtomicBool::new(false));
+            let observed = polled.clone();
+            let owner = root.path().to_owned();
+            let app = axum::Router::new()
+                .route(
+                    &format!("/api/v1/runner/leases/{}/receipt", offer.lease_id),
+                    axum::routing::get(move || async { axum::Json(receipt) }),
+                )
+                .route("/api/v1/runner/heartbeat", axum::routing::post(|| async {
+                    axum::http::StatusCode::NO_CONTENT
+                }))
+                .route("/api/v1/runner/work:poll", axum::routing::post(move || async move {
+                    assert!(cicd::runner_workspace::OwnedWorkspace::inventory(&owner).unwrap().is_empty());
+                    observed.store(true, Ordering::SeqCst);
+                    axum::http::StatusCode::NO_CONTENT
+                }));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut cli = test_cli(root.path().to_owned());
+            cli.api_url = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            assert_eq!(run(cli).await.is_ok(), acknowledged);
+            assert_eq!(polled.load(Ordering::SeqCst), acknowledged);
+            assert_eq!(
+                cicd::runner_workspace::OwnedWorkspace::inventory(root.path()).unwrap().is_empty(),
+                acknowledged,
+            );
+            server.abort();
+        }
     }
 
     #[tokio::test]
