@@ -12,6 +12,8 @@ use uuid::Uuid;
 #[serde(deny_unknown_fields)]
 pub struct RepositoryQuery {
     pub development_workspace_id: Option<Uuid>,
+    pub tracker_instance_id: Option<Uuid>,
+    pub project_id: Option<Uuid>,
     pub registry_instance_id: Uuid,
     pub namespace_id: Uuid,
     pub base_ref: String,
@@ -20,6 +22,24 @@ pub struct RepositoryQuery {
 
 impl RepositoryQuery {
     pub fn source(&self) -> Result<ExpectedSource, ApiError> {
+        let project = match (
+            self.development_workspace_id,
+            self.tracker_instance_id,
+            self.project_id,
+        ) {
+            (None, None, None) => None,
+            (Some(workspace), Some(tracker_instance_id), Some(project_id)) if !workspace.is_nil() => {
+                let project = ProjectRef {
+                    tracker_instance_id,
+                    project_id,
+                };
+                if !project.valid() {
+                    return Err(ApiError::bad_request("invalid_workspace_source_project"));
+                }
+                Some(project)
+            }
+            _ => return Err(ApiError::bad_request("workspace_source_project_required")),
+        };
         if self
             .delivery_configuration_name
             .as_deref()
@@ -32,11 +52,10 @@ impl RepositoryQuery {
         {
             return Err(ApiError::bad_request("invalid_delivery_configuration_name"));
         }
-        if full_branch(&self.base_ref)
-            && !self.development_workspace_id.is_some_and(|id| id.is_nil())
-        {
+        if full_branch(&self.base_ref) {
             Ok(ExpectedSource {
                 workspace: self.development_workspace_id,
+                project,
                 reference: self.base_ref.clone(),
             })
         } else {
@@ -55,7 +74,15 @@ impl RepositoryQuery {
 
 pub struct ExpectedSource {
     workspace: Option<Uuid>,
+    project: Option<ProjectRef>,
     reference: String,
+}
+
+fn require_workspace_project(expected: &ExpectedSource, project: ProjectRef) -> Result<(), ApiError> {
+    if expected.project.as_ref() != Some(&project) {
+        return Err(ApiError::forbidden());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, utoipa::ToSchema)]
@@ -318,7 +345,7 @@ pub(crate) async fn observe_on(
         registered_repository(&mut *connection, repository, &namespace).await?;
     if let Some(workspace) = expected.workspace {
         let (tracker_instance_id, project_id) = sqlx::query_as(
-            "SELECT tracker_instance_id,tracker_project_id FROM development_workspaces WHERE id=$1 AND repository_id=$2",
+            "SELECT tracker_instance_id,tracker_project_id FROM development_workspaces WHERE id=$1 AND repository_id=$2 FOR SHARE",
         )
         .bind(workspace)
         .bind(repository)
@@ -326,11 +353,12 @@ pub(crate) async fn observe_on(
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(ApiError::forbidden)?;
-        crate::development_workspaces::tracker::require_project(
-            &space,
-            ProjectRef { tracker_instance_id, project_id },
-        )
-        .await?;
+        let project = ProjectRef {
+            tracker_instance_id,
+            project_id,
+        };
+        require_workspace_project(&expected, project.clone())?;
+        crate::development_workspaces::tracker::require_project(&space, project).await?;
     }
     let path = registered_repository_path(state, &row).await?;
     let public_name: String = row.try_get("public_name").map_err(ApiError::internal)?;
