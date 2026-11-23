@@ -21,6 +21,7 @@ import {
   NamespaceLink as Link,
   usePlatformServices,
 } from "@pdlc/ui/ui";
+import { transportViewSelection, useViewSearch } from "@pdlc/ui/lib";
 import { ApiError } from "@/api/client";
 import {
   developmentWorkspaces as service,
@@ -417,6 +418,7 @@ function WorkspaceCard({
   configuration: string;
 }) {
   const { services } = usePlatformServices();
+  const view = useViewSearch();
   const cache = useQueryClient();
   const detail = useQuery({
     queryKey: keys.detail(id),
@@ -631,7 +633,10 @@ function WorkspaceCard({
                 Владелец: {session.actor_name ?? session.actor_id} · задача{" "}
                 {trackerOrigin ? (
                   <TextLink
-                    href={`${trackerOrigin.replace(/\/$/, "")}/issues/${encodeURIComponent(session.task_ref)}`}
+                    href={transportViewSelection(
+                      `${trackerOrigin.replace(/\/$/, "")}/issues/${encodeURIComponent(session.task_ref)}`,
+                      view,
+                    )}
                   >
                     {session.task_ref}
                   </TextLink>
