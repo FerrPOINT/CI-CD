@@ -141,7 +141,6 @@ pub struct ViewProjectPage {
     responses((status=200,body=ViewProjectPage),(status=400),(status=403),(status=503))
 )]
 pub(crate) async fn view_projects(
-    State(state): State<Arc<AppState>>,
     Extension(identity): Extension<VerifiedRequestIdentity>,
     Query(query): Query<ViewProjectQuery>,
 ) -> Result<Response, ApiError> {
@@ -152,19 +151,18 @@ pub(crate) async fn view_projects(
     if !(1..=100).contains(&limit) || q.as_ref().is_some_and(|q| q.chars().count() > 200) {
         return Err(ApiError::bad_request("invalid_view_project_page"));
     }
-    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
-    let mut catalog = crate::space_admission::read_catalog(pool, &identity, Some(registry), view.spaces.as_deref()).await?;
+    let proof = crate::space_admission::confirm_catalog_reader(&identity, &[]).await?;
     let selector = ProjectContextSelector::Catalog { selection: view, limit, offset, q };
-    let (actor, policy_revision) = catalog.delegation()?;
+    let (actor, policy_revision) = crate::space_admission::reader_delegation(&proof)?;
     let result = crate::development_workspaces::tracker::project_contexts(
         selector, actor, policy_revision,
     ).await?;
-    catalog.limit_view(result.actor.validity)?;
     let items = result.projects.into_iter()
         .map(|item| ViewProjectChoice { project: item.links.project, name: item.name, key: item.key })
         .collect::<Vec<_>>();
-    catalog.response(Json(ViewProjectPage { items, total: result.total }).into_response())
+    crate::space_admission::delegated_response(
+        proof, result.actor.validity, Json(ViewProjectPage { items, total: result.total }).into_response(),
+    )
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -228,8 +226,10 @@ pub(crate) async fn view_catalog(
     view: ViewSelection,
 ) -> Result<CatalogRead, ApiError> {
     let registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
-    crate::space_admission::read_catalog(pool, identity, Some(registry), view.spaces.as_deref())
-        .await?.select_view(view).await
+    let (catalog, reply) = crate::space_admission::read_view_catalog(
+        pool, identity, registry, view.spaces.clone(), &view,
+    ).await?;
+    catalog.select_view(view, reply)
 }
 
 const LISTED_SPACE_STATE: &str = "c.state<>'archived'";
@@ -369,9 +369,11 @@ pub(crate) async fn summary(
     }
     let mut requested = view.spaces.clone().unwrap_or_default();
     requested.push(space.clone());
-    let catalog = crate::space_admission::read_catalog(pool, &identity, Some(configured), Some(&requested)).await?;
+    let (catalog, reply) = crate::space_admission::read_view_catalog(
+        pool, &identity, configured, Some(requested), &view,
+    ).await?;
     let group = space_group(pool, &catalog, space.clone()).await?;
-    let catalog = catalog.select_view(view).await?;
+    let catalog = catalog.select_view(view, reply)?;
     let includes_space = catalog.spaces.contains(&space);
     if group.is_none() || !includes_space {
         return catalog.response(Json(WorkspaceSummary {
@@ -484,7 +486,9 @@ async fn executions(
             |(registry_instance_id, space_id)| SpaceRef { registry_instance_id, space_id },
         ));
     }
-    let catalog = crate::space_admission::read_catalog(pool, identity, Some(registry), requested.as_deref()).await?;
+    let (catalog, reply) = crate::space_admission::read_view_catalog(
+        pool, identity, registry, requested, &view,
+    ).await?;
     let group = if let Some((registry, ns)) = namespace {
         Some(
             space_group(pool, &catalog, SpaceRef { registry_instance_id: registry, space_id: ns }).await?
@@ -512,7 +516,7 @@ async fn executions(
             return Err(ApiError::conflict("environment_configuration_mismatch"));
         }
     }
-    let catalog = catalog.select_view(view).await?;
+    let catalog = catalog.select_view(view, reply)?;
     let (view_groups, view_repositories) = catalog.view_bindings();
     let search = query.search();
     let (from, extra, deployment_filter) = if deployment {

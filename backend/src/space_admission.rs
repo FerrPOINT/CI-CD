@@ -3,7 +3,8 @@ use crate::api::ApiError;
 use pdlc_auth_core::service_bridge::{
     ConfirmedSpaceRead, SpaceAdmissionClient, SpaceAdmissionError,
 };
-use pdlc_shared::space_access::{SpaceRef, SpaceState};
+use pdlc_shared::space_access::{AdmissionValidity, SpaceReadDelegation, SpaceRef, SpaceState};
+use pdlc_shared::view_selection::{ViewRepositories, ViewSelection};
 use sqlx::PgPool;
 
 static CLIENT: tokio::sync::OnceCell<SpaceAdmissionClient> = tokio::sync::OnceCell::const_new();
@@ -185,6 +186,63 @@ pub(crate) async fn catalog_read(
     read_catalog(pool, &identity, None, None).await.map(Some)
 }
 
+pub(crate) async fn confirm_catalog_reader(
+    identity: &crate::api::authz_mw::VerifiedRequestIdentity,
+    subjects: &[SpaceRef],
+) -> Result<ConfirmedSpaceRead, ApiError> {
+    identity.require_scope("ci-cd:read")?;
+    identity.confirm_spaces(client().await?, subjects).await
+}
+
+pub(crate) fn reader_delegation(proof: &ConfirmedSpaceRead) -> Result<(SpaceReadDelegation, i64), ApiError> {
+    Ok((
+        proof.read_delegation().map_err(owner_error)?,
+        proof.admission().map_err(owner_error)?.policy_revision,
+    ))
+}
+
+async fn resolve_view_repositories(
+    proof: &ConfirmedSpaceRead,
+    spaces: Option<Vec<SpaceRef>>,
+    projects: &[pdlc_shared::space_access::ProjectRef],
+) -> Result<ViewRepositories, ApiError> {
+    let (actor, revision) = reader_delegation(proof)?;
+    crate::development_workspaces::tracker::view_repositories(
+        spaces, projects.to_vec(), actor, revision,
+    ).await
+}
+
+/// Authorize the selected spaces together with any exact route resources.
+pub(crate) async fn read_view_catalog(
+    pool: &PgPool,
+    identity: &crate::api::authz_mw::VerifiedRequestIdentity,
+    registry: uuid::Uuid,
+    mut requested: Option<Vec<SpaceRef>>,
+    view: &ViewSelection,
+) -> Result<(CatalogRead, Option<ViewRepositories>), ApiError> {
+    let projects = view.projects.as_deref().filter(|projects| !projects.is_empty());
+    if let (None, Some(projects)) = (&view.spaces, projects) {
+        // Tracker owns the project associations. Resolve them before reading the Forge projection.
+        let proof = confirm_catalog_reader(identity, &[]).await?;
+        let reply = resolve_view_repositories(&proof, None, projects).await?;
+        requested.get_or_insert_default().extend(reply.spaces.iter().cloned());
+        let mut catalog = read_catalog(pool, identity, Some(registry), requested.as_deref()).await?;
+        let before = proof.admission().map_err(owner_error)?;
+        let after = catalog.proof.admission().map_err(owner_error)?;
+        if before.identity != after.identity || before.policy_revision != after.policy_revision {
+            return Err(ApiError::service_unavailable("space_admission_changed"));
+        }
+        catalog.view_deadline = Some(proof.monotonic_deadline());
+        return Ok((catalog, Some(reply)));
+    }
+    let catalog = read_catalog(pool, identity, Some(registry), requested.as_deref()).await?;
+    let reply = match projects {
+        Some(projects) => Some(resolve_view_repositories(&catalog.proof, view.spaces.clone(), projects).await?),
+        None => None,
+    };
+    Ok((catalog, reply))
+}
+
 pub(crate) async fn read_catalog(
     pool: &PgPool,
     identity: &crate::api::authz_mw::VerifiedRequestIdentity,
@@ -224,7 +282,7 @@ pub(crate) async fn read_catalog(
             &projected
         }
     };
-    let proof = identity.confirm_spaces(client().await?, subjects).await?;
+    let proof = confirm_catalog_reader(identity, subjects).await?;
     let readable: std::collections::HashSet<_> = proof
         .readable_spaces()
         .map_err(owner_error)?
@@ -501,54 +559,29 @@ pub(crate) fn view_repository_predicate(groups: usize, repositories: usize) -> S
 }
 
 impl CatalogRead {
-    pub(crate) fn delegation(
-        &self,
-    ) -> Result<(pdlc_shared::space_access::SpaceReadDelegation, i64), ApiError> {
-        Ok((
-            self.proof.read_delegation().map_err(owner_error)?,
-            self.proof.admission().map_err(owner_error)?.policy_revision,
-        ))
-    }
-
-    pub(crate) fn limit_view(
-        &mut self,
-        validity: pdlc_shared::space_access::AdmissionValidity,
-    ) -> Result<(), ApiError> {
-        let identity = self.proof.admission().map_err(owner_error)?.identity.clone();
-        let clock = pdlc_shared::space_lifecycle::SpaceOwnerAuthority::confirmed(identity, validity)
-            .ok_or_else(ApiError::forbidden)?
-            .restrict_deadline(self.view_deadline.unwrap_or_else(|| self.proof.monotonic_deadline()));
-        self.view_deadline = Some(clock.monotonic_deadline());
-        Ok(())
-    }
-
-    /// Apply a user view inside the original Forge read decision. The grouped
-    /// repository bindings stay paired until the consuming SQL query executes.
-    pub(crate) async fn select_view(
+    /// Keep the grouped repository bindings paired until the consuming SQL query.
+    pub(crate) fn select_view(
         mut self,
-        view: pdlc_shared::view_selection::ViewSelection,
+        view: ViewSelection,
+        reply: Option<ViewRepositories>,
     ) -> Result<Self, ApiError> {
-        if let Some(spaces) = &view.spaces {
-            let admitted: std::collections::HashSet<_> = self.proof.readable_spaces().map_err(owner_error)?.into_iter().collect();
+        let spaces = view.spaces.as_ref().or_else(|| reply.as_ref().map(|reply| &reply.spaces));
+        if let Some(spaces) = spaces {
+            let admitted: std::collections::HashSet<_> = self.proof.readable_spaces()
+                .map_err(owner_error)?.into_iter().collect();
             if spaces.iter().any(|space| !admitted.contains(space)) {
                 return Err(ApiError::forbidden());
             }
             self.spaces.retain(|space| spaces.contains(space));
             self.groups = self.spaces.iter().filter_map(|space| self.space_groups.get(space).copied()).collect();
         }
-        if let Some(projects) = view.projects {
-            if projects.is_empty() {
-                self.view_bindings = Some((Vec::new(), Vec::new()));
-            } else {
-                let (actor, revision) = self.delegation()?;
-                let reply = crate::development_workspaces::tracker::view_repositories(
-                    view.spaces, projects, actor, revision,
-                ).await?;
-                self.limit_view(reply.validity)?;
-                self.view_bindings = Some(reply.bindings.into_iter().filter_map(|binding| {
-                    self.space_groups.get(&binding.space).map(|group| (*group, binding.repository_id))
-                }).unzip());
-            }
+        if let Some(reply) = reply {
+            self.view_deadline = Some(delegated_deadline(&self.proof, reply.validity, self.view_deadline)?);
+            self.view_bindings = Some(reply.bindings.into_iter().filter_map(|binding| {
+                self.space_groups.get(&binding.space).map(|group| (*group, binding.repository_id))
+            }).unzip());
+        } else if view.projects.is_some() {
+            self.view_bindings = Some((Vec::new(), Vec::new()));
         }
         Ok(self)
     }
@@ -565,6 +598,28 @@ impl CatalogRead {
     ) -> Result<axum::response::Response, ApiError> {
         read_response_until(self.proof, self.view_deadline, response)
     }
+}
+
+fn delegated_deadline(
+    proof: &ConfirmedSpaceRead,
+    validity: AdmissionValidity,
+    prior: Option<std::time::Instant>,
+) -> Result<std::time::Instant, ApiError> {
+    let identity = proof.admission().map_err(owner_error)?.identity.clone();
+    let ceiling = prior.map_or(proof.monotonic_deadline(), |prior| prior.min(proof.monotonic_deadline()));
+    let clock = pdlc_shared::space_lifecycle::SpaceOwnerAuthority::confirmed(identity, validity)
+        .ok_or_else(ApiError::forbidden)?
+        .restrict_deadline(ceiling);
+    Ok(clock.monotonic_deadline())
+}
+
+pub(crate) fn delegated_response(
+    proof: ConfirmedSpaceRead,
+    validity: AdmissionValidity,
+    response: axum::response::Response,
+) -> Result<axum::response::Response, ApiError> {
+    let deadline = delegated_deadline(&proof, validity, None)?;
+    read_response_until(proof, Some(deadline), response)
 }
 
 pub(crate) fn read_response(
