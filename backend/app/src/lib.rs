@@ -584,6 +584,14 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     system(POST, "/api/v1/internal/git-push"),
     system(POST, "/api/v1/internal/development-workspace-git-check"),
     system(
+        GET,
+        "/api/v1/background/runs/{run}/repositories/{repository}/tree",
+    ),
+    system(
+        GET,
+        "/api/v1/background/runs/{run}/repositories/{repository}/blob",
+    ),
+    system(
         POST,
         "/api/v1/projects/{project_id}/pipelines/{pipeline_id}/credential-renewals",
     ),
