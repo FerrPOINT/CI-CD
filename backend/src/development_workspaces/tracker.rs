@@ -241,7 +241,7 @@ pub(crate) async fn view_repositories(
     for batch in batches {
         query.candidates = batch.to_vec();
         let matched = read(&query).await?;
-        if matched.spaces != result.spaces {
+        if matched.spaces != result.spaces || matched.binding_revision != result.binding_revision {
             return Err(unavailable());
         }
         result.validity.valid_until = result.validity.valid_until.min(matched.validity.valid_until);
