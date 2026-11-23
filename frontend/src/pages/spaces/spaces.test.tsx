@@ -124,7 +124,7 @@ describe("shared workspace catalog", () => {
       await screen.findByRole("link", { name: "Проекты Tracker" }),
     ).toHaveAttribute(
       "href",
-      "http://localhost:8772/projects",
+      "http://localhost:8772/projects?view_projects=none",
     );
   });
   it("searches and paginates on the server beyond the first page", async () => {

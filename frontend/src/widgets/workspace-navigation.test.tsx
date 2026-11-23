@@ -56,12 +56,29 @@ afterEach(() => {
   cleanup()
   vi.resetAllMocks()
 })
-it('opens product catalogs and the exact Admin space', () => {
-  render(<WorkspaceLinks space={projects[1]} />)
-  expect(screen.getByRole('link', { name: 'Проекты Tracker' })).toHaveAttribute('href', 'https://example.test/tracker/projects')
-  expect(screen.getByRole('link', { name: 'Пространства Wiki' })).toHaveAttribute('href', `https://example.test/wiki/spaces`)
-  expect(screen.getByRole('link', { name: 'Управление пространством' })).toHaveAttribute('href', `https://example.test/admin/spaces/manage?registry_instance_id=${registry}&space_id=${second}`)
+it('carries the selected view to Tracker and Wiki and opens the exact Admin space', () => {
+  const view = new URLSearchParams({
+    view_spaces: registry + '/' + first + ',' + registry + '/' + second,
+    view_projects: registry + '/' + first,
+  })
+  render(
+    <MemoryRouter initialEntries={['/spaces?' + view]}>
+      <WorkspaceLinks space={projects[1]} />
+    </MemoryRouter>,
+  )
+  expect(screen.getByRole('link', { name: 'Проекты Tracker' })).toHaveAttribute(
+    'href', 'https://example.test/tracker/projects?' + view,
+  )
+  expect(screen.getByRole('link', { name: 'Пространства Wiki' })).toHaveAttribute(
+    'href', 'https://example.test/wiki/spaces?' + view,
+  )
+  expect(screen.getByRole('link', { name: 'Управление пространством' })).toHaveAttribute(
+    'href', 'https://example.test/admin/spaces/manage?' + new URLSearchParams({
+      registry_instance_id: registry, space_id: second,
+    }),
+  )
 })
+
 describe('view selection and persisted disclosures', () => {
   it('keeps every section after navigating inside a space with a multi-space selection', async () => {
     mount('/spaces?' + new URLSearchParams({ view_spaces: registry + '/' + first + ',' + registry + '/' + second }))

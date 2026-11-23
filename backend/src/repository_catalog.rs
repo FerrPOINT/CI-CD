@@ -89,7 +89,7 @@ async fn read_page(
     let view = crate::workspace_spaces::parse_view_selection(page.view_spaces, page.view_projects)?;
     let admission = if view.spaces.is_some() || view.projects.is_some() {
         let identity = identity.as_ref().ok_or_else(ApiError::forbidden)?;
-        Some(crate::workspace_spaces::admitted_catalog(pool, identity).await?.select_view(view, identity).await?)
+        Some(crate::workspace_spaces::view_catalog(pool, identity, view).await?)
     } else {
         crate::space_admission::catalog_read(pool, identity).await?
     };

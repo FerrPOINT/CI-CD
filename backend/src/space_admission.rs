@@ -182,21 +182,29 @@ pub(crate) async fn catalog_read(
         return Ok(None);
     }
     let identity = identity.ok_or_else(ApiError::forbidden)?;
-    read_catalog(pool, &identity, None).await.map(Some)
+    read_catalog(pool, &identity, None, None).await.map(Some)
 }
 
 pub(crate) async fn read_catalog(
     pool: &PgPool,
     identity: &crate::api::authz_mw::VerifiedRequestIdentity,
     registry: Option<uuid::Uuid>,
+    requested: Option<&[SpaceRef]>,
 ) -> Result<CatalogRead, ApiError> {
     identity.require_scope("ci-cd:read")?;
+    let registries = requested.map(|items| items.iter().map(|space| space.registry_instance_id).collect::<Vec<_>>());
+    let ids = requested.map(|items| items.iter().map(|space| space.space_id).collect::<Vec<_>>());
     let rows: Vec<(Option<uuid::Uuid>, uuid::Uuid, uuid::Uuid)> = sqlx::query_as(
         "SELECT group_id,registry_instance_id,space_id FROM forge_space_catalog \
-         WHERE ($1::uuid IS NULL OR registry_instance_id=$1) \
+         WHERE ($1::uuid IS NULL OR registry_instance_id=$1)
+           AND ($2::uuid[] IS NULL OR (registry_instance_id,space_id) IN (
+               SELECT * FROM unnest($2::uuid[],$3::uuid[])
+           ))
          ORDER BY registry_instance_id,space_id LIMIT 10001",
     )
     .bind(registry)
+    .bind(registries)
+    .bind(ids)
     .fetch_all(pool)
     .await
     .map_err(ApiError::internal)?;
@@ -205,14 +213,18 @@ pub(crate) async fn read_catalog(
             "space_admission_catalog_too_large",
         ));
     }
-    let spaces: Vec<_> = rows
-        .iter()
-        .map(|(_, registry_instance_id, space_id)| SpaceRef {
-            registry_instance_id: *registry_instance_id,
-            space_id: *space_id,
-        })
-        .collect();
-    let proof = identity.confirm_spaces(client().await?, &spaces).await?;
+    let projected;
+    let subjects = match requested {
+        Some(spaces) => spaces,
+        None => {
+            projected = rows.iter().map(|(_, registry_instance_id, space_id)| SpaceRef {
+                registry_instance_id: *registry_instance_id,
+                space_id: *space_id,
+            }).collect::<Vec<_>>();
+            &projected
+        }
+    };
+    let proof = identity.confirm_spaces(client().await?, subjects).await?;
     let readable: std::collections::HashSet<_> = proof
         .readable_spaces()
         .map_err(owner_error)?
@@ -515,25 +527,11 @@ impl CatalogRead {
     pub(crate) async fn select_view(
         mut self,
         view: pdlc_shared::view_selection::ViewSelection,
-        identity: &crate::api::authz_mw::VerifiedRequestIdentity,
     ) -> Result<Self, ApiError> {
         if let Some(spaces) = &view.spaces {
-            let projected: std::collections::HashSet<_> = self.spaces.iter().collect();
-            let unconfirmed: Vec<_> = spaces.iter().filter(|space| !projected.contains(space)).cloned().collect();
-            if !unconfirmed.is_empty() {
-                let additional = identity.confirm_spaces(client().await?, &unconfirmed).await?;
-                let original = self.proof.admission().map_err(owner_error)?;
-                let decision = additional.admission().map_err(owner_error)?;
-                if (original.policy_revision, &original.identity) != (decision.policy_revision, &decision.identity) {
-                    return Err(ApiError::service_unavailable("space_admission_changed"));
-                }
-                let readable: std::collections::HashSet<_> =
-                    additional.readable_spaces().map_err(owner_error)?.into_iter().collect();
-                if unconfirmed.iter().any(|space| !readable.contains(space)) {
-                    return Err(ApiError::forbidden());
-                }
-                self.limit_view(decision.validity)?;
-                self.view_deadline = self.view_deadline.map(|current| current.min(additional.monotonic_deadline()));
+            let admitted: std::collections::HashSet<_> = self.proof.readable_spaces().map_err(owner_error)?.into_iter().collect();
+            if spaces.iter().any(|space| !admitted.contains(space)) {
+                return Err(ApiError::forbidden());
             }
             self.spaces.retain(|space| spaces.contains(space));
             self.groups = self.spaces.iter().filter_map(|space| self.space_groups.get(space).copied()).collect();

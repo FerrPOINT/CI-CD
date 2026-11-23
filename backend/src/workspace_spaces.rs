@@ -153,7 +153,8 @@ pub(crate) async fn view_projects(
         return Err(ApiError::bad_request("invalid_view_project_page"));
     }
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let mut catalog = admitted_catalog(pool, &identity).await?;
+    let registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
+    let mut catalog = crate::space_admission::read_catalog(pool, &identity, Some(registry), view.spaces.as_deref()).await?;
     let selector = ProjectContextSelector::Catalog { selection: view, limit, offset, q };
     let (actor, policy_revision) = catalog.delegation()?;
     let result = crate::development_workspaces::tracker::project_contexts(
@@ -216,15 +217,19 @@ pub(crate) async fn all_summary(
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let view = query.checked().map_err(|error| ApiError::bad_request(error.to_string()))?;
     let registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
-    let catalog = crate::space_admission::read_catalog(pool, &identity, Some(registry))
-        .await?.select_view(view, &identity).await?;
+    let catalog = view_catalog(pool, &identity, view).await?;
     let summary = summarize(pool, &catalog, None, Some(registry)).await?;
     catalog.response(Json(summary).into_response())
 }
 
-pub(crate) async fn admitted_catalog(pool: &PgPool, identity: &VerifiedRequestIdentity) -> Result<CatalogRead, ApiError> {
+pub(crate) async fn view_catalog(
+    pool: &PgPool,
+    identity: &VerifiedRequestIdentity,
+    view: ViewSelection,
+) -> Result<CatalogRead, ApiError> {
     let registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
-    crate::space_admission::read_catalog(pool, identity, Some(registry)).await
+    crate::space_admission::read_catalog(pool, identity, Some(registry), view.spaces.as_deref())
+        .await?.select_view(view).await
 }
 
 const LISTED_SPACE_STATE: &str = "c.state<>'archived'";
@@ -303,8 +308,7 @@ pub(crate) async fn list(
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
     let selection = query.selection()?;
-    let catalog = crate::space_admission::read_catalog(pool, &identity, Some(registry))
-        .await?.select_view(selection, &identity).await?;
+    let catalog = view_catalog(pool, &identity, selection).await?;
     let spaces = local_space_ids(&catalog, registry);
     let filter = format!(" WHERE c.registry_instance_id=$1 AND c.space_id=ANY($2::uuid[]) AND {LISTED_SPACE_STATE}
         AND position($3 in lower((c.command#>>'{{metadata,name}}') || ' ' || (c.command#>>'{{metadata,slug}}')))>0");
@@ -331,8 +335,13 @@ pub(crate) async fn get(
     Path((registry, space)): Path<(Uuid, Uuid)>,
 ) -> Result<Response, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let catalog = admitted_catalog(pool, &identity).await?;
-    if !catalog.spaces.contains(&SpaceRef { registry_instance_id: registry, space_id: space }) {
+    let configured = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
+    let reference = SpaceRef { registry_instance_id: registry, space_id: space };
+    if registry != configured || !reference.valid() {
+        return Err(ApiError::not_found());
+    }
+    let catalog = crate::space_admission::read_catalog(pool, &identity, Some(configured), Some(std::slice::from_ref(&reference))).await?;
+    if !catalog.spaces.contains(&reference) {
         return Err(ApiError::not_found());
     }
     let select = space_select("");
@@ -352,11 +361,17 @@ pub(crate) async fn summary(
     Query(query): Query<ViewSelectionQuery>,
 ) -> Result<Response, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let catalog = admitted_catalog(pool, &identity).await?;
-    let space = SpaceRef { registry_instance_id: registry, space_id: namespace };
-    let group = space_group(pool, &catalog, space.clone()).await?;
     let view = query.checked().map_err(|error| ApiError::bad_request(error.to_string()))?;
-    let catalog = catalog.select_view(view, &identity).await?;
+    let configured = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
+    let space = SpaceRef { registry_instance_id: registry, space_id: namespace };
+    if registry != configured || !space.valid() {
+        return Err(ApiError::not_found());
+    }
+    let mut requested = view.spaces.clone().unwrap_or_default();
+    requested.push(space.clone());
+    let catalog = crate::space_admission::read_catalog(pool, &identity, Some(configured), Some(&requested)).await?;
+    let group = space_group(pool, &catalog, space.clone()).await?;
+    let catalog = catalog.select_view(view).await?;
     let includes_space = catalog.spaces.contains(&space);
     if group.is_none() || !includes_space {
         return catalog.response(Json(WorkspaceSummary {
@@ -437,7 +452,39 @@ async fn executions(
         return Err(ApiError::bad_request("invalid_approval_state"));
     }
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let catalog = admitted_catalog(pool, identity).await?;
+    let view = query.selection()?;
+    let registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
+    let mut requested = view.spaces.clone();
+    if let Some((registry_instance_id, space_id)) = namespace {
+        let reference = SpaceRef { registry_instance_id, space_id };
+        if registry_instance_id != registry || !reference.valid() {
+            return Err(ApiError::not_found());
+        }
+        requested.get_or_insert_default().push(reference);
+    }
+    let repository_id = query.repository_id.or(repository);
+    if repository_id.is_some() || query.configuration_id.is_some() || query.environment_id.is_some() {
+        // Find only the owner IDs needed to check exact resource constraints.
+        // The catalog proof still admits them before any resource is listed.
+        let refs: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT c.registry_instance_id,c.space_id
+             FROM forge_space_catalog c JOIN (
+                SELECT group_id FROM repository_catalog WHERE id=$2
+                UNION
+                SELECT r.group_id FROM projects p JOIN repository_catalog r ON r.id=p.repository_id
+                WHERE p.id=$3
+                UNION
+                SELECT r.group_id FROM environments e JOIN projects p ON p.id=e.project_id
+                JOIN repository_catalog r ON r.id=p.repository_id WHERE e.id=$4
+             ) targets ON targets.group_id=c.group_id
+             WHERE c.registry_instance_id=$1",
+        ).bind(registry).bind(repository_id).bind(query.configuration_id).bind(query.environment_id)
+            .fetch_all(pool).await.map_err(ApiError::internal)?;
+        requested.get_or_insert_default().extend(refs.into_iter().map(
+            |(registry_instance_id, space_id)| SpaceRef { registry_instance_id, space_id },
+        ));
+    }
+    let catalog = crate::space_admission::read_catalog(pool, identity, Some(registry), requested.as_deref()).await?;
     let group = if let Some((registry, ns)) = namespace {
         Some(
             space_group(pool, &catalog, SpaceRef { registry_instance_id: registry, space_id: ns }).await?
@@ -465,7 +512,7 @@ async fn executions(
             return Err(ApiError::conflict("environment_configuration_mismatch"));
         }
     }
-    let catalog = catalog.select_view(query.selection()?, identity).await?;
+    let catalog = catalog.select_view(view).await?;
     let (view_groups, view_repositories) = catalog.view_bindings();
     let search = query.search();
     let (from, extra, deployment_filter) = if deployment {

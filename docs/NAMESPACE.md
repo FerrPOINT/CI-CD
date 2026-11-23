@@ -94,7 +94,10 @@ Tracker и Wiki и точное пространство в Admin по паре 
 
 Base владеет `ProjectAvatar` и `ProjectNavigationGroup`. Forge передаёт данные
 и маршруты. Состояние сворачивания хранится по паре registry/space ID.
-`view_spaces` и `view_projects` описывают выбор просмотра в URL. Платформенный
+`view_spaces` и `view_projects` описывают выбор просмотра в URL. Ссылки
+из Forge в Tracker и Wiki передают оба параметра. При явном выборе
+каталог Forge читает проекции по парам SpaceRef и подтверждает эти пары
+у Admin. Точный адрес ресурса проходит свою проверку доступа. Платформенный
 каталог приходит из Admin через `/api/v2/spaces/visible/query` у владельца,
 переданного в `CICD_SPACES__ADMISSION_URL`, с зарегистрированным
 `CICD_SPACES__ADMISSION_TOKEN`. Для выбранных проектов Forge получает пары

@@ -133,7 +133,7 @@ async fn read_configs(
     let selection = crate::workspace_spaces::parse_view_selection(query.view_spaces, query.view_projects)?;
     let scoped = selection.spaces.is_some() || selection.projects.is_some();
     let catalog = if unbound && !scoped { None } else {
-        Some(crate::workspace_spaces::admitted_catalog(pool, identity).await?.select_view(selection, identity).await?)
+        Some(crate::workspace_spaces::view_catalog(pool, identity, selection).await?)
     };
     let groups = catalog.as_ref().map_or(&[][..], |scope| scope.groups.as_slice());
     let (view_groups, view_repositories) = catalog.as_ref().map_or((None, None), |scope| scope.view_bindings());

@@ -2241,7 +2241,8 @@ pub(crate) async fn list_pipelines(
     let pool = pool(&state)?;
     let catalog = if view.spaces.is_some() || view.projects.is_some() {
         let Extension(identity) = identity.ok_or_else(ApiError::forbidden)?;
-        Some(read_catalog(pool, &identity, None).await?.select_view(view, &identity).await?)
+        Some(read_catalog(pool, &identity, None, view.spaces.as_deref())
+            .await?.select_view(view).await?)
     } else {
         None
     };
