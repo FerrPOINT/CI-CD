@@ -66,6 +66,8 @@ impl EvidenceQuery {
         }
         let query = RepositoryQuery {
             development_workspace_id: None,
+            tracker_instance_id: None,
+            project_id: None,
             registry_instance_id: self.registry_instance_id,
             namespace_id: self.namespace_id,
             base_ref: self.base_ref.clone(),
