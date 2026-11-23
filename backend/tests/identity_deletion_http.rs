@@ -90,18 +90,24 @@ async fn coordinator_only_private_transport_and_no_store_rejections() {
     let central=Router::new().route("/oidc/jwks",get(||async{Json(json!({"keys":[]}))}))
         .route("/auth/tokens/introspect",get(move|headers:HeaderMap|async move {
             let token=headers.get("authorization").and_then(|v|v.to_str().ok()).unwrap_or("");
-            let (subject,role,scopes,expired)=match token {
-                "Bearer pdlc_pat_owner_slow"=>{tokio::time::sleep(std::time::Duration::from_secs(12)).await;(coordinator,"service_account",vec!["ci-cd:identity-lifecycle"],false)},
-                "Bearer pdlc_pat_owner_valid"=>(coordinator,"service_account",vec!["ci-cd:identity-lifecycle"],false),
-                "Bearer pdlc_pat_owner_human"=>(coordinator,"admin",vec!["ci-cd:identity-lifecycle"],false),
-                "Bearer pdlc_pat_owner_unregistered"=>(stranger,"service_account",vec!["ci-cd:identity-lifecycle"],false),
-                "Bearer pdlc_pat_owner_scope"=>(coordinator,"service_account",vec!["ci-cd:write"],false),
-                "Bearer pdlc_pat_owner_expired"=>(coordinator,"service_account",vec!["ci-cd:identity-lifecycle"],true),
+            let (subject,kind,scopes,expired)=match token {
+                "Bearer pdlc_pat_owner_slow"=>{tokio::time::sleep(std::time::Duration::from_secs(12)).await;(coordinator,"service",vec!["ci-cd:identity-lifecycle"],false)},
+                "Bearer pdlc_pat_owner_valid"=>(coordinator,"service",vec!["ci-cd:identity-lifecycle"],false),
+                "Bearer pdlc_pat_owner_human"=>(coordinator,"human",vec!["ci-cd:identity-lifecycle"],false),
+                "Bearer pdlc_pat_owner_agent"=>(coordinator,"agent",vec!["ci-cd:identity-lifecycle"],false),
+                "Bearer pdlc_pat_owner_unregistered"=>(stranger,"service",vec!["ci-cd:identity-lifecycle"],false),
+                "Bearer pdlc_pat_owner_scope"=>(coordinator,"service",vec!["ci-cd:write"],false),
+                "Bearer pdlc_pat_owner_expired"=>(coordinator,"service",vec!["ci-cd:identity-lifecycle"],true),
                 _=>return (StatusCode::UNAUTHORIZED,Json(json!({}))),
             };
             let now=chrono::Utc::now();
-            (StatusCode::OK,Json(json!({"sub":subject,"email":"fixture@example.test","subject_role":role,
-                "scopes":scopes,"observed_at":now,"expires_at":now+chrono::Duration::seconds(if expired{-1}else{50})})))
+            let mut actor = json!({"sub":subject,"subject_kind":kind,"scopes":scopes,
+                "observed_at":now,"expires_at":now+chrono::Duration::seconds(if expired{-1}else{50})});
+            if kind != "service" {
+                actor["email"] = json!("fixture@example.test");
+                actor["subject_role"] = json!(if kind == "agent" { "service_account" } else { "admin" });
+            }
+            (StatusCode::OK,Json(actor))
         }));
     let server = tokio::spawn(async move { axum::serve(listener, central).await.unwrap() });
     unsafe {
@@ -156,6 +162,7 @@ async fn coordinator_only_private_transport_and_no_store_rejections() {
         );
         for token in [
             "pdlc_pat_owner_human",
+            "pdlc_pat_owner_agent",
             "pdlc_pat_owner_unregistered",
             "pdlc_pat_owner_scope",
         ] {

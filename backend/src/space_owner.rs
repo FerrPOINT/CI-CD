@@ -80,7 +80,7 @@ async fn owner_auth(mut req: Request, next: Next) -> Result<Response, ApiError> 
         .unwrap_or_default()
         .split(',')
         .any(|s| !s.trim().is_empty() && s.trim() == ctx.user_id);
-    if verified.subject_role.as_deref() != Some("service_account")
+    if verified.subject_kind != pdlc_auth_core::service_bridge::VerifiedSubjectKind::Service
         || !pdlc_auth_core::is_personal_token(token)
         || ctx.session_id.is_some()
         || !registered

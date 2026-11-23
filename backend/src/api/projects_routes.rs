@@ -231,7 +231,7 @@ async fn central_machine_membership_owner(
     if identity.product_personal.is_some()
         || identity.claims.service_account_name.is_some()
         || identity.claims.role == "service_account"
-        || central.subject_role.as_deref() == Some("service_account")
+        || !central.is_human()
         || identity.claims.sub == target
     {
         return Err(ApiError::forbidden());

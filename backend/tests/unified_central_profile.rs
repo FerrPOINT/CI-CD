@@ -146,6 +146,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
                 });
                 Json(serde_json::json!({
                     "sub": profile.subject, "email": "fixture@example.test",
+                    "subject_kind": if profile.role == "service_account" { "agent" } else { "human" },
                     "subject_role": profile.role, "scopes": profile.scopes,
                     "observed_at": observed_at,
                     "expires_at": observed_at + chrono::Duration::seconds(profile.expires_in),

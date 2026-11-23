@@ -30,7 +30,7 @@ async fn central_personal_tokens_preserve_git_scopes_on_bearer_and_basic() {
                     "Bearer pdlc_pat_empty" => "00000000-0000-4000-8000-000000000096",
                     _ => SUBJECT,
                 };
-                (StatusCode::OK, axum::Json(serde_json::json!({"sub":subject,
+                (StatusCode::OK, axum::Json(serde_json::json!({"sub":subject,"subject_kind":"human",
                     "email":"git-scope@example.invalid","display_name":"Git scope fixture","subject_role":"admin","scopes":scopes,
                     "observed_at":chrono::Utc::now(),"expires_at":chrono::Utc::now()+chrono::Duration::seconds(300)})))
             }));

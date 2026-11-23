@@ -667,7 +667,7 @@ async fn reviewer_native_commands_reuse_project_membership_with_active_space_pol
             .route(
                 "/auth/tokens/introspect",
                 get(|| async {
-                    Json(json!({"sub":SUBJECT,"subject_role":"service_account",
+                    Json(json!({"sub":SUBJECT,"subject_kind":"agent","subject_role":"service_account",
                     "email":"reviewer@example.invalid","display_name":"Reviewer fixture",
                     "scopes":["ci-cd:read","ci-cd:write"],"observed_at":chrono::Utc::now(),
                     "expires_at":chrono::Utc::now()+chrono::Duration::seconds(300)}))

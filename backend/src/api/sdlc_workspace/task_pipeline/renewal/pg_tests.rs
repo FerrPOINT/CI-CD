@@ -456,7 +456,7 @@ async fn renewal_pg_http_handoff_racing_keys_and_lost_ack() {
                 } else if ['b','c','d'].iter().any(|c| bearer == format!("Bearer {}", token(*c))) {
                     json!(["ci-cd:read","ci-cd:write",original.context.grant().unwrap()])
                 } else { return Err(StatusCode::UNAUTHORIZED); };
-                let mut metadata = json!({"sub":original.subject,"email":"fixture@example.invalid",
+                let mut metadata = json!({"sub":original.subject,"subject_kind":"agent","email":"fixture@example.invalid",
                     "display_name":"Synthetic renewal P","scopes":scopes});
                 assert!(uri.query().is_none());
                 let now = Utc::now(); metadata["observed_at"] = json!(now);
