@@ -12,11 +12,14 @@ pub(crate) async fn reader() -> Result<&'static ApplicationAccessClient, ApiErro
             let issuer = std::env::var("CICD_AUTH__CENTRAL_ISSUER").map_err(|_| {
                 ApiError::service_unavailable("Current owner reader not configured")
             })?;
+            let jwks_uri = std::env::var("CICD_AUTH__CENTRAL_JWKS_URI").map_err(|_| {
+                ApiError::service_unavailable("Current owner reader not configured")
+            })?;
             let credential = std::env::var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_READER_TOKEN")
                 .map_err(|_| {
                     ApiError::service_unavailable("Current owner reader not configured")
                 })?;
-            ApplicationAccessClient::new(&issuer, credential, Duration::from_secs(5))
+            ApplicationAccessClient::new(&issuer, &jwks_uri, credential, Duration::from_secs(5))
                 .map_err(|_| ApiError::service_unavailable("Current owner reader invalid"))
         })
         .await
