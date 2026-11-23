@@ -1523,6 +1523,20 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
     .execute(&pool)
     .await
     .expect("insert pipeline");
+    let raw_plan = "version: 1\njobs:\n  compile:\n    commands: [echo ok]\n";
+    let plan = serde_json::json!({"format": "v1-dag", "version": 1, "jobs": [{"key": "compile"}]});
+    sqlx::query(
+        "INSERT INTO pipeline_plans (pipeline_id, config_source, parser_version, git_ref, config_sha256, plan_sha256, raw_config, plan)
+         VALUES ($1, 'repository', 'forge-dsl/1.0.0', 'main', $2, $3, $4, $5)",
+    )
+    .bind(pipeline_id)
+    .bind(format!("{:x}", Sha256::digest(raw_plan)))
+    .bind(format!("{:x}", Sha256::digest(serde_json::to_vec(&plan).unwrap())))
+    .bind(raw_plan)
+    .bind(plan)
+    .execute(&pool)
+    .await
+    .expect("insert the execution plan required by runner claim");
     sqlx::query(
         "INSERT INTO stages (id, pipeline_id, name, position, status) \
          VALUES ($1, $2, 'build', 0, 'queued')",
