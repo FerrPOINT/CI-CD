@@ -2241,11 +2241,14 @@ pub(crate) async fn list_pipelines(
     let pool = pool(&state)?;
     let catalog = if view.spaces.is_some() || view.projects.is_some() {
         let Extension(identity) = identity.ok_or_else(ApiError::forbidden)?;
-        let candidates = sqlx::query_as(
-            "SELECT c.registry_instance_id,c.space_id,r.id FROM projects p
-             JOIN repository_catalog r ON r.id=p.repository_id
-             JOIN forge_space_catalog c ON c.group_id=r.group_id WHERE p.id=$1",
-        ).bind(project_id).fetch_all(pool);
+        let candidates = |groups| async {
+            sqlx::query_as(
+                "SELECT c.registry_instance_id,c.space_id,r.id FROM projects p
+                 JOIN repository_catalog r ON r.id=p.repository_id
+                 JOIN forge_space_catalog c ON c.group_id=r.group_id
+                 WHERE p.id=$1 AND r.group_id=ANY($2::uuid[])",
+            ).bind(project_id).bind(groups).fetch_all(pool).await
+        };
         Some(crate::workspace_spaces::view_catalog(pool, &identity, view, candidates).await?)
     } else {
         None

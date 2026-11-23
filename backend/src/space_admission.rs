@@ -216,45 +216,23 @@ async fn resolve_view_repositories(
 /// Forge repository identity with its projected platform space.
 pub(crate) type RepositoryCandidate = (uuid::Uuid, uuid::Uuid, uuid::Uuid);
 
-fn view_candidates(
-    registry: uuid::Uuid,
-    view: &ViewSelection,
-    rows: Vec<RepositoryCandidate>,
-) -> Vec<ViewRepositoryBinding> {
-    rows.into_iter()
-        .filter(|(owner, _, _)| *owner == registry)
-        .map(|(registry_instance_id, space_id, repository_id)| ViewRepositoryBinding {
-            space: SpaceRef { registry_instance_id, space_id },
-            repository_id,
-        })
-        .filter(|candidate| view.spaces.as_ref().is_none_or(|spaces| spaces.contains(&candidate.space)))
-        .collect()
-}
-
-/// Authorize the selected spaces together with any exact route resources.
-pub(crate) async fn read_view_catalog(
+/// Authorize the selected spaces and any exact route resources before reading candidates.
+pub(crate) async fn read_view_scope(
     pool: &PgPool,
     identity: &crate::api::authz_mw::VerifiedRequestIdentity,
     registry: uuid::Uuid,
     mut requested: Option<Vec<SpaceRef>>,
     view: &ViewSelection,
-    repositories: impl std::future::Future<Output = Result<Vec<RepositoryCandidate>, sqlx::Error>>,
 ) -> Result<(CatalogRead, Option<ViewRepositories>), ApiError> {
     if view.projects.as_deref() == Some(&[]) {
         // Preserve exact route checks without loading unrelated spaces for an empty view.
         requested.get_or_insert_default();
     }
     let projects = view.projects.as_deref().filter(|projects| !projects.is_empty());
-    let candidates = if projects.is_some() {
-        identity.require_scope("ci-cd:read")?;
-        view_candidates(registry, view, repositories.await.map_err(ApiError::internal)?)
-    } else {
-        Vec::new()
-    };
     if let (None, Some(projects)) = (&view.spaces, projects) {
         // Tracker owns the project associations. Resolve them before reading the Forge projection.
         let proof = confirm_catalog_reader(identity, &[]).await?;
-        let reply = resolve_view_repositories(&proof, None, projects, &candidates).await?;
+        let reply = resolve_view_repositories(&proof, None, projects, &[]).await?;
         requested.get_or_insert_default().extend(reply.spaces.iter().cloned());
         let mut catalog = read_catalog(pool, identity, Some(registry), requested.as_deref()).await?;
         let before = proof.admission().map_err(owner_error)?;
@@ -267,7 +245,7 @@ pub(crate) async fn read_view_catalog(
     }
     let catalog = read_catalog(pool, identity, Some(registry), requested.as_deref()).await?;
     let reply = match projects {
-        Some(projects) => Some(resolve_view_repositories(&catalog.proof, view.spaces.clone(), projects, &candidates).await?),
+        Some(projects) => Some(resolve_view_repositories(&catalog.proof, view.spaces.clone(), projects, &[]).await?),
         None => None,
     };
     Ok((catalog, reply))
@@ -589,57 +567,75 @@ pub(crate) fn view_repository_predicate(groups: usize, repositories: usize) -> S
 }
 
 impl CatalogRead {
-    /// Keep the grouped repository bindings paired until the consuming SQL query.
     pub(crate) fn select_view(
         mut self,
-        view: ViewSelection,
-        reply: Option<ViewRepositories>,
+        view: &ViewSelection,
+        project_scope: Option<&ViewRepositories>,
     ) -> Result<Self, ApiError> {
-        let spaces = view.spaces.as_ref().or_else(|| reply.as_ref().map(|reply| &reply.spaces));
-        if let Some(spaces) = spaces {
+        let selected = view.spaces.as_deref();
+        let linked = match (view.projects.as_deref(), project_scope) {
+            (None, None) => None,
+            (Some([]), None) => Some(&[][..]),
+            (Some([_, ..]), Some(scope)) => Some(scope.spaces.as_slice()),
+            _ => return Err(ApiError::service_unavailable("invalid_view_project_scope")),
+        };
+        if selected.is_some() || linked.is_some() {
             let admitted: std::collections::HashSet<_> = self.proof.readable_spaces()
                 .map_err(owner_error)?.into_iter().collect();
-            if spaces.iter().any(|space| !admitted.contains(space)) {
+            if selected.into_iter().chain(linked).flatten().any(|space| !admitted.contains(space)) {
                 return Err(ApiError::forbidden());
             }
-            self.spaces.retain(|space| spaces.contains(space));
-            self.groups = self.spaces.iter().filter_map(|space| self.space_groups.get(space).copied()).collect();
+            let linked = linked.map(|spaces| spaces.iter().collect::<std::collections::HashSet<_>>());
+            let included = |space: &SpaceRef| selected.is_none_or(|spaces| spaces.contains(space))
+                && linked.as_ref().is_none_or(|spaces| spaces.contains(space));
+            self.spaces.retain(included);
+            self.space_groups.retain(|space, _| included(space));
+            self.groups = self.space_groups.values().copied().collect();
         }
-        if let Some(reply) = reply {
-            self.use_view_bindings(reply)?;
-        } else if view.projects.is_some() {
+        if let Some(scope) = project_scope {
+            self.view_deadline = Some(delegated_deadline(&self.proof, scope.validity, self.view_deadline)?);
+        }
+        if view.projects.is_some() {
             self.view_bindings = Some((Vec::new(), Vec::new()));
         }
         Ok(self)
     }
 
-    fn use_view_bindings(&mut self, reply: ViewRepositories) -> Result<(), ApiError> {
+    pub(crate) async fn read_view_bindings<F>(
+        &mut self,
+        view: &ViewSelection,
+        project_scope: Option<&ViewRepositories>,
+        repositories: impl FnOnce(Vec<uuid::Uuid>) -> F,
+    ) -> Result<(), ApiError>
+    where
+        F: std::future::Future<Output = Result<Vec<RepositoryCandidate>, sqlx::Error>>,
+    {
+        let Some((projects, scope)) = view.projects.as_deref().zip(project_scope) else {
+            return Ok(());
+        };
+        if self.groups.is_empty() {
+            return Ok(());
+        }
+        let candidates: Vec<_> = repositories(self.groups.clone()).await.map_err(ApiError::internal)?
+            .into_iter()
+            .map(|(registry_instance_id, space_id, repository_id)| ViewRepositoryBinding {
+                space: SpaceRef { registry_instance_id, space_id },
+                repository_id,
+            })
+            .filter(|candidate| self.space_groups.contains_key(&candidate.space))
+            .collect();
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        let reply = resolve_view_repositories(&self.proof, view.spaces.clone(), projects, &candidates).await?;
+        if reply.spaces != scope.spaces {
+            return Err(ApiError::service_unavailable("space_admission_changed"));
+        }
         self.view_deadline = Some(delegated_deadline(&self.proof, reply.validity, self.view_deadline)?);
         self.view_bindings = Some(reply.bindings.into_iter().filter_map(|binding| {
             self.space_groups.get(&binding.space).map(|group| (*group, binding.repository_id))
         }).unzip());
         Ok(())
-    }
-
-    pub(crate) async fn read_page_bindings(
-        &mut self,
-        registry: uuid::Uuid,
-        view: &ViewSelection,
-        project_spaces: &[SpaceRef],
-        candidates: Vec<RepositoryCandidate>,
-    ) -> Result<(), ApiError> {
-        let Some(projects) = view.projects.as_deref().filter(|projects| !projects.is_empty()) else {
-            return Ok(());
-        };
-        let candidates = view_candidates(registry, view, candidates);
-        if candidates.is_empty() {
-            return Ok(());
-        }
-        let reply = resolve_view_repositories(&self.proof, view.spaces.clone(), projects, &candidates).await?;
-        if reply.spaces != project_spaces {
-            return Err(ApiError::service_unavailable("space_admission_changed"));
-        }
-        self.use_view_bindings(reply)
     }
 
     pub(crate) fn view_bindings(&self) -> (Option<&[uuid::Uuid]>, Option<&[uuid::Uuid]>) {

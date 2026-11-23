@@ -97,10 +97,13 @@ async fn read_page(
           AND (NOT $3 OR c.space_id IS NOT NULL)
           AND (NOT $4 OR (r.kind='hosted' AND r.ready AND COALESCE(c.state,'active')='active'))";
     let candidates_sql = format!(
-        "SELECT c.registry_instance_id,c.space_id,r.id {filters} AND c.space_id IS NOT NULL",
+        "SELECT c.registry_instance_id,c.space_id,r.id {filters} AND r.group_id=ANY($5::uuid[])",
     );
-    let candidates = sqlx::query_as(&candidates_sql)
-        .bind(page.group_id).bind(search).bind(managed).bind(sync_available).fetch_all(pool);
+    let candidates = |groups| async {
+        sqlx::query_as(&candidates_sql)
+            .bind(page.group_id).bind(search).bind(managed).bind(sync_available).bind(groups)
+            .fetch_all(pool).await
+    };
     let admission = if view.spaces.is_some() || view.projects.is_some() {
         let identity = identity.as_ref().ok_or_else(ApiError::forbidden)?;
         Some(crate::workspace_spaces::view_catalog(pool, identity, view, candidates).await?)

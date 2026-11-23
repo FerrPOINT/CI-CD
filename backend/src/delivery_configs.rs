@@ -150,9 +150,11 @@ async fn read_configs(
         };
     }
     let candidates_sql = format!(
-        "SELECT DISTINCT c.registry_instance_id,c.space_id,r.id{filters} AND c.group_id IS NOT NULL",
+        "SELECT DISTINCT c.registry_instance_id,c.space_id,r.id{filters} AND c.group_id=ANY($7::uuid[])",
     );
-    let candidates = bind_filters!(sqlx::query_as(&candidates_sql)).fetch_all(pool);
+    let candidates = |groups| async {
+        bind_filters!(sqlx::query_as(&candidates_sql)).bind(groups).fetch_all(pool).await
+    };
     let catalog = if unbound && !scoped { None } else {
         Some(crate::workspace_spaces::view_catalog(pool, identity, selection, candidates).await?)
     };
