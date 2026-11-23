@@ -2232,7 +2232,7 @@ pub(crate) async fn list_pipelines(
     axum::extract::Query(page): axum::extract::Query<PipelinePage>,
 ) -> Result<axum::response::Response, ApiError> {
     use axum::response::IntoResponse;
-    use crate::space_admission::{read_catalog, view_repository_predicate};
+    use crate::space_admission::view_repository_predicate;
     let (limit, offset) = PageParams { limit: page.limit, offset: page.offset }.bounded();
     let view = pdlc_shared::view_selection::ViewSelectionQuery {
         view_spaces: page.view_spaces,
@@ -2241,8 +2241,7 @@ pub(crate) async fn list_pipelines(
     let pool = pool(&state)?;
     let catalog = if view.spaces.is_some() || view.projects.is_some() {
         let Extension(identity) = identity.ok_or_else(ApiError::forbidden)?;
-        Some(read_catalog(pool, &identity, None, view.spaces.as_deref())
-            .await?.select_view(view).await?)
+        Some(crate::workspace_spaces::view_catalog(pool, &identity, view).await?)
     } else {
         None
     };
