@@ -224,6 +224,7 @@ pub(crate) async fn view_repositories(
         spaces,
         projects,
         candidates: batches.next().unwrap_or_default().to_vec(),
+        compare_bindings: candidates.len() > MAX_VIEW_REPOSITORY_CANDIDATES,
     };
     let url = base.join("api/v2/project-repositories/query").map_err(|_| unavailable())?;
     let read = async |query: &ViewRepositoryQuery| -> Result<ViewRepositories, ApiError> {
@@ -302,7 +303,7 @@ pub(crate) async fn project_contexts(
     let (client, base, token) = reader(&config, registry, tracker).await?;
     let query = ProjectSpaceContextQuery { schema_version: 1, tracker_instance_id: tracker, actor, policy_revision, selector };
     let url = base.join("api/v2/project-contexts/query").map_err(|_| unavailable())?;
-    let value = read_bounded_reply(client.post(url).json(&query), &token, 1024 * 1024, ApiError::forbidden()).await?;
+    let value = read_bounded_reply(client.post(url).json(&query), &token, ProjectSpaceContextBatch::MAX_RESPONSE_BYTES, ApiError::forbidden()).await?;
     let result: ProjectSpaceContextBatch = serde_json::from_value(value).map_err(|_| unavailable())?;
     if !result.valid_for(&query, chrono::Utc::now().timestamp()) {
         return Err(unavailable());
