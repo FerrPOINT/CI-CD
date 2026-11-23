@@ -385,11 +385,20 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>) {
     let runner = Uuid::new_v4();
     let credential = "space-owner-runner-fixture";
     sqlx::query("INSERT INTO runners(id,name,credential_hash,credential_expires_at) VALUES($1,$2,$3,now()+interval '1 hour')").bind(runner).bind(format!("space-owner-{runner}")).bind(cicd::auth::hash_token(credential)).execute(pool).await.unwrap();
-    // A confirmed legacy archive can be explicitly restored by v2 without
-    // rewriting the strict-v1 command; the effective lifecycle then comes from v2.
     let legacy_empty = command(registry, instance, Uuid::new_v4());
     let empty_group = Uuid::new_v4();
+    let stale_archive = next(&legacy_empty, DesiredSpaceState::Archived);
+    assert_eq!(
+        send(&http, &origin, &stale_archive).await.status(),
+        reqwest::StatusCode::CONFLICT,
+        "an unbound space cannot start with an archived receipt"
+    );
     let mut old_archive = bind_legacy(&http, &origin, &legacy_empty, empty_group, true).await;
+    assert_eq!(
+        send(&http, &origin, &stale_archive).await.status(),
+        reqwest::StatusCode::CONFLICT,
+        "an active native group cannot be adopted by a first archived receipt"
+    );
     old_archive.generation += 1;
     old_archive.operation_id = Uuid::new_v4();
     old_archive.state = "archived".into();
@@ -406,6 +415,41 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>) {
     assert_eq!(archived.status(), reqwest::StatusCode::OK);
     let old_receipt: OwnerReadback = archived.json().await.unwrap();
     assert!(old_receipt.drained);
+    assert_eq!(
+        send(&http, &origin, &stale_archive).await.status(),
+        reqwest::StatusCode::CONFLICT,
+        "the first archived revision must advance beyond the native generation"
+    );
+    let confirm_archive = next(&stale_archive, DesiredSpaceState::Archived);
+    let confirmation = ack(
+        send(&http, &origin, &confirm_archive).await,
+        &confirm_archive,
+    )
+    .await;
+    assert!(confirmation.matches(&confirm_archive));
+    assert_eq!(
+        confirmation.local_resource.as_ref(),
+        Some(&old_archive.resource)
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, Option<String>>("SELECT forge_effective_group_state($1)")
+            .bind(empty_group)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("archived")
+    );
+    assert_eq!(
+        ack(
+            send(&http, &origin, &confirm_archive).await,
+            &confirm_archive,
+        )
+        .await,
+        confirmation
+    );
+    // An explicit restore keeps the original binding and makes the v2 state active.
+    let legacy_empty = next(&confirm_archive, DesiredSpaceState::Active);
     assert_eq!(
         ack(send(&http, &origin, &legacy_empty).await, &legacy_empty)
             .await

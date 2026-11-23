@@ -147,7 +147,7 @@ async fn apply_on(
     // legacy group remains a barrier; human labels never discover a resource.
     let legacy=sqlx::query("SELECT resource_id,command FROM forge_namespace_bindings WHERE registry_instance_id=$1 AND namespace_id=$2")
         .bind(registry).bind(command.space.space_id).fetch_optional(&mut *tx).await.map_err(database)?;
-    let (group, legacy_archived): (Option<Uuid>, bool) = if let Some(row) = legacy {
+    let (group, archived_generation) = if let Some(row) = legacy {
         let binding: pdlc_shared::resource_context::OwnerCommand =
             parse(row.try_get("command").map_err(database)?)?;
         crate::namespace::validate_projection(&binding)?;
@@ -170,11 +170,16 @@ async fn apply_on(
         .fetch_one(&mut *tx)
         .await
         .map_err(database)?;
-        (Some(group), binding.state == "archived")
+        (
+            Some(group),
+            (binding.state == "archived").then_some(binding.generation),
+        )
     } else {
-        (None, false)
+        (None, None)
     };
     current(authority)?;
+    let archived = command.desired_state == DesiredSpaceState::Archived;
+    let state = if archived { "archiving" } else { "active" };
     let existing=sqlx::query("SELECT group_id,command FROM forge_space_catalog WHERE registry_instance_id=$1 AND space_id=$2 FOR UPDATE")
         .bind(registry).bind(command.space.space_id).fetch_optional(&mut *tx).await.map_err(database)?;
     if let Some(row) = existing {
@@ -199,26 +204,31 @@ async fn apply_on(
                 return Err(ApiError::conflict("space_owner_operation_pending"));
             }
         }
+        current(authority)?;
+        sqlx::query("UPDATE forge_space_catalog SET revision=$3,state=$4,operation_id=$5,command=$6 WHERE registry_instance_id=$1 AND space_id=$2")
+            .bind(registry).bind(command.space.space_id).bind(command.revision).bind(state).bind(command.operation_id).bind(value(command)?)
+            .execute(&mut *tx).await.map_err(database)?;
     } else {
-        if command.desired_state != DesiredSpaceState::Active {
-            return Err(ApiError::conflict("space_catalog_entry_required"));
+        if archived {
+            let generation = archived_generation
+                .ok_or_else(|| ApiError::conflict("space_catalog_entry_required"))?;
+            if command.revision <= generation {
+                return Err(ApiError::conflict("space_owner_revision_conflict"));
+            }
         }
-        if legacy_archived
+        if !archived
+            && archived_generation.is_some()
             && let Some(group) = group
             && !crate::namespace::confirmed_group_drain_on(&mut *tx, group).await?
         {
             return Err(ApiError::conflict("legacy_archive_drain_unconfirmed"));
         }
-        sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command) VALUES($1,$2,$3,$4,'active',$5,$6)")
-            .bind(registry).bind(command.space.space_id).bind(group).bind(command.revision).bind(command.operation_id).bind(value(command)?)
+        current(authority)?;
+        sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command) VALUES($1,$2,$3,$4,$5,$6,$7)")
+            .bind(registry).bind(command.space.space_id).bind(group).bind(command.revision).bind(state).bind(command.operation_id).bind(value(command)?)
             .execute(&mut *tx).await.map_err(database)?;
     }
     current(authority)?;
-    let archived = command.desired_state == DesiredSpaceState::Archived;
-    let state = if archived { "archiving" } else { "active" };
-    sqlx::query("UPDATE forge_space_catalog SET revision=$3,state=$4,operation_id=$5,command=$6 WHERE registry_instance_id=$1 AND space_id=$2")
-        .bind(registry).bind(command.space.space_id).bind(command.revision).bind(state).bind(command.operation_id).bind(value(command)?)
-        .execute(&mut *tx).await.map_err(database)?;
     if let Some(group) = group {
         sqlx::query("SET LOCAL pdlc.forge.space_owner='admin_v2'")
             .execute(&mut *tx)
