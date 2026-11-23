@@ -6841,13 +6841,13 @@ paths:
           format: uuid
       - name: view_spaces
         in: query
-        description: Comma-separated registry/space UUID pairs, or `none`. Omission means all admitted spaces.
+        description: Comma-separated registry/space UUID pairs, `none`, or `all`. Omission means all admitted spaces.
         required: false
         schema:
           type: string
       - name: view_projects
         in: query
-        description: Comma-separated Tracker/project UUID pairs, or `none`. Omission means all admitted projects.
+        description: Comma-separated Tracker/project UUID pairs, `none`, or `all`. Omission means all admitted projects.
         required: false
         schema:
           type: string
@@ -6866,13 +6866,13 @@ paths:
       parameters:
       - name: view_spaces
         in: query
-        description: Comma-separated registry/space UUID pairs, or `none`. Omission means all admitted spaces.
+        description: Comma-separated registry/space UUID pairs, `none`, or `all`. Omission means all admitted spaces.
         required: false
         schema:
           type: string
       - name: view_projects
         in: query
-        description: Comma-separated Tracker/project UUID pairs, or `none`. Omission means all admitted projects.
+        description: Comma-separated Tracker/project UUID pairs, `none`, or `all`. Omission means all admitted projects.
         required: false
         schema:
           type: string
