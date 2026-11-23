@@ -35,7 +35,9 @@ pub async fn reader_auth(req: Request, next: Next) -> Result<Response, ApiError>
     let verified = crate::central_auth::try_verified_central(token)
         .await?
         .ok_or_else(ApiError::unauthorized)?;
-    if crate::delegated_credentials::has_grant(&verified.context) {
+    if verified.subject_kind != pdlc_auth_core::service_bridge::VerifiedSubjectKind::Service
+        || crate::delegated_credentials::has_grant(&verified.context)
+    {
         return Err(ApiError::forbidden());
     }
     let registered = std::env::var("CICD_NAMESPACE__READER_SUBJECTS").unwrap_or_default();

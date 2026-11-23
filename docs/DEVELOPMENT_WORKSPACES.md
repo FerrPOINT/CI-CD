@@ -386,6 +386,13 @@ Opt-in settings: `CICD_DEVELOPMENT_WORKSPACE_CATALOG_ROOT`,
 и приложение проекта не могут менять каталог. Creator имеет отдельные права;
 обычный lifecycle использует namespace-scoped RBAC без create/cluster-admin.
 
+Если установка задаёт `CICD_DEVELOPMENT_WORKSPACE_OPERATOR`, образ backend
+собирают со слоем `base-operator/Dockerfile.workspace-tools` из закреплённой
+ревизии Base. Перед публикацией итогового образа проверяют запуск
+`/opt/pdlc-workspace/bin/pdlc-dev-workspace-operator --help` от пользователя
+Forge. В Kubernetes также проверяют `kubectl version --client` и inventory
+реального профиля через этот экземпляр Forge.
+
 HTTP-адрес репозитория в профиле допускается только на Git origin установленного
 Forge (`CICD_NAMESPACE__PUBLIC_GIT_ORIGIN`). Адрес не содержит credentials,
 query или fragment.

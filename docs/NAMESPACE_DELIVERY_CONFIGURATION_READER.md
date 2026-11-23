@@ -16,6 +16,14 @@ GET /api/v1/namespace-repositories/{repository_id}/source?registry_instance_id={
 произвольный SQL или authority от агента. Duplicate query fields и неизвестные
 query keys по-прежнему не допускаются.
 
+Для `development_workspace_id` обязательны `tracker_instance_id` и `project_id`
+того Tracker project, который сохраняет source policy. Forge сравнивает этот
+`ProjectRef` с зарегистрированным workspace и exact repository под row lock,
+затем подтверждает его связь с выбранным `SpaceRef` через существующий Tracker
+owner readback. Workspace другого проекта в том же пространстве отклоняется.
+Без workspace эти поля не передаются. Формат сохранённых source receipts
+не меняется; это текущие входы проверки, а не новый historical field или permit.
+
 Общий `namespace::reader_auth` требует подтверждённый центральным Auth
 сервисный PAT со scope `ci-cd:read` и subject из
 `CICD_NAMESPACE__READER_SUBJECTS`. Токен должен действовать на момент

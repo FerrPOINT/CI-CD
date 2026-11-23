@@ -186,6 +186,7 @@ async fn namespace_delivery_reader_middleware_preserves_machine_and_human_bounda
             ("pdlc_pat_reader", "foreign-repo", StatusCode::FORBIDDEN),
             ("pdlc_pat_foreign", "pipeline", StatusCode::FORBIDDEN),
             ("pdlc_pat_human", "pipeline", StatusCode::FORBIDDEN),
+            ("pdlc_pat_agent", "pipeline", StatusCode::FORBIDDEN),
             ("pdlc_pat_write_only", "pipeline", StatusCode::FORBIDDEN),
             ("pdlc_pat_task_child", "pipeline", StatusCode::FORBIDDEN),
             ("pdlc_pat_revoked", "pipeline", StatusCode::UNAUTHORIZED),
@@ -349,6 +350,7 @@ async fn namespace_delivery_reader_middleware_preserves_machine_and_human_bounda
         .route("/auth/me", get(|| async {
             Json(json!({
                 "id": READER,
+                "subject_kind": "human",
                 "role": "admin",
                 "status": "active",
                 "display_name": "Fixture human"
@@ -357,14 +359,25 @@ async fn namespace_delivery_reader_middleware_preserves_machine_and_human_bounda
         .route("/auth/tokens/introspect", get(|headers: HeaderMap| async move {
             let token = headers.get("authorization").unwrap().to_str().unwrap();
             let observed = Utc::now();
-            let mut value = json!({"sub":READER,"email":"fixture@example.invalid","scopes":["ci-cd:read"],
-                "subject_role":"service_account","observed_at":observed,
+            let mut value = json!({"sub":READER,"subject_kind":"service","scopes":["ci-cd:read"],
+                "observed_at":observed,
                 "expires_at":observed+chrono::Duration::seconds(60)});
             match token {
                 "Bearer pdlc_pat_foreign" => value["sub"] = json!(FOREIGN),
-                "Bearer pdlc_pat_human" => value["subject_role"] = json!("member"),
+                "Bearer pdlc_pat_human" => {
+                    value["subject_kind"] = json!("human");
+                    value["subject_role"] = json!("user");
+                    value["email"] = json!("fixture@example.invalid");
+                },
                 "Bearer pdlc_pat_write_only" => value["scopes"] = json!(["ci-cd:write"]),
-                "Bearer pdlc_pat_task_child" => value["scopes"] = json!(["ci-cd:read",format!("ci-cd:sdlc:task:v1:{}", "a".repeat(64))]),
+                "Bearer pdlc_pat_agent" | "Bearer pdlc_pat_task_child" => {
+                    value["subject_kind"] = json!("agent");
+                    value["subject_role"] = json!("service_account");
+                    value["email"] = json!("fixture@example.invalid");
+                    if token == "Bearer pdlc_pat_task_child" {
+                        value["scopes"] = json!(["ci-cd:read",format!("ci-cd:sdlc:task:v1:{}", "a".repeat(64))]);
+                    }
+                },
                 "Bearer pdlc_pat_revoked" => return (StatusCode::UNAUTHORIZED, Json(json!({}))),
                 "Bearer pdlc_pat_reader" => (),
                 _ => panic!("unexpected synthetic token"),

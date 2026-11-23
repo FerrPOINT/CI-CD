@@ -3079,6 +3079,22 @@ paths:
           - string
           - 'null'
           format: uuid
+      - name: tracker_instance_id
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+          format: uuid
+      - name: project_id
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+          format: uuid
       - name: registry_instance_id
         in: query
         required: true

@@ -197,6 +197,9 @@ pub(crate) async fn require_auth(
                 .delegated_subject
                 .is_some_and(|id| id.to_string() == central.user_id)
         {
+            if verified.subject_kind != pdlc_auth_core::service_bridge::VerifiedSubjectKind::Agent {
+                return Err(ApiError::forbidden());
+            }
             let identity = crate::delegated_credentials::Identity::verified(
                 central,
                 &state.config.sdlc_workspace,
@@ -206,7 +209,7 @@ pub(crate) async fn require_auth(
             req.extensions_mut().insert(identity);
             return Ok(next.run(req).await);
         }
-        if verified.subject_role.as_deref() == Some("service_account")
+        if verified.subject_kind == pdlc_auth_core::service_bridge::VerifiedSubjectKind::Agent
             && crate::development_workspaces::machine::handles(method.as_str(), req.uri().path())
         {
             let (mut parts, body) = req.into_parts();
@@ -991,7 +994,7 @@ async fn central_identity(
 ) -> Result<cicd_app::auth::AccessClaims, ApiError> {
     let central = &verified.context;
     if crate::namespace::registered_machine(&central.user_id)
-        || verified.subject_role.as_deref() == Some("service_account")
+        || !verified.is_human()
         || crate::delegated_credentials::has_grant(central)
         || crate::delegated_credentials::configured_subject(&central.user_id)
     {
@@ -1071,7 +1074,7 @@ impl VerifiedRequestIdentity {
             if !source.lifetime.is_current() {
                 return Err(ApiError::unauthorized());
             }
-            let required = if source.subject_role.as_deref() != Some("service_account") {
+            let required = if source.is_human() {
                 match required {
                     "git:read" => "ci-cd:read",
                     "git:write" => "ci-cd:write",

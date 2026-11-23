@@ -7754,6 +7754,8 @@ export interface operations {
         parameters: {
             query: {
                 development_workspace_id?: string | null;
+                tracker_instance_id?: string | null;
+                project_id?: string | null;
                 registry_instance_id: string;
                 namespace_id: string;
                 base_ref: string;
