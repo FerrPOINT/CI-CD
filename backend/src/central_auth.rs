@@ -389,7 +389,8 @@ mod child_expiry_tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        assert_eq!(identity_calls.load(Ordering::SeqCst), 15);
+        // Fifteen direct checks and one request through the background API.
+        assert_eq!(identity_calls.load(Ordering::SeqCst), 16);
     }
 }
 
