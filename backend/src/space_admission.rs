@@ -4,7 +4,7 @@ use pdlc_auth_core::service_bridge::{
     ConfirmedSpaceRead, SpaceAdmissionClient, SpaceAdmissionError,
 };
 use pdlc_shared::space_access::{AdmissionValidity, SpaceReadDelegation, SpaceRef, SpaceState};
-use pdlc_shared::view_selection::{ViewRepositories, ViewSelection};
+use pdlc_shared::view_selection::{ViewRepositories, ViewRepositoryBinding, ViewSelection};
 use sqlx::PgPool;
 
 static CLIENT: tokio::sync::OnceCell<SpaceAdmissionClient> = tokio::sync::OnceCell::const_new();
@@ -205,12 +205,16 @@ async fn resolve_view_repositories(
     proof: &ConfirmedSpaceRead,
     spaces: Option<Vec<SpaceRef>>,
     projects: &[pdlc_shared::space_access::ProjectRef],
+    candidates: &[ViewRepositoryBinding],
 ) -> Result<ViewRepositories, ApiError> {
     let (actor, revision) = reader_delegation(proof)?;
     crate::development_workspaces::tracker::view_repositories(
-        spaces, projects.to_vec(), actor, revision,
+        spaces, projects.to_vec(), actor, revision, candidates,
     ).await
 }
+
+/// Forge repository identity with its projected platform space.
+pub(crate) type RepositoryCandidate = (uuid::Uuid, uuid::Uuid, uuid::Uuid);
 
 /// Authorize the selected spaces together with any exact route resources.
 pub(crate) async fn read_view_catalog(
@@ -219,16 +223,30 @@ pub(crate) async fn read_view_catalog(
     registry: uuid::Uuid,
     mut requested: Option<Vec<SpaceRef>>,
     view: &ViewSelection,
+    repositories: impl std::future::Future<Output = Result<Vec<RepositoryCandidate>, sqlx::Error>>,
 ) -> Result<(CatalogRead, Option<ViewRepositories>), ApiError> {
     if view.projects.as_deref() == Some(&[]) {
         // Preserve exact route checks without loading unrelated spaces for an empty view.
         requested.get_or_insert_default();
     }
     let projects = view.projects.as_deref().filter(|projects| !projects.is_empty());
+    let candidates = if projects.is_some() {
+        identity.require_scope("ci-cd:read")?;
+        repositories.await.map_err(ApiError::internal)?.into_iter()
+            .filter(|(owner, _, _)| *owner == registry)
+            .map(|(registry_instance_id, space_id, repository_id)| ViewRepositoryBinding {
+                space: SpaceRef { registry_instance_id, space_id },
+                repository_id,
+            })
+            .filter(|candidate| view.spaces.as_ref().is_none_or(|spaces| spaces.contains(&candidate.space)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     if let (None, Some(projects)) = (&view.spaces, projects) {
         // Tracker owns the project associations. Resolve them before reading the Forge projection.
         let proof = confirm_catalog_reader(identity, &[]).await?;
-        let reply = resolve_view_repositories(&proof, None, projects).await?;
+        let reply = resolve_view_repositories(&proof, None, projects, &candidates).await?;
         requested.get_or_insert_default().extend(reply.spaces.iter().cloned());
         let mut catalog = read_catalog(pool, identity, Some(registry), requested.as_deref()).await?;
         let before = proof.admission().map_err(owner_error)?;
@@ -241,7 +259,7 @@ pub(crate) async fn read_view_catalog(
     }
     let catalog = read_catalog(pool, identity, Some(registry), requested.as_deref()).await?;
     let reply = match projects {
-        Some(projects) => Some(resolve_view_repositories(&catalog.proof, view.spaces.clone(), projects).await?),
+        Some(projects) => Some(resolve_view_repositories(&catalog.proof, view.spaces.clone(), projects, &candidates).await?),
         None => None,
     };
     Ok((catalog, reply))

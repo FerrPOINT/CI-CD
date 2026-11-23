@@ -87,9 +87,23 @@ async fn read_page(
         .cloned();
     drop(request);
     let view = crate::workspace_spaces::parse_view_selection(page.view_spaces, page.view_projects)?;
+    let search = page.search.as_deref().unwrap_or("");
+    let managed = page.managed.unwrap_or(false);
+    let sync_available = page.sync_available.unwrap_or(false);
+    let filters = "FROM repository_catalog r JOIN repositories s ON s.id=r.id
+        LEFT JOIN git_groups g ON g.id=r.group_id LEFT JOIN forge_space_catalog c ON c.group_id=g.id
+        WHERE ($1::uuid IS NULL OR r.group_id=$1)
+          AND strpos(lower(COALESCE(g.slug||'/'||r.slug,r.slug)),lower($2))>0
+          AND (NOT $3 OR c.space_id IS NOT NULL)
+          AND (NOT $4 OR (r.kind='hosted' AND r.ready AND COALESCE(c.state,'active')='active'))";
+    let candidates_sql = format!(
+        "SELECT c.registry_instance_id,c.space_id,r.id {filters} AND c.space_id IS NOT NULL",
+    );
+    let candidates = sqlx::query_as(&candidates_sql)
+        .bind(page.group_id).bind(search).bind(managed).bind(sync_available).fetch_all(pool);
     let admission = if view.spaces.is_some() || view.projects.is_some() {
         let identity = identity.as_ref().ok_or_else(ApiError::forbidden)?;
-        Some(crate::workspace_spaces::view_catalog(pool, identity, view).await?)
+        Some(crate::workspace_spaces::view_catalog(pool, identity, view, candidates).await?)
     } else {
         crate::space_admission::catalog_read(pool, identity).await?
     };
@@ -103,28 +117,19 @@ async fn read_page(
     }
     let groups = admission.as_ref().map(|scope| scope.groups.as_slice());
     let (view_groups, view_repositories) = admission.as_ref().map_or((None, None), |scope| scope.view_bindings());
-    let search = page.search.as_deref().unwrap_or("");
-    let managed = page.managed.unwrap_or(false);
     let scope = format!(
-        "FROM repository_catalog r JOIN repositories s ON s.id=r.id
-         LEFT JOIN git_groups g ON g.id=r.group_id LEFT JOIN forge_space_catalog c ON c.group_id=g.id
-         WHERE ($1::uuid[] IS NULL OR r.group_id=ANY($1)) AND ($2::uuid IS NULL OR r.group_id=$2)
-           AND strpos(lower(COALESCE(g.slug||'/'||r.slug,r.slug)),lower($3))>0
-           AND (NOT $4 OR c.space_id IS NOT NULL)
-           AND (NOT $5 OR (r.kind='hosted' AND r.ready AND COALESCE(c.state,'active')='active'))
-           AND {}",
+        "{filters} AND ($5::uuid[] IS NULL OR r.group_id=ANY($5)) AND {}",
         crate::space_admission::view_repository_predicate(6, 7),
     );
-    let sync_available = page.sync_available.unwrap_or(false);
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {scope}"))
-        .bind(groups).bind(page.group_id).bind(search).bind(managed).bind(sync_available)
+        .bind(page.group_id).bind(search).bind(managed).bind(sync_available).bind(groups)
         .bind(view_groups).bind(view_repositories)
         .fetch_one(pool).await.map_err(catalog_database_error)?;
     let rows: Vec<serde_json::Value> = sqlx::query_scalar(&format!(
         "SELECT jsonb_build_object('id',r.id,'group_id',r.group_id,'slug',r.slug,'kind',r.kind,'ready',r.ready,'external_url',r.external_url,'provider_refs',r.provider_refs,'public_name',COALESCE(g.slug||'/'||r.slug,r.slug),'storage_name',r.storage_name,'visibility',s.visibility,'namespace',CASE WHEN c.space_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',c.registry_instance_id,'namespace_id',c.space_id) ELSE NULL END,'state',c.state) {scope}
          ORDER BY g.slug NULLS LAST,r.slug,r.id LIMIT $8 OFFSET $9"
     ))
-        .bind(groups).bind(page.group_id).bind(search).bind(managed).bind(sync_available)
+        .bind(page.group_id).bind(search).bind(managed).bind(sync_available).bind(groups)
         .bind(view_groups).bind(view_repositories)
         .bind(page.limit.unwrap_or(50).clamp(1,100)).bind(page.offset.unwrap_or(0).max(0))
         .fetch_all(pool).await.map_err(catalog_database_error)?;

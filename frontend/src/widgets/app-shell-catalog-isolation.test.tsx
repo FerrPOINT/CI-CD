@@ -145,6 +145,8 @@ describe("CI shell with the real Base service catalog", () => {
     expect(
       screen.getByRole("link", { name: "Все репозитории" }),
     ).toHaveAttribute("href", "/repositories?view_projects=none");
+    expect(screen.getByRole("link", { name: "app.name" }))
+      .toHaveAttribute("href", "/?view_projects=none");
     expect(request).toHaveBeenCalledTimes(1);
   });
 

@@ -215,7 +215,7 @@ pub(crate) async fn all_summary(
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let view = query.checked().map_err(|error| ApiError::bad_request(error.to_string()))?;
     let registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
-    let catalog = view_catalog(pool, &identity, view).await?;
+    let catalog = view_catalog(pool, &identity, view, repository_candidates(pool, None, None)).await?;
     let summary = summarize(pool, &catalog, None, Some(registry)).await?;
     catalog.response(Json(summary).into_response())
 }
@@ -224,12 +224,25 @@ pub(crate) async fn view_catalog(
     pool: &PgPool,
     identity: &VerifiedRequestIdentity,
     view: ViewSelection,
+    repositories: impl std::future::Future<Output = Result<Vec<crate::space_admission::RepositoryCandidate>, sqlx::Error>>,
 ) -> Result<CatalogRead, ApiError> {
     let registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
     let (catalog, reply) = crate::space_admission::read_view_catalog(
-        pool, identity, registry, view.spaces.clone(), &view,
+        pool, identity, registry, view.spaces.clone(), &view, repositories,
     ).await?;
     catalog.select_view(view, reply)
+}
+
+pub(crate) async fn repository_candidates(
+    pool: &PgPool,
+    repository: Option<Uuid>,
+    space: Option<Uuid>,
+) -> Result<Vec<crate::space_admission::RepositoryCandidate>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT c.registry_instance_id,c.space_id,r.id FROM repository_catalog r
+         JOIN forge_space_catalog c ON c.group_id=r.group_id
+         WHERE ($1::uuid IS NULL OR r.id=$1) AND ($2::uuid IS NULL OR c.space_id=$2)",
+    ).bind(repository).bind(space).fetch_all(pool).await
 }
 
 const LISTED_SPACE_STATE: &str = "c.state<>'archived'";
@@ -308,11 +321,18 @@ pub(crate) async fn list(
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
     let selection = query.selection()?;
-    let catalog = view_catalog(pool, &identity, selection).await?;
+    let search = query.search();
+    let candidates_sql = format!(
+        "SELECT c.registry_instance_id,c.space_id,r.id FROM repository_catalog r
+         JOIN forge_space_catalog c ON c.group_id=r.group_id
+         WHERE c.registry_instance_id=$1 AND {LISTED_SPACE_STATE}
+         AND position($2 in lower((c.command#>>'{{metadata,name}}') || ' ' || (c.command#>>'{{metadata,slug}}')))>0",
+    );
+    let candidates = sqlx::query_as(&candidates_sql).bind(registry).bind(&search).fetch_all(pool);
+    let catalog = view_catalog(pool, &identity, selection, candidates).await?;
     let spaces = local_space_ids(&catalog, registry);
     let filter = format!(" WHERE c.registry_instance_id=$1 AND c.space_id=ANY($2::uuid[]) AND {LISTED_SPACE_STATE}
         AND position($3 in lower((c.command#>>'{{metadata,name}}') || ' ' || (c.command#>>'{{metadata,slug}}')))>0");
-    let search = query.search();
     let (limit, offset) = query.bounds();
     let (view_groups, view_repositories) = catalog.view_bindings();
     let select = space_select(&format!("AND {}", view_repository_predicate(6, 7)));
@@ -370,7 +390,7 @@ pub(crate) async fn summary(
     let mut requested = view.spaces.clone().unwrap_or_default();
     requested.push(space.clone());
     let (catalog, reply) = crate::space_admission::read_view_catalog(
-        pool, &identity, configured, Some(requested), &view,
+        pool, &identity, configured, Some(requested), &view, repository_candidates(pool, None, Some(namespace)),
     ).await?;
     let group = space_group(pool, &catalog, space.clone()).await?;
     let catalog = catalog.select_view(view, reply)?;
@@ -486,8 +506,43 @@ async fn executions(
             |(registry_instance_id, space_id)| SpaceRef { registry_instance_id, space_id },
         ));
     }
+    let search = query.search();
+    let (from, extra, deployment_filter) = if deployment {
+        (
+            format!("deployments x JOIN environments e ON e.id=x.environment_id JOIN projects p ON p.id=e.project_id JOIN LATERAL ({}) approval ON true", crate::platform::deployment_select("d.id=x.id", "")),
+            "'environment_id',e.id,'environment_name',e.name,'approval_state',approval.approval_state,'pipeline_id',x.pipeline_id".to_owned(),
+            " AND ($8::uuid IS NULL OR e.id=$8) AND ($9::text IS NULL OR approval.approval_state=$9)",
+        )
+    } else {
+        (
+            "pipelines x JOIN projects p ON p.id=x.project_id".to_owned(),
+            "'commit_sha',x.commit_sha,'pipeline_id',x.id,'started_at',x.started_at,'finished_at',x.finished_at".to_owned(),
+            " AND $8::uuid IS NULL AND $9::text IS NULL",
+        )
+    };
+    let filter = format!(
+        " JOIN repository_catalog r ON r.id=p.repository_id
+         JOIN git_groups g ON g.id=r.group_id JOIN forge_space_catalog c ON c.group_id=g.id
+         WHERE c.registry_instance_id=$10 AND ($1::uuid IS NULL OR c.space_id=$1)
+         AND ($2::uuid IS NULL OR r.id=$2) AND ($3::uuid IS NULL OR p.id=$3)
+         AND ($4::text IS NULL OR x.status=$4) AND ($5::text IS NULL OR x.git_ref=$5)
+         AND ($6::timestamptz IS NULL OR x.created_at >= $6) AND ($7::timestamptz IS NULL OR x.created_at <= $7)
+         {deployment_filter} AND strpos(lower(g.slug||'/'||r.slug||' '||p.name||' '||x.git_ref),$11)>0",
+    );
+    macro_rules! bind_filters {
+        ($statement:expr) => {
+            $statement.bind(namespace.map(|(_, space)| space))
+                .bind(repository_id).bind(query.configuration_id).bind(query.status.as_deref())
+                .bind(query.git_ref.as_deref()).bind(query.since).bind(query.until)
+                .bind(query.environment_id).bind(query.approval_state.as_deref()).bind(registry).bind(&search)
+        };
+    }
+    let candidate_sql = format!(
+        "SELECT DISTINCT c.registry_instance_id,c.space_id,r.id FROM {from}{filter}",
+    );
+    let candidates = bind_filters!(sqlx::query_as(&candidate_sql)).fetch_all(pool);
     let (catalog, reply) = crate::space_admission::read_view_catalog(
-        pool, identity, registry, requested, &view,
+        pool, identity, registry, requested, &view, candidates,
     ).await?;
     let group = if let Some((registry, ns)) = namespace {
         Some(
@@ -518,61 +573,22 @@ async fn executions(
     }
     let catalog = catalog.select_view(view, reply)?;
     let (view_groups, view_repositories) = catalog.view_bindings();
-    let search = query.search();
-    let (from, extra, deployment_filter) = if deployment {
-        (
-            format!("deployments x JOIN environments e ON e.id=x.environment_id JOIN projects p ON p.id=e.project_id JOIN LATERAL ({}) approval ON true", crate::platform::deployment_select("d.id=x.id", "")),
-            "'environment_id',e.id,'environment_name',e.name,'approval_state',approval.approval_state,'pipeline_id',x.pipeline_id".to_owned(),
-            " AND ($8::uuid IS NULL OR e.id=$8) AND ($9::text IS NULL OR approval.approval_state=$9)",
-        )
-    } else {
-        (
-            "pipelines x JOIN projects p ON p.id=x.project_id".to_owned(),
-            "'commit_sha',x.commit_sha,'pipeline_id',x.id,'started_at',x.started_at,'finished_at',x.finished_at".to_owned(),
-            " AND $8::uuid IS NULL AND $9::text IS NULL",
-        )
-    };
-    let filter = " JOIN repository_catalog r ON r.id=p.repository_id JOIN git_groups g ON g.id=r.group_id JOIN forge_space_catalog c ON c.group_id=g.id WHERE ($1::uuid IS NULL OR r.group_id=$1) AND ($2::uuid IS NULL OR r.id=$2) AND ($3::uuid IS NULL OR p.id=$3) AND ($4::text IS NULL OR x.status=$4) AND ($5::text IS NULL OR x.git_ref=$5) AND ($6::timestamptz IS NULL OR x.created_at >= $6) AND ($7::timestamptz IS NULL OR x.created_at <= $7)";
     let filter = format!(
-        "{filter}{deployment_filter} AND r.group_id=ANY($10::uuid[]) AND {}
-         AND strpos(lower(g.slug||'/'||r.slug||' '||p.name||' '||x.git_ref),$11)>0",
-        view_repository_predicate(12, 13),
+        "{filter} AND r.group_id=ANY($12::uuid[]) AND {}",
+        view_repository_predicate(13, 14),
     );
-    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {from}{filter}"))
-        .bind(group)
-        .bind(query.repository_id.or(repository))
-        .bind(query.configuration_id)
-        .bind(&query.status)
-        .bind(&query.git_ref)
-        .bind(query.since)
-        .bind(query.until)
-        .bind(query.environment_id)
-        .bind(&query.approval_state)
-        .bind(&catalog.groups)
-        .bind(&search)
-        .bind(view_groups)
-        .bind(view_repositories)
+    let count_sql = format!("SELECT count(*) FROM {from}{filter}");
+    let total: i64 = bind_filters!(sqlx::query_scalar(&count_sql))
+        .bind(&catalog.groups).bind(view_groups).bind(view_repositories)
         .fetch_one(pool)
         .await
         .map_err(ApiError::internal)?;
     let (limit, offset) = query.bounds();
     let sql = format!(
-        "SELECT jsonb_build_object('namespace',jsonb_build_object('registry_instance_id',c.registry_instance_id,'namespace_id',c.space_id),'id',x.id,'repository_id',r.id,'repository_name',g.slug||'/'||r.slug,'configuration_id',p.id,'configuration_name',p.name,'status',x.status,'git_ref',x.git_ref,'created_at',x.created_at,{extra}) FROM {from}{filter} ORDER BY x.created_at DESC,x.id DESC LIMIT $14 OFFSET $15"
+        "SELECT jsonb_build_object('namespace',jsonb_build_object('registry_instance_id',c.registry_instance_id,'namespace_id',c.space_id),'id',x.id,'repository_id',r.id,'repository_name',g.slug||'/'||r.slug,'configuration_id',p.id,'configuration_name',p.name,'status',x.status,'git_ref',x.git_ref,'created_at',x.created_at,{extra}) FROM {from}{filter} ORDER BY x.created_at DESC,x.id DESC LIMIT $15 OFFSET $16"
     );
-    let values: Vec<Value> = sqlx::query_scalar(&sql)
-        .bind(group)
-        .bind(query.repository_id.or(repository))
-        .bind(query.configuration_id)
-        .bind(query.status)
-        .bind(query.git_ref)
-        .bind(query.since)
-        .bind(query.until)
-        .bind(query.environment_id)
-        .bind(query.approval_state)
-        .bind(&catalog.groups)
-        .bind(search)
-        .bind(view_groups)
-        .bind(view_repositories)
+    let values: Vec<Value> = bind_filters!(sqlx::query_scalar(&sql))
+        .bind(&catalog.groups).bind(view_groups).bind(view_repositories)
         .bind(limit)
         .bind(offset)
         .fetch_all(pool)

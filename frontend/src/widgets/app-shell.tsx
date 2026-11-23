@@ -161,7 +161,7 @@ export function AppShell() {
               {navigationTrigger}
 
               <Button asChild variant="ghost" size="icon">
-                <NavLink to="/" aria-label={t("app.name")}>
+                <NavLink to={transportViewSelection("/", location.search)} aria-label={t("app.name")}>
                   <PlatformMark size="shell" withName={false} />
                 </NavLink>
               </Button>

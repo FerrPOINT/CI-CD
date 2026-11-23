@@ -132,64 +132,53 @@ async fn read_configs(
     let unbound = query.unbound.unwrap_or(false);
     let selection = crate::workspace_spaces::parse_view_selection(query.view_spaces, query.view_projects)?;
     let scoped = selection.spaces.is_some() || selection.projects.is_some();
-    let catalog = if unbound && !scoped { None } else {
-        Some(crate::workspace_spaces::view_catalog(pool, identity, selection).await?)
-    };
-    let groups = catalog.as_ref().map_or(&[][..], |scope| scope.groups.as_slice());
-    let (view_groups, view_repositories) = catalog.as_ref().map_or((None, None), |scope| scope.view_bindings());
     let search = query.search.unwrap_or_default();
-    let filter = format!(" FROM projects p
+    let managed = query.managed.unwrap_or(false);
+    let filters = " FROM projects p
         LEFT JOIN repository_catalog r ON r.id=p.repository_id
         LEFT JOIN git_groups g ON g.id=r.group_id
         LEFT JOIN forge_space_catalog c ON c.group_id=g.id
         WHERE ($1::uuid IS NULL OR p.repository_id=$1)
           AND (NOT $2 OR p.repository_id IS NULL)
           AND position(lower($3) in lower(p.name))>0
+          AND ($4::uuid IS NULL OR (c.registry_instance_id=$4 AND c.space_id=$5))
+          AND (NOT $6 OR c.group_id IS NOT NULL)";
+    macro_rules! bind_filters {
+        ($statement:expr) => {
+            $statement.bind(repo).bind(unbound).bind(&search)
+                .bind(query.registry_instance_id).bind(query.namespace_id).bind(managed)
+        };
+    }
+    let candidates_sql = format!(
+        "SELECT DISTINCT c.registry_instance_id,c.space_id,r.id{filters} AND c.group_id IS NOT NULL",
+    );
+    let candidates = bind_filters!(sqlx::query_as(&candidates_sql)).fetch_all(pool);
+    let catalog = if unbound && !scoped { None } else {
+        Some(crate::workspace_spaces::view_catalog(pool, identity, selection, candidates).await?)
+    };
+    let groups = catalog.as_ref().map_or(&[][..], |scope| scope.groups.as_slice());
+    let (view_groups, view_repositories) = catalog.as_ref().map_or((None, None), |scope| scope.view_bindings());
+    let filter = format!("{filters}
           AND (c.group_id=ANY($9::uuid[]) OR (c.group_id IS NULL AND NOT coalesce(g.namespace_managed,false)
-            AND ($4 OR EXISTS(SELECT 1 FROM project_memberships m WHERE m.project_id=p.id AND m.user_id=$5)
+            AND ($7 OR EXISTS(SELECT 1 FROM project_memberships m WHERE m.project_id=p.id AND m.user_id=$8)
               OR EXISTS(SELECT 1 FROM tenant_memberships tm JOIN tenants t ON t.id=tm.tenant_id
-                        WHERE tm.tenant_id=p.tenant_id AND tm.user_id=$5 AND t.status='active'))))
-          AND ($6::uuid IS NULL OR (c.registry_instance_id=$6 AND c.space_id=$7))
-          AND (NOT $8 OR c.group_id IS NOT NULL)
+                        WHERE tm.tenant_id=p.tenant_id AND tm.user_id=$8 AND t.status='active'))))
           AND (NOT $10 OR c.group_id=ANY($9::uuid[]))
           AND {}", crate::space_admission::view_repository_predicate(11,12));
-    let total = sqlx::query_scalar(&format!("SELECT count(*){filter}"))
-        .bind(repo)
-        .bind(unbound)
-        .bind(&search)
-        .bind(admin)
-        .bind(user)
-        .bind(query.registry_instance_id)
-        .bind(query.namespace_id)
-        .bind(query.managed.unwrap_or(false))
-        .bind(groups)
-        .bind(scoped)
-        .bind(view_groups)
-        .bind(view_repositories)
-        .fetch_one(pool)
-        .await
-        .map_err(ApiError::internal)?;
+    let count_sql = format!("SELECT count(*){filter}");
+    let total = bind_filters!(sqlx::query_scalar(&count_sql))
+        .bind(admin).bind(user).bind(groups).bind(scoped)
+        .bind(view_groups).bind(view_repositories)
+        .fetch_one(pool).await.map_err(ApiError::internal)?;
     let sql = format!(
         "SELECT p.id,p.name,p.repository_id,p.repository_url,p.default_branch,p.max_running_jobs,p.created_at,COALESCE(g.slug||'/'||r.slug,r.slug) AS repository_name{filter} ORDER BY p.name,p.id LIMIT $13 OFFSET $14"
     );
-    let items = sqlx::query_as(&sql)
-        .bind(repo)
-        .bind(unbound)
-        .bind(search)
-        .bind(admin)
-        .bind(user)
-        .bind(query.registry_instance_id)
-        .bind(query.namespace_id)
-        .bind(query.managed.unwrap_or(false))
-        .bind(groups)
-        .bind(scoped)
-        .bind(view_groups)
-        .bind(view_repositories)
+    let items = bind_filters!(sqlx::query_as(&sql))
+        .bind(admin).bind(user).bind(groups).bind(scoped)
+        .bind(view_groups).bind(view_repositories)
         .bind(query.limit.unwrap_or(50).clamp(1, 100))
         .bind(query.offset.unwrap_or(0).max(0))
-        .fetch_all(pool)
-        .await
-        .map_err(ApiError::internal)?;
+        .fetch_all(pool).await.map_err(ApiError::internal)?;
     let response = Json(ConfigPage { items, total }).into_response();
     match catalog {
         Some(scope) => scope.response(response),

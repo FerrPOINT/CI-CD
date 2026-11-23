@@ -5,7 +5,8 @@ use pdlc_shared::{
         ProjectSpaceOwnerQuery, ProjectSpaceOwnerReadback, ProjectSpaceOwnerSelector},
     resource_context::{NamespaceRef, TaskRef},
     space_access::{ProjectRef, SpaceReadDelegation, SpaceRef},
-    view_selection::{VIEW_REPOSITORY_PAGE_SIZE, ViewRepositories, ViewRepositoryQuery, ViewSelection},
+    view_selection::{MAX_VIEW_REPOSITORY_CANDIDATES, ViewRepositories, ViewRepositoryBinding,
+        ViewRepositoryQuery, ViewSelection},
 };
 use reqwest::{Client, StatusCode, Url};
 use serde_json::Value;
@@ -202,6 +203,7 @@ pub(crate) async fn view_repositories(
     projects: Vec<ProjectRef>,
     actor: SpaceReadDelegation,
     policy_revision: i64,
+    candidates: &[ViewRepositoryBinding],
 ) -> Result<ViewRepositories, ApiError> {
     let config = owner_config();
     let tracker = config.tracker_instance_id.ok_or_else(unavailable)?;
@@ -213,6 +215,7 @@ pub(crate) async fn view_repositories(
     }
     let forge = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?;
     let (client, base, token) = reader(&config, registry, tracker).await?;
+    let mut batches = candidates.chunks(MAX_VIEW_REPOSITORY_CANDIDATES);
     let mut query = ViewRepositoryQuery {
         tracker_instance_id: tracker,
         forge_instance_id: forge,
@@ -220,7 +223,7 @@ pub(crate) async fn view_repositories(
         policy_revision,
         spaces,
         projects,
-        after: None,
+        candidates: batches.next().unwrap_or_default().to_vec(),
     };
     let url = base.join("api/v2/project-repositories/query").map_err(|_| unavailable())?;
     let read = async |query: &ViewRepositoryQuery| -> Result<ViewRepositories, ApiError> {
@@ -228,27 +231,25 @@ pub(crate) async fn view_repositories(
             client.post(url.clone()).json(query), &token,
             ViewRepositories::MAX_RESPONSE_BYTES, ApiError::forbidden(),
         ).await?;
-        let page: ViewRepositories = serde_json::from_value(value).map_err(|_| unavailable())?;
-        if !page.valid_for(query, chrono::Utc::now().timestamp()) {
+        let matched: ViewRepositories = serde_json::from_value(value).map_err(|_| unavailable())?;
+        if !matched.valid_for(query, chrono::Utc::now().timestamp()) {
             return Err(unavailable());
         }
-        Ok(page)
+        Ok(matched)
     };
     let mut result = read(&query).await?;
-    let mut page_len = result.bindings.len();
-    while page_len == VIEW_REPOSITORY_PAGE_SIZE {
-        query.after = result.bindings.last().cloned();
-        let page = read(&query).await?;
-        if page.spaces != result.spaces {
+    for batch in batches {
+        query.candidates = batch.to_vec();
+        let matched = read(&query).await?;
+        if matched.spaces != result.spaces {
             return Err(unavailable());
         }
-        result.validity.valid_until = result.validity.valid_until.min(page.validity.valid_until);
-        result.validity.observed_at = result.validity.observed_at.min(page.validity.observed_at);
+        result.validity.valid_until = result.validity.valid_until.min(matched.validity.valid_until);
+        result.validity.observed_at = result.validity.observed_at.min(matched.validity.observed_at);
         if !result.validity.valid_at(chrono::Utc::now().timestamp(), query.actor.validity.valid_until) {
             return Err(ApiError::forbidden());
         }
-        page_len = page.bindings.len();
-        result.bindings.extend(page.bindings);
+        result.bindings.extend(matched.bindings);
     }
     Ok(result)
 }
