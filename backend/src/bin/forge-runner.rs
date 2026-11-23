@@ -1059,7 +1059,8 @@ async fn execute_attempt(
             .collect::<Vec<_>>(),
     )
     .map_err(anyhow::Error::msg)?;
-    let owned_workspace = prepare_workspace(cli, offer).await?;
+    let credential = log_context.as_ref().map(|context| context.credential.as_str());
+    let owned_workspace = prepare_workspace(cli, offer, credential).await?;
     let workspace = owned_workspace.checkout();
     if kubernetes_mode() {
         return execute_kubernetes(cli, offer, log_context, secret_env, owned_workspace).await;
@@ -1182,6 +1183,7 @@ async fn execute_attempt(
 async fn prepare_workspace(
     cli: &Cli,
     offer: &LeaseOffer,
+    credential: Option<&str>,
 ) -> anyhow::Result<cicd::runner_workspace::OwnedWorkspace> {
     let root = workspace_root(cli);
     let workspace = cicd::runner_workspace::OwnedWorkspace::create(
@@ -1204,7 +1206,26 @@ async fn prepare_workspace(
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .context("lease requires checkout but checkoutUrl is missing")?;
-        if offer.attempt.image_publish.is_some() || offer.attempt.helm_deploy.is_some() {
+        let snapshot = offer.attempt.image_publish.is_some() || offer.attempt.helm_deploy.is_some();
+        if url.starts_with("/git/") {
+            let url = hosted_checkout_url(&cli.api_url, url)?;
+            let credential = credential.context("hosted checkout requires runner authentication")?;
+            let headers = [
+                format!("Authorization: Bearer {credential}"),
+                format!("X-Runner-Lease-Id: {}", offer.lease_id),
+                format!("X-Lease-Token: {}", offer.lease_token),
+                format!("X-Fencing-Token: {}", offer.fencing_token),
+            ];
+            workspace
+                .checkout_hosted(
+                    url.as_str(),
+                    offer.attempt.commit_sha.as_deref(),
+                    &offer.attempt.git_ref,
+                    snapshot,
+                    &headers,
+                )
+                .await?;
+        } else if snapshot {
             let pin = offer
                 .attempt
                 .commit_sha
@@ -1224,6 +1245,20 @@ async fn prepare_workspace(
         workspace.create_empty_checkout()?;
     }
     Ok(workspace)
+}
+
+fn hosted_checkout_url(api_url: &str, path: &str) -> anyhow::Result<reqwest::Url> {
+    let api = reqwest::Url::parse(api_url).context("invalid Forge API URL")?;
+    let url = api.join(path).context("invalid hosted checkout path")?;
+    ensure!(
+        path.starts_with("/git/")
+            && url.origin() == api.origin()
+            && url.path() == path
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "hosted checkout must use the Forge API origin",
+    );
+    Ok(url)
 }
 
 /// One live process-group leader pins ownership until the whole attempt ends.
@@ -2750,7 +2785,7 @@ mod tests {
     async fn unfinished_execution_is_never_reconciled_by_expiry_or_remote_success() {
         let root = std::env::temp_dir().join(format!("forge-unfinished-{}", Uuid::new_v4()));
         let offer = test_offer("exit 0", 5);
-        let workspace = prepare_workspace(&test_cli(root.clone()), &offer)
+        let workspace = prepare_workspace(&test_cli(root.clone()), &offer, None)
             .await
             .unwrap();
         assert!(ensure_no_unresolved_workspaces(&root).is_err());
@@ -2768,6 +2803,23 @@ mod tests {
         );
         assert!(workspace.checkout().exists());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn hosted_checkout_does_not_change_origin_or_escape_git() {
+        let api = "http://forge.internal:22801/api/v1/";
+        assert_eq!(
+            hosted_checkout_url(api, "/git/marketplace/store.git").unwrap().as_str(),
+            "http://forge.internal:22801/git/marketplace/store.git",
+        );
+        for path in [
+            "https://example.invalid/git/store.git",
+            "//example.invalid/git/store.git",
+            "/git/../api/v1/config",
+            "/git/store.git?x=1",
+        ] {
+            assert!(hosted_checkout_url(api, path).is_err());
+        }
     }
 
     #[test]
