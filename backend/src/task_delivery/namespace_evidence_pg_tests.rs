@@ -523,7 +523,9 @@ async fn isolated(selector: &str, negative: bool) {
             Some("Bearer pdlc_pat_foreign") => "00000000-0000-0000-0000-000000000008",
             _ => return (StatusCode::UNAUTHORIZED, Json(json!({}))),
         };
-        (StatusCode::OK, Json(json!({"sub":subject,"email":"fixture@example.invalid","scopes":["ci-cd:read"],"display_name":"Fixture"})))
+        let observed = chrono::Utc::now();
+        (StatusCode::OK, Json(json!({"sub":subject,"subject_kind":"service","scopes":["ci-cd:read"],
+            "observed_at":observed,"expires_at":observed+chrono::Duration::seconds(60)})))
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let uri = format!("http://{}/oidc/jwks", listener.local_addr().unwrap());

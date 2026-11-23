@@ -10,7 +10,7 @@ use crate::{
 use cicd_app::auth::AccessClaims;
 use cicd_domain::development_workspace::WorkspaceAction;
 use cicd_infra::development_workspace::{self as store, Workspace};
-use pdlc_auth_core::service_bridge::VerifiedCentralToken;
+use pdlc_auth_core::service_bridge::{VerifiedCentralToken, VerifiedSubjectKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgExecutor, PgPool};
@@ -197,13 +197,13 @@ pub(crate) fn principal(identity: &VerifiedRequestIdentity) -> bool {
         && identity
             .central
             .as_ref()
-            .is_some_and(|v| v.subject_role.as_deref() == Some("service_account"))
+            .is_some_and(|v| v.subject_kind == VerifiedSubjectKind::Agent)
 }
 
 fn require_token(verified: &VerifiedCentralToken, write: bool) -> Result<Uuid, ApiError> {
     let ctx = &verified.context;
     if !verified.lifetime.is_current()
-        || verified.subject_role.as_deref() != Some("service_account")
+        || verified.subject_kind != VerifiedSubjectKind::Agent
         || ctx.session_id.is_some()
         || !pdlc_auth_core::is_personal_token(&ctx.token)
         || !ctx.has_scope(if write { "ci-cd:write" } else { "ci-cd:read" })
