@@ -527,7 +527,7 @@ Central machine credential с `ci-cd:read` использует для этог�
 
 | Endpoint | Назначение |
 | --- | --- |
-| `GET /api/v1/workspace-spaces` | Допущенные пространства по метаданным Admin, `search`, `limit`, `offset` |
+| `GET /api/v1/workspace-spaces` | Допущенные пространства, поиск и пагинация. `include_metrics=false` возвращает метаданные, поля `repositories` и `latest_status` равны `null`. По умолчанию метрики рассчитываются для возвращаемой страницы. |
 | `GET /api/v1/workspace-spaces/{registry}/{space}` | Точные метаданные пространства и его Git-группа, если она привязана |
 | `GET .../summary` | Счётчики пространства |
 | `GET .../pipelines`, `GET .../deployments` | Пайплайны и деплои пространства |

@@ -95,9 +95,12 @@ export function SpacesPage() {
                       </div>
                       <ResourceListDescription asChild>
                         <span>
-                        {space.group_id
-                          ? `Репозитории: ${space.repositories} · Git-группа ${space.group_slug}`
-                          : "Git не подключён"}
+                        {space.group_id ? (
+                          <>
+                            {space.repositories != null && `Репозитории: ${space.repositories} · `}
+                            Git-группа {space.group_slug}
+                          </>
+                        ) : "Git не подключён"}
                       </span>
                       </ResourceListDescription>
                       <ResourceListDescription asChild>

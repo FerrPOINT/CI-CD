@@ -5103,7 +5103,7 @@ export interface components {
             /** Format: uuid */
             registry_instance_id: string;
             /** Format: int64 */
-            repositories: number;
+            repositories?: number | null;
             slug: string;
             /** Format: uuid */
             space_id: string;
@@ -11436,14 +11436,8 @@ export interface operations {
                 limit?: number | null;
                 offset?: number | null;
                 search?: string | null;
-                repository_id?: string | null;
-                configuration_id?: string | null;
-                status?: string | null;
-                git_ref?: string | null;
-                since?: string | null;
-                until?: string | null;
-                environment_id?: string | null;
-                approval_state?: string | null;
+                /** @description Include repository and pipeline metrics for this page. Defaults to true. */
+                include_metrics?: boolean | null;
             };
             header?: never;
             path?: never;
@@ -11565,9 +11559,9 @@ export interface operations {
     forge_workspace_summary: {
         parameters: {
             query?: {
-                /** @description Comma-separated registry/space UUID pairs, or `none`. Omission means all admitted spaces. */
+                /** @description Comma-separated registry/space UUID pairs, `none`, or `all`. Omission means all admitted spaces. */
                 view_spaces?: string;
-                /** @description Comma-separated Tracker/project UUID pairs, or `none`. Omission means all admitted projects. */
+                /** @description Comma-separated Tracker/project UUID pairs, `none`, or `all`. Omission means all admitted projects. */
                 view_projects?: string;
             };
             header?: never;
@@ -11592,9 +11586,9 @@ export interface operations {
     forge_workspace_all_summary: {
         parameters: {
             query?: {
-                /** @description Comma-separated registry/space UUID pairs, or `none`. Omission means all admitted spaces. */
+                /** @description Comma-separated registry/space UUID pairs, `none`, or `all`. Omission means all admitted spaces. */
                 view_spaces?: string;
-                /** @description Comma-separated Tracker/project UUID pairs, or `none`. Omission means all admitted projects. */
+                /** @description Comma-separated Tracker/project UUID pairs, `none`, or `all`. Omission means all admitted projects. */
                 view_projects?: string;
             };
             header?: never;

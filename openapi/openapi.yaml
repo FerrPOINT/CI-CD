@@ -6480,66 +6480,13 @@ paths:
           type:
           - string
           - 'null'
-      - name: repository_id
+      - name: include_metrics
         in: query
+        description: Include repository and pipeline metrics for this page. Defaults to true.
         required: false
         schema:
           type:
-          - string
-          - 'null'
-          format: uuid
-      - name: configuration_id
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-          format: uuid
-      - name: status
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: git_ref
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-      - name: since
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-          format: date-time
-      - name: until
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-          format: date-time
-      - name: environment_id
-        in: query
-        required: false
-        schema:
-          type:
-          - string
-          - 'null'
-          format: uuid
-      - name: approval_state
-        in: query
-        required: false
-        schema:
-          type:
-          - string
+          - boolean
           - 'null'
       responses:
         '200':
@@ -13093,7 +13040,6 @@ components:
       - slug
       - name
       - state
-      - repositories
       properties:
         group_id:
           type:
@@ -13114,7 +13060,9 @@ components:
           type: string
           format: uuid
         repositories:
-          type: integer
+          type:
+          - integer
+          - 'null'
           format: int64
         slug:
           type: string

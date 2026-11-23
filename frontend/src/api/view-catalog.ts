@@ -55,12 +55,15 @@ export function useViewSpaces(query: SpaceViewCatalogQuery) {
   })
 }
 
-export function useWorkspacePage(query: ViewCatalogQuery, view: ViewSelection | null) {
+export function useWorkspaceNavigationPage(query: ViewCatalogQuery, view: ViewSelection | null) {
   return useQuery({
     queryKey: ['view-spaces', query, view],
     enabled: view !== null,
     retry: false,
-    queryFn: ({ signal }) =>
-      api<WorkspacePage>('/workspace-spaces?' + catalogQuery(query, 'search', view!), { signal }),
+    queryFn: ({ signal }) => {
+      const params = catalogQuery(query, 'search', view!)
+      params.set('include_metrics', 'false')
+      return api<WorkspacePage>('/workspace-spaces?' + params, { signal })
+    },
   })
 }

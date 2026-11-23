@@ -24,7 +24,7 @@ import {
   workspacePath,
   type Workspace,
 } from '@/api/workspaces'
-import { useWorkspacePage } from '@/api/view-catalog'
+import { useWorkspaceNavigationPage } from '@/api/view-catalog'
 import { useNamespaceRef } from './namespace-context'
 
 export const disclosureKey = (project: Workspace) =>
@@ -44,7 +44,7 @@ export function WorkspaceNavigation({
   const { ref, malformed } = useNamespaceRef()
   const location = useLocation()
   const view = readViewSelection(location.search)
-  const catalog = useWorkspacePage({ limit: 10, offset: 0, q: '' }, view.ok ? view.selection : null)
+  const catalog = useWorkspaceNavigationPage({ limit: 10, offset: 0, q: '' }, view.ok ? view.selection : null)
   const sections = [
     ['', 'Обзор', LayoutDashboard],
     ['repositories', 'Репозитории', GitFork],

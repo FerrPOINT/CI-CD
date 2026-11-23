@@ -83,6 +83,10 @@ describe('view selection and persisted disclosures', () => {
   it('keeps every section after navigating inside a space with a multi-space selection', async () => {
     mount('/spaces?' + new URLSearchParams({ view_spaces: registry + '/' + first + ',' + registry + '/' + second }))
     await screen.findByRole('button', { name: 'Same name · ONE' })
+    expect(api).toHaveBeenCalledWith(
+      expect.stringMatching(/^\/workspace-spaces\?.*\binclude_metrics=false\b/),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
     fireEvent.click(screen.getAllByRole('link', { name: 'Пайплайны' })[0])
     expect(screen.getByRole('button', { name: 'Same name · TWO' })).toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('view_spaces=')
