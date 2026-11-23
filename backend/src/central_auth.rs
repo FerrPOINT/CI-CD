@@ -274,6 +274,20 @@ mod child_expiry_tests {
                     "{case}"
                 );
             }
+            use tower::ServiceExt;
+            let repository = "00000000-0000-0000-0000-000000000003";
+            let request = axum::http::Request::builder()
+                .uri(format!(
+                    "/api/v1/background/runs/{SUBJECT}/repositories/{repository}/blob?branch=refs%2Fheads%2Fmain&path=README.md"
+                ))
+                .header("authorization", "Bearer pdlc_pat_fixture_background")
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let response = crate::api::app(None).oneshot(request).await.unwrap();
+            assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
+            let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+            let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(error["error"]["code"], "authority_expired");
             return;
         }
 
@@ -320,6 +334,11 @@ mod child_expiry_tests {
                             "Bearer pdlc_pat_fixture_dated_root" => {
                                 wire["subject_role"] = json!("service_account");
                             }
+                            "Bearer pdlc_pat_fixture_background" => {
+                                wire["subject_role"] = json!("service_account");
+                                wire["scopes"] = json!(["ci-cd:background:read"]);
+                                wire["expires_at"] = json!(observed + chrono::Duration::seconds(1));
+                            }
                             "Bearer pdlc_pat_fixture_human_no_bound" => {
                                 wire["subject_role"] = json!("user");
                                 wire["expires_at"] = serde_json::Value::Null;
@@ -337,11 +356,18 @@ mod child_expiry_tests {
                         Json(wire).into_response()
                     }
                 }),
+            )
+            .route(
+                "/internal/background/v1/runs/{run}",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    axum::http::StatusCode::NOT_FOUND
+                }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root = format!("http://{}", listener.local_addr().unwrap());
         let uri = format!(
-            "http://{}/oidc/jwks?discard=this",
-            listener.local_addr().unwrap()
+            "{root}/oidc/jwks?discard=this"
         );
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         // Isolate the SDK's env-configured OnceCell without mutating the test process env.
@@ -351,6 +377,8 @@ mod child_expiry_tests {
             .env(CHILD_PROCESS, "1")
             .env("CICD_AUTH__CENTRAL_JWKS_URI", uri)
             .env("CICD_AUTH__CENTRAL_TIMEOUT_SECS", "5")
+            .env("CICD_BACKGROUND__FLEET_URL", &root)
+            .env("CICD_BACKGROUND__FLEET_READER_TOKEN", "fixture-reader")
             .env("NO_PROXY", "127.0.0.1,localhost")
             .env("no_proxy", "127.0.0.1,localhost")
             .kill_on_drop(true);
@@ -365,7 +393,7 @@ mod child_expiry_tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        assert_eq!(identity_calls.load(Ordering::SeqCst), 14);
+        assert_eq!(identity_calls.load(Ordering::SeqCst), 15);
     }
 }
 

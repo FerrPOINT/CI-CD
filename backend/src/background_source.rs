@@ -1,12 +1,15 @@
 //! Narrow, workspace-free source reads for a Fleet-owned research run.
 use crate::api::{ApiError, AppState};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, header},
     routing::get,
 };
-use pdlc_auth_core::service_bridge::{VerifiedBridgeError, VerifiedCentralToken};
+use pdlc_auth_core::{
+    http_authority::RequestAuthority,
+    service_bridge::{VerifiedBridgeError, VerifiedCentralToken},
+};
 use pdlc_shared::resource_context::NamespaceRef;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -74,6 +77,11 @@ struct FleetReader {
     token: String,
 }
 impl FleetReader {
+    async fn shared() -> Result<&'static Self, ApiError> {
+        static READER: tokio::sync::OnceCell<FleetReader> = tokio::sync::OnceCell::const_new();
+        READER.get_or_try_init(|| async { Self::configured() }).await
+    }
+
     fn configured() -> Result<Self, ApiError> {
         let raw = std::env::var("CICD_BACKGROUND__FLEET_URL").map_err(|_| unavailable())?;
         let root = reqwest::Url::parse(&raw).map_err(|_| unavailable())?;
@@ -159,7 +167,10 @@ impl FleetReader {
     }
 }
 
-async fn credential(headers: &HeaderMap) -> Result<VerifiedCentralToken, ApiError> {
+async fn credential(
+    headers: &HeaderMap,
+    authority: &RequestAuthority,
+) -> Result<VerifiedCentralToken, ApiError> {
     let token = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -180,6 +191,9 @@ async fn credential(headers: &HeaderMap) -> Result<VerifiedCentralToken, ApiErro
     }
     if !credential.lifetime.is_current() {
         return Err(ApiError::unauthorized());
+    }
+    if let Some(deadline) = credential.lifetime.monotonic_deadline() {
+        authority.restrict_to(deadline);
     }
     Ok(credential)
 }
@@ -290,10 +304,11 @@ pub async fn tree(
     State(state): State<Arc<AppState>>,
     Path((run, repository)): Path<(Uuid, Uuid)>,
     Query(query): Query<TreeQuery>,
+    Extension(authority): Extension<RequestAuthority>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let credential = credential(&headers).await?;
-    let reader = FleetReader::configured()?;
+    let credential = credential(&headers, &authority).await?;
+    let reader = FleetReader::shared().await?;
     let admission = reader.admission(run).await?;
     let grant = grant(
         &admission,
@@ -338,10 +353,11 @@ pub async fn blob(
     State(state): State<Arc<AppState>>,
     Path((run, repository)): Path<(Uuid, Uuid)>,
     Query(query): Query<BlobQuery>,
+    Extension(authority): Extension<RequestAuthority>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let credential = credential(&headers).await?;
-    let reader = FleetReader::configured()?;
+    let credential = credential(&headers, &authority).await?;
+    let reader = FleetReader::shared().await?;
     let admission = reader.admission(run).await?;
     let grant = grant(
         &admission,
