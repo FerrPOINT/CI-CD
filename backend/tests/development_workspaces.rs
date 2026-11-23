@@ -78,7 +78,7 @@ async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_ne
             .route("/oidc/jwks",axum::routing::get(||async {axum::Json(json!({"keys":[]}))}))
             .route("/auth/tokens/introspect",axum::routing::get(move |headers:axum::http::HeaderMap|async move {
                 assert_eq!(headers["authorization"],format!("Bearer {READER}"));
-                axum::Json(json!({"sub":subject,"email":"observation-reader@fixture.invalid",
+                axum::Json(json!({"sub":subject,"subject_kind":"human","email":"observation-reader@fixture.invalid",
                     "subject_role":"user","scopes":["ci-cd:read"],
                     "observed_at":chrono::Utc::now(),"expires_at":chrono::Utc::now()+chrono::Duration::seconds(300)}))
             }));

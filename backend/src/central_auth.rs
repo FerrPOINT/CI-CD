@@ -6,7 +6,7 @@
 
 use cicd_app::auth::AccessClaims;
 use pdlc_auth_core::AuthContext;
-use pdlc_auth_core::service_bridge::ServiceBridge;
+use pdlc_auth_core::service_bridge::{ServiceBridge, VerifiedSubjectKind};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -54,6 +54,9 @@ pub(crate) async fn delegated_central(
     let verified = try_verified_central(token)
         .await?
         .ok_or_else(|| ApiError::service_unavailable("Central delegated identity unavailable"))?;
+    if verified.subject_kind != VerifiedSubjectKind::Agent {
+        return Err(ApiError::forbidden());
+    }
     let until = verified
         .lifetime
         .monotonic_deadline()
@@ -82,19 +85,8 @@ pub async fn link_central_user(
     {
         return Err(crate::api::ApiError::forbidden());
     }
-    if !matches!(
-        verified.subject_role.as_deref(),
-        Some(
-            "member"
-                | "user"
-                | "operator"
-                | "admin"
-                | "platform_admin"
-                | "platform_operator"
-                | "editor"
-                | "platform_editor"
-        )
-    ) || crate::namespace::registered_machine(&ctx.user_id)
+    if !verified.is_human()
+        || crate::namespace::registered_machine(&ctx.user_id)
         || crate::delegated_credentials::has_grant(ctx)
         || crate::delegated_credentials::configured_subject(&ctx.user_id)
     {
@@ -217,6 +209,7 @@ mod child_expiry_tests {
                 "expired",
                 "null",
                 "malformed",
+                "finite_service",
             ] {
                 assert!(
                     delegated_central(&format!("pdlc_pat_fixture_{case}"))
@@ -300,8 +293,8 @@ mod child_expiry_tests {
                 get(move |uri: Uri, headers: HeaderMap| {
                     let identity_count = identity_count.clone();
                     async move {
-                        let mut wire = json!({"sub":SUBJECT,"email":"fixture@example.invalid",
-                            "subject_role":"user","scopes":["ci-cd:read"],"display_name":"Fixture"});
+                        let mut wire = json!({"sub":SUBJECT,"subject_kind":"agent","email":"fixture@example.invalid",
+                            "subject_role":"service_account","scopes":["ci-cd:read"],"display_name":"Fixture"});
                         assert!(uri.query().is_none());
                         identity_count.fetch_add(1, Ordering::SeqCst);
                         let observed = chrono::Utc::now();
@@ -328,24 +321,27 @@ mod child_expiry_tests {
                                 wire["expires_at"] = json!("not-a-clock")
                             }
                             "Bearer pdlc_pat_fixture_persistent" => {
-                                wire["subject_role"] = json!("service_account");
                                 wire["expires_at"] = serde_json::Value::Null;
                             }
-                            "Bearer pdlc_pat_fixture_dated_root" => {
-                                wire["subject_role"] = json!("service_account");
-                            }
+                            "Bearer pdlc_pat_fixture_dated_root" => (),
                             "Bearer pdlc_pat_fixture_background" => {
-                                wire["subject_role"] = json!("service_account");
                                 wire["scopes"] = json!(["ci-cd:background:read"]);
                                 wire["expires_at"] = json!(observed + chrono::Duration::seconds(1));
                             }
                             "Bearer pdlc_pat_fixture_human_no_bound" => {
+                                wire["subject_kind"] = json!("human");
                                 wire["subject_role"] = json!("user");
                                 wire["expires_at"] = serde_json::Value::Null;
                             }
                             "Bearer pdlc_pat_fixture_root_missing_bound" => {
-                                wire["subject_role"] = json!("service_account");
                                 wire.as_object_mut().unwrap().remove("expires_at");
+                            }
+                            "Bearer pdlc_pat_fixture_finite_service" => {
+                                wire["subject_kind"] = json!("service");
+                                let fields = wire.as_object_mut().unwrap();
+                                for field in ["email", "display_name", "subject_role"] {
+                                    fields.remove(field);
+                                }
                             }
                             "Bearer pdlc_pat_fixture_revoked_root" => {
                                 return axum::http::StatusCode::UNAUTHORIZED.into_response();

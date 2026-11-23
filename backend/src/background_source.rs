@@ -8,7 +8,7 @@ use axum::{
 };
 use pdlc_auth_core::{
     http_authority::RequestAuthority,
-    service_bridge::{VerifiedBridgeError, VerifiedCentralToken},
+    service_bridge::{VerifiedBridgeError, VerifiedCentralToken, VerifiedSubjectKind},
 };
 use pdlc_shared::resource_context::NamespaceRef;
 use serde::{Deserialize, Serialize};
@@ -183,7 +183,7 @@ async fn credential(
             _ => ApiError::unauthorized(),
         })?;
     if credential.context.session_id.is_some()
-        || credential.subject_role.as_deref() != Some("service_account")
+        || credential.subject_kind != VerifiedSubjectKind::Agent
         || !credential.context.has_scope("ci-cd:background:read")
     {
         return Err(ApiError::forbidden());
