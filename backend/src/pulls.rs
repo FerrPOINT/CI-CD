@@ -1538,6 +1538,7 @@ pub(crate) async fn branch_snapshot(
 ) -> Result<BranchSnapshot, ApiError> {
     let (name, reference) = branch_reference(branch).await?;
     let observed = tokio::process::Command::new("git")
+        .kill_on_drop(true)
         .arg("--git-dir")
         .arg(path)
         .args(["show-ref", "--verify", "--hash", &reference])
@@ -1755,6 +1756,7 @@ async fn read_tree_page(
 fn committed_git(path: &std::path::Path) -> tokio::process::Command {
     let mut command = tokio::process::Command::new("git");
     command
+        .kill_on_drop(true)
         .arg(format!("--git-dir={}", path.display()))
         .env("GIT_NO_REPLACE_OBJECTS", "1");
     command
@@ -2131,6 +2133,27 @@ mod tests {
         read_refs_page, read_tags_page, read_tree_page, tree_entry_path,
     };
     use uuid::Uuid;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn dropping_commit_reader_terminates_its_git_child() {
+        let repository = tempfile::tempdir().unwrap();
+        let mut child = super::committed_git(repository.path())
+            .args(["hash-object", "--stdin"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let process = format!("/proc/{}", child.id().unwrap());
+        let _input = child.stdin.take().unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        assert!(child.try_wait().unwrap().is_none(), "git must still be waiting for its input");
+        drop(child);
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while std::path::Path::new(&process).exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }).await.expect("git child must exit while its input is still open");
+    }
 
     #[test]
     fn refs_keep_branch_and_tag_identity() {

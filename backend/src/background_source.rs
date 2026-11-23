@@ -12,7 +12,6 @@ use pdlc_auth_core::{
 };
 use pdlc_shared::resource_context::NamespaceRef;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use uuid::Uuid;
 
@@ -28,7 +27,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         )
 }
 
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 struct Source {
     repository: Uuid,
@@ -285,28 +284,50 @@ async fn source(
     })
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::IntoParams)]
 #[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
 pub struct TreeQuery {
     branch: String,
     path: Option<String>,
+    #[param(default = 0, minimum = 0)]
     offset: Option<usize>,
+    #[param(default = 100, minimum = 1, maximum = 200)]
     limit: Option<usize>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::IntoParams)]
 #[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
 pub struct BlobQuery {
     branch: String,
     path: String,
 }
 
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct SourceTree {
+    source: Source,
+    items: Vec<crate::pulls::TreeEntry>,
+    #[schema(required = true, nullable = true)]
+    next_offset: Option<usize>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct SourceBlob {
+    source: Source,
+    blob: crate::pulls::BlobContent,
+}
+
+#[utoipa::path(get, operation_id="background_source_tree", path="/api/v1/background/runs/{run}/repositories/{repository}/tree",
+    params(("run"=Uuid, Path), ("repository"=Uuid, Path), TreeQuery),
+    responses((status=200, body=SourceTree), (status=400), (status=401), (status=403), (status=404), (status=503)),
+    security(("bearer_auth"=[])), tag="background")]
 pub async fn tree(
     State(state): State<Arc<AppState>>,
     Path((run, repository)): Path<(Uuid, Uuid)>,
     Query(query): Query<TreeQuery>,
     Extension(authority): Extension<RequestAuthority>,
     headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<SourceTree>, ApiError> {
     let credential = credential(&headers, &authority).await?;
     let reader = FleetReader::shared().await?;
     let admission = reader.admission(run).await?;
@@ -345,17 +366,20 @@ pub async fn tree(
     };
     lease.commit().await.map_err(ApiError::internal)?;
     reader.record(run, &source, None).await?;
-    Ok(Json(
-        json!({"source":source,"items":items,"next_offset":next_offset}),
-    ))
+    Ok(Json(SourceTree { source, items, next_offset }))
 }
+
+#[utoipa::path(get, operation_id="background_source_blob", path="/api/v1/background/runs/{run}/repositories/{repository}/blob",
+    params(("run"=Uuid, Path), ("repository"=Uuid, Path), BlobQuery),
+    responses((status=200, body=SourceBlob), (status=400), (status=401), (status=403), (status=404), (status=503)),
+    security(("bearer_auth"=[])), tag="background")]
 pub async fn blob(
     State(state): State<Arc<AppState>>,
     Path((run, repository)): Path<(Uuid, Uuid)>,
     Query(query): Query<BlobQuery>,
     Extension(authority): Extension<RequestAuthority>,
     headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<SourceBlob>, ApiError> {
     let credential = credential(&headers, &authority).await?;
     let reader = FleetReader::shared().await?;
     let admission = reader.admission(run).await?;
@@ -375,13 +399,14 @@ pub async fn blob(
     let result = crate::pulls::read_blob_content(&path, &source.sha, query.path).await?;
     lease.commit().await.map_err(ApiError::internal)?;
     reader.record(run, &source, Some(&result.content)).await?;
-    Ok(Json(json!({"source":source,"blob":result})))
+    Ok(Json(SourceBlob { source, blob: result }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use axum::http::StatusCode;
+    use serde_json::json;
 
     #[tokio::test]
     async fn source_admission_preserves_access_denials() {
