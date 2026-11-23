@@ -794,11 +794,12 @@ async fn workspace_close_receipts_are_scoped_to_workspace_and_session() {
     let recover_session = Uuid::new_v4();
     let ended = Uuid::new_v4();
     let recovered = Uuid::new_v4();
+    let failed = Uuid::new_v4();
     for (id, workspace, session_id, action, state) in [
         (ended, f.workspace, session, "end_session", "succeeded"),
         (recovered, f.workspace, recover_session, "recover_session", "succeeded"),
         (Uuid::new_v4(), f.other_workspace, session, "end_session", "succeeded"),
-        (Uuid::new_v4(), f.workspace, session, "recover_session", "failed"),
+        (failed, f.workspace, session, "recover_session", "failed"),
     ] {
         sqlx::query(
             "INSERT INTO development_workspace_operations
@@ -811,6 +812,26 @@ async fn workspace_close_receipts_are_scoped_to_workspace_and_session() {
         .bind(json!({"action":action,"session_id":session_id}))
         .bind(state)
         .bind(json!({"state":state,"sessionId":session_id}))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    }
+    for (session_id, age, ended) in [
+        (recover_session, 3_i32, true),
+        (session, 2, true),
+        (Uuid::new_v4(), 1, false),
+    ] {
+        sqlx::query(
+            "INSERT INTO development_workspace_sessions
+             (id,workspace_id,actor_id,owner_subject,task_id,task_ref,started_at,ended_at)
+             VALUES($1,$2,$3,$3,$4,'DEV-1',now()-$5*interval '1 minute',CASE WHEN $6 THEN now() END)",
+        )
+        .bind(session_id)
+        .bind(f.workspace)
+        .bind(f.actor)
+        .bind(Uuid::new_v4())
+        .bind(age)
+        .bind(ended)
         .execute(&f.pool)
         .await
         .unwrap();
@@ -847,6 +868,23 @@ async fn workspace_close_receipts_are_scoped_to_workspace_and_session() {
             assert_eq!(receipts[0]["id"], id.to_string());
         }
     }
+    let previous = format!("{path}?previous_session_close=true&limit=2");
+    let (status, latest) = http(&app, "GET", &previous, Some(token), json!(null)).await;
+    assert_eq!(status, StatusCode::OK, "{latest}");
+    assert_eq!(latest.as_array().unwrap().len(), 1);
+    assert_eq!(latest[0]["id"], json!(failed));
+    assert_eq!(latest[0]["state"], "failed");
+
+    let (status, _) = http(
+        &app,
+        "GET",
+        &format!("{previous}&closed_session_id={session}"),
+        Some(token),
+        json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
     sqlx::query("DELETE FROM project_memberships WHERE project_id=$1 AND user_id=$2")
         .bind(f.project)
         .bind(f.actor)
@@ -861,6 +899,8 @@ async fn workspace_close_receipts_are_scoped_to_workspace_and_session() {
         json!(null),
     )
     .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = http(&app, "GET", &previous, Some(token), json!(null)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     drop(app);
     f.close().await;

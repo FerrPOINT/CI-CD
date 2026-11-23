@@ -1,7 +1,7 @@
 //! Native agent access through project membership and assignment-scoped workspace operations.
 use super::{
     assignment::{AssignmentAccess, WorkspaceAssignment, machine_action},
-    catalog, tracker,
+    LATEST_PREVIOUS_CLOSE, PREVIOUS_SESSION, catalog, tracker,
 };
 use crate::{
     api::{ApiError, AppState, authz_mw::VerifiedRequestIdentity},
@@ -751,20 +751,18 @@ async fn require_preceding_checkpoint(
     // Profile adoption invalidates preparation, not the closed task session.
     // Select the actual preceding session, so a foreign or unknown one cannot
     // be skipped by searching only for an older matching task.
-    let proof: Value = sqlx::query_scalar(
+    let proof: Value = sqlx::query_scalar(&format!(
         "WITH own AS (SELECT * FROM development_workspace_sessions WHERE workspace_id=$1 AND ended_at IS NULL),
-         previous AS (SELECT * FROM development_workspace_sessions WHERE workspace_id=$1 AND id<>(SELECT id FROM own)
-                      ORDER BY started_at DESC,id DESC LIMIT 1)
+         previous AS ({PREVIOUS_SESSION}),
+         latest_close AS ({LATEST_PREVIOUS_CLOSE})
          SELECT json_build_object(
            'current',(SELECT row_to_json(s) FROM own s),
            'previous',(SELECT row_to_json(s) FROM previous s),
            'begin',(SELECT row_to_json(o) FROM development_workspace_operations o WHERE workspace_id=$1 AND id=(SELECT id FROM previous)),
-           'close',(SELECT row_to_json(o) FROM development_workspace_operations o WHERE workspace_id=$1
-                    AND request->>'action' IN ('end_session','recover_session') AND request->>'session_id'=(SELECT id::text FROM previous)
-                    ORDER BY created_at DESC,id DESC LIMIT 1),
+           'close',(SELECT row_to_json(o) FROM latest_close o),
            'unresolved',EXISTS(SELECT 1 FROM development_workspace_operations WHERE workspace_id=$1 AND id<>$2
                                AND state IN ('queued','running','unknown')))"
-    ).bind(workspace).bind(operation).fetch_one(connection).await.map_err(ApiError::internal)?;
+    )).bind(workspace).bind(operation).fetch_one(connection).await.map_err(ApiError::internal)?;
     require_checkpoint_session(&proof, workspace, assignment)
 }
 

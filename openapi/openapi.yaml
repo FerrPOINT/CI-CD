@@ -2266,6 +2266,14 @@ paths:
           - string
           - 'null'
           format: uuid
+      - name: previous_session_close
+        in: query
+        description: Return the latest close operation for the most recent ended session.
+        required: false
+        schema:
+          type:
+          - boolean
+          - 'null'
       responses:
         '200':
           description: ''

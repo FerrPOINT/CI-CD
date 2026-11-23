@@ -110,7 +110,20 @@ pub struct OperationPage {
     pub offset: Option<i64>,
     /// Return successful close receipts for this exact workspace session.
     pub closed_session_id: Option<Uuid>,
+    /// Return the latest close operation for the most recent ended session.
+    pub previous_session_close: Option<bool>,
 }
+
+const PREVIOUS_SESSION: &str =
+    "SELECT * FROM development_workspace_sessions
+     WHERE workspace_id=$1 AND ended_at IS NOT NULL
+     ORDER BY started_at DESC,id DESC LIMIT 1";
+
+const LATEST_PREVIOUS_CLOSE: &str =
+    "SELECT * FROM development_workspace_operations WHERE workspace_id=$1
+       AND request->>'action' IN ('end_session','recover_session')
+       AND request->>'session_id'=(SELECT id::text FROM previous)
+     ORDER BY created_at DESC,id DESC LIMIT 1";
 
 pub(crate) fn error(error: store::Error) -> ApiError {
     match error {
@@ -752,7 +765,16 @@ pub(crate) async fn operations(
     principal_access(&identity, false)?;
     let (limit, offset) = Page { limit: page.limit, offset: page.offset }.bounds()?;
     let pool = pool(&state)?;
-    let operations = if let Some(session) = page.closed_session_id {
+    let operations = if page.previous_session_close == Some(true) {
+        if page.closed_session_id.is_some() {
+            return Err(ApiError::bad_request("conflicting_workspace_session_filters"));
+        }
+        sqlx::query_as(&format!(
+            "WITH previous AS ({PREVIOUS_SESSION}), latest AS ({LATEST_PREVIOUS_CLOSE})
+             SELECT * FROM latest LIMIT $2 OFFSET $3",
+        ))
+        .bind(id).bind(limit).bind(offset).fetch_all(pool).await
+    } else if let Some(session) = page.closed_session_id {
         if session.is_nil() {
             return Err(ApiError::bad_request("invalid_workspace_session"));
         }

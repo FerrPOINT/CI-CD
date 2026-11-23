@@ -45,6 +45,12 @@ receipt возвращается как `result.state:"unknown"` с
 `GET /api/v1/development-workspaces/{workspace_id}/operations?closed_session_id={session_id}`
 возвращает успешные квитанции `end_session` и `recover_session` для указанной
 сессии. Действуют штатные права доступа и параметры пагинации списка операций.
+
+Параметр `previous_session_close=true` того же списка возвращает последнюю
+операцию закрытия для предыдущей завершённой сессии. Forge выбирает её по
+журналу сессий, как при подготовке workspace, и сохраняет исходный статус
+операции, включая `failed`. Параметры `previous_session_close=true` и
+`closed_session_id` взаимоисключающие.
 `GET /api/v1/development-workspaces/{workspace_id}?wait_for_session={session_id}`
 возвращает карточку, когда указанный владелец освободил workspace. Проверка
 прав и форма ответа совпадают с обычным GET карточки.
