@@ -64,6 +64,39 @@ fn source_query_selects_a_branch_and_rejects_commit_pins() {
 }
 
 #[test]
+fn workspace_source_requires_the_exact_tracker_project_before_owner_readback() {
+    let project = ProjectRef {
+        tracker_instance_id: Uuid::new_v4(),
+        project_id: Uuid::new_v4(),
+    };
+    let mut query = query();
+    query.development_workspace_id = Some(Uuid::new_v4());
+    assert!(query.source().is_err());
+    query.tracker_instance_id = Some(project.tracker_instance_id);
+    assert!(query.source().is_err());
+    query.project_id = Some(project.project_id);
+    let expected = query.source().unwrap();
+    require_workspace_project(&expected, project.clone()).unwrap();
+    for foreign in [
+        ProjectRef { tracker_instance_id: Uuid::new_v4(), ..project.clone() },
+        ProjectRef { project_id: Uuid::new_v4(), ..project.clone() },
+    ] {
+        assert!(require_workspace_project(&expected, foreign).is_err());
+    }
+    query.project_id = Some(Uuid::nil());
+    assert!(query.source().is_err());
+    query.project_id = Some(project.project_id);
+    query.tracker_instance_id = Some(Uuid::nil());
+    assert!(query.source().is_err());
+    query.tracker_instance_id = Some(project.tracker_instance_id);
+    query.development_workspace_id = None;
+    assert!(query.source().is_err());
+    query.tracker_instance_id = None;
+    query.project_id = None;
+    assert!(query.source().is_ok(), "ordinary repository verification needs no workspace project");
+}
+
+#[test]
 fn all_project_defaults_and_protected_refs_are_retained_without_head_selection() {
     let refs = protected_refs(
         "refs/heads/main",
@@ -197,6 +230,7 @@ async fn native_source_accepts_main_after_a_merge_without_a_policy_edit() {
     let before = fixture.git(&["for-each-ref", "--format=%(refname) %(objectname)"]);
     let expected = ExpectedSource {
         workspace: None,
+        project: None,
         reference: "refs/heads/main".into(),
     };
     let default = native_source(&fixture.0, &expected).await.unwrap();
@@ -225,6 +259,7 @@ async fn native_missing_branch_has_no_head_tag_fallback() {
             &fixture.0,
             &ExpectedSource {
                 workspace: None,
+                project: None,
                 reference: "refs/heads/release".into(),
             }
         )
@@ -246,6 +281,7 @@ async fn native_detached_head_is_not_a_guessed_default() {
             &ExpectedSource {
                 reference: "refs/heads/main".into(),
                 workspace: None,
+                project: None,
             }
         )
         .await
@@ -268,6 +304,7 @@ async fn native_branch_must_be_a_commit_not_just_a_known_object_sha() {
             &ExpectedSource {
                 reference: "refs/heads/not-a-commit".into(),
                 workspace: None,
+                project: None,
             }
         )
         .await
