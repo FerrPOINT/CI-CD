@@ -2478,7 +2478,7 @@ native scoped identity. API не выдаёт права на Task и не за�
 `GET /api/v1/background/runs/{run}/repositories/{repository}/blob` принимает
 `branch` и `path`. Обычный CLI предоставляет `background --run-id <UUID> tree/blob`.
 
-Нужен service-account PAT с `ci-cd:background:read`. Forge сверяет актуальный
+Нужен PAT агента Auth (`subject_kind=agent`) с `ci-cd:background:read`. Forge сверяет актуальный
 Fleet admission: субъект, запуск, проект, разрешённые repository/branch и namespace.
 Чтение bare Git не создаёт workspace и не выполняет код. После локальных
 проверок и завершения транзакции Forge передаёт Fleet фактический commit SHA,
@@ -2490,7 +2490,8 @@ Tree/blob readers используют реальные объекты закр�
 Эти права не дают записи в Git, создания Tracker-задач или доступа к чужому проекту.
 
 Сервер использует `CICD_BACKGROUND__FLEET_URL` и отдельный
-`CICD_BACKGROUND__FLEET_READER_TOKEN`; токен не передаётся агенту.
+`CICD_BACKGROUND__FLEET_READER_TOKEN` серверного субъекта Auth
+(`subject_kind=service`).
 Контракты Fleet и Workflow описаны в
-[модели фоновых профессий Base](https://github.com/FerrPOINT/services-base/blob/a22e8124af9c275c3099177074fa2dd2186aacb4/docs/platform/BACKGROUND_TASKS.md).
+[модели фоновых профессий Base](https://github.com/FerrPOINT/services-base/blob/400cea57bab922107c9c6e2dbfd720984a7a8498/docs/platform/BACKGROUND_TASKS.md).
 Исходники подготовлены; установка и сквозная приёмка отмечаются отдельно.
