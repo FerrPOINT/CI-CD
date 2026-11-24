@@ -443,30 +443,34 @@ pub(crate) async fn runs(
     let view = crate::workspace_spaces::parse_view_selection(query.view_spaces, query.view_projects)?;
     let catalog = if view.spaces.is_some() || view.projects.is_some() {
         let Extension(identity) = identity.ok_or_else(ApiError::forbidden)?;
-        let catalog = crate::workspace_spaces::view_catalog(
+        Some(crate::workspace_spaces::view_catalog(
             &sync_store.pool, &identity, view, Some(vec![id]),
-        ).await?;
+        ).await?)
+    } else { None };
+    let mut tx = crate::workspace_spaces::view_snapshot(&sync_store.pool).await?;
+    let included = if let Some(catalog) = &catalog {
         let (groups, repositories) = catalog.view_bindings();
         let predicate = crate::space_admission::view_repository_predicate(3, 4);
-        let included: bool = sqlx::query_scalar(&format!(
+        sqlx::query_scalar(&format!(
             "SELECT EXISTS(SELECT 1 FROM repository_catalog r
                 WHERE r.id=$1 AND r.group_id=ANY($2::uuid[]) AND {predicate})"
         )).bind(id).bind(&catalog.groups).bind(groups).bind(repositories)
-            .fetch_one(&sync_store.pool).await.map_err(ApiError::internal)?;
-        if !included {
-            return catalog.response(Json(RunPage { items: Vec::new(), total: 0 }).into_response());
-        }
-        Some(catalog)
-    } else { None };
-    let (items, total) = sync_store
-        .runs_at(
+            .fetch_one(&mut *tx).await.map_err(ApiError::internal)?
+    } else {
+        true
+    };
+    let (items, total) = if included {
+        PgSyncStore::runs_at(
+            &mut *tx,
             id,
             query.connection_id.unwrap_or(id),
             query.limit.unwrap_or(20),
             query.offset.unwrap_or(0),
-        )
-        .await
-        .map_err(api_error)?;
+        ).await.map_err(api_error)?
+    } else {
+        (Vec::new(), 0)
+    };
+    tx.commit().await.map_err(ApiError::internal)?;
     let response = Json(RunPage { items, total }).into_response();
     match catalog {
         Some(catalog) => catalog.response(response),

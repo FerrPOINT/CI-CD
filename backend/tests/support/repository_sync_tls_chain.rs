@@ -722,7 +722,7 @@ async fn multiple_sync_real_https_workers_relay_between_independent_connections(
     .await
     .expect("incoming HTTPS update must fan out through Forge to the second HTTPS connection");
     assert_eq!(git(&f.local, &["rev-parse", &reference]).await, b);
-    let (history, total) = f.store.runs_at(f.repository, second, 20, 0).await.unwrap();
+    let (history, total) = PgSyncStore::runs_at(&f.store.pool, f.repository, second, 20, 0).await.unwrap();
     assert_eq!(total, 2);
     assert_eq!(history[0].source, "git_change");
     assert_eq!(history[0].connection_id, second);

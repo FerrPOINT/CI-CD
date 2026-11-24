@@ -266,7 +266,7 @@ async fn multiple_sync_connections_isolate_credentials_cas_history_and_replays()
         Err(app::Error::Conflict("idempotency_conflict"))
     ));
     assert_eq!(
-        store.runs_at(repository, other, 20, 0).await.unwrap().0[0].id,
+        PgSyncStore::runs_at(&store.pool, repository, other, 20, 0).await.unwrap().0[0].id,
         b.id
     );
     assert_eq!(store.runs(repository, 20, 0).await.unwrap().0[0].id, a.id);
@@ -326,7 +326,7 @@ async fn multiple_sync_connections_isolate_credentials_cas_history_and_replays()
     )
     .await
     .unwrap();
-    let history = store.runs_at(repository, other, 20, 0).await.unwrap().0;
+    let history = PgSyncStore::runs_at(&store.pool, repository, other, 20, 0).await.unwrap().0;
     assert_eq!(history[0].settings.repository_path, "fixture/service");
     assert_eq!(history[0].connection_id, other);
     pool.close().await;
@@ -353,13 +353,12 @@ async fn multiple_sync_connections_schedule_independently_and_serialize_claims()
     let (s1, s2) = tokio::join!(store.schedule(true), store.schedule(true));
     s1.unwrap();
     s2.unwrap();
-    let a = store.runs_at(repository, ids[0], 20, 0).await.unwrap().0;
-    let b = store.runs_at(repository, ids[1], 20, 0).await.unwrap().0;
+    let a = PgSyncStore::runs_at(&store.pool, repository, ids[0], 20, 0).await.unwrap().0;
+    let b = PgSyncStore::runs_at(&store.pool, repository, ids[1], 20, 0).await.unwrap().0;
     assert_eq!(a.len(), 1);
     assert_eq!(b.len(), 1);
     assert!(
-        store
-            .runs_at(repository, ids[2], 20, 0)
+        PgSyncStore::runs_at(&store.pool, repository, ids[2], 20, 0)
             .await
             .unwrap()
             .0
@@ -400,7 +399,7 @@ async fn multiple_sync_connections_schedule_independently_and_serialize_claims()
     store.signal(repository).await.unwrap();
     store.schedule(true).await.unwrap();
     // Repeated signals during a run do not create another active run per connection.
-    assert_eq!(store.runs_at(repository, ids[0], 20, 0).await.unwrap().1, 1);
+    assert_eq!(PgSyncStore::runs_at(&store.pool, repository, ids[0], 20, 0).await.unwrap().1, 1);
     store
         .finish(running.id, next_owner, next_generation, "success", None)
         .await
@@ -408,8 +407,7 @@ async fn multiple_sync_connections_schedule_independently_and_serialize_claims()
     assert!(store.claim(pending, owner).await.unwrap().is_some());
     store.schedule(true).await.unwrap();
     assert_eq!(
-        store
-            .runs_at(repository, running.connection_id, 20, 0)
+        PgSyncStore::runs_at(&store.pool, repository, running.connection_id, 20, 0)
             .await
             .unwrap()
             .1,
@@ -673,8 +671,7 @@ async fn multiple_sync_concurrent_creation_cannot_capture_another_repository_con
     assert!(scoped.credential(winner).await.unwrap().is_some());
     assert!(scoped.credential(loser).await.unwrap().is_none());
     assert!(
-        store
-            .runs_at(loser, connection, 20, 0)
+        PgSyncStore::runs_at(&store.pool, loser, connection, 20, 0)
             .await
             .unwrap()
             .0
@@ -877,8 +874,7 @@ async fn multiple_sync_connections_cannot_cross_repository_boundaries() {
         Err(app::Error::NotFound)
     ));
     assert!(
-        store
-            .runs_at(foreign, connection, 20, 0)
+        PgSyncStore::runs_at(&store.pool, foreign, connection, 20, 0)
             .await
             .unwrap()
             .0

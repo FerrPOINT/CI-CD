@@ -209,28 +209,32 @@ impl PgSyncStore {
         limit: i64,
         offset: i64,
     ) -> Result<(Vec<SyncRun>, i64), Error> {
-        self.runs_at(repository, repository, limit, offset).await
+        Self::runs_at(&self.pool, repository, repository, limit, offset).await
     }
-    pub async fn runs_at(
-        &self,
+    pub async fn runs_at<'e>(
+        executor: impl PgExecutor<'e>,
         repository: Uuid,
         connection: Uuid,
         limit: i64,
         offset: i64,
     ) -> Result<(Vec<SyncRun>, i64), Error> {
-        let total = sqlx::query_scalar(
-            "SELECT count(*) FROM repository_sync_runs WHERE repository_id=$1 AND connection_id=$2",
+        let (total, values): (i64, Vec<serde_json::Value>) = sqlx::query_as(
+            "SELECT
+                (SELECT count(*) FROM repository_sync_runs WHERE repository_id=$1 AND connection_id=$2),
+                ARRAY(
+                    SELECT to_jsonb(r) FROM repository_sync_runs r
+                    WHERE repository_id=$1 AND connection_id=$2
+                    ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4
+                )",
         )
         .bind(repository)
         .bind(connection)
-        .fetch_one(&self.pool)
+        .bind(limit.clamp(1,100))
+        .bind(offset.max(0))
+        .fetch_one(executor)
         .await
         .map_err(db)?;
-        let values:Vec<serde_json::Value>=sqlx::query_scalar("SELECT to_jsonb(r) FROM repository_sync_runs r WHERE repository_id=$1 AND connection_id=$4 ORDER BY created_at DESC,id DESC LIMIT $2 OFFSET $3").bind(repository).bind(limit.clamp(1,100)).bind(offset.max(0)).bind(connection).fetch_all(&self.pool).await.map_err(db)?;
-        Ok((
-            values.into_iter().map(decode).collect::<Result<_, _>>()?,
-            total,
-        ))
+        Ok((values.into_iter().map(decode).collect::<Result<_, _>>()?, total))
     }
     pub async fn refs(
         &self,
