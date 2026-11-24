@@ -5,8 +5,7 @@ use pdlc_shared::{
         ProjectSpaceOwnerQuery, ProjectSpaceOwnerReadback, ProjectSpaceOwnerSelector},
     resource_context::{NamespaceRef, TaskRef},
     space_access::{ProjectRef, SpaceReadDelegation, SpaceRef},
-    view_selection::{MAX_VIEW_REPOSITORY_CANDIDATES, ViewRepositories, ViewRepositoryBinding,
-        ViewRepositoryQuery, ViewSelection},
+    view_selection::{ViewRepositories, ViewRepositoryQuery, ViewSelection},
 };
 use reqwest::{Client, StatusCode, Url};
 use serde_json::Value;
@@ -203,7 +202,7 @@ pub(crate) async fn view_repositories(
     projects: Vec<ProjectRef>,
     actor: SpaceReadDelegation,
     policy_revision: i64,
-    candidates: &[ViewRepositoryBinding],
+    include_bindings: bool,
 ) -> Result<ViewRepositories, ApiError> {
     let config = owner_config();
     let tracker = config.tracker_instance_id.ok_or_else(unavailable)?;
@@ -215,7 +214,6 @@ pub(crate) async fn view_repositories(
     }
     let forge = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?;
     let (client, base, token) = reader(&config, registry, tracker).await?;
-    let mut batches = candidates.chunks(MAX_VIEW_REPOSITORY_CANDIDATES);
     let mut query = ViewRepositoryQuery {
         tracker_instance_id: tracker,
         forge_instance_id: forge,
@@ -223,8 +221,7 @@ pub(crate) async fn view_repositories(
         policy_revision,
         spaces,
         projects,
-        candidates: batches.next().unwrap_or_default().to_vec(),
-        compare_bindings: candidates.len() > MAX_VIEW_REPOSITORY_CANDIDATES,
+        binding_offset: include_bindings.then_some(0),
     };
     let url = base.join("api/v2/project-repositories/query").map_err(|_| unavailable())?;
     let read = async |query: &ViewRepositoryQuery| -> Result<ViewRepositories, ApiError> {
@@ -239,8 +236,8 @@ pub(crate) async fn view_repositories(
         Ok(matched)
     };
     let mut result = read(&query).await?;
-    for batch in batches {
-        query.candidates = batch.to_vec();
+    while result.has_more {
+        query.binding_offset = Some(u32::try_from(result.bindings.len()).map_err(|_| unavailable())?);
         let matched = read(&query).await?;
         if matched.spaces != result.spaces || matched.binding_revision != result.binding_revision {
             return Err(unavailable());
@@ -250,6 +247,10 @@ pub(crate) async fn view_repositories(
         if !result.validity.valid_at(chrono::Utc::now().timestamp(), query.actor.validity.valid_until) {
             return Err(ApiError::forbidden());
         }
+        if matched.bindings.is_empty() {
+            return Err(unavailable());
+        }
+        result.has_more = matched.has_more;
         result.bindings.extend(matched.bindings);
     }
     Ok(result)

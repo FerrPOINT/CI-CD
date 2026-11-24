@@ -4,7 +4,7 @@ use pdlc_auth_core::service_bridge::{
     ConfirmedSpaceRead, SpaceAdmissionClient, SpaceAdmissionError,
 };
 use pdlc_shared::space_access::{AdmissionValidity, SpaceReadDelegation, SpaceRef, SpaceState};
-use pdlc_shared::view_selection::{ViewRepositories, ViewRepositoryBinding, ViewSelection};
+use pdlc_shared::view_selection::{ViewRepositories, ViewSelection};
 use sqlx::PgPool;
 
 static CLIENT: tokio::sync::OnceCell<SpaceAdmissionClient> = tokio::sync::OnceCell::const_new();
@@ -205,24 +205,22 @@ async fn resolve_view_repositories(
     proof: &ConfirmedSpaceRead,
     spaces: Option<Vec<SpaceRef>>,
     projects: &[pdlc_shared::space_access::ProjectRef],
-    candidates: &[ViewRepositoryBinding],
+    include_bindings: bool,
 ) -> Result<ViewRepositories, ApiError> {
     let (actor, revision) = reader_delegation(proof)?;
     crate::development_workspaces::tracker::view_repositories(
-        spaces, projects.to_vec(), actor, revision, candidates,
+        spaces, projects.to_vec(), actor, revision, include_bindings,
     ).await
 }
 
-/// Forge repository identity with its projected platform space.
-pub(crate) type RepositoryCandidate = (uuid::Uuid, uuid::Uuid, uuid::Uuid);
-
-/// Authorize the selected spaces and any exact route resources before reading candidates.
+/// Read the selected project bindings from their owner and confirm the local spaces.
 pub(crate) async fn read_view_scope(
     pool: &PgPool,
     identity: &crate::api::authz_mw::VerifiedRequestIdentity,
     registry: uuid::Uuid,
     mut requested: Option<Vec<SpaceRef>>,
     view: &ViewSelection,
+    include_bindings: bool,
 ) -> Result<(CatalogRead, Option<ViewRepositories>), ApiError> {
     if view.projects.as_deref() == Some(&[]) {
         // Preserve exact route checks without loading unrelated spaces for an empty view.
@@ -232,7 +230,7 @@ pub(crate) async fn read_view_scope(
     if let (None, Some(projects)) = (&view.spaces, projects) {
         // Tracker owns the project associations. Resolve them before reading the Forge projection.
         let proof = confirm_catalog_reader(identity, &[]).await?;
-        let reply = resolve_view_repositories(&proof, None, projects, &[]).await?;
+        let reply = resolve_view_repositories(&proof, None, projects, include_bindings).await?;
         requested.get_or_insert_default().extend(reply.spaces.iter().cloned());
         let mut catalog = read_catalog(pool, identity, Some(registry), requested.as_deref()).await?;
         let before = proof.admission().map_err(owner_error)?;
@@ -245,7 +243,7 @@ pub(crate) async fn read_view_scope(
     }
     let catalog = read_catalog(pool, identity, Some(registry), requested.as_deref()).await?;
     let reply = match projects {
-        Some(projects) => Some(resolve_view_repositories(&catalog.proof, view.spaces.clone(), projects, &[]).await?),
+        Some(projects) => Some(resolve_view_repositories(&catalog.proof, view.spaces.clone(), projects, include_bindings).await?),
         None => None,
     };
     Ok((catalog, reply))
@@ -596,46 +594,12 @@ impl CatalogRead {
             self.view_deadline = Some(delegated_deadline(&self.proof, scope.validity, self.view_deadline)?);
         }
         if view.projects.is_some() {
-            self.view_bindings = Some((Vec::new(), Vec::new()));
+            self.view_bindings = Some(project_scope.into_iter().flat_map(|scope| &scope.bindings)
+                .filter_map(|binding| {
+                    self.space_groups.get(&binding.space).map(|group| (*group, binding.repository_id))
+                }).unzip());
         }
         Ok(self)
-    }
-
-    pub(crate) async fn read_view_bindings<F>(
-        &mut self,
-        view: &ViewSelection,
-        project_scope: Option<&ViewRepositories>,
-        repositories: impl FnOnce(Vec<uuid::Uuid>) -> F,
-    ) -> Result<(), ApiError>
-    where
-        F: std::future::Future<Output = Result<Vec<RepositoryCandidate>, sqlx::Error>>,
-    {
-        let Some((projects, scope)) = view.projects.as_deref().zip(project_scope) else {
-            return Ok(());
-        };
-        if self.groups.is_empty() {
-            return Ok(());
-        }
-        let candidates: Vec<_> = repositories(self.groups.clone()).await.map_err(ApiError::internal)?
-            .into_iter()
-            .map(|(registry_instance_id, space_id, repository_id)| ViewRepositoryBinding {
-                space: SpaceRef { registry_instance_id, space_id },
-                repository_id,
-            })
-            .filter(|candidate| self.space_groups.contains_key(&candidate.space))
-            .collect();
-        if candidates.is_empty() {
-            return Ok(());
-        }
-        let reply = resolve_view_repositories(&self.proof, view.spaces.clone(), projects, &candidates).await?;
-        if reply.spaces != scope.spaces {
-            return Err(ApiError::service_unavailable("space_admission_changed"));
-        }
-        self.view_deadline = Some(delegated_deadline(&self.proof, reply.validity, self.view_deadline)?);
-        self.view_bindings = Some(reply.bindings.into_iter().filter_map(|binding| {
-            self.space_groups.get(&binding.space).map(|group| (*group, binding.repository_id))
-        }).unzip());
-        Ok(())
     }
 
     pub(crate) fn view_bindings(&self) -> (Option<&[uuid::Uuid]>, Option<&[uuid::Uuid]>) {

@@ -215,39 +215,21 @@ pub(crate) async fn all_summary(
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let view = query.checked().map_err(|error| ApiError::bad_request(error.to_string()))?;
     let registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
-    let catalog = view_catalog(pool, &identity, view, |groups| repository_candidates(pool, None, groups)).await?;
+    let catalog = view_catalog(pool, &identity, view).await?;
     let summary = summarize(pool, &catalog, None, Some(registry)).await?;
     catalog.response(Json(summary).into_response())
 }
 
-pub(crate) async fn view_catalog<F>(
+pub(crate) async fn view_catalog(
     pool: &PgPool,
     identity: &VerifiedRequestIdentity,
     view: ViewSelection,
-    repositories: impl FnOnce(Vec<Uuid>) -> F,
-) -> Result<CatalogRead, ApiError>
-where
-    F: std::future::Future<Output = Result<Vec<crate::space_admission::RepositoryCandidate>, sqlx::Error>>,
-{
+) -> Result<CatalogRead, ApiError> {
     let registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
     let (catalog, scope) = crate::space_admission::read_view_scope(
-        pool, identity, registry, view.spaces.clone(), &view,
+        pool, identity, registry, view.spaces.clone(), &view, true,
     ).await?;
-    let mut catalog = catalog.select_view(&view, scope.as_ref())?;
-    catalog.read_view_bindings(&view, scope.as_ref(), repositories).await?;
-    Ok(catalog)
-}
-
-pub(crate) async fn repository_candidates(
-    pool: &PgPool,
-    repository: Option<Uuid>,
-    groups: Vec<Uuid>,
-) -> Result<Vec<crate::space_admission::RepositoryCandidate>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT c.registry_instance_id,c.space_id,r.id FROM repository_catalog r
-         JOIN forge_space_catalog c ON c.group_id=r.group_id
-         WHERE ($1::uuid IS NULL OR r.id=$1) AND r.group_id=ANY($2::uuid[])",
-    ).bind(repository).bind(groups).fetch_all(pool).await
+    catalog.select_view(&view, scope.as_ref())
 }
 
 const LISTED_SPACE_STATE: &str = "c.state<>'archived'";
@@ -339,10 +321,11 @@ pub(crate) async fn list(
     let registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
     let view = parse_view_selection(query.view_spaces, query.view_projects)?;
     let search = query.search.as_deref().unwrap_or("").trim().to_lowercase();
+    let include_metrics = query.include_metrics.unwrap_or(true);
     let (catalog, scope) = crate::space_admission::read_view_scope(
-        pool, &identity, registry, view.spaces.clone(), &view,
+        pool, &identity, registry, view.spaces.clone(), &view, include_metrics,
     ).await?;
-    let mut catalog = catalog.select_view(&view, scope.as_ref())?;
+    let catalog = catalog.select_view(&view, scope.as_ref())?;
     let spaces = local_space_ids(&catalog, registry);
     let filter = format!(" WHERE c.registry_instance_id=$1 AND c.space_id=ANY($2::uuid[]) AND {LISTED_SPACE_STATE}
         AND position($3 in lower((c.command#>>'{{metadata,name}}') || ' ' || (c.command#>>'{{metadata,slug}}')))>0");
@@ -357,12 +340,8 @@ pub(crate) async fn list(
         .bind(registry).bind(&spaces).bind(search)
         .fetch_one(pool).await.map_err(ApiError::internal)?;
 
-    if query.include_metrics.unwrap_or(true) && !items.is_empty() {
+    if include_metrics && !items.is_empty() {
         let ids: Vec<_> = items.iter().map(|item| item.space_id).collect();
-        let page_groups: Vec<_> = items.iter().filter_map(|item| item.group_id).collect();
-        if !page_groups.is_empty() {
-            catalog.read_view_bindings(&view, scope.as_ref(), |_| repository_candidates(pool, None, page_groups)).await?;
-        }
         let (groups, repositories) = catalog.view_bindings();
         let fields = space_metrics(&format!("AND {}", view_repository_predicate(3, 4)));
         let metrics: Vec<(Uuid, i64, Option<String>)> = sqlx::query_as(&format!(
@@ -424,10 +403,10 @@ pub(crate) async fn summary(
     let mut requested = view.spaces.clone().unwrap_or_default();
     requested.push(space.clone());
     let (catalog, scope) = crate::space_admission::read_view_scope(
-        pool, &identity, configured, Some(requested), &view,
+        pool, &identity, configured, Some(requested), &view, true,
     ).await?;
     let group = space_group(pool, &catalog, space.clone()).await?;
-    let mut catalog = catalog.select_view(&view, scope.as_ref())?;
+    let catalog = catalog.select_view(&view, scope.as_ref())?;
     let includes_space = catalog.spaces.contains(&space);
     if group.is_none() || !includes_space {
         return catalog.response(Json(WorkspaceSummary {
@@ -435,7 +414,6 @@ pub(crate) async fn summary(
             repositories: 0, configurations: 0, queued: 0, running: 0, failed: 0,
         }).into_response());
     }
-    catalog.read_view_bindings(&view, scope.as_ref(), |_| repository_candidates(pool, None, group.into_iter().collect())).await?;
     let summary = summarize(pool, &catalog, group, None).await?;
     catalog.response(Json(summary).into_response())
 }
@@ -564,23 +542,8 @@ async fn executions(
          AND ($6::timestamptz IS NULL OR x.created_at >= $6) AND ($7::timestamptz IS NULL OR x.created_at <= $7)
          {deployment_filter} AND strpos(lower(g.slug||'/'||r.slug||' '||p.name||' '||x.git_ref),$11)>0",
     );
-    // A run can start or change status while Tracker checks the repository bindings.
-    // Resolve configuration ownership first, then apply execution filters once.
-    let candidates = |groups| async {
-        sqlx::query_as(
-            "SELECT DISTINCT c.registry_instance_id,c.space_id,r.id
-             FROM projects p JOIN repository_catalog r ON r.id=p.repository_id
-             JOIN forge_space_catalog c ON c.group_id=r.group_id
-             WHERE c.registry_instance_id=$1 AND ($2::uuid IS NULL OR c.space_id=$2)
-               AND ($3::uuid IS NULL OR r.id=$3) AND ($4::uuid IS NULL OR p.id=$4)
-               AND ($5::uuid IS NULL OR EXISTS(SELECT 1 FROM environments e WHERE e.id=$5 AND e.project_id=p.id))
-               AND r.group_id=ANY($6::uuid[])",
-        )
-        .bind(registry).bind(namespace.map(|(_, space)| space)).bind(repository_id)
-        .bind(query.configuration_id).bind(query.environment_id).bind(groups).fetch_all(pool).await
-    };
     let (catalog, scope) = crate::space_admission::read_view_scope(
-        pool, identity, registry, requested, &view,
+        pool, identity, registry, requested, &view, true,
     ).await?;
     let group = if let Some((registry, ns)) = namespace {
         Some(
@@ -609,8 +572,7 @@ async fn executions(
             return Err(ApiError::conflict("environment_configuration_mismatch"));
         }
     }
-    let mut catalog = catalog.select_view(&view, scope.as_ref())?;
-    catalog.read_view_bindings(&view, scope.as_ref(), candidates).await?;
+    let catalog = catalog.select_view(&view, scope.as_ref())?;
     let (view_groups, view_repositories) = catalog.view_bindings();
     let filter = format!(
         "{filter} AND r.group_id=ANY($12::uuid[]) AND {}",

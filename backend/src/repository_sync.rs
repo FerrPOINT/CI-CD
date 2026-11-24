@@ -156,18 +156,7 @@ pub(crate) async fn list(
             return Err(ApiError::forbidden());
         }
         let Extension(identity) = identity.ok_or_else(ApiError::forbidden)?;
-        let candidates = |groups| async {
-            sqlx::query_as(
-                "SELECT c.registry_instance_id,c.space_id,r.id FROM repository_catalog r
-                 JOIN forge_space_catalog c ON c.group_id=r.group_id
-                 WHERE ($1::uuid IS NULL OR r.id=$1) AND ($2::uuid IS NULL OR r.group_id=$2)
-                   AND EXISTS(SELECT 1 FROM repository_sync_connections s WHERE s.repository_id=r.id
-                     AND (coalesce($3::text,'')='' OR s.settings->>'provider'=$3))
-                   AND r.group_id=ANY($4::uuid[])",
-            ).bind(query.repository_id).bind(query.group_id).bind(&query.provider)
-                .bind(groups).fetch_all(&sync_store.pool).await
-        };
-        Some(crate::workspace_spaces::view_catalog(&sync_store.pool, &identity, view, candidates).await?)
+        Some(crate::workspace_spaces::view_catalog(&sync_store.pool, &identity, view).await?)
     } else {
         None
     };
@@ -438,8 +427,7 @@ pub(crate) async fn runs(
     let view = crate::workspace_spaces::parse_view_selection(query.view_spaces, query.view_projects)?;
     let catalog = if view.spaces.is_some() || view.projects.is_some() {
         let Extension(identity) = identity.ok_or_else(ApiError::forbidden)?;
-        let candidates = |groups| crate::workspace_spaces::repository_candidates(&sync_store.pool, Some(id), groups);
-        let catalog = crate::workspace_spaces::view_catalog(&sync_store.pool, &identity, view, candidates).await?;
+        let catalog = crate::workspace_spaces::view_catalog(&sync_store.pool, &identity, view).await?;
         let (groups, repositories) = catalog.view_bindings();
         let predicate = crate::space_admission::view_repository_predicate(3, 4);
         let included: bool = sqlx::query_scalar(&format!(
