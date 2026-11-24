@@ -130,9 +130,10 @@ workspace execution по-прежнему требуют соответству�
 произвольные pipelines и runtime deployment этим доступом не разрешаются.
 Для публикации образа владелец может явно объявить Check с `kind: build`,
 `executor: forge-build`, `requiresRuntime: false`, без `commands`. Его опубликованный
-рецепт содержит ровно одну job только с `image_publish`; существующий typed spec
-проверяет context, Dockerfile, registry repository и distinct artifact paths.
-Произвольные shell jobs, зависимости, mixed recipes и `helm_deploy` запрещены.
+рецепт состоит из typed `image_publish` jobs. Они могут задавать порядок через
+`needs` и длительность через `timeout`. Каждый typed spec проверяет context,
+Dockerfile, registry repository и пути артефактов. Shell jobs и `helm_deploy`
+отклоняются в рецепте публикации.
 Обычные `requiredDeveloperChecks` остаются проверками `forge`; publication Check
 может дополнять их. Результаты jobs,
 логи и artifacts читаются только от его собственных workspace-операций.
