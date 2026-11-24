@@ -396,6 +396,115 @@ paths:
                 $ref: '#/components/schemas/TokenPair'
         '401':
           description: ''
+  /api/v1/background/runs/{run}/repositories/{repository}/blob:
+    get:
+      tags:
+      - background
+      operationId: background_source_blob
+      parameters:
+      - name: run
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: repository
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: branch
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: path
+        in: query
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceBlob'
+        '400':
+          description: ''
+        '401':
+          description: ''
+        '403':
+          description: ''
+        '404':
+          description: ''
+        '503':
+          description: ''
+      security:
+      - bearer_auth: []
+  /api/v1/background/runs/{run}/repositories/{repository}/tree:
+    get:
+      tags:
+      - background
+      operationId: background_source_tree
+      parameters:
+      - name: run
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: repository
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: branch
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: path
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 0
+          minimum: 0
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 100
+          maximum: 200
+          minimum: 1
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceTree'
+        '400':
+          description: ''
+        '401':
+          description: ''
+        '403':
+          description: ''
+        '404':
+          description: ''
+        '503':
+          description: ''
+      security:
+      - bearer_auth: []
   /api/v1/catalog/available-repositories:
     get:
       tags:
@@ -11777,6 +11886,31 @@ components:
           format: uuid
         name:
           type: string
+    Source:
+      type: object
+      required:
+      - repository
+      - branch
+      - sha
+      properties:
+        branch:
+          type: string
+        repository:
+          type: string
+          format: uuid
+        sha:
+          type: string
+      additionalProperties: false
+    SourceBlob:
+      type: object
+      required:
+      - source
+      - blob
+      properties:
+        blob:
+          $ref: '#/components/schemas/BlobContent'
+        source:
+          $ref: '#/components/schemas/Source'
     SourceRepository:
       type: object
       required:
@@ -11796,6 +11930,24 @@ components:
           type: string
           format: uuid
       additionalProperties: false
+    SourceTree:
+      type: object
+      required:
+      - source
+      - items
+      - next_offset
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TreeEntry'
+        next_offset:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+        source:
+          $ref: '#/components/schemas/Source'
     SpaceMetadata:
       type: object
       required:
@@ -13030,6 +13182,10 @@ components:
           type: integer
           format: int64
           minimum: 0
+  securitySchemes:
+    bearer_auth:
+      type: http
+      scheme: bearer
 tags:
 - name: health
   description: Liveness/readiness
@@ -13077,3 +13233,5 @@ tags:
   description: Repository release metadata
 - name: pulls
   description: Pull requests
+- name: background
+  description: Source reads for a Fleet research run

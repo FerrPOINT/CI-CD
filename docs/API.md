@@ -2470,3 +2470,28 @@ Read endpoints используют обычный Repository/Space/Project admi
 замечания использует существующее право Developer/RepositoryWrite, включая
 native scoped identity. API не выдаёт права на Task и не запускает CI.
 Миграция, CLI и границы исполнения: [ADR-0047](adr/0047-task-bound-reviewer.md).
+
+## Чтение исходников фоновым исполнением Fleet
+
+`GET /api/v1/background/runs/{run}/repositories/{repository}/tree` принимает
+`branch`, необязательный `path`, `offset` и `limit` (1–200).
+`GET /api/v1/background/runs/{run}/repositories/{repository}/blob` принимает
+`branch` и `path`. Обычный CLI предоставляет `background --run-id <UUID> tree/blob`.
+
+Нужен PAT агента Auth (`subject_kind=agent`) с `ci-cd:background:read`. Forge сверяет актуальный
+Fleet admission: субъект, запуск, проект, разрешённые repository/branch и namespace.
+Чтение bare Git не создаёт workspace и не выполняет код. После локальных
+проверок и завершения транзакции Forge передаёт Fleet фактический commit SHA,
+признак непустого содержимого. Fleet
+подтверждает запись до ответа Forge. Перемещение ветки после закрепления версии
+не подменяет уже исследованный источник.
+Tree/blob readers используют реальные объекты закреплённого commit, игнорируя
+изменяемые `refs/replace`; replacement refs не меняют содержимое под тем же SHA.
+Эти права не дают записи в Git, создания Tracker-задач или доступа к чужому проекту.
+
+Сервер использует `CICD_BACKGROUND__FLEET_URL` и отдельный
+`CICD_BACKGROUND__FLEET_READER_TOKEN` серверного субъекта Auth
+(`subject_kind=service`).
+Контракты Fleet и Workflow описаны в
+[модели фоновых профессий Base](https://github.com/FerrPOINT/services-base/blob/400cea57bab922107c9c6e2dbfd720984a7a8498/docs/platform/BACKGROUND_TASKS.md).
+Исходники подготовлены; установка и сквозная приёмка отмечаются отдельно.

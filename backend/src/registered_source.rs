@@ -278,15 +278,12 @@ pub async fn observe(
     Ok(observation)
 }
 
-/// The caller retains the existing catalog/namespace lease for the complete observation.
-pub(crate) async fn observe_on(
-    state: &AppState,
+/// Verify the active shared-space registration while the caller holds the catalog lease.
+pub(crate) async fn registered_repository(
     connection: &mut sqlx::PgConnection,
     repository: Uuid,
-    namespace: NamespaceRef,
-    expected: ExpectedSource,
-    delivery_configuration_name: Option<&str>,
-) -> Result<VerifiedSource, ApiError> {
+    namespace: &NamespaceRef,
+) -> Result<(SpaceRef, Uuid, sqlx::postgres::PgRow), ApiError> {
     let space = SpaceRef {
         registry_instance_id: namespace.registry_instance_id,
         space_id: namespace.namespace_id,
@@ -312,6 +309,40 @@ pub(crate) async fn observe_on(
     {
         return Err(unavailable());
     }
+    Ok((space, forge_instance_id, row))
+}
+
+pub(crate) async fn registered_repository_path(
+    state: &AppState,
+    row: &sqlx::postgres::PgRow,
+) -> Result<std::path::PathBuf, ApiError> {
+    let storage: String = row.try_get("storage_name").map_err(ApiError::internal)?;
+    if crate::git_host::validate_repo_name(&storage).map_err(|_| unavailable())? != storage {
+        return Err(unavailable());
+    }
+    let root = tokio::fs::canonicalize(&state.git.root)
+        .await
+        .map_err(|_| unavailable())?;
+    let path = tokio::fs::canonicalize(root.join(format!("{storage}.git")))
+        .await
+        .map_err(|_| unavailable())?;
+    if !path.starts_with(&root) || path == root {
+        return Err(unavailable());
+    }
+    Ok(path)
+}
+
+/// The caller retains the existing catalog/namespace lease for the complete observation.
+pub(crate) async fn observe_on(
+    state: &AppState,
+    connection: &mut sqlx::PgConnection,
+    repository: Uuid,
+    namespace: NamespaceRef,
+    expected: ExpectedSource,
+    delivery_configuration_name: Option<&str>,
+) -> Result<VerifiedSource, ApiError> {
+    let (space, forge_instance_id, row) =
+        registered_repository(&mut *connection, repository, &namespace).await?;
     if let Some(workspace) = expected.workspace {
         let (tracker_instance_id, project_id) = sqlx::query_as(
             "SELECT tracker_instance_id,tracker_project_id FROM development_workspaces WHERE id=$1 AND repository_id=$2 FOR SHARE",
@@ -329,19 +360,7 @@ pub(crate) async fn observe_on(
         require_workspace_project(&expected, project.clone())?;
         crate::development_workspaces::tracker::require_project(&space, project).await?;
     }
-    let storage: String = row.try_get("storage_name").map_err(ApiError::internal)?;
-    if crate::git_host::validate_repo_name(&storage).map_err(|_| unavailable())? != storage {
-        return Err(unavailable());
-    }
-    let root = tokio::fs::canonicalize(&state.git.root)
-        .await
-        .map_err(|_| unavailable())?;
-    let path = tokio::fs::canonicalize(root.join(format!("{storage}.git")))
-        .await
-        .map_err(|_| unavailable())?;
-    if !path.starts_with(&root) || path == root {
-        return Err(unavailable());
-    }
+    let path = registered_repository_path(state, &row).await?;
     let public_name: String = row.try_get("public_name").map_err(ApiError::internal)?;
     if public_name.is_empty()
         || public_name.len() > 512
