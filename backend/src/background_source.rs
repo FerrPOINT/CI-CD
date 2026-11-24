@@ -1,5 +1,6 @@
 //! Narrow, workspace-free source reads for a Fleet-owned research run.
 use crate::api::{ApiError, AppState};
+use crate::pulls::GitRead;
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
@@ -404,7 +405,7 @@ pub async fn blob(
         return Err(ApiError::bad_request("source_path_required"));
     }
     let (path, source) = pinned_repository(&state, &admission, grant).await?;
-    let result = crate::pulls::read_blob_content(&path, &source.sha, query.path).await?;
+    let result = crate::pulls::read_blob_content(GitRead::Pinned(&path), &source.sha, query.path).await?;
     reader.record(run, &source, Some(&result.content)).await?;
     Ok(Json(SourceBlob { source, blob: result }))
 }
@@ -641,7 +642,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(pinned.sha, original);
-        let content = crate::pulls::read_blob_content(&bare, &pinned.sha, "example.txt".into())
+        let content = crate::pulls::read_blob_content(GitRead::Pinned(&bare), &pinned.sha, "example.txt".into())
             .await
             .unwrap();
         let content = serde_json::to_value(content).unwrap();
@@ -654,7 +655,7 @@ mod tests {
         let original_tree = serde_json::to_value(&entries).unwrap();
         git(&bare, &["replace", &original, &current]);
         let still_original =
-            crate::pulls::read_blob_content(&bare, &pinned.sha, "example.txt".into())
+            crate::pulls::read_blob_content(GitRead::Pinned(&bare), &pinned.sha, "example.txt".into())
                 .await
                 .unwrap();
         assert_eq!(

@@ -1682,10 +1682,12 @@ pub async fn list_tree(
     } else {
         format!("{git_ref}:{subpath}")
     };
+    let source = GitRead::Browsing(&path);
     if let Some(page) = params.page() {
-        return Ok(Json(read_tree_page(&path, &spec, subpath, page).await?));
+        return Ok(Json(read_tree_page(source, &spec, subpath, page).await?));
     }
-    let output = committed_git(&path)
+    let output = source
+        .command()
         .args(["ls-tree", "-l", "-z", "--", &spec])
         .output()
         .await
@@ -1716,7 +1718,7 @@ struct TreePage<'a> {
 }
 
 async fn read_tree_page(
-    path: &std::path::Path,
+    source: GitRead<'_>,
     spec: &str,
     subpath: &str,
     page: TreePage<'_>,
@@ -1726,7 +1728,7 @@ async fn read_tree_page(
     let mut seen = 0;
 
     let page_is_full = collect_tree_entries(
-        path,
+        source,
         spec,
         subpath,
         true,
@@ -1738,7 +1740,7 @@ async fn read_tree_page(
     .await?;
     if !page_is_full {
         collect_tree_entries(
-            path,
+            source,
             spec,
             subpath,
             false,
@@ -1752,14 +1754,24 @@ async fn read_tree_page(
     Ok(entries)
 }
 
-// A recorded commit identifies its actual objects, independent of mutable refs/replace.
-fn committed_git(path: &std::path::Path) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new("git");
-    command
-        .kill_on_drop(true)
-        .arg(format!("--git-dir={}", path.display()))
-        .env("GIT_NO_REPLACE_OBJECTS", "1");
-    command
+#[derive(Clone, Copy)]
+pub(crate) enum GitRead<'a> {
+    Browsing(&'a std::path::Path),
+    Pinned(&'a std::path::Path),
+}
+
+impl GitRead<'_> {
+    fn command(self) -> tokio::process::Command {
+        let path = match self {
+            Self::Browsing(path) | Self::Pinned(path) => path,
+        };
+        let mut command = tokio::process::Command::new("git");
+        command.kill_on_drop(true).arg("--git-dir").arg(path);
+        if matches!(self, Self::Pinned(_)) {
+            command.env("GIT_NO_REPLACE_OBJECTS", "1");
+        }
+        command
+    }
 }
 
 pub(crate) async fn read_committed_tree(
@@ -1775,7 +1787,7 @@ pub(crate) async fn read_committed_tree(
         format!("{commit}:{subpath}")
     };
     read_tree_page(
-        repository,
+        GitRead::Pinned(repository),
         &spec,
         subpath,
         TreePage {
@@ -1789,7 +1801,7 @@ pub(crate) async fn read_committed_tree(
 
 #[allow(clippy::too_many_arguments)]
 async fn collect_tree_entries(
-    path: &std::path::Path,
+    source: GitRead<'_>,
     spec: &str,
     subpath: &str,
     directories_only: bool,
@@ -1798,7 +1810,7 @@ async fn collect_tree_entries(
     seen: &mut usize,
     entries: &mut Vec<TreeEntry>,
 ) -> Result<bool, ApiError> {
-    let mut command = committed_git(path);
+    let mut command = source.command();
     command.args(["ls-tree", "-l", "-z"]);
     if directories_only {
         command.arg("-d");
@@ -1938,17 +1950,18 @@ pub async fn get_blob(
         .as_deref()
         .filter(|r| !r.is_empty())
         .unwrap_or("HEAD");
-    Ok(Json(read_blob_content(&path, git_ref, params.path).await?))
+    Ok(Json(
+        read_blob_content(GitRead::Browsing(&path), git_ref, params.path).await?,
+    ))
 }
 
 pub(crate) async fn read_blob_content(
-    repository: &std::path::Path,
-    commit: &str,
+    source: GitRead<'_>,
+    git_ref: &str,
     file: String,
 ) -> Result<BlobContent, ApiError> {
-    let path = repository;
-    let spec = format!("{commit}:{file}");
-    let (bytes, size, truncated) = read_blob(path, &spec).await?;
+    let spec = format!("{git_ref}:{file}");
+    let (bytes, size, truncated) = read_blob(source, &spec).await?;
     let binary = bytes.iter().take(8000).any(|b| *b == 0);
     let content = if binary {
         String::new()
@@ -1956,7 +1969,8 @@ pub(crate) async fn read_blob_content(
         String::from_utf8_lossy(&bytes).into_owned()
     };
     // Resolve blob sha for the response.
-    let sha_output = committed_git(path)
+    let sha_output = source
+        .command()
         .args(["rev-parse", &spec])
         .output()
         .await
@@ -1976,8 +1990,9 @@ pub(crate) async fn read_blob_content(
 
 const MAX_BLOB_LEN: usize = 512 * 1024;
 
-async fn read_blob(path: &std::path::Path, spec: &str) -> Result<(Vec<u8>, i64, bool), ApiError> {
-    let size_output = committed_git(path)
+async fn read_blob(source: GitRead<'_>, spec: &str) -> Result<(Vec<u8>, i64, bool), ApiError> {
+    let size_output = source
+        .command()
         .args(["cat-file", "-s", spec])
         .output()
         .await
@@ -1993,7 +2008,8 @@ async fn read_blob(path: &std::path::Path, spec: &str) -> Result<(Vec<u8>, i64, 
         return Err(ApiError::bad_request("git returned an invalid blob size"));
     }
 
-    let mut child = committed_git(path)
+    let mut child = source
+        .command()
         .args(["cat-file", "blob", spec])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -2127,18 +2143,72 @@ mod merge_fencing_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        CommitParams, GitListPage, MAX_BLOB_LEN, MAX_PATCH_LEN, MAX_REF_LIMIT, MAX_TREE_LIMIT,
+        CommitParams, GitListPage, GitRead, MAX_BLOB_LEN, MAX_PATCH_LEN, MAX_REF_LIMIT, MAX_TREE_LIMIT,
         PullRequestListParams, PullRequestStatusFilter, RefsQuery, TagsQuery, TreePage, TreeQuery,
         classify_ref, parse_diff_files, parse_tree_entry, read_blob, read_commits, read_patch,
         read_refs_page, read_tags_page, read_tree_page, tree_entry_path,
     };
     use uuid::Uuid;
 
+    #[tokio::test]
+    async fn browsing_honors_replacement_objects_while_background_reads_the_pinned_commit() {
+        let fixture = tempfile::tempdir().unwrap();
+        let directory = fixture.path();
+        run_git(directory, &["init", "--quiet"]).await;
+        run_git(directory, &["config", "user.name", "Forge Test"]).await;
+        run_git(directory, &["config", "user.email", "forge@example.test"]).await;
+        tokio::fs::write(directory.join("file.txt"), "original")
+            .await
+            .unwrap();
+        run_git(directory, &["add", "."]).await;
+        run_git(directory, &["commit", "-qm", "Original"]).await;
+        tokio::fs::write(directory.join("file.txt"), "replacement")
+            .await
+            .unwrap();
+        tokio::fs::write(directory.join("added.txt"), "replacement")
+            .await
+            .unwrap();
+        run_git(directory, &["add", "."]).await;
+        run_git(directory, &["commit", "-qm", "Replacement"]).await;
+        let git_dir = directory.join(".git");
+        let original = read_commits(&git_dir, "HEAD^", 1, 0)
+            .await
+            .unwrap()
+            .remove(0);
+        run_git(directory, &["replace", &original.sha, "HEAD"]).await;
+
+        let browse = GitRead::Browsing(&git_dir);
+        let ordinary = read_commits(&git_dir, &original.sha, 1, 0)
+            .await
+            .unwrap();
+        assert_eq!(ordinary[0].message, "Replacement");
+        let page = TreePage {
+            limit: 2,
+            offset: 0,
+            search: None,
+        };
+        let tree = read_tree_page(browse, &original.sha, "", page).await.unwrap();
+        assert!(tree.iter().any(|entry| entry.name == "added.txt"));
+        let tree = super::read_committed_tree(&git_dir, &original.sha, "", 2, 0)
+            .await
+            .unwrap();
+        assert_eq!(tree.len(), 1);
+        assert_eq!(tree[0].name, "file.txt");
+
+        for (source, expected) in [(browse, "replacement"), (GitRead::Pinned(&git_dir), "original")] {
+            let blob = super::read_blob_content(source, &original.sha, "file.txt".into())
+                .await
+                .unwrap();
+            assert_eq!(blob.content, expected);
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn dropping_commit_reader_terminates_its_git_child() {
         let repository = tempfile::tempdir().unwrap();
-        let mut child = super::committed_git(repository.path())
+        let mut child = GitRead::Pinned(repository.path())
+            .command()
             .args(["hash-object", "--stdin"])
             .stdin(std::process::Stdio::piped())
             .spawn()
@@ -2371,7 +2441,7 @@ mod tests {
 
         let git_dir = directory.join(".git");
         let page = read_tree_page(
-            &git_dir,
+            GitRead::Browsing(&git_dir),
             "HEAD",
             "",
             TreePage {
@@ -2396,7 +2466,7 @@ mod tests {
         );
 
         let matches = read_tree_page(
-            &git_dir,
+            GitRead::Browsing(&git_dir),
             "HEAD",
             "",
             TreePage {
@@ -2502,9 +2572,12 @@ mod tests {
             assert!(status.success());
         }
 
-        let (bytes, size, truncated) = read_blob(&directory.join(".git"), "HEAD:large.txt")
-            .await
-            .expect("read bounded blob");
+        let (bytes, size, truncated) = read_blob(
+            GitRead::Browsing(&directory.join(".git")),
+            "HEAD:large.txt",
+        )
+        .await
+        .expect("read bounded blob");
         assert!(truncated);
         assert_eq!(size, full_size as i64);
         assert_eq!(bytes.len(), MAX_BLOB_LEN);
