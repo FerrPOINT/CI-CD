@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const authMocks = vi.hoisted(() => ({
   currentSession: vi.fn(),
+  sessionRevision: vi.fn(),
   refresh: vi.fn(),
 }));
 
@@ -19,6 +20,7 @@ beforeEach(() => {
   authMocks.currentSession.mockReset();
   authMocks.refresh.mockReset();
   authMocks.currentSession.mockReturnValue(null);
+  authMocks.sessionRevision.mockReturnValue(0);
   authMocks.refresh.mockResolvedValue(null);
 });
 
@@ -224,6 +226,7 @@ describe("response ownership", () => {
     );
     const request = api("/repositories").catch((error) => error);
     authMocks.currentSession.mockReturnValue(next);
+    authMocks.sessionRevision.mockReturnValue(1);
     reply(new Response(JSON.stringify({ private: "old" })));
     expect(await request).toMatchObject({
       status: 403,
@@ -252,6 +255,7 @@ describe("response ownership", () => {
       access_token: "next",
       expires_at: Date.now() / 1000 + 300,
     });
+    authMocks.sessionRevision.mockReturnValue(1);
     reply(new Response("{}", { status: 401 }));
     expect(await request).toMatchObject({
       status: 403,
@@ -282,12 +286,26 @@ describe("response ownership", () => {
     const request = api("/repositories").catch((error) => error);
     await Promise.resolve();
     authMocks.currentSession.mockReturnValue({ ...original });
+    authMocks.sessionRevision.mockReturnValue(1);
     source.enqueue(new TextEncoder().encode('{"private":"old"}'));
     source.close();
     expect(await request).toMatchObject({
       status: 403,
       code: "auth_context_changed",
     });
+  });
+  it.each([200, 401])("owns a late %i from the same renewed session", async (status) => {
+    const terminal = vi.fn();
+    onTerminalAuthError(terminal);
+    const expires_at = Date.now() / 1000 + 300;
+    authMocks.currentSession.mockReturnValue({ access_token: "old", expires_at });
+    let reply!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { reply = resolve; })));
+    const request = api("/repositories").catch((error) => error);
+    authMocks.currentSession.mockReturnValue({ access_token: "next", expires_at });
+    reply(Response.json({ saved: true }, { status }));
+    expect(await request).toMatchObject(status === 200 ? { saved: true } : { status });
+    expect(terminal).not.toHaveBeenCalled();
   });
 });
 

@@ -3,7 +3,7 @@ import {
   downloadBlob,
   type ApiErrorDetail as SharedApiErrorDetail,
 } from "@pdlc/ui/lib";
-import { currentSession } from "./auth";
+import { currentSession, sessionRevision } from "./auth";
 import {
   getPlatformProduct,
   capturePlatformPrivateState,
@@ -61,10 +61,10 @@ export function onTerminalAuthError(handler: TerminalAuthHandler): void {
 }
 
 function requireAuthority(
-  owner: ReturnType<typeof currentSession>,
+  revision: number,
   privateState: () => boolean,
 ): void {
-  if (currentSession() !== owner || !privateState())
+  if (sessionRevision() !== revision || !privateState())
     throw new ApiError({
       kind: "cancelled",
       status: 403,
@@ -73,16 +73,16 @@ function requireAuthority(
     });
 }
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const owner = currentSession();
+  const revision = sessionRevision();
   const privateState = capturePlatformPrivateState();
   const response = await authenticatedFetch(path, init);
   if (!response.ok) {
     const error = await apiErrorFromResponse(response);
-    requireAuthority(owner, privateState);
+    requireAuthority(revision, privateState);
     throw error;
   }
   const value = (await response.json()) as T;
-  requireAuthority(owner, privateState);
+  requireAuthority(revision, privateState);
   return value;
 }
 
@@ -121,18 +121,18 @@ async function download(
   fallbackFilename: string,
   accept: string,
 ): Promise<DownloadedArtifact> {
-  const owner = currentSession();
+  const revision = sessionRevision();
   const privateState = capturePlatformPrivateState();
   const response = await authenticatedFetch(path, {
     headers: { Accept: accept },
   });
   if (!response.ok) {
     const error = await apiErrorFromResponse(response);
-    requireAuthority(owner, privateState);
+    requireAuthority(revision, privateState);
     throw error;
   }
   const blob = await response.blob();
-  requireAuthority(owner, privateState);
+  requireAuthority(revision, privateState);
   return {
     blob,
     filename:
@@ -150,17 +150,18 @@ export async function authenticatedFetch(
   init?: RequestInit,
 ): Promise<Response> {
   const owner = currentSession();
+  const revision = sessionRevision();
   const privateState = capturePlatformPrivateState();
   const response = await request(path, init, owner);
-  requireAuthority(owner, privateState);
-  if (response.status === 401) {
+  requireAuthority(revision, privateState);
+  if (response.status === 401 && owner?.access_token === currentSession()?.access_token) {
     const product = getPlatformProduct();
     if (product) product.recheckAuthorization();
     else terminalAuthHandler?.();
   }
   return guardPlatformPrivateResponse(
     response,
-    () => currentSession() === owner && privateState(),
+    () => sessionRevision() === revision && privateState(),
   );
 }
 

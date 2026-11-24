@@ -21,6 +21,7 @@ import { getPlatformProduct } from '@pdlc/ui/platform'
 import {
   acceptSso as acceptApiSso,
   clearSession,
+  renewSession,
   rotateSessionAccess,
   currentSession,
   type Session,
@@ -39,6 +40,7 @@ interface AuthContextValue {
   status: AuthStatus
   session: Session | null
   acceptSso: (sso: SsoSession) => void
+  replaceSession: (previous: string, session: SsoSession) => boolean
   logout: () => Promise<void>
   /** Force a session re-check (e.g. after a terminal 401). */
   accessVersion: number
@@ -70,6 +72,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const next = retirePrivateState()
     setSession(next)
   }, [retirePrivateState])
+
+  const replaceSession = useCallback((previous: string, replacement: SsoSession) => {
+    const next = renewSession(previous, replacement.accessToken, replacement.expiresAt, replacement.subject)
+    if (!next) return false
+    setSession(next)
+    return true
+  }, [])
 
   // Tokens stay in memory. A hard reload re-enters the central browser session.
   useEffect(() => {
@@ -130,8 +139,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo<AuthContextValue>(
-    () => ({ status, session, error, acceptSso, logout, invalidate, accessVersion, retireAccess }),
-    [status, session, error, acceptSso, logout, invalidate, accessVersion, retireAccess],
+    () => ({ status, session, error, acceptSso, replaceSession, logout, invalidate, accessVersion, retireAccess }),
+    [status, session, error, acceptSso, replaceSession, logout, invalidate, accessVersion, retireAccess],
   )
 
   return <AuthContext.Provider value={value}><Fragment key={accessVersion}>{children}</Fragment></AuthContext.Provider>

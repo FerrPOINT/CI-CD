@@ -5,15 +5,17 @@ import { applicationPolicyRequired } from "./application-policy";
 
 const state = vi.hoisted(() => ({
   retire: vi.fn(),
+  replace: vi.fn(() => true),
   token: "",
 }));
 vi.mock("./auth-provider", () => ({
-  ssoConfig: { issuer: "https://auth.fixture.test" },
+  ssoConfig: { issuer: "https://auth.fixture.test", clientId: "ci-cd" },
   useAuth: () => ({
     status: "authenticated",
     error: null,
     invalidate: state.retire,
-    session: { access_token: state.token },
+    session: { access_token: state.token, expires_at: Date.now() / 1000 + 300 },
+    replaceSession: state.replace,
   }),
 }));
 vi.mock("./space-admission-boundary", () => ({
