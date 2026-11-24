@@ -167,7 +167,7 @@ async fn read_configs(
     let mut tx = crate::workspace_spaces::view_snapshot(pool).await?;
     if let Some(expected) = repository_ids.as_deref() {
         crate::workspace_spaces::check_repository_candidates(
-            expected, probe().fetch_all(&mut *tx).await.map_err(ApiError::internal)?,
+            expected, &probe().fetch_all(&mut *tx).await.map_err(ApiError::internal)?,
         )?;
     }
     let groups = catalog.as_ref().map_or(&[][..], |scope| scope.groups.as_slice());

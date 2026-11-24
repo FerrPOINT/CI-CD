@@ -131,7 +131,7 @@ async fn read_page(
     let mut tx = crate::workspace_spaces::view_snapshot(pool).await?;
     if let Some(expected) = repository_ids.as_deref() {
         crate::workspace_spaces::check_repository_candidates(
-            expected, probe().fetch_all(&mut *tx).await.map_err(catalog_database_error)?,
+            expected, &probe().fetch_all(&mut *tx).await.map_err(catalog_database_error)?,
         )?;
     }
     let groups = admission.as_ref().map(|scope| scope.groups.as_slice());

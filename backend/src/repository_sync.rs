@@ -211,7 +211,7 @@ pub(crate) async fn list(
         let actual = filter.repository_candidates(
             &mut *tx, access.project_id, selected_spaces, crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE,
         ).await.map_err(api_error)?;
-        crate::workspace_spaces::check_repository_candidates(expected, actual)?;
+        crate::workspace_spaces::check_repository_candidates(expected, &actual)?;
     }
     let (mut items, total) = sync_store
         .list(&mut tx, access, &filter, query.limit.unwrap_or(20), query.offset.unwrap_or(0),

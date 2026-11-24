@@ -253,9 +253,9 @@ pub(crate) fn bounded_repository_candidates(mut ids: Vec<Uuid>) -> Option<Vec<Uu
     Some(ids)
 }
 
-pub(crate) fn check_repository_candidates(expected: &[Uuid], mut actual: Vec<Uuid>) -> Result<(), ApiError> {
-    actual.sort_unstable();
-    if expected != actual {
+pub(crate) fn check_repository_candidates(expected: &[Uuid], actual: &[Uuid]) -> Result<(), ApiError> {
+    // The owner already checked the sorted candidate set. A smaller set is covered.
+    if actual.iter().any(|id| expected.binary_search(id).is_err()) {
         return Err(ApiError::service_unavailable("view_repository_candidates_changed"));
     }
     Ok(())
@@ -396,7 +396,7 @@ pub(crate) async fn list(
         let ids: Vec<_> = items.iter().map(|item| item.space_id).collect();
         if let Some(expected) = candidates.as_deref() {
             check_repository_candidates(
-                expected, probe(ids.clone()).fetch_all(&mut *tx).await.map_err(ApiError::internal)?,
+                expected, &probe(ids.clone()).fetch_all(&mut *tx).await.map_err(ApiError::internal)?,
             )?;
         }
         let (groups, repositories) = catalog.view_bindings();
@@ -478,7 +478,7 @@ pub(crate) async fn summary(
     let mut tx = view_snapshot(pool).await?;
     if let Some(expected) = repository_ids.as_deref() {
         check_repository_candidates(
-            expected, probe().fetch_all(&mut *tx).await.map_err(ApiError::internal)?,
+            expected, &probe().fetch_all(&mut *tx).await.map_err(ApiError::internal)?,
         )?;
     }
     let group = space_group(&mut *tx, &catalog, space.clone()).await?;
@@ -646,7 +646,7 @@ async fn executions(
     let mut tx = view_snapshot(pool).await?;
     if let Some(expected) = repository_ids.as_deref() {
         check_repository_candidates(
-            expected, probe().fetch_all(&mut *tx).await.map_err(ApiError::internal)?,
+            expected, &probe().fetch_all(&mut *tx).await.map_err(ApiError::internal)?,
         )?;
     }
     let group = if let Some((registry, ns)) = namespace {
