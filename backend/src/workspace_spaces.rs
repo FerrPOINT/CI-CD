@@ -460,10 +460,14 @@ pub(crate) async fn summary(
     }
     let mut requested = view.spaces.clone().unwrap_or_default();
     requested.push(space.clone());
-    let probe = || sqlx::query_scalar(
+    let (registries, spaces) = crate::space_admission::space_ref_columns(view.spaces.as_deref());
+    let space_filter = crate::space_admission::candidate_space_predicate("c", 3);
+    let probe_sql = format!(
         "SELECT r.id FROM repository_catalog r JOIN forge_space_catalog c USING(group_id)
-         WHERE c.registry_instance_id=$1 AND c.space_id=$2 LIMIT $3",
-    ).bind(registry).bind(namespace).bind(REPOSITORY_CANDIDATE_PROBE);
+         WHERE c.registry_instance_id=$1 AND c.space_id=$2 AND {space_filter} LIMIT $5"
+    );
+    let probe = || sqlx::query_scalar(&probe_sql).bind(registry).bind(namespace)
+        .bind(registries.as_deref()).bind(spaces.as_deref()).bind(REPOSITORY_CANDIDATE_PROBE);
     let repository_ids = if view.projects.as_ref().is_some_and(|projects| !projects.is_empty()) {
         bounded_repository_candidates(probe().fetch_all(pool).await.map_err(ApiError::internal)?)
     } else { None };
@@ -623,8 +627,11 @@ async fn executions(
                 .bind(query.environment_id).bind(query.approval_state.as_deref()).bind(registry).bind(&search)
         };
     }
-    let probe_sql = format!("SELECT DISTINCT r.id FROM {from}{filter} LIMIT $12");
-    let probe = || execution_filters!(sqlx::query_scalar(&probe_sql)).bind(REPOSITORY_CANDIDATE_PROBE);
+    let (registries, spaces) = crate::space_admission::space_ref_columns(view.spaces.as_deref());
+    let space_filter = crate::space_admission::candidate_space_predicate("c", 12);
+    let probe_sql = format!("SELECT DISTINCT r.id FROM {from}{filter} AND {space_filter} LIMIT $14");
+    let probe = || execution_filters!(sqlx::query_scalar(&probe_sql))
+        .bind(registries.as_deref()).bind(spaces.as_deref()).bind(REPOSITORY_CANDIDATE_PROBE);
     let repository_ids = if view.projects.as_ref().is_some_and(|projects| !projects.is_empty())
         && (namespace_id.is_some() || repository_id.is_some() || query.configuration_id.is_some()
             || query.environment_id.is_some() || !search.is_empty() || query.status.is_some() || query.git_ref.is_some()

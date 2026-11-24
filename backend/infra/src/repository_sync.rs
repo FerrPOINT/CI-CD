@@ -82,10 +82,16 @@ impl SyncListFilter<'_> {
         &self,
         executor: impl PgExecutor<'e>,
         project: Option<Uuid>,
+        spaces: (Option<&[Uuid]>, Option<&[Uuid]>),
         limit: i64,
     ) -> Result<Vec<Uuid>, Error> {
-        let sql = format!("SELECT DISTINCT r.id {CONNECTION_ROWS}{SYNC_LIST_ROWS} LIMIT $7");
-        self.query(&sql, project).bind(limit).fetch_all(executor).await.map_err(db)
+        let sql = format!(
+            "SELECT DISTINCT r.id {CONNECTION_ROWS}{SYNC_LIST_ROWS}
+             AND ($7::uuid[] IS NULL OR (s.registry_instance_id,s.space_id) IN
+                 (SELECT * FROM unnest($7::uuid[],$8::uuid[]))) LIMIT $9"
+        );
+        self.query(&sql, project).bind(spaces.0).bind(spaces.1).bind(limit)
+            .fetch_all(executor).await.map_err(db)
     }
 }
 

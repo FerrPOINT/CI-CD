@@ -149,8 +149,11 @@ async fn read_configs(
                 .bind(query.registry_instance_id).bind(query.namespace_id).bind(managed)
         };
     }
-    let probe_sql = format!("SELECT DISTINCT r.id {filters} AND r.id IS NOT NULL LIMIT $7");
+    let (registries, spaces) = crate::space_admission::space_ref_columns(selection.spaces.as_deref());
+    let space_filter = crate::space_admission::candidate_space_predicate("c", 7);
+    let probe_sql = format!("SELECT DISTINCT r.id {filters} AND r.id IS NOT NULL AND {space_filter} LIMIT $9");
     let probe = || bind_filters!(sqlx::query_scalar(&probe_sql))
+        .bind(registries.as_deref()).bind(spaces.as_deref())
         .bind(crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE);
     let repository_ids = if selection.projects.as_ref().is_some_and(|projects| !projects.is_empty())
         && (repo.is_some() || unbound || !search.is_empty() || query.namespace_id.is_some() || managed)

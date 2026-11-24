@@ -264,6 +264,27 @@ pub(crate) async fn with_view_metrics(
     catalog.select_view(view, Some(&bindings))
 }
 
+pub(crate) fn space_ref_columns(
+    refs: Option<&[SpaceRef]>,
+) -> (Option<Vec<uuid::Uuid>>, Option<Vec<uuid::Uuid>>) {
+    match refs {
+        Some(refs) => {
+            let (registries, ids) = refs.iter()
+                .map(|space| (space.registry_instance_id, space.space_id)).unzip();
+            (Some(registries), Some(ids))
+        }
+        None => (None, None),
+    }
+}
+
+pub(crate) fn candidate_space_predicate(alias: &str, registries: usize) -> String {
+    let spaces = registries + 1;
+    format!(
+        "(${registries}::uuid[] IS NULL OR ({alias}.registry_instance_id,{alias}.space_id) IN
+            (SELECT * FROM unnest(${registries}::uuid[],${spaces}::uuid[])))"
+    )
+}
+
 pub(crate) async fn read_catalog(
     pool: &PgPool,
     identity: &crate::api::authz_mw::VerifiedRequestIdentity,
@@ -271,8 +292,7 @@ pub(crate) async fn read_catalog(
     requested: Option<&[SpaceRef]>,
 ) -> Result<CatalogRead, ApiError> {
     identity.require_scope("ci-cd:read")?;
-    let registries = requested.map(|items| items.iter().map(|space| space.registry_instance_id).collect::<Vec<_>>());
-    let ids = requested.map(|items| items.iter().map(|space| space.space_id).collect::<Vec<_>>());
+    let (registries, ids) = space_ref_columns(requested);
     let rows: Vec<(Option<uuid::Uuid>, uuid::Uuid, uuid::Uuid)> = sqlx::query_as(
         "SELECT group_id,registry_instance_id,space_id FROM forge_space_catalog \
          WHERE ($1::uuid IS NULL OR registry_instance_id=$1)

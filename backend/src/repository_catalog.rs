@@ -102,9 +102,12 @@ async fn read_page(
     } else {
         crate::space_admission::catalog_read(pool, identity.clone()).await?
     };
-    let probe_sql = format!("SELECT r.id {filters} LIMIT $5");
+    let (registries, spaces) = crate::space_admission::space_ref_columns(view.spaces.as_deref());
+    let space_filter = crate::space_admission::candidate_space_predicate("c", 5);
+    let probe_sql = format!("SELECT r.id {filters} AND {space_filter} LIMIT $7");
     let probe = || sqlx::query_scalar(&probe_sql)
         .bind(page.group_id).bind(search).bind(managed).bind(sync_available)
+        .bind(registries.as_deref()).bind(spaces.as_deref())
         .bind(crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE);
     let repository_ids = if view.projects.as_ref().is_some_and(|projects| !projects.is_empty())
         && (page.group_id.is_some() || !search.is_empty() || managed || sync_available)

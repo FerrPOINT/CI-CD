@@ -184,12 +184,14 @@ pub(crate) async fn list(
         repository: query.repository_id,
     };
     let access = access(&claims);
+    let (registries, spaces) = crate::space_admission::space_ref_columns(view.spaces.as_deref());
+    let selected_spaces = (registries.as_deref(), spaces.as_deref());
     let candidates = if filter.repository.is_none()
         && view.projects.as_ref().is_some_and(|projects| !projects.is_empty())
         && (!filter.search.is_empty() || !provider.is_empty() || !status.is_empty() || filter.group.is_some())
     {
         let ids = filter.repository_candidates(
-            pool, access.project_id, crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE,
+            pool, access.project_id, selected_spaces, crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE,
         ).await.map_err(api_error)?;
         crate::workspace_spaces::bounded_repository_candidates(ids)
     } else { None };
@@ -207,7 +209,7 @@ pub(crate) async fn list(
     let mut tx = crate::workspace_spaces::view_snapshot(pool).await?;
     if let Some(expected) = candidates.as_deref() {
         let actual = filter.repository_candidates(
-            &mut *tx, access.project_id, crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE,
+            &mut *tx, access.project_id, selected_spaces, crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE,
         ).await.map_err(api_error)?;
         crate::workspace_spaces::check_repository_candidates(expected, actual)?;
     }
