@@ -63,8 +63,8 @@ receipt возвращается как `result.state:"unknown"` с
 Постоянная configured-cli-v1 machine identity Developer получает только scoped
 read/session/prepare/check adapter; регистрация, recovery, lifecycle и runtime
 deployment им не разрешаются. Явный owner-published Check `forge-build`
-(`kind: build`, non-runtime, без commands) допускает ровно одну typed
-`image_publish` job через собственный Central PAT и текущее назначение Developer.
+(`kind: build`, non-runtime, без commands) запускает pipeline из typed
+`image_publish` jobs через собственный Central PAT и текущее назначение Developer.
 Новые actions/поля API и native SAT fallback не добавляются. Карточка сессии аддитивно возвращает optional
 `machine_assignment` без credentials. [Назначение, Git и границы роли](DEVELOPMENT_WORKSPACES.md#developer-configured-cli-v1).
 Существующие POST/DELETE `/projects/{project_id}/memberships` в central mode
