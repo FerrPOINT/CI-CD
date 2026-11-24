@@ -601,6 +601,15 @@ async fn admit_git_request(
     operation: GitOperation,
 ) -> Result<(HostedRepository, GitAccess, Option<crate::development_workspaces::machine_git::Authorization>), ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
+    if headers.contains_key("x-runner-lease-id") {
+        if operation != GitOperation::Read {
+            return Err(ApiError::forbidden());
+        }
+        let repository = resolve_hosted(pool, repo).await?;
+        let deadline =
+            crate::runner_protocol::git_checkout_authority(pool, headers, repository.id).await?;
+        return Ok((repository, GitAccess { deadline, ..GitAccess::default() }, None));
+    }
     let admission_active = crate::space_admission::active(pool).await?;
     let application_active = crate::central_auth::application_policy_required()?;
     let task = crate::development_workspaces::machine_git::admit(

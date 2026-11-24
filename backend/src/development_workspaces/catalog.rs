@@ -602,13 +602,17 @@ pub(super) fn validate_publication_recipe(check: &Value, pipeline: &Value) -> Re
         || pipeline["version"] != 1
         || pipeline.as_object().is_none_or(|value| value.len() != 2)
     { return Err(invalid()); }
-    let jobs = pipeline["jobs"].as_object().filter(|jobs| jobs.len() == 1).ok_or_else(invalid)?;
-    let job = jobs.values().next().and_then(Value::as_object)
-        .filter(|job| job.len() == 1).ok_or_else(invalid)?;
-    let spec: cicd_domain::image_publish::ImagePublishSpec = serde_json::from_value(
-        job.get("image_publish").cloned().ok_or_else(invalid)?,
-    ).map_err(|_| invalid())?;
-    spec.validate().map_err(|_| invalid())
+    let jobs = pipeline["jobs"].as_object().filter(|jobs| !jobs.is_empty()).ok_or_else(invalid)?;
+    for job in jobs.values() {
+        let job = job.as_object().filter(|job| job.keys().all(|field|
+            matches!(field.as_str(), "image_publish" | "needs" | "timeout")
+        )).ok_or_else(invalid)?;
+        let spec: cicd_domain::image_publish::ImagePublishSpec =
+            serde_json::from_value(job.get("image_publish").cloned().ok_or_else(invalid)?)
+                .map_err(|_| invalid())?;
+        spec.validate().map_err(|_| invalid())?;
+    }
+    Ok(())
 }
 
 /// A published test must execute the commands declared by the versioned
@@ -900,15 +904,24 @@ mod tests {
     }
 
     #[test]
-    fn publication_check_is_one_typed_build_without_commands_or_deployment() {
+    fn publication_check_allows_only_typed_builds_without_commands_or_deployment() {
         let check = json!({"key":"publish","kind":"build","executor":"forge-build","requiresRuntime":false});
         let profile = json!({"checks":[check]});
         let spec = json!({"context":"backend","dockerfile":"Dockerfile","repository":"registry.example.test/team/application",
             "descriptor_artifact":"out/build.json","published_artifact":"out/image.json"});
         let pipeline = json!({"version":1,"jobs":{"publish":{"image_publish":spec}}});
         assert!(validate_recipe(&profile,"publish",&pipeline).is_ok());
+        let mut multiple = pipeline.clone();
+        multiple["jobs"]["publish-metrics"] = json!({"needs":["publish"],"timeout":"30m","image_publish":{
+            "context":"metrics","dockerfile":"Dockerfile","repository":"registry.example.test/team/metrics",
+            "descriptor_artifact":"out/metrics-build.json","published_artifact":"out/metrics-image.json"
+        }});
+        assert!(validate_recipe(&profile,"publish",&multiple).is_ok());
+        multiple["jobs"]["publish-metrics"]["commands"] = json!(["false"]);
+        assert!(validate_recipe(&profile,"publish",&multiple).is_err());
+        assert!(validate_recipe(&profile,"publish",&json!({"version":1,"jobs":{}})).is_err());
         for job in [json!({"image_publish":spec,"commands":["false"]}),
-            json!({"helm_deploy":{}}), json!({"image_publish":spec,"needs":[]}),
+            json!({"helm_deploy":{}}), json!({"image_publish":spec,"image":"registry.example.test/shell"}),
             json!({"image_publish":{}})] {
             assert!(validate_recipe(&profile,"publish",&json!({"version":1,"jobs":{"publish":job}})).is_err());
         }

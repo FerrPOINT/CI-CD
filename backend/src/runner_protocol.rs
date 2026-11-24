@@ -1454,11 +1454,13 @@ async fn claim_next_work(
                 .catalog_external_url
                 .clone()
                 .ok_or_else(|| ApiError::service_unavailable("invalid_repository_catalog"))?,
-            Some("hosted") if row.catalog_group_slug.is_some() => {
-                crate::repository_catalog::public_git_url(
-                    row.catalog_group_slug.as_deref().unwrap_or_default(),
-                    row.catalog_slug.as_deref().unwrap_or_default(),
-                )?
+            Some("hosted") => {
+                let slug = row.catalog_slug.as_deref()
+                    .ok_or_else(|| ApiError::service_unavailable("invalid_repository_catalog"))?;
+                match row.catalog_group_slug.as_deref() {
+                    Some(group) => format!("/git/{group}/{slug}.git"),
+                    None => format!("/git/{slug}.git"),
+                }
             }
             _ => row.repository_url.clone(),
         };
@@ -1634,6 +1636,46 @@ async fn refuse_undispatched(
 
 fn is_claim_serialization_failure(error: &sqlx::Error) -> bool {
     matches!(error, sqlx::Error::Database(db_error) if db_error.code().as_deref() == Some("40001"))
+}
+
+pub(crate) async fn git_checkout_authority(
+    db: &PgPool,
+    headers: &HeaderMap,
+    repository: Uuid,
+) -> Result<Option<crate::git_host::GitDeadline>, ApiError> {
+    let runner = authenticate_runner(db, headers).await?;
+    let lease_id = required_uuid_header(headers, "x-runner-lease-id", "runner lease id is required")?;
+    let token = required_text_header(headers, "x-lease-token", "lease token is required")?;
+    let generation = required_i64_header(headers, "x-fencing-token", "lease fence is required")?;
+    let mut connection = db.acquire().await.map_err(ApiError::internal)?;
+    let (pipeline, attempt): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT s.pipeline_id, l.attempt_id
+         FROM job_leases l
+         JOIN execution_attempts a ON a.id=l.attempt_id AND a.job_id=l.job_id
+         JOIN jobs j ON j.id=l.job_id
+         JOIN stages s ON s.id=j.stage_id
+         JOIN pipelines p ON p.id=s.pipeline_id
+         JOIN projects pr ON pr.id=p.project_id
+         JOIN repository_catalog r ON r.id=pr.repository_id
+         LEFT JOIN git_groups g ON g.id=r.group_id
+         WHERE l.id=$1 AND l.runner_id=$2 AND l.lease_token_hash=$3 AND l.generation=$4
+           AND r.id=$5 AND r.kind='hosted' AND r.ready
+           AND COALESCE(forge_effective_group_state(g.id)='active',g.namespace_managed IS DISTINCT FROM TRUE)
+           AND l.lease_status='active' AND l.lease_expires_at>clock_timestamp()
+           AND l.acknowledged_at IS NOT NULL AND l.cancel_requested_at IS NULL
+           AND j.status='running' AND a.status='running'
+           AND NOT EXISTS (SELECT 1 FROM task_pipeline_intents ti WHERE ti.pipeline_id=p.id)",
+    )
+    .bind(lease_id)
+    .bind(runner.id)
+    .bind(cicd_app::auth::hash_token(&token))
+    .bind(generation)
+    .bind(repository)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(ApiError::forbidden)?;
+    crate::pipeline_authority::confirm(&mut connection, pipeline, attempt).await
 }
 
 async fn authenticate_runner(

@@ -258,9 +258,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         vec![cicd::quiescence::CustodyRoot::workspace(root.clone())],
     )?;
     cicd::quiescence::wait_for_enrollment().await?;
-    if !cli.reconcile_workspaces {
-        ensure_no_unresolved_workspaces(&root)?;
-    }
     let base = normalize_api_base(&cli.api_url);
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(45))
@@ -272,20 +269,19 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     let credential = ensure_credential(&client, &base, &cli).await?;
     drop(startup);
 
+    // Recover with the original owner before accepting any work.
+    reconcile_workspaces(
+        &client,
+        &base,
+        &credential,
+        &root,
+        cli.keep_workspace,
+        kubernetes_mode(),
+    )
+    .await?;
     if cli.reconcile_workspaces {
-        reconcile_workspaces(
-            &client,
-            &base,
-            &credential,
-            &root,
-            cli.keep_workspace,
-            kubernetes_mode(),
-        )
-        .await?;
         return Ok(());
     }
-    // A local ACK file is recovery metadata, not fresh server authority.
-    reconcile_workspaces(&client, &base, &credential, &root, true, kubernetes_mode()).await?;
 
     loop {
         let Ok(_effect) = cicd::quiescence::enter(true) else {
@@ -534,6 +530,7 @@ async fn ensure_credential(
     {
         return Ok(credential.to_owned());
     }
+    ensure_no_unresolved_workspaces(&workspace_root(cli))?;
     let registration_token = cli
         .registration_token
         .as_deref()
@@ -1059,7 +1056,8 @@ async fn execute_attempt(
             .collect::<Vec<_>>(),
     )
     .map_err(anyhow::Error::msg)?;
-    let owned_workspace = prepare_workspace(cli, offer).await?;
+    let credential = log_context.as_ref().map(|context| context.credential.as_str());
+    let owned_workspace = prepare_workspace(cli, offer, credential).await?;
     let workspace = owned_workspace.checkout();
     if kubernetes_mode() {
         return execute_kubernetes(cli, offer, log_context, secret_env, owned_workspace).await;
@@ -1182,6 +1180,7 @@ async fn execute_attempt(
 async fn prepare_workspace(
     cli: &Cli,
     offer: &LeaseOffer,
+    credential: Option<&str>,
 ) -> anyhow::Result<cicd::runner_workspace::OwnedWorkspace> {
     let root = workspace_root(cli);
     let workspace = cicd::runner_workspace::OwnedWorkspace::create(
@@ -1204,7 +1203,26 @@ async fn prepare_workspace(
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .context("lease requires checkout but checkoutUrl is missing")?;
-        if offer.attempt.image_publish.is_some() || offer.attempt.helm_deploy.is_some() {
+        let snapshot = offer.attempt.image_publish.is_some() || offer.attempt.helm_deploy.is_some();
+        if url.starts_with("/git/") {
+            let url = hosted_checkout_url(&cli.api_url, url)?;
+            let credential = credential.context("hosted checkout requires runner authentication")?;
+            let headers = [
+                format!("Authorization: Bearer {credential}"),
+                format!("X-Runner-Lease-Id: {}", offer.lease_id),
+                format!("X-Lease-Token: {}", offer.lease_token),
+                format!("X-Fencing-Token: {}", offer.fencing_token),
+            ];
+            workspace
+                .checkout_hosted(
+                    url.as_str(),
+                    offer.attempt.commit_sha.as_deref(),
+                    &offer.attempt.git_ref,
+                    snapshot,
+                    &headers,
+                )
+                .await?;
+        } else if snapshot {
             let pin = offer
                 .attempt
                 .commit_sha
@@ -1224,6 +1242,20 @@ async fn prepare_workspace(
         workspace.create_empty_checkout()?;
     }
     Ok(workspace)
+}
+
+fn hosted_checkout_url(api_url: &str, path: &str) -> anyhow::Result<reqwest::Url> {
+    let api = reqwest::Url::parse(api_url).context("invalid Forge API URL")?;
+    let url = api.join(path).context("invalid hosted checkout path")?;
+    ensure!(
+        path.starts_with("/git/")
+            && url.origin() == api.origin()
+            && url.path() == path
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "hosted checkout must use the Forge API origin",
+    );
+    Ok(url)
 }
 
 /// One live process-group leader pins ownership until the whole attempt ends.
@@ -2331,6 +2363,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn startup_polls_only_after_the_original_workspace_is_confirmed() {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+
+        for acknowledged in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let offer = test_offer("this-must-never-run", 5);
+            let workspace = cicd::runner_workspace::OwnedWorkspace::create(
+                root.path(), offer.attempt.id, offer.lease_id, offer.fencing_token,
+            ).unwrap();
+            workspace.create_empty_checkout().unwrap();
+            workspace.record_completion("success").unwrap();
+            drop(workspace);
+
+            let mut receipt = receipt_body(&offer);
+            receipt["terminalAcknowledged"] = json!(acknowledged);
+            let polled = Arc::new(AtomicBool::new(false));
+            let observed = polled.clone();
+            let owner = root.path().to_owned();
+            let app = axum::Router::new()
+                .route(
+                    &format!("/api/v1/runner/leases/{}/receipt", offer.lease_id),
+                    axum::routing::get(move || async { axum::Json(receipt) }),
+                )
+                .route("/api/v1/runner/heartbeat", axum::routing::post(|| async {
+                    axum::http::StatusCode::NO_CONTENT
+                }))
+                .route("/api/v1/runner/work:poll", axum::routing::post(move || async move {
+                    assert!(cicd::runner_workspace::OwnedWorkspace::inventory(&owner).unwrap().is_empty());
+                    observed.store(true, Ordering::SeqCst);
+                    axum::http::StatusCode::NO_CONTENT
+                }));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut cli = test_cli(root.path().to_owned());
+            cli.api_url = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            assert_eq!(run(cli).await.is_ok(), acknowledged);
+            assert_eq!(polled.load(Ordering::SeqCst), acknowledged);
+            assert_eq!(
+                cicd::runner_workspace::OwnedWorkspace::inventory(root.path()).unwrap().is_empty(),
+                acknowledged,
+            );
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
     async fn rejected_completion_retains_the_server_reason_after_readback() {
         let root = std::env::temp_dir().join(format!("forge-rejected-ack-{}", Uuid::new_v4()));
         let offer = test_offer("exit 0", 5);
@@ -2750,7 +2828,7 @@ mod tests {
     async fn unfinished_execution_is_never_reconciled_by_expiry_or_remote_success() {
         let root = std::env::temp_dir().join(format!("forge-unfinished-{}", Uuid::new_v4()));
         let offer = test_offer("exit 0", 5);
-        let workspace = prepare_workspace(&test_cli(root.clone()), &offer)
+        let workspace = prepare_workspace(&test_cli(root.clone()), &offer, None)
             .await
             .unwrap();
         assert!(ensure_no_unresolved_workspaces(&root).is_err());
@@ -2768,6 +2846,23 @@ mod tests {
         );
         assert!(workspace.checkout().exists());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn hosted_checkout_does_not_change_origin_or_escape_git() {
+        let api = "http://forge.internal:22801/api/v1/";
+        assert_eq!(
+            hosted_checkout_url(api, "/git/marketplace/store.git").unwrap().as_str(),
+            "http://forge.internal:22801/git/marketplace/store.git",
+        );
+        for path in [
+            "https://example.invalid/git/store.git",
+            "//example.invalid/git/store.git",
+            "/git/../api/v1/config",
+            "/git/store.git?x=1",
+        ] {
+            assert!(hosted_checkout_url(api, path).is_err());
+        }
     }
 
     #[test]

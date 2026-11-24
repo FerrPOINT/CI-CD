@@ -255,7 +255,7 @@ human admission. Включать partial source нельзя; [cohort и ост
 - Нет Git LFS HTTP endpoints несмотря на наличие `git-lfs` в образе.
 - Нет SSH transport: только Smart HTTP.
 - Hook делает best-effort запрос; он не блокирует push при временном сбое CI/CD API.
-- Embedded runner клонирует project repository в workspace перед выполнением job; external runner protocol MVP уже отдаёт `workspace.checkoutUrl`, а `forge-runner` использует его для checkout. Scoped repository credential class и production checkout policy ещё не реализованы.
+- Для встроенного репозитория внешний `forge-runner` читает Git по пути из `workspace.checkoutUrl` на настроенном адресе API Forge. Git принимает текущую учётку сборщика и подтверждённое задание только для чтения репозитория этого задания. Forge повторно сверяет действующее назначение или владельца pipeline. Операции записи остаются под обычной авторизацией Git.
 
 Следующая фаза общего пространства: [Space admission v2](SPACE_ADMISSION_CONTRACT_V2.md) и [матрица поверхностей](UNIFIED_SPACE_SURFACES.md). Git LFS/SSH transport и прочие будущие возможности не входят в эту реализацию. Фактические serving listeners и ingress проверяются отдельно перед активацией.
 

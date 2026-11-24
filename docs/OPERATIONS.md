@@ -151,9 +151,12 @@ immutable outcome с attempt/lease/generation; после потерянного
 owner GET readback, без повторного POST/команд. Равный durable результат разрешает
 ack record и cleanup. Unknown/different/expired остаётся сохранённым.
 
-После restart наличие неacknowledged attempt-папки прекращает startup **до**
-регистрации, heartbeat/poll и новых команд. Сначала inspect, затем reconcile
-с прежней runner credential, а не с новой registration identity:
+При штатном старте сборщик использует исходную учётку для сверки сохранённых
+попыток до heartbeat, получения задания и выполнения команд. Подтверждённые
+попытки освобождают рабочие каталоги с учётом `--keep-workspace`. Если результат
+не подтверждён, сборщик сохраняет каталог и завершает старт с ошибкой.
+Зарегистрировать нового сборщика с неподтверждённым каталогом нельзя. Для
+адресной проверки используются штатные команды:
 
 ```bash
 forge-runner --work-dir "$CICD_RUNNER_WORK_DIR" --inspect-workspaces

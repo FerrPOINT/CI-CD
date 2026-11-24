@@ -1372,8 +1372,21 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
         std::env::set_var("CICD_ARTIFACTS_DIR", &artifact_root);
     }
 
-    let app = cicd::api::app_with_auth_secret(
+    let git_root = tempfile::tempdir().unwrap();
+    let repository_id = Uuid::new_v4();
+    let primary_repo = format!("runner-{namespace}");
+    let other_repo = format!("other-{namespace}");
+    for (id, name) in [(repository_id, &primary_repo), (Uuid::new_v4(), &other_repo)] {
+        assert!(tokio::process::Command::new("git")
+            .args(["init", "--bare", "--quiet"])
+            .arg(git_root.path().join(format!("{name}.git")))
+            .status().await.unwrap().success());
+        sqlx::query("INSERT INTO repositories (id, name, visibility) VALUES ($1, $2, 'private')")
+            .bind(id).bind(name).execute(&pool).await.unwrap();
+    }
+    let app = cicd::api::app_with_git_and_auth_secret(
         Some(pool.clone()),
+        cicd::git_host::GitConfig { root: git_root.path().to_owned(), internal_token: None },
         Some(format!("runner-protocol-secret-{namespace}")),
     );
 
@@ -1470,10 +1483,11 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
     assert_eq!(total_slots, Some(2));
     assert_eq!(busy_slots, Some(0));
 
-    sqlx::query("INSERT INTO projects (id, name, repository_url) VALUES ($1, $2, $3)")
+    sqlx::query("INSERT INTO projects (id, name, repository_url, repository_id) VALUES ($1, $2, $3, $4)")
         .bind(project_id)
         .bind(&project_name)
-        .bind("https://example.invalid/external-runner.git")
+        .bind(format!("http://forge.invalid/git/{primary_repo}.git"))
+        .bind(repository_id)
         .execute(&pool)
         .await
         .expect("insert project");
@@ -1509,6 +1523,20 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
     .execute(&pool)
     .await
     .expect("insert pipeline");
+    let raw_plan = "version: 1\njobs:\n  compile:\n    commands: [echo ok]\n";
+    let plan = serde_json::json!({"format": "v1-dag", "version": 1, "jobs": [{"key": "compile"}]});
+    sqlx::query(
+        "INSERT INTO pipeline_plans (pipeline_id, config_source, parser_version, git_ref, config_sha256, plan_sha256, raw_config, plan)
+         VALUES ($1, 'repository', 'forge-dsl/1.0.0', 'main', $2, $3, $4, $5)",
+    )
+    .bind(pipeline_id)
+    .bind(format!("{:x}", Sha256::digest(raw_plan)))
+    .bind(format!("{:x}", Sha256::digest(serde_json::to_vec(&plan).unwrap())))
+    .bind(raw_plan)
+    .bind(plan)
+    .execute(&pool)
+    .await
+    .expect("insert the execution plan required by runner claim");
     sqlx::query(
         "INSERT INTO stages (id, pipeline_id, name, position, status) \
          VALUES ($1, $2, 'build', 0, 'queued')",
@@ -1724,11 +1752,24 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
     assert_eq!(offer["attempt"]["workspace"]["checkout"], true);
     assert_eq!(
         offer["attempt"]["workspace"]["checkoutUrl"],
-        "https://example.invalid/external-runner.git"
+        format!("/git/{primary_repo}.git")
     );
     let lease_id = Uuid::parse_str(offer["leaseId"].as_str().unwrap()).unwrap();
     let lease_token = offer["leaseToken"].as_str().unwrap().to_owned();
     let runner_artifact_body = b"runner artifact bytes".to_vec();
+    let checkout_request = |repo: &str, service: &str, fence: &str| {
+        Request::get(format!("/git/{repo}.git/info/refs?service={service}"))
+            .header("authorization", format!("Bearer {credential}"))
+            .header("x-runner-lease-id", lease_id.to_string())
+            .header("x-lease-token", &lease_token)
+            .header("x-fencing-token", fence)
+            .body(Body::empty()).unwrap()
+    };
+    assert_eq!(
+        app.clone().oneshot(checkout_request(&primary_repo, "git-upload-pack", "1"))
+            .await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
 
     let response = app
         .clone()
@@ -1863,6 +1904,18 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    for (repo, service, fence, expected_status) in [
+        (&primary_repo, "git-upload-pack", "1", StatusCode::OK),
+        (&other_repo, "git-upload-pack", "1", StatusCode::FORBIDDEN),
+        (&primary_repo, "git-receive-pack", "1", StatusCode::FORBIDDEN),
+        (&primary_repo, "git-upload-pack", "2", StatusCode::FORBIDDEN),
+    ] {
+        assert_eq!(
+            app.clone().oneshot(checkout_request(repo, service, fence))
+                .await.unwrap().status(),
+            expected_status
+        );
+    }
     let control = response_json(response).await;
     assert_eq!(control["protocolVersion"], 1);
     assert_eq!(control["cancelRequested"], false);
@@ -2115,6 +2168,11 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
     assert_eq!(pipeline_status, "success");
     assert_eq!(queue_state, "completed");
     assert!(queue_completed_at.is_some());
+    assert_eq!(
+        app.clone().oneshot(checkout_request(&primary_repo, "git-upload-pack", "1"))
+            .await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
 
     let response = app
         .clone()
