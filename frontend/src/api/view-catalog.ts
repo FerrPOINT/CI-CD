@@ -25,13 +25,6 @@ export const viewProjectOptions = (page?: ViewProjectPage) =>
     projectKey: key,
   })) ?? []
 
-export const viewSpaceOptions = (page?: PlatformSpacePage) =>
-  page?.spaces.map(({ space, metadata }) => ({
-    value: space.registry_instance_id + '/' + space.space_id,
-    label: metadata.name,
-    detail: metadata.slug,
-  })) ?? []
-
 export function readViewProjects(query: ViewCatalogQuery, view: ViewSelection, signal: AbortSignal) {
   return api<ViewProjectPage>('/view-projects?' + catalogQuery(query, 'q', view), { signal })
 }
@@ -45,11 +38,12 @@ export function useViewProjects(query: ViewCatalogQuery, view: ViewSelection | n
   })
 }
 
-export function useViewSpaces(query: SpaceViewCatalogQuery) {
+export function useViewSpaces(query: SpaceViewCatalogQuery, enabled = true) {
   const params = new URLSearchParams({ limit: String(query.limit), offset: String(query.offset), q: query.q })
   if (query.view_spaces !== undefined) params.set('view_spaces', query.view_spaces)
   return useQuery({
     queryKey: ['platform-spaces', query],
+    enabled,
     retry: false,
     queryFn: ({ signal }) => api<PlatformSpacePage>('/view-spaces?' + params, { signal }),
   })

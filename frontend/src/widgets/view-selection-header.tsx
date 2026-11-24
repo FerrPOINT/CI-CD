@@ -1,7 +1,7 @@
 import {
   EXACT_VIEW_PAGE,
   ViewSelectionHeader,
-  selectedSpaceOptions,
+  spaceCatalogRead,
   useViewSelectionHeader,
 } from '@pdlc/ui/ui'
 import {
@@ -9,7 +9,6 @@ import {
   useViewProjects,
   useViewSpaces,
   viewProjectOptions,
-  viewSpaceOptions,
 } from '@/api/view-catalog'
 
 export function ForgeViewSelection() {
@@ -19,20 +18,15 @@ export function ForgeViewSelection() {
   )
   const { selection } = state
   const spaces = useViewSpaces(state.spaceQuery)
+  const lookup = state.selectedSpaceQuery(spaces.isError ? undefined : spaces.data)
+  const exactSpaces = useViewSpaces(lookup ?? state.spaceQuery, lookup !== null)
   const projects = useViewProjects(state.projectQuery, selection && { ...selection, projects: null })
   const selectedProjects = useViewProjects(EXACT_VIEW_PAGE, selection?.projects?.length ? selection : null)
 
   return (
     <ViewSelectionHeader
       state={state}
-      spaces={{
-        options: viewSpaceOptions(spaces.isError ? undefined : spaces.data),
-        selectedOptions: selectedSpaceOptions(spaces.isError ? undefined : spaces.data?.selected_spaces),
-        total: spaces.data?.total,
-        loading: spaces.isPending,
-        failed: spaces.isError,
-        retry: spaces.refetch,
-      }}
+      spaces={spaceCatalogRead(spaces, lookup ? exactSpaces : undefined)}
       projects={{
         options: viewProjectOptions(projects.isError ? undefined : projects.data),
         total: projects.data?.total,
