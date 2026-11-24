@@ -156,7 +156,8 @@ pub(crate) async fn list(
             return Err(ApiError::forbidden());
         }
         let Extension(identity) = identity.ok_or_else(ApiError::forbidden)?;
-        Some(crate::workspace_spaces::view_catalog(&sync_store.pool, &identity, view).await?)
+        let repository_ids = query.repository_id.map(|id| vec![id]);
+        Some(crate::workspace_spaces::view_catalog(&sync_store.pool, &identity, view, repository_ids).await?)
     } else {
         None
     };
@@ -427,7 +428,9 @@ pub(crate) async fn runs(
     let view = crate::workspace_spaces::parse_view_selection(query.view_spaces, query.view_projects)?;
     let catalog = if view.spaces.is_some() || view.projects.is_some() {
         let Extension(identity) = identity.ok_or_else(ApiError::forbidden)?;
-        let catalog = crate::workspace_spaces::view_catalog(&sync_store.pool, &identity, view).await?;
+        let catalog = crate::workspace_spaces::view_catalog(
+            &sync_store.pool, &identity, view, Some(vec![id]),
+        ).await?;
         let (groups, repositories) = catalog.view_bindings();
         let predicate = crate::space_admission::view_repository_predicate(3, 4);
         let included: bool = sqlx::query_scalar(&format!(

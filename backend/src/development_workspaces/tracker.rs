@@ -203,7 +203,7 @@ pub(crate) async fn view_repositories(
     projects: Vec<ProjectRef>,
     actor: SpaceReadDelegation,
     policy_revision: i64,
-    include_bindings: bool,
+    binding_page: Option<ViewRepositoryPage>,
 ) -> Result<ViewRepositories, ApiError> {
     let config = owner_config();
     let tracker = config.tracker_instance_id.ok_or_else(unavailable)?;
@@ -222,7 +222,7 @@ pub(crate) async fn view_repositories(
         policy_revision,
         spaces,
         projects,
-        binding_page: include_bindings.then(ViewRepositoryPage::default),
+        binding_page,
     };
     let url = base.join("api/v2/project-repositories/query").map_err(|_| unavailable())?;
     let read = async |query: &ViewRepositoryQuery| -> Result<ViewRepositories, ApiError> {
@@ -239,7 +239,7 @@ pub(crate) async fn view_repositories(
     let mut result = read(&query).await?;
     while result.has_more {
         let after = result.bindings.last().cloned().ok_or_else(unavailable)?;
-        query.binding_page = Some(ViewRepositoryPage { after: Some(after) });
+        query.binding_page.as_mut().ok_or_else(unavailable)?.after = Some(after);
         let matched = read(&query).await?;
         if matched.spaces != result.spaces {
             return Err(unavailable());

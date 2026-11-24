@@ -96,11 +96,27 @@ async fn read_page(
           AND strpos(lower(COALESCE(g.slug||'/'||r.slug,r.slug)),lower($2))>0
           AND (NOT $3 OR c.space_id IS NOT NULL)
           AND (NOT $4 OR (r.kind='hosted' AND r.ready AND COALESCE(c.state,'active')='active'))";
-    let admission = if view.spaces.is_some() || view.projects.is_some() {
-        let identity = identity.as_ref().ok_or_else(ApiError::forbidden)?;
-        Some(crate::workspace_spaces::view_catalog(pool, identity, view).await?)
+    let scoped = view.spaces.is_some() || view.projects.is_some();
+    let unfiltered = if scoped {
+        None
     } else {
-        crate::space_admission::catalog_read(pool, identity).await?
+        crate::space_admission::catalog_read(pool, identity.clone()).await?
+    };
+    let mut tx = crate::workspace_spaces::view_snapshot(pool).await?;
+    let admission = if scoped {
+        let identity = identity.as_ref().ok_or_else(ApiError::forbidden)?;
+        let repository_ids = if view.projects.as_ref().is_some_and(|projects| !projects.is_empty())
+            && (page.group_id.is_some() || !search.is_empty() || managed || sync_available)
+        {
+            let ids = sqlx::query_scalar(&format!("SELECT r.id {filters} LIMIT $5"))
+                .bind(page.group_id).bind(search).bind(managed).bind(sync_available)
+                .bind(crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE)
+                .fetch_all(&mut *tx).await.map_err(catalog_database_error)?;
+            crate::workspace_spaces::bounded_repository_candidates(ids)
+        } else { None };
+        Some(crate::workspace_spaces::view_catalog(&mut *tx, identity, view, repository_ids).await?)
+    } else {
+        unfiltered
     };
     if let Some(group) = exact_group {
         if let Some(scope) = &admission {
@@ -108,7 +124,6 @@ async fn read_page(
                 return admission.unwrap().response(Json(CatalogPage { items: Vec::new(), total: 0 }).into_response());
             }
         }
-        crate::namespace::binding(pool, group).await?;
     }
     let groups = admission.as_ref().map(|scope| scope.groups.as_slice());
     let (view_groups, view_repositories) = admission.as_ref().map_or((None, None), |scope| scope.view_bindings());
@@ -119,7 +134,7 @@ async fn read_page(
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {scope}"))
         .bind(page.group_id).bind(search).bind(managed).bind(sync_available).bind(groups)
         .bind(view_groups).bind(view_repositories)
-        .fetch_one(pool).await.map_err(catalog_database_error)?;
+        .fetch_one(&mut *tx).await.map_err(catalog_database_error)?;
     let rows: Vec<serde_json::Value> = sqlx::query_scalar(&format!(
         "SELECT jsonb_build_object('id',r.id,'group_id',r.group_id,'slug',r.slug,'kind',r.kind,'ready',r.ready,'external_url',r.external_url,'provider_refs',r.provider_refs,'public_name',COALESCE(g.slug||'/'||r.slug,r.slug),'storage_name',r.storage_name,'visibility',s.visibility,'namespace',CASE WHEN c.space_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',c.registry_instance_id,'namespace_id',c.space_id) ELSE NULL END,'state',c.state) {scope}
          ORDER BY g.slug NULLS LAST,r.slug,r.id LIMIT $8 OFFSET $9"
@@ -127,7 +142,11 @@ async fn read_page(
         .bind(page.group_id).bind(search).bind(managed).bind(sync_available).bind(groups)
         .bind(view_groups).bind(view_repositories)
         .bind(page.limit.unwrap_or(50).clamp(1,100)).bind(page.offset.unwrap_or(0).max(0))
-        .fetch_all(pool).await.map_err(catalog_database_error)?;
+        .fetch_all(&mut *tx).await.map_err(catalog_database_error)?;
+    tx.commit().await.map_err(catalog_database_error)?;
+    if let Some(group) = exact_group {
+        crate::namespace::binding(pool, group).await?;
+    }
     let mut items = Vec::new();
     for value in rows {
         let mut repo: CatalogRepository = serde_json::from_value(value)

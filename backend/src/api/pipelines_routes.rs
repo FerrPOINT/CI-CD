@@ -2241,7 +2241,11 @@ pub(crate) async fn list_pipelines(
     let pool = pool(&state)?;
     let catalog = if view.spaces.is_some() || view.projects.is_some() {
         let Extension(identity) = identity.ok_or_else(ApiError::forbidden)?;
-        Some(crate::workspace_spaces::view_catalog(pool, &identity, view).await?)
+        let repository_ids = if view.projects.as_ref().is_some_and(|projects| !projects.is_empty()) {
+            Some(sqlx::query_scalar("SELECT repository_id FROM projects WHERE id=$1 AND repository_id IS NOT NULL")
+                .bind(project_id).fetch_all(pool).await.map_err(ApiError::internal)?)
+        } else { None };
+        Some(crate::workspace_spaces::view_catalog(pool, &identity, view, repository_ids).await?)
     } else {
         None
     };

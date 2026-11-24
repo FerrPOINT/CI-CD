@@ -4,7 +4,7 @@ use pdlc_auth_core::service_bridge::{
     ConfirmedSpaceRead, SpaceAdmissionClient, SpaceAdmissionError,
 };
 use pdlc_shared::space_access::{AdmissionValidity, SpaceReadDelegation, SpaceRef, SpaceState};
-use pdlc_shared::view_selection::{ViewRepositories, ViewSelection};
+use pdlc_shared::view_selection::{ViewRepositories, ViewRepositoryPage, ViewSelection};
 use sqlx::PgPool;
 
 static CLIENT: tokio::sync::OnceCell<SpaceAdmissionClient> = tokio::sync::OnceCell::const_new();
@@ -205,22 +205,22 @@ async fn resolve_view_repositories(
     proof: &ConfirmedSpaceRead,
     spaces: Option<Vec<SpaceRef>>,
     projects: &[pdlc_shared::space_access::ProjectRef],
-    include_bindings: bool,
+    binding_page: Option<ViewRepositoryPage>,
 ) -> Result<ViewRepositories, ApiError> {
     let (actor, revision) = reader_delegation(proof)?;
     crate::development_workspaces::tracker::view_repositories(
-        spaces, projects.to_vec(), actor, revision, include_bindings,
+        spaces, projects.to_vec(), actor, revision, binding_page,
     ).await
 }
 
 /// Read the selected project bindings from their owner and confirm the local spaces.
-pub(crate) async fn read_view_scope(
-    pool: &PgPool,
+pub(crate) async fn read_view_scope<'e>(
+    db: impl sqlx::PgExecutor<'e>,
     identity: &crate::api::authz_mw::VerifiedRequestIdentity,
     registry: uuid::Uuid,
     mut requested: Option<Vec<SpaceRef>>,
     view: &ViewSelection,
-    include_bindings: bool,
+    binding_page: Option<ViewRepositoryPage>,
 ) -> Result<(CatalogRead, Option<ViewRepositories>), ApiError> {
     if view.projects.as_deref() == Some(&[]) {
         // Preserve exact route checks without loading unrelated spaces for an empty view.
@@ -230,9 +230,9 @@ pub(crate) async fn read_view_scope(
     if let (None, Some(projects)) = (&view.spaces, projects) {
         // Tracker owns the project associations. Resolve them before reading the Forge projection.
         let proof = confirm_catalog_reader(identity, &[]).await?;
-        let reply = resolve_view_repositories(&proof, None, projects, include_bindings).await?;
+        let reply = resolve_view_repositories(&proof, None, projects, binding_page).await?;
         requested.get_or_insert_default().extend(reply.spaces.iter().cloned());
-        let mut catalog = read_catalog(pool, identity, Some(registry), requested.as_deref()).await?;
+        let mut catalog = read_catalog(db, identity, Some(registry), requested.as_deref()).await?;
         let before = proof.admission().map_err(owner_error)?;
         let after = catalog.proof.admission().map_err(owner_error)?;
         if before.identity != after.identity || before.policy_revision != after.policy_revision {
@@ -241,9 +241,9 @@ pub(crate) async fn read_view_scope(
         catalog.view_deadline = Some(proof.monotonic_deadline());
         return Ok((catalog, Some(reply)));
     }
-    let catalog = read_catalog(pool, identity, Some(registry), requested.as_deref()).await?;
+    let catalog = read_catalog(db, identity, Some(registry), requested.as_deref()).await?;
     let reply = match projects {
-        Some(projects) => Some(resolve_view_repositories(&catalog.proof, view.spaces.clone(), projects, include_bindings).await?),
+        Some(projects) => Some(resolve_view_repositories(&catalog.proof, view.spaces.clone(), projects, binding_page).await?),
         None => None,
     };
     Ok((catalog, reply))
@@ -253,17 +253,19 @@ pub(crate) async fn with_view_metrics(
     catalog: CatalogRead,
     view: &ViewSelection,
     scope: &ViewRepositories,
+    repository_ids: Option<Vec<uuid::Uuid>>,
 ) -> Result<CatalogRead, ApiError> {
     let projects = view.projects.as_deref().ok_or_else(ApiError::unavailable)?;
-    let bindings = resolve_view_repositories(&catalog.proof, view.spaces.clone(), projects, true).await?;
+    let page = ViewRepositoryPage { after: None, repository_ids };
+    let bindings = resolve_view_repositories(&catalog.proof, view.spaces.clone(), projects, Some(page)).await?;
     if bindings.spaces != scope.spaces {
         return Err(ApiError::service_unavailable("space_admission_changed"));
     }
     catalog.select_view(view, Some(&bindings))
 }
 
-pub(crate) async fn read_catalog(
-    pool: &PgPool,
+pub(crate) async fn read_catalog<'e>(
+    db: impl sqlx::PgExecutor<'e>,
     identity: &crate::api::authz_mw::VerifiedRequestIdentity,
     registry: Option<uuid::Uuid>,
     requested: Option<&[SpaceRef]>,
@@ -282,7 +284,7 @@ pub(crate) async fn read_catalog(
     .bind(registry)
     .bind(registries)
     .bind(ids)
-    .fetch_all(pool)
+    .fetch_all(db)
     .await
     .map_err(ApiError::internal)?;
     if rows.len() > 10000 {

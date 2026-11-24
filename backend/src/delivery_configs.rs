@@ -149,8 +149,18 @@ async fn read_configs(
                 .bind(query.registry_instance_id).bind(query.namespace_id).bind(managed)
         };
     }
+    let mut tx = crate::workspace_spaces::view_snapshot(pool).await?;
     let catalog = if unbound && !scoped { None } else {
-        Some(crate::workspace_spaces::view_catalog(pool, identity, selection).await?)
+        let repository_ids = if selection.projects.as_ref().is_some_and(|projects| !projects.is_empty())
+            && (repo.is_some() || unbound || !search.is_empty() || query.namespace_id.is_some() || managed)
+        {
+            let sql = format!("SELECT DISTINCT r.id {filters} AND r.id IS NOT NULL LIMIT $7");
+            let ids = bind_filters!(sqlx::query_scalar(&sql))
+                .bind(crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE)
+                .fetch_all(&mut *tx).await.map_err(ApiError::internal)?;
+            crate::workspace_spaces::bounded_repository_candidates(ids)
+        } else { None };
+        Some(crate::workspace_spaces::view_catalog(&mut *tx, identity, selection, repository_ids).await?)
     };
     let groups = catalog.as_ref().map_or(&[][..], |scope| scope.groups.as_slice());
     let (view_groups, view_repositories) = catalog.as_ref().map_or((None, None), |scope| scope.view_bindings());
@@ -165,7 +175,7 @@ async fn read_configs(
     let total = bind_filters!(sqlx::query_scalar(&count_sql))
         .bind(admin).bind(user).bind(groups).bind(scoped)
         .bind(view_groups).bind(view_repositories)
-        .fetch_one(pool).await.map_err(ApiError::internal)?;
+        .fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
     let sql = format!(
         "SELECT p.id,p.name,p.repository_id,p.repository_url,p.default_branch,p.max_running_jobs,p.created_at,COALESCE(g.slug||'/'||r.slug,r.slug) AS repository_name{filter} ORDER BY p.name,p.id LIMIT $13 OFFSET $14"
     );
@@ -174,7 +184,8 @@ async fn read_configs(
         .bind(view_groups).bind(view_repositories)
         .bind(query.limit.unwrap_or(50).clamp(1, 100))
         .bind(query.offset.unwrap_or(0).max(0))
-        .fetch_all(pool).await.map_err(ApiError::internal)?;
+        .fetch_all(&mut *tx).await.map_err(ApiError::internal)?;
+    tx.commit().await.map_err(ApiError::internal)?;
     let response = Json(ConfigPage { items, total }).into_response();
     match catalog {
         Some(scope) => scope.response(response),
