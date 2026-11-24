@@ -680,7 +680,8 @@ mod tests {
             .connect(&url)
             .await
             .unwrap();
-        let registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID").unwrap();
+        let registry =
+            crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID").unwrap();
         let forge = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID").unwrap();
         sqlx::raw_sql(
             "CREATE TABLE git_groups(id uuid PRIMARY KEY, slug text NOT NULL, namespace_managed bool NOT NULL);
@@ -697,23 +698,45 @@ mod tests {
         grant.forge_instance_id = forge;
         let group = Uuid::new_v4();
         sqlx::query("INSERT INTO git_groups VALUES($1,'fixture',true)")
-            .bind(group).execute(&pool).await.unwrap();
+            .bind(group)
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("INSERT INTO repository_catalog VALUES($1,$2,'hosted',true,'fixture','repo')")
-            .bind(grant.repository).bind(group).execute(&pool).await.unwrap();
+            .bind(grant.repository)
+            .bind(group)
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("INSERT INTO forge_space_catalog VALUES($1,$2,$3,'active',$4)")
-            .bind(group).bind(registry).bind(grant.namespace.namespace_id)
-            .bind(json!({"participant_instance_id":forge})).execute(&pool).await.unwrap();
+            .bind(group)
+            .bind(registry)
+            .bind(grant.namespace.namespace_id)
+            .bind(json!({"participant_instance_id":forge}))
+            .execute(&pool)
+            .await
+            .unwrap();
         let directory = tempfile::tempdir().unwrap();
-        git(directory.path(), &["init", "--quiet", "--bare", "fixture.git"]);
+        git(
+            directory.path(),
+            &["init", "--quiet", "--bare", "fixture.git"],
+        );
         admission.sources.push(SourceObservation {
-            source: Source { repository: grant.repository, branch: grant.branch.clone(), sha: "a".repeat(40) },
+            source: Source {
+                repository: grant.repository,
+                branch: grant.branch.clone(),
+                sha: "a".repeat(40),
+            },
             content_read: false,
         });
         let state = AppState {
             pool: Some(pool.clone()),
             namespace_admission_pool: Some(pool),
             auth_secret: None,
-            git: crate::git_host::GitConfig { root: directory.path().into(), ..Default::default() },
+            git: crate::git_host::GitConfig {
+                root: directory.path().into(),
+                ..Default::default()
+            },
             config: crate::config::RuntimeConfig::from_env_source(|_| None, false).unwrap(),
             running_jobs: None,
             rate_limiter: Arc::new(crate::rate_limit::RateLimiter::default()),
@@ -732,9 +755,12 @@ mod tests {
             let lease = tokio::time::timeout(
                 Duration::from_secs(2),
                 crate::repository_catalog::write_lease(&state, "fixture"),
-            ).await;
+            )
+            .await;
             reads_finished.wait().await;
-            lease.expect("background object reads occupied the merge pool").unwrap()
+            lease
+                .expect("background object reads occupied the merge pool")
+                .unwrap()
         };
         let (first, second, merge) = tokio::join!(slow_read(), slow_read(), merge);
         assert_eq!(first.0, second.0);
@@ -742,7 +768,10 @@ mod tests {
         assert_eq!(second.1.sha, first.1.sha);
         merge.rollback().await.unwrap();
         sqlx::query("UPDATE forge_space_catalog SET state='archived' WHERE group_id=$1")
-            .bind(group).execute(state.pool.as_ref().unwrap()).await.unwrap();
+            .bind(group)
+            .execute(state.pool.as_ref().unwrap())
+            .await
+            .unwrap();
         assert!(pinned_repository(&state, &admission, grant).await.is_err());
     }
 }
