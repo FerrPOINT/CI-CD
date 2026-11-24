@@ -40,8 +40,8 @@ fn connection_columns(writable: usize, worker: usize) -> String {
     format!(r#"jsonb_build_object('id',c.id,'repository_id',r.id,'repository_name',COALESCE(g.slug||'/'||r.slug,r.slug),
 'namespace',CASE WHEN s.space_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',s.registry_instance_id,'namespace_id',s.space_id) ELSE NULL END,
 'version',c.version,'settings',c.settings,'has_credential',true,
-'writable',(${writable} AND r.ready AND COALESCE(forge_effective_group_state(r.group_id),'active')='active'),
-'paused_reason',CASE WHEN NOT r.ready THEN 'storage_pending' WHEN COALESCE(forge_effective_group_state(r.group_id),'active')<>'active' THEN 'namespace_read_only' ELSE NULL END,
+'writable',(${writable} AND r.ready AND COALESCE(s.state,'active')='active'),
+'paused_reason',CASE WHEN NOT r.ready THEN 'storage_pending' WHEN COALESCE(s.state,'active')<>'active' THEN 'namespace_read_only' ELSE NULL END,
 'worker_enabled',${worker},'next_check_at',c.next_check_at,'active_run',to_jsonb(a),'last_run',to_jsonb(l))"#)
 }
 
