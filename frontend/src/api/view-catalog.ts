@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { writeViewSelection, type ViewSelection } from '@pdlc/ui/lib'
+import { writeProjectCatalogSelection, type ViewSelection } from '@pdlc/ui/lib'
 import { api } from './client'
 import type { components } from './schema'
 
@@ -14,7 +14,7 @@ function catalogQuery(query: ViewCatalogQuery, name: 'q' | 'search', selection: 
     offset: String(query.offset),
     [name]: query.q,
   })
-  return writeViewSelection(params, selection)
+  return writeProjectCatalogSelection(params, selection)
 }
 
 export const viewProjectOptions = (page?: ViewProjectPage) =>

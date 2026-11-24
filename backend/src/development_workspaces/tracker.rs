@@ -5,10 +5,11 @@ use pdlc_shared::{
         ProjectSpaceOwnerQuery, ProjectSpaceOwnerReadback, ProjectSpaceOwnerSelector},
     resource_context::{NamespaceRef, TaskRef},
     space_access::{ProjectRef, SpaceReadDelegation, SpaceRef},
-    view_selection::{ViewRepositories, ViewRepositoryQuery, ViewSelection},
+    view_selection::{ViewRepositories, ViewRepositoryPage, ViewRepositoryQuery, ViewSelection},
 };
 use reqwest::{Client, StatusCode, Url};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -221,7 +222,7 @@ pub(crate) async fn view_repositories(
         policy_revision,
         spaces,
         projects,
-        binding_offset: include_bindings.then_some(0),
+        binding_page: include_bindings.then(ViewRepositoryPage::default),
     };
     let url = base.join("api/v2/project-repositories/query").map_err(|_| unavailable())?;
     let read = async |query: &ViewRepositoryQuery| -> Result<ViewRepositories, ApiError> {
@@ -237,9 +238,10 @@ pub(crate) async fn view_repositories(
     };
     let mut result = read(&query).await?;
     while result.has_more {
-        query.binding_offset = Some(u32::try_from(result.bindings.len()).map_err(|_| unavailable())?);
+        let after = result.bindings.last().cloned().ok_or_else(unavailable)?;
+        query.binding_page = Some(ViewRepositoryPage { after: Some(after) });
         let matched = read(&query).await?;
-        if matched.spaces != result.spaces || matched.binding_revision != result.binding_revision {
+        if matched.spaces != result.spaces {
             return Err(unavailable());
         }
         result.validity.valid_until = result.validity.valid_until.min(matched.validity.valid_until);
@@ -247,11 +249,19 @@ pub(crate) async fn view_repositories(
         if !result.validity.valid_at(chrono::Utc::now().timestamp(), query.actor.validity.valid_until) {
             return Err(ApiError::forbidden());
         }
-        if matched.bindings.is_empty() {
-            return Err(unavailable());
-        }
         result.has_more = matched.has_more;
         result.bindings.extend(matched.bindings);
+    }
+    if let Some(expected) = &result.binding_revision {
+        let mut snapshot = Sha256::new();
+        for binding in &result.bindings {
+            snapshot.update(binding.space.registry_instance_id.as_bytes());
+            snapshot.update(binding.space.space_id.as_bytes());
+            snapshot.update(binding.repository_id.as_bytes());
+        }
+        if format!("{:x}", snapshot.finalize()) != *expected {
+            return Err(unavailable());
+        }
     }
     Ok(result)
 }
@@ -281,6 +291,7 @@ pub(super) async fn registration_projects(
         selection: ViewSelection { spaces: Some(vec![space]), projects: None },
         limit,
         offset,
+        all_matching_spaces: false,
         q: None,
     }, actor, policy_revision).await
 }

@@ -144,7 +144,8 @@ pub(crate) async fn view_projects(
     Extension(identity): Extension<VerifiedRequestIdentity>,
     Query(query): Query<ViewProjectQuery>,
 ) -> Result<Response, ApiError> {
-    let view = parse_view_selection(query.view_spaces, query.view_projects)?;
+    let view = ViewSelectionQuery { view_spaces: query.view_spaces, view_projects: query.view_projects }
+        .checked_catalog().map_err(|error| ApiError::bad_request(error.to_string()))?;
     let limit = query.limit.unwrap_or(20);
     let offset = query.offset.unwrap_or(0);
     let q = query.q.map(|q| q.trim().to_owned()).filter(|q| !q.is_empty());
@@ -152,7 +153,7 @@ pub(crate) async fn view_projects(
         return Err(ApiError::bad_request("invalid_view_project_page"));
     }
     let proof = crate::space_admission::confirm_catalog_reader(&identity, &[]).await?;
-    let selector = ProjectContextSelector::Catalog { selection: view, limit, offset, q };
+    let selector = ProjectContextSelector::Catalog { selection: view, limit, offset, q, all_matching_spaces: false };
     let (actor, policy_revision) = crate::space_admission::reader_delegation(&proof)?;
     let result = crate::development_workspaces::tracker::project_contexts(
         selector, actor, policy_revision,
@@ -323,9 +324,9 @@ pub(crate) async fn list(
     let search = query.search.as_deref().unwrap_or("").trim().to_lowercase();
     let include_metrics = query.include_metrics.unwrap_or(true);
     let (catalog, scope) = crate::space_admission::read_view_scope(
-        pool, &identity, registry, view.spaces.clone(), &view, include_metrics,
+        pool, &identity, registry, view.spaces.clone(), &view, false,
     ).await?;
-    let catalog = catalog.select_view(&view, scope.as_ref())?;
+    let mut catalog = catalog.select_view(&view, scope.as_ref())?;
     let spaces = local_space_ids(&catalog, registry);
     let filter = format!(" WHERE c.registry_instance_id=$1 AND c.space_id=ANY($2::uuid[]) AND {LISTED_SPACE_STATE}
         AND position($3 in lower((c.command#>>'{{metadata,name}}') || ' ' || (c.command#>>'{{metadata,slug}}')))>0");
@@ -341,6 +342,9 @@ pub(crate) async fn list(
         .fetch_one(pool).await.map_err(ApiError::internal)?;
 
     if include_metrics && !items.is_empty() {
+        if let Some(scope) = scope.as_ref() {
+            catalog = crate::space_admission::with_view_metrics(catalog, &view, scope).await?;
+        }
         let ids: Vec<_> = items.iter().map(|item| item.space_id).collect();
         let (groups, repositories) = catalog.view_bindings();
         let fields = space_metrics(&format!("AND {}", view_repository_predicate(3, 4)));

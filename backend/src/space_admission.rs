@@ -249,6 +249,19 @@ pub(crate) async fn read_view_scope(
     Ok((catalog, reply))
 }
 
+pub(crate) async fn with_view_metrics(
+    catalog: CatalogRead,
+    view: &ViewSelection,
+    scope: &ViewRepositories,
+) -> Result<CatalogRead, ApiError> {
+    let projects = view.projects.as_deref().ok_or_else(ApiError::unavailable)?;
+    let bindings = resolve_view_repositories(&catalog.proof, view.spaces.clone(), projects, true).await?;
+    if bindings.spaces != scope.spaces {
+        return Err(ApiError::service_unavailable("space_admission_changed"));
+    }
+    catalog.select_view(view, Some(&bindings))
+}
+
 pub(crate) async fn read_catalog(
     pool: &PgPool,
     identity: &crate::api::authz_mw::VerifiedRequestIdentity,
