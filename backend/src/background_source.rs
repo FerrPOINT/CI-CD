@@ -247,6 +247,19 @@ async fn repository_path(
     }
     crate::registered_source::registered_repository_path(state, &row).await
 }
+
+async fn pinned_repository(
+    state: &AppState,
+    admission: &Admission,
+    grant: &Grant,
+) -> Result<(PathBuf, Source), ApiError> {
+    let mut lease = crate::repository_catalog::catalog_write_lease(state, grant.repository).await?;
+    let path = repository_path(state, &mut lease, grant).await?;
+    let source = source(&path, admission, grant).await?;
+    // Object reads use the admitted immutable commit and need no catalog connection.
+    lease.commit().await.map_err(ApiError::internal)?;
+    Ok((path, source))
+}
 fn valid_commit(value: &str) -> bool {
     value.len() == 40
         && value
@@ -343,9 +356,7 @@ pub async fn tree(
         return Err(ApiError::bad_request("invalid_tree_limit"));
     }
     let offset = query.offset.unwrap_or(0);
-    let mut lease = crate::repository_catalog::catalog_write_lease(&state, repository).await?;
-    let path = repository_path(&state, &mut lease, grant).await?;
-    let source = source(&path, &admission, grant).await?;
+    let (path, source) = pinned_repository(&state, &admission, grant).await?;
     let mut items = crate::pulls::read_committed_tree(
         &path,
         &source.sha,
@@ -364,7 +375,6 @@ pub async fn tree(
     } else {
         None
     };
-    lease.commit().await.map_err(ApiError::internal)?;
     reader.record(run, &source, None).await?;
     Ok(Json(SourceTree { source, items, next_offset }))
 }
@@ -393,11 +403,8 @@ pub async fn blob(
     if query.path.is_empty() {
         return Err(ApiError::bad_request("source_path_required"));
     }
-    let mut lease = crate::repository_catalog::catalog_write_lease(&state, repository).await?;
-    let path = repository_path(&state, &mut lease, grant).await?;
-    let source = source(&path, &admission, grant).await?;
+    let (path, source) = pinned_repository(&state, &admission, grant).await?;
     let result = crate::pulls::read_blob_content(&path, &source.sha, query.path).await?;
-    lease.commit().await.map_err(ApiError::internal)?;
     reader.record(run, &source, Some(&result.content)).await?;
     Ok(Json(SourceBlob { source, blob: result }))
 }
@@ -661,5 +668,73 @@ mod tests {
             serde_json::to_value(still_original_tree).unwrap(),
             original_tree
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the isolated forge_background_test database and fixture namespace IDs"]
+    async fn parked_background_reads_leave_the_merge_admission_pool_free() {
+        let url = std::env::var("FORGE_BACKGROUND_TEST_DATABASE_URL").unwrap();
+        assert!(url.ends_with("/forge_background_test"));
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&url)
+            .await
+            .unwrap();
+        let registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID").unwrap();
+        let forge = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID").unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE git_groups(id uuid PRIMARY KEY, slug text NOT NULL, namespace_managed bool NOT NULL);
+             CREATE TABLE repository_catalog(id uuid PRIMARY KEY, group_id uuid NOT NULL, kind text NOT NULL,
+               ready bool NOT NULL, storage_name text NOT NULL, slug text NOT NULL);
+             CREATE TABLE forge_space_catalog(group_id uuid PRIMARY KEY, registry_instance_id uuid NOT NULL,
+               space_id uuid NOT NULL, state text NOT NULL, command jsonb NOT NULL);
+             CREATE FUNCTION forge_effective_group_state(id uuid) RETURNS text LANGUAGE sql
+               AS 'SELECT state FROM forge_space_catalog WHERE group_id=$1';",
+        ).execute(&pool).await.unwrap();
+        let mut admission = fixture();
+        let grant = &mut admission.context.repositories[0];
+        grant.namespace.registry_instance_id = registry;
+        grant.forge_instance_id = forge;
+        let group = Uuid::new_v4();
+        sqlx::query("INSERT INTO git_groups VALUES($1,'fixture',true)")
+            .bind(group).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO repository_catalog VALUES($1,$2,'hosted',true,'fixture','repo')")
+            .bind(grant.repository).bind(group).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO forge_space_catalog VALUES($1,$2,$3,'active',$4)")
+            .bind(group).bind(registry).bind(grant.namespace.namespace_id)
+            .bind(json!({"participant_instance_id":forge})).execute(&pool).await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        git(directory.path(), &["init", "--quiet", "--bare", "fixture.git"]);
+        admission.sources.push(SourceObservation {
+            source: Source { repository: grant.repository, branch: grant.branch.clone(), sha: "a".repeat(40) },
+            content_read: false,
+        });
+        let state = AppState {
+            pool: Some(pool.clone()),
+            namespace_admission_pool: Some(pool),
+            auth_secret: None,
+            git: crate::git_host::GitConfig { root: directory.path().into(), ..Default::default() },
+            config: crate::config::RuntimeConfig::from_env_source(|_| None, false).unwrap(),
+            running_jobs: None,
+            rate_limiter: Arc::new(crate::rate_limit::RateLimiter::default()),
+        };
+        let grant = &admission.context.repositories[0];
+        let (first, second) = tokio::try_join!(
+            pinned_repository(&state, &admission, grant),
+            pinned_repository(&state, &admission, grant),
+        ).unwrap();
+        // Both admissions reached the object-read boundary. Keep both pending while
+        // observing the same pool and lease used by the ordinary merge handler.
+        let merge = tokio::time::timeout(
+            Duration::from_secs(2),
+            crate::repository_catalog::write_lease(&state, "fixture"),
+        ).await.expect("background object reads occupied the merge pool").unwrap();
+        assert_eq!(first.0, second.0);
+        assert_eq!(first.1.sha, "a".repeat(40));
+        assert_eq!(second.1.sha, first.1.sha);
+        merge.rollback().await.unwrap();
+        sqlx::query("UPDATE forge_space_catalog SET state='archived' WHERE group_id=$1")
+            .bind(group).execute(state.pool.as_ref().unwrap()).await.unwrap();
+        assert!(pinned_repository(&state, &admission, grant).await.is_err());
     }
 }
