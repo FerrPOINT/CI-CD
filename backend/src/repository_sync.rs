@@ -10,7 +10,7 @@ use axum::{
 use cicd_app::repository_sync::{self as app, Access, Error, ScheduleStore};
 use cicd_domain::repository_sync::*;
 use cicd_infra::{
-    repository_sync::PgSyncStore,
+    repository_sync::{PgSyncStore, SyncListFilter},
     secrets::Secrets,
     sync_git::{GitSession, MutationGuard},
 };
@@ -149,22 +149,6 @@ pub(crate) async fn list(
 ) -> Result<Response, ApiError> {
     let sync_store = store(&state)?;
     let view = crate::workspace_spaces::parse_view_selection(query.view_spaces, query.view_projects)?;
-    let scoped = view.spaces.is_some() || view.projects.is_some();
-    let enforced = claims.role != "service_account" && crate::space_admission::active(&sync_store.pool).await?;
-    let admission = if scoped || enforced {
-        if claims.role == "service_account" {
-            return Err(ApiError::forbidden());
-        }
-        let Extension(identity) = identity.ok_or_else(ApiError::forbidden)?;
-        let repository_ids = query.repository_id.map(|id| vec![id]);
-        Some(crate::workspace_spaces::view_catalog(&sync_store.pool, &identity, view, repository_ids).await?)
-    } else {
-        None
-    };
-    let groups = admission.as_ref().map(|scope| scope.groups.as_slice());
-    let admitted_groups = if enforced { groups } else { None };
-    let view_groups = if scoped { groups } else { None };
-    let bindings = admission.as_ref().map_or((None, None), |scope| scope.view_bindings());
     let provider = query.provider.as_deref().unwrap_or("");
     let status = query.state.as_deref().unwrap_or("");
     if !["", "gitlab", "github"].contains(&provider)
@@ -186,26 +170,55 @@ pub(crate) async fn list(
     {
         return Err(ApiError::bad_request("Некорректный фильтр синхронизаций"));
     }
-    let (mut items, total) = store(&state)?
-        .list_admitted_at(
-            access(&claims),
-            query.search.as_deref().unwrap_or(""),
-            provider,
-            status,
-            query.group_id,
-            query.limit.unwrap_or(20),
-            query.offset.unwrap_or(0),
-            query.repository_id,
-            admitted_groups,
-            view_groups,
-            bindings,
-        )
-        .await
-        .map_err(api_error)?;
+    let pool = &sync_store.pool;
+    let scoped = view.spaces.is_some() || view.projects.is_some();
+    let enforced = claims.role != "service_account" && crate::space_admission::active(pool).await?;
+    if scoped && claims.role == "service_account" {
+        return Err(ApiError::forbidden());
+    }
+    let filter = SyncListFilter {
+        search: query.search.as_deref().unwrap_or(""),
+        provider,
+        state: status,
+        group: query.group_id,
+        repository: query.repository_id,
+    };
+    let access = access(&claims);
+    let candidates = if filter.repository.is_none()
+        && view.projects.as_ref().is_some_and(|projects| !projects.is_empty())
+        && (!filter.search.is_empty() || !provider.is_empty() || !status.is_empty() || filter.group.is_some())
+    {
+        let ids = filter.repository_candidates(
+            pool, access.project_id, crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE,
+        ).await.map_err(api_error)?;
+        crate::workspace_spaces::bounded_repository_candidates(ids)
+    } else { None };
+    let admission = if scoped || enforced {
+        let Extension(identity) = identity.ok_or_else(ApiError::forbidden)?;
+        let repository_ids = query.repository_id.map(|id| vec![id]).or_else(|| candidates.clone());
+        Some(crate::workspace_spaces::view_catalog(pool, &identity, view, repository_ids).await?)
+    } else {
+        None
+    };
+    let groups = admission.as_ref().map(|scope| scope.groups.as_slice());
+    let admitted_groups = if enforced { groups } else { None };
+    let view_groups = if scoped { groups } else { None };
+    let bindings = admission.as_ref().map_or((None, None), |scope| scope.view_bindings());
+    let mut tx = crate::workspace_spaces::view_snapshot(pool).await?;
+    if let Some(expected) = candidates.as_deref() {
+        let actual = filter.repository_candidates(
+            &mut *tx, access.project_id, crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE,
+        ).await.map_err(api_error)?;
+        crate::workspace_spaces::check_repository_candidates(expected, actual)?;
+    }
+    let (mut items, total) = sync_store
+        .list(&mut tx, access, &filter, query.limit.unwrap_or(20), query.offset.unwrap_or(0),
+            admitted_groups, view_groups, bindings)
+        .await.map_err(api_error)?;
+    tx.commit().await.map_err(ApiError::internal)?;
     // Apply the owner's signed namespace projection validation, not just display data.
     for item in &mut items {
-        item.can_manage_protected_branch_updates =
-            access(&claims).can_manage_protected_branch_updates();
+        item.can_manage_protected_branch_updates = access.can_manage_protected_branch_updates();
         let repo = crate::repository_catalog::get_core(
             &state,
             item.repository_id,
@@ -215,8 +228,8 @@ pub(crate) async fn list(
         .ok_or_else(ApiError::not_found)?;
         item.writable = item.writable
             && repo.availability.is_none()
-            && store(&state)?
-                .authorize(item.repository_id, access(&claims), true)
+            && sync_store
+                .authorize(item.repository_id, access, true)
                 .await
                 .is_ok()
             && crate::api::bearer_token_has_scope(&claims, "git:write");

@@ -149,19 +149,24 @@ async fn read_configs(
                 .bind(query.registry_instance_id).bind(query.namespace_id).bind(managed)
         };
     }
-    let mut tx = crate::workspace_spaces::view_snapshot(pool).await?;
+    let probe_sql = format!("SELECT DISTINCT r.id {filters} AND r.id IS NOT NULL LIMIT $7");
+    let probe = || bind_filters!(sqlx::query_scalar(&probe_sql))
+        .bind(crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE);
+    let repository_ids = if selection.projects.as_ref().is_some_and(|projects| !projects.is_empty())
+        && (repo.is_some() || unbound || !search.is_empty() || query.namespace_id.is_some() || managed)
+    {
+        let ids = probe().fetch_all(pool).await.map_err(ApiError::internal)?;
+        crate::workspace_spaces::bounded_repository_candidates(ids)
+    } else { None };
     let catalog = if unbound && !scoped { None } else {
-        let repository_ids = if selection.projects.as_ref().is_some_and(|projects| !projects.is_empty())
-            && (repo.is_some() || unbound || !search.is_empty() || query.namespace_id.is_some() || managed)
-        {
-            let sql = format!("SELECT DISTINCT r.id {filters} AND r.id IS NOT NULL LIMIT $7");
-            let ids = bind_filters!(sqlx::query_scalar(&sql))
-                .bind(crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE)
-                .fetch_all(&mut *tx).await.map_err(ApiError::internal)?;
-            crate::workspace_spaces::bounded_repository_candidates(ids)
-        } else { None };
-        Some(crate::workspace_spaces::view_catalog(&mut *tx, identity, selection, repository_ids).await?)
+        Some(crate::workspace_spaces::view_catalog(pool, identity, selection, repository_ids.clone()).await?)
     };
+    let mut tx = crate::workspace_spaces::view_snapshot(pool).await?;
+    if let Some(expected) = repository_ids.as_deref() {
+        crate::workspace_spaces::check_repository_candidates(
+            expected, probe().fetch_all(&mut *tx).await.map_err(ApiError::internal)?,
+        )?;
+    }
     let groups = catalog.as_ref().map_or(&[][..], |scope| scope.groups.as_slice());
     let (view_groups, view_repositories) = catalog.as_ref().map_or((None, None), |scope| scope.view_bindings());
     let filter = format!("{filters}

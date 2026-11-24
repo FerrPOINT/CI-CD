@@ -214,8 +214,8 @@ async fn resolve_view_repositories(
 }
 
 /// Read the selected project bindings from their owner and confirm the local spaces.
-pub(crate) async fn read_view_scope<'e>(
-    db: impl sqlx::PgExecutor<'e>,
+pub(crate) async fn read_view_scope(
+    pool: &PgPool,
     identity: &crate::api::authz_mw::VerifiedRequestIdentity,
     registry: uuid::Uuid,
     mut requested: Option<Vec<SpaceRef>>,
@@ -232,7 +232,7 @@ pub(crate) async fn read_view_scope<'e>(
         let proof = confirm_catalog_reader(identity, &[]).await?;
         let reply = resolve_view_repositories(&proof, None, projects, binding_page).await?;
         requested.get_or_insert_default().extend(reply.spaces.iter().cloned());
-        let mut catalog = read_catalog(db, identity, Some(registry), requested.as_deref()).await?;
+        let mut catalog = read_catalog(pool, identity, Some(registry), requested.as_deref()).await?;
         let before = proof.admission().map_err(owner_error)?;
         let after = catalog.proof.admission().map_err(owner_error)?;
         if before.identity != after.identity || before.policy_revision != after.policy_revision {
@@ -241,7 +241,7 @@ pub(crate) async fn read_view_scope<'e>(
         catalog.view_deadline = Some(proof.monotonic_deadline());
         return Ok((catalog, Some(reply)));
     }
-    let catalog = read_catalog(db, identity, Some(registry), requested.as_deref()).await?;
+    let catalog = read_catalog(pool, identity, Some(registry), requested.as_deref()).await?;
     let reply = match projects {
         Some(projects) => Some(resolve_view_repositories(&catalog.proof, view.spaces.clone(), projects, binding_page).await?),
         None => None,
@@ -264,8 +264,8 @@ pub(crate) async fn with_view_metrics(
     catalog.select_view(view, Some(&bindings))
 }
 
-pub(crate) async fn read_catalog<'e>(
-    db: impl sqlx::PgExecutor<'e>,
+pub(crate) async fn read_catalog(
+    pool: &PgPool,
     identity: &crate::api::authz_mw::VerifiedRequestIdentity,
     registry: Option<uuid::Uuid>,
     requested: Option<&[SpaceRef]>,
@@ -284,7 +284,7 @@ pub(crate) async fn read_catalog<'e>(
     .bind(registry)
     .bind(registries)
     .bind(ids)
-    .fetch_all(db)
+    .fetch_all(pool)
     .await
     .map_err(ApiError::internal)?;
     if rows.len() > 10000 {

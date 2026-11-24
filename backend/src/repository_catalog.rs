@@ -102,19 +102,19 @@ async fn read_page(
     } else {
         crate::space_admission::catalog_read(pool, identity.clone()).await?
     };
-    let mut tx = crate::workspace_spaces::view_snapshot(pool).await?;
+    let probe_sql = format!("SELECT r.id {filters} LIMIT $5");
+    let probe = || sqlx::query_scalar(&probe_sql)
+        .bind(page.group_id).bind(search).bind(managed).bind(sync_available)
+        .bind(crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE);
+    let repository_ids = if view.projects.as_ref().is_some_and(|projects| !projects.is_empty())
+        && (page.group_id.is_some() || !search.is_empty() || managed || sync_available)
+    {
+        let ids = probe().fetch_all(pool).await.map_err(catalog_database_error)?;
+        crate::workspace_spaces::bounded_repository_candidates(ids)
+    } else { None };
     let admission = if scoped {
         let identity = identity.as_ref().ok_or_else(ApiError::forbidden)?;
-        let repository_ids = if view.projects.as_ref().is_some_and(|projects| !projects.is_empty())
-            && (page.group_id.is_some() || !search.is_empty() || managed || sync_available)
-        {
-            let ids = sqlx::query_scalar(&format!("SELECT r.id {filters} LIMIT $5"))
-                .bind(page.group_id).bind(search).bind(managed).bind(sync_available)
-                .bind(crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE)
-                .fetch_all(&mut *tx).await.map_err(catalog_database_error)?;
-            crate::workspace_spaces::bounded_repository_candidates(ids)
-        } else { None };
-        Some(crate::workspace_spaces::view_catalog(&mut *tx, identity, view, repository_ids).await?)
+        Some(crate::workspace_spaces::view_catalog(pool, identity, view, repository_ids.clone()).await?)
     } else {
         unfiltered
     };
@@ -124,6 +124,12 @@ async fn read_page(
                 return admission.unwrap().response(Json(CatalogPage { items: Vec::new(), total: 0 }).into_response());
             }
         }
+    }
+    let mut tx = crate::workspace_spaces::view_snapshot(pool).await?;
+    if let Some(expected) = repository_ids.as_deref() {
+        crate::workspace_spaces::check_repository_candidates(
+            expected, probe().fetch_all(&mut *tx).await.map_err(catalog_database_error)?,
+        )?;
     }
     let groups = admission.as_ref().map(|scope| scope.groups.as_slice());
     let (view_groups, view_repositories) = admission.as_ref().map_or((None, None), |scope| scope.view_bindings());

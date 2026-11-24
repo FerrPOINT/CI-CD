@@ -4,7 +4,7 @@ use cicd_app::repository_sync::{Access, Error, Store};
 use cicd_domain::repository_sync::{
     Connection, Direction, RefResult, SaveConnection, Settings, SyncRun,
 };
-use sqlx::{Acquire, PgPool, Row};
+use sqlx::{Acquire, PgExecutor, PgPool, Postgres, Row, postgres::PgArguments, query::QueryScalar};
 use uuid::Uuid;
 
 // Both periodic scheduling and global clock changes respect the same resource gates.
@@ -36,19 +36,59 @@ fn decode<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Result<T,
 fn json<T: serde::Serialize>(value: &T) -> Result<serde_json::Value, Error> {
     serde_json::to_value(value).map_err(|_| Error::Unavailable("Ошибка сериализации синхронизации"))
 }
-const CONNECTION_SELECT: &str = r#"
-SELECT jsonb_build_object('id',c.id,'repository_id',r.id,'repository_name',COALESCE(g.slug||'/'||r.slug,r.slug),
+fn connection_columns(writable: usize, worker: usize) -> String {
+    format!(r#"jsonb_build_object('id',c.id,'repository_id',r.id,'repository_name',COALESCE(g.slug||'/'||r.slug,r.slug),
 'namespace',CASE WHEN s.space_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',s.registry_instance_id,'namespace_id',s.space_id) ELSE NULL END,
 'version',c.version,'settings',c.settings,'has_credential',true,
-'writable',($3 AND r.ready AND COALESCE(forge_effective_group_state(r.group_id),'active')='active'),
+'writable',(${writable} AND r.ready AND COALESCE(forge_effective_group_state(r.group_id),'active')='active'),
 'paused_reason',CASE WHEN NOT r.ready THEN 'storage_pending' WHEN COALESCE(forge_effective_group_state(r.group_id),'active')<>'active' THEN 'namespace_read_only' ELSE NULL END,
-'worker_enabled',$4,'next_check_at',c.next_check_at,'active_run',to_jsonb(a),'last_run',to_jsonb(l))
+'worker_enabled',${worker},'next_check_at',c.next_check_at,'active_run',to_jsonb(a),'last_run',to_jsonb(l))"#)
+}
+
+const CONNECTION_ROWS: &str = r#"
 FROM repository_sync_connections c JOIN repository_catalog r ON r.id=c.repository_id
 LEFT JOIN git_groups g ON g.id=r.group_id LEFT JOIN forge_space_catalog s ON s.group_id=r.group_id
 LEFT JOIN LATERAL (SELECT * FROM repository_sync_runs WHERE connection_id=c.id AND state IN ('queued','running','stopping','reconciling') ORDER BY created_at DESC LIMIT 1) a ON true
 LEFT JOIN LATERAL (SELECT * FROM repository_sync_runs WHERE connection_id=c.id AND finished_at IS NOT NULL AND settings->>'provider'=c.settings->>'provider' AND settings->>'instance_url'=c.settings->>'instance_url' AND settings->>'repository_path'=c.settings->>'repository_path' ORDER BY created_at DESC,id DESC LIMIT 1) l ON true
 WHERE ($1::uuid IS NULL OR r.id=$1) AND ($2::uuid IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=$2 AND p.repository_id=r.id))
 "#;
+
+const SYNC_LIST_ROWS: &str = r#"
+    AND ($3='' OR position(lower($3) in lower(COALESCE(g.slug||'/'||r.slug,r.slug)||' '||(c.settings->>'instance_url')||'/'||(c.settings->>'repository_path')))>0)
+    AND ($4='' OR c.settings->>'provider'=$4) AND ($5::uuid IS NULL OR r.group_id=$5)
+    AND ($6='' OR ($6='disabled' AND c.settings->>'direction'='disabled') OR ($6='enabled' AND c.settings->>'direction'<>'disabled') OR COALESCE(a.state,l.state)=$6)
+"#;
+
+#[derive(Default)]
+pub struct SyncListFilter<'a> {
+    pub search: &'a str,
+    pub provider: &'a str,
+    pub state: &'a str,
+    pub group: Option<Uuid>,
+    pub repository: Option<Uuid>,
+}
+
+impl SyncListFilter<'_> {
+    fn query<'q, O>(&'q self, sql: &'q str, project: Option<Uuid>) -> QueryScalar<'q, Postgres, O, PgArguments>
+    where
+        (O,): for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow>,
+    {
+        sqlx::query_scalar(sql)
+            .bind(self.repository).bind(project)
+            .bind(self.search).bind(self.provider).bind(self.group).bind(self.state)
+    }
+
+    pub async fn repository_candidates<'e>(
+        &self,
+        executor: impl PgExecutor<'e>,
+        project: Option<Uuid>,
+        limit: i64,
+    ) -> Result<Vec<Uuid>, Error> {
+        let sql = format!("SELECT DISTINCT r.id {CONNECTION_ROWS}{SYNC_LIST_ROWS} LIMIT $7");
+        self.query(&sql, project).bind(limit).fetch_all(executor).await.map_err(db)
+    }
+}
+
 impl PgSyncStore {
     /// A detached connection releases its advisory slot on drop, never into the pool.
     pub async fn slot(&self, limit: usize) -> Result<Option<sqlx::PgConnection>, Error> {
@@ -85,8 +125,9 @@ impl PgSyncStore {
         connection: Uuid,
         access: Access,
     ) -> Result<Option<Connection>, Error> {
+        let projection = connection_columns(3, 4);
         let value: Option<serde_json::Value> =
-            sqlx::query_scalar(&format!("{CONNECTION_SELECT} AND c.id=$5"))
+            sqlx::query_scalar(&format!("SELECT {projection} {CONNECTION_ROWS} AND c.id=$5"))
                 .bind(Some(id))
                 .bind(access.project_id)
                 .bind(access.writable)
@@ -100,45 +141,11 @@ impl PgSyncStore {
     #[allow(clippy::too_many_arguments)]
     pub async fn list(
         &self,
+        tx: &mut sqlx::PgConnection,
         access: Access,
-        search: &str,
-        provider: &str,
-        state: &str,
-        group: Option<Uuid>,
+        filter: &SyncListFilter<'_>,
         limit: i64,
         offset: i64,
-    ) -> Result<(Vec<Connection>, i64), Error> {
-        self.list_at(access, search, provider, state, group, limit, offset, None)
-            .await
-    }
-    #[allow(clippy::too_many_arguments)]
-    pub async fn list_at(
-        &self,
-        access: Access,
-        search: &str,
-        provider: &str,
-        state: &str,
-        group: Option<Uuid>,
-        limit: i64,
-        offset: i64,
-        repository: Option<Uuid>,
-    ) -> Result<(Vec<Connection>, i64), Error> {
-        self.list_admitted_at(
-            access, search, provider, state, group, limit, offset, repository, None, None, (None, None),
-        )
-        .await
-    }
-    #[allow(clippy::too_many_arguments)]
-    pub async fn list_admitted_at(
-        &self,
-        access: Access,
-        search: &str,
-        provider: &str,
-        state: &str,
-        group: Option<Uuid>,
-        limit: i64,
-        offset: i64,
-        repository: Option<Uuid>,
         admitted_groups: Option<&[Uuid]>,
         view_groups: Option<&[Uuid]>,
         view_bindings: (Option<&[Uuid]>, Option<&[Uuid]>),
@@ -146,55 +153,38 @@ impl PgSyncStore {
         if access.machine && access.project_id.is_none() {
             return Err(Error::Forbidden);
         }
-        let predicate = r#" AND ($5='' OR position(lower($5) in lower(COALESCE(g.slug||'/'||r.slug,r.slug)||' '||(c.settings->>'instance_url')||'/'||(c.settings->>'repository_path')))>0)
-            AND ($6='' OR c.settings->>'provider'=$6) AND ($7::uuid IS NULL OR r.group_id=$7)
-            AND ($13::uuid[] IS NULL OR r.group_id=ANY($13))
-            AND ($14::uuid[] IS NULL OR r.group_id=ANY($14))
-            AND ($15::uuid[] IS NULL OR EXISTS (
-                SELECT 1 FROM unnest($15::uuid[],$16::uuid[]) AS view_repo(group_id,id)
+        let rows = format!("{CONNECTION_ROWS}{SYNC_LIST_ROWS}
+            AND ($7::uuid[] IS NULL OR r.group_id=ANY($7))
+            AND ($8::uuid[] IS NULL OR r.group_id=ANY($8))
+            AND ($9::uuid[] IS NULL OR EXISTS (
+                SELECT 1 FROM unnest($9::uuid[],$10::uuid[]) AS view_repo(group_id,id)
                 WHERE view_repo.group_id=r.group_id AND view_repo.id=r.id
             ))
-            AND ($13::uuid[] IS NOT NULL OR $8 OR $9 OR (NOT $10 AND s.group_id IS NOT NULL) OR EXISTS(SELECT 1 FROM projects p JOIN project_memberships m ON m.project_id=p.id WHERE p.repository_id=r.id AND m.user_id=$11))
-            AND ($12='' OR ($12='disabled' AND c.settings->>'direction'='disabled') OR ($12='enabled' AND c.settings->>'direction'<>'disabled') OR COALESCE(a.state,l.state)=$12) "#;
-        let query = format!("{CONNECTION_SELECT}{predicate}");
-        let count_query = format!("SELECT count(*) FROM ({query}) counted");
-        macro_rules! bound {
-            ($q:expr) => {
-                sqlx::query_scalar($q)
-                    .bind(repository)
-                    .bind(access.project_id)
-                    .bind(access.writable)
-                    .bind(self.worker_enabled)
-                    .bind(search)
-                    .bind(provider)
-                    .bind(group)
-                    .bind(access.admin)
-                    .bind(access.machine && access.project_id.is_some())
-                    .bind(access.machine)
-                    .bind(access.actor_id)
-                    .bind(state)
-                    .bind(admitted_groups)
-                    .bind(view_groups)
-                    .bind(view_bindings.0)
-                    .bind(view_bindings.1)
+            AND ($7::uuid[] IS NOT NULL OR $11 OR $12 OR (NOT $13 AND s.group_id IS NOT NULL) OR EXISTS(SELECT 1 FROM projects p JOIN project_memberships m ON m.project_id=p.id WHERE p.repository_id=r.id AND m.user_id=$14))");
+        macro_rules! admitted {
+            ($sql:expr) => {
+                filter.query($sql, access.project_id)
+                    .bind(admitted_groups).bind(view_groups)
+                    .bind(view_bindings.0).bind(view_bindings.1)
+                    .bind(access.admin).bind(access.machine && access.project_id.is_some())
+                    .bind(access.machine).bind(access.actor_id)
             };
         }
-        let total: i64 = bound!(&count_query)
-            .fetch_one(&self.pool)
+        let total: i64 = admitted!(&format!("SELECT count(*) {rows}"))
+            .fetch_one(&mut *tx)
             .await
             .map_err(db)?;
-        let items: Vec<serde_json::Value> = bound!(&format!(
-            "{query} ORDER BY g.slug NULLS LAST,r.slug,r.id,c.id LIMIT $17 OFFSET $18"
+        let projection = connection_columns(15, 16);
+        let items: Vec<serde_json::Value> = admitted!(&format!(
+            "SELECT {projection} {rows} ORDER BY g.slug NULLS LAST,r.slug,r.id,c.id LIMIT $17 OFFSET $18"
         ))
+        .bind(access.writable).bind(self.worker_enabled)
         .bind(limit.clamp(1, 100))
         .bind(offset.max(0))
-        .fetch_all(&self.pool)
+        .fetch_all(tx)
         .await
         .map_err(db)?;
-        Ok((
-            items.into_iter().map(decode).collect::<Result<_, _>>()?,
-            total,
-        ))
+        Ok((items.into_iter().map(decode).collect::<Result<_, _>>()?, total))
     }
     pub async fn run(&self, repository: Uuid, id: Uuid) -> Result<SyncRun, Error> {
         let value: Option<serde_json::Value> = sqlx::query_scalar(
@@ -661,8 +651,9 @@ impl Store for ConnectionStore<'_> {
         if input.settings.direction == Direction::Disabled {
             sqlx::query("UPDATE repository_sync_runs SET cancel_requested=true,state=CASE WHEN state='queued' THEN 'canceled' ELSE 'stopping' END,finished_at=CASE WHEN state='queued' THEN now() ELSE finished_at END WHERE repository_id=$1 AND connection_id=$2 AND state IN ('queued','running','stopping','reconciling')").bind(repository).bind(self.id).execute(&mut *tx).await.map_err(db)?;
         }
+        let projection = connection_columns(3, 4);
         let value: serde_json::Value =
-            sqlx::query_scalar(&format!("{CONNECTION_SELECT} AND c.id=$5"))
+            sqlx::query_scalar(&format!("SELECT {projection} {CONNECTION_ROWS} AND c.id=$5"))
                 .bind(Some(repository))
                 .bind(access.project_id)
                 .bind(access.writable)

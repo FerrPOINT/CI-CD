@@ -221,14 +221,18 @@ async fn multiple_sync_connections_isolate_credentials_cas_history_and_replays()
         Err(app::Error::Conflict("idempotency_conflict"))
     ));
     let (list, total) = store
-        .list_at(access, "", "", "", None, 1, 0, Some(repository))
+        .list(&mut *pool.acquire().await.unwrap(), access,
+            &cicd_infra::repository_sync::SyncListFilter { repository: Some(repository), ..Default::default() },
+            1, 0, None, None, (None, None))
         .await
         .unwrap();
     assert_eq!(total, 2);
     assert_eq!(list.len(), 1);
     assert_eq!(
         store
-            .list_at(access, "", "gitlab", "", None, 20, 0, Some(repository))
+            .list(&mut *pool.acquire().await.unwrap(), access,
+                &cicd_infra::repository_sync::SyncListFilter { repository: Some(repository), provider: "gitlab", ..Default::default() },
+                20, 0, None, None, (None, None))
             .await
             .unwrap()
             .0[0]
@@ -1355,32 +1359,21 @@ async fn multiple_sync_common_group_filter_precedes_count_and_page_even_for_admi
         .unwrap();
     }
     let (none, total) = store
-        .list_admitted_at(access, "", "", "", None, 1, 0, None, Some(&[]), None, (None,None))
+        .list(&mut *pool.acquire().await.unwrap(), access, &Default::default(), 1, 0, Some(&[]), None, (None, None))
         .await
         .unwrap();
     assert_eq!(total, 0);
     assert!(none.is_empty());
     let (one, total) = store
-        .list_admitted_at(access, "", "", "", None, 1, 1, None, Some(&[group]), None, (None,None))
+        .list(&mut *pool.acquire().await.unwrap(), access, &Default::default(), 1, 1, Some(&[group]), None, (None, None))
         .await
         .unwrap();
     assert_eq!(total, 2);
     assert_eq!(one.len(), 1);
     assert_eq!(one[0].repository_id, repository);
     let (_, total) = store
-        .list_admitted_at(
-            access,
-            "",
-            "",
-            "",
-            None,
-            1,
-            0,
-            None,
-            Some(&[Uuid::new_v4()]),
-            None,
-            (None,None),
-        )
+        .list(&mut *pool.acquire().await.unwrap(), access, &Default::default(),
+            1, 0, Some(&[Uuid::new_v4()]), None, (None, None))
         .await
         .unwrap();
     assert_eq!(total, 0);
