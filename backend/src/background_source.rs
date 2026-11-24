@@ -719,16 +719,24 @@ mod tests {
             rate_limiter: Arc::new(crate::rate_limit::RateLimiter::default()),
         };
         let grant = &admission.context.repositories[0];
-        let (first, second) = tokio::try_join!(
-            pinned_repository(&state, &admission, grant),
-            pinned_repository(&state, &admission, grant),
-        ).unwrap();
-        // Both admissions reached the object-read boundary. Keep both pending while
-        // observing the same pool and lease used by the ordinary merge handler.
-        let merge = tokio::time::timeout(
-            Duration::from_secs(2),
-            crate::repository_catalog::write_lease(&state, "fixture"),
-        ).await.expect("background object reads occupied the merge pool").unwrap();
+        let reads_started = tokio::sync::Barrier::new(3);
+        let reads_finished = tokio::sync::Barrier::new(3);
+        let slow_read = || async {
+            let pinned = pinned_repository(&state, &admission, grant).await.unwrap();
+            reads_started.wait().await;
+            reads_finished.wait().await;
+            pinned
+        };
+        let merge = async {
+            reads_started.wait().await;
+            let lease = tokio::time::timeout(
+                Duration::from_secs(2),
+                crate::repository_catalog::write_lease(&state, "fixture"),
+            ).await;
+            reads_finished.wait().await;
+            lease.expect("background object reads occupied the merge pool").unwrap()
+        };
+        let (first, second, merge) = tokio::join!(slow_read(), slow_read(), merge);
         assert_eq!(first.0, second.0);
         assert_eq!(first.1.sha, "a".repeat(40));
         assert_eq!(second.1.sha, first.1.sha);
