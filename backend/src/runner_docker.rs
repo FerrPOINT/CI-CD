@@ -1933,11 +1933,7 @@ pub(crate) async fn reconcile(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
             .bind(attempt).execute(&mut *tx).await?;
         tx.commit().await?;
         if let Some(stage) = stage {
-            crate::api::refresh_statuses(pool, stage)
-                .await
-                .map_err(|e| {
-                    sqlx::Error::Io(invalid(&format!("status reconciliation failed: {e:?}")))
-                })?;
+            crate::execution::pipeline_status::refresh(pool, stage).await?;
         }
         job.cleanup(pool).await.map_err(sqlx::Error::Io)?;
         tracing::warn!(job_id=%id, attempt_id=%attempt, "interrupted Compose attempt reconciled without replay");

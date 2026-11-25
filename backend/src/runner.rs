@@ -602,7 +602,7 @@ pub async fn reconcile_expired_leases(pool: &PgPool) -> Result<u64, sqlx::Error>
     .await?;
 
     for (job_id, stage_id) in &expired_jobs {
-        if let Err(error) = crate::api::refresh_statuses(pool, *stage_id).await {
+        if let Err(error) = crate::execution::pipeline_status::refresh(pool, *stage_id).await {
             tracing::warn!(%job_id, %stage_id, error = ?error, "could not refresh statuses after lease expiry");
         }
     }
@@ -663,7 +663,7 @@ pub async fn reconcile_unacknowledged_leases(pool: &PgPool) -> Result<u64, sqlx:
     .await?;
 
     for (job_id, stage_id) in &requeued_jobs {
-        if let Err(error) = crate::api::refresh_statuses(pool, *stage_id).await {
+        if let Err(error) = crate::execution::pipeline_status::refresh(pool, *stage_id).await {
             tracing::warn!(%job_id, %stage_id, error = ?error, "could not refresh statuses after unacknowledged lease reconciliation");
         }
     }
@@ -851,7 +851,7 @@ pub async fn reconcile_queue_timeouts_with_config(
     .await?;
 
     for (job_id, stage_id) in &timed_out_jobs {
-        if let Err(error) = crate::api::refresh_statuses(pool, *stage_id).await {
+        if let Err(error) = crate::execution::pipeline_status::refresh(pool, *stage_id).await {
             tracing::warn!(%job_id, %stage_id, error = ?error, "could not refresh statuses after queue timeout reconciliation");
         }
     }
@@ -899,7 +899,7 @@ async fn reconcile_unleased_running_jobs(pool: &PgPool) -> Result<u64, sqlx::Err
     .await?;
 
     for (job_id, stage_id) in &stale_jobs {
-        if let Err(error) = crate::api::refresh_statuses(pool, *stage_id).await {
+        if let Err(error) = crate::execution::pipeline_status::refresh(pool, *stage_id).await {
             tracing::warn!(%job_id, %stage_id, error = ?error, "could not refresh statuses after missing lease reconciliation");
         }
     }
@@ -2330,7 +2330,9 @@ async fn refresh_stage(pool: PgPool, job_id: Uuid) -> Result<(), ApiError> {
         .await
         .map_err(ApiError::internal)?;
     if let Some(stage_id) = stage_id {
-        crate::api::refresh_statuses(&pool, stage_id).await?;
+        crate::execution::pipeline_status::refresh(&pool, stage_id)
+            .await
+            .map_err(ApiError::internal)?;
     }
     Ok(())
 }

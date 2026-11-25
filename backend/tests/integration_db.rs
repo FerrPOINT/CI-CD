@@ -1491,6 +1491,16 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
         .execute(&pool)
         .await
         .expect("insert project");
+    let webhook_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO webhooks (id, project_id, url, events)
+         VALUES ($1, $2, 'https://example.invalid/runner-complete', ARRAY['pipeline.success'])",
+    )
+    .bind(webhook_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await
+    .expect("insert terminal event webhook");
     let secret_app = authenticated_app(pool.clone()).await;
     for (key, value) in [
         ("DEPLOY_TOKEN", "super-secret-token"),
@@ -2103,26 +2113,26 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
         .unwrap();
     assert_eq!(response.status(), StatusCode::CONFLICT);
 
+    let completion = serde_json::json!({
+        "protocolVersion": 1,
+        "leaseToken": lease_token,
+        "fencingToken": 1,
+        "attemptId": attempt_id,
+        "outcome": "success",
+        "exitCode": 0,
+        "finishedAt": Utc::now()
+    })
+    .to_string();
+    let complete_request = || {
+        Request::post(format!("/api/v1/runner/leases/{lease_id}/complete"))
+            .header("authorization", format!("Bearer {credential}"))
+            .header("content-type", "application/json")
+            .body(Body::from(completion.clone()))
+            .unwrap()
+    };
     let response = app
         .clone()
-        .oneshot(
-            Request::post(format!("/api/v1/runner/leases/{lease_id}/complete"))
-                .header("authorization", format!("Bearer {credential}"))
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "protocolVersion": 1,
-                        "leaseToken": lease_token,
-                        "fencingToken": 1,
-                        "attemptId": attempt_id,
-                        "outcome": "success",
-                        "exitCode": 0,
-                        "finishedAt": Utc::now()
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
+        .oneshot(complete_request())
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -2168,6 +2178,24 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
     assert_eq!(pipeline_status, "success");
     assert_eq!(queue_state, "completed");
     assert!(queue_completed_at.is_some());
+    let repeated = app.clone().oneshot(complete_request()).await.unwrap();
+    assert_eq!(repeated.status(), StatusCode::CONFLICT);
+    let (events, deliveries): (i64, i64) = sqlx::query_as(
+        "WITH terminal AS (
+             SELECT id FROM domain_events
+             WHERE aggregate_type = 'pipeline' AND aggregate_id = $1 AND event_type = 'pipeline.success'
+         )
+         SELECT (SELECT count(*) FROM terminal),
+                (SELECT count(*) FROM outbox_messages
+                 WHERE event_id IN (SELECT id FROM terminal)
+                   AND subscription_id = $2 AND channel = 'webhook')",
+    )
+    .bind(pipeline_id)
+    .bind(format!("webhook:{webhook_id}"))
+    .fetch_one(&pool)
+    .await
+    .expect("fetch terminal pipeline event and delivery counts");
+    assert_eq!((events, deliveries), (1, 1));
     assert_eq!(
         app.clone().oneshot(checkout_request(&primary_repo, "git-upload-pack", "1"))
             .await.unwrap().status(),

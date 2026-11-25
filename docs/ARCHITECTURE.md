@@ -203,6 +203,17 @@ lease, журнал Git-действий и восстановление исх�
 и сверяет проект, commit и срок допуска. Соседние случаи проверяет набор
 `api::sdlc_workspace::task_pipeline::read_detail::tests`.
 
+### Пересчёт статусов выполнения
+
+`backend/src/execution/pipeline_status.rs` владеет пересчётом статусов
+стадии и pipeline и записью события завершения. HTTP-команда изменения
+job вызывает операцию в своей транзакции под блокировкой pipeline. Runner
+и reconciliation используют ту же операцию со своей транзакцией. Запись
+статусов и события происходит до commit. Пробуждение runner происходит после
+commit. Ручной тест `external_runner_protocol_claims_acknowledges_renews_and_completes_job`
+проверяет завершение job и повтор HTTP-запроса, при котором в хранилище
+остаётся одна запись события и одна запись доставки webhook.
+
 ```text
 CI-CD/
 ├── backend/

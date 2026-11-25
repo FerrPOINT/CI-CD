@@ -91,7 +91,9 @@ pub(crate) async fn change_job_status(
             .await
             .map_err(ApiError::internal)?;
     }
-    refresh_statuses_tx(&mut tx, updated.stage_id).await?;
+    crate::execution::pipeline_status::refresh_locked(&mut tx, updated.stage_id)
+        .await
+        .map_err(ApiError::internal)?;
     tx.commit().await.map_err(ApiError::internal)?;
     crate::dispatch_signal::notify_runner_work_available();
     Ok(Json(updated))
@@ -506,71 +508,6 @@ pub(crate) async fn retry_job(
     tx.commit().await.map_err(ApiError::internal)?;
     crate::dispatch_signal::notify_runner_work_available();
     Ok(Json(updated))
-}
-
-pub(crate) async fn refresh_statuses(pool: &PgPool, stage_id: Uuid) -> Result<(), ApiError> {
-    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
-    sqlx::query(
-        "SELECT id FROM pipelines WHERE id=(SELECT pipeline_id FROM stages WHERE id=$1) FOR UPDATE",
-    )
-    .bind(stage_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(ApiError::internal)?;
-    refresh_statuses_tx(&mut tx, stage_id).await?;
-    tx.commit().await.map_err(ApiError::internal)?;
-    crate::dispatch_signal::notify_runner_work_available();
-    Ok(())
-}
-
-async fn refresh_statuses_tx(
-    connection: &mut PgConnection,
-    stage_id: Uuid,
-) -> Result<(), ApiError> {
-    let stage_status: String = sqlx::query_scalar("SELECT CASE WHEN bool_or(status = 'failed' AND NOT allow_failure) THEN 'failed' WHEN bool_and(status = 'success' OR (status = 'failed' AND allow_failure)) THEN 'success' WHEN bool_or(status = 'running') THEN 'running' WHEN bool_or(status = 'canceled') THEN 'canceled' ELSE 'queued' END FROM jobs WHERE stage_id = $1").bind(stage_id).fetch_one(&mut *connection).await.map_err(ApiError::internal)?;
-    let pipeline_id: Uuid =
-        sqlx::query_scalar("UPDATE stages SET status = $2 WHERE id = $1 RETURNING pipeline_id")
-            .bind(stage_id)
-            .bind(stage_status)
-            .fetch_one(&mut *connection)
-            .await
-            .map_err(ApiError::internal)?;
-    let pipeline_status: String = sqlx::query_scalar("SELECT CASE WHEN bool_or(status = 'failed') THEN 'failed' WHEN bool_and(status = 'success') THEN 'success' WHEN bool_or(status = 'running') THEN 'running' WHEN bool_or(status = 'canceled') THEN 'canceled' ELSE 'queued' END FROM stages WHERE pipeline_id = $1").bind(pipeline_id).fetch_one(&mut *connection).await.map_err(ApiError::internal)?;
-    let previous: Option<String> = sqlx::query_scalar("SELECT status FROM pipelines WHERE id = $1")
-        .bind(pipeline_id)
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(ApiError::internal)?;
-    let pipeline_status = previous
-        .as_ref()
-        .filter(|status| matches!(status.as_str(), "success" | "failed" | "canceled"))
-        .cloned()
-        .unwrap_or(pipeline_status);
-    sqlx::query("UPDATE pipelines SET status = $2, started_at = CASE WHEN $2 = 'running' THEN COALESCE(started_at, now()) ELSE started_at END, finished_at = CASE WHEN $2 IN ('success','failed','canceled') THEN COALESCE(finished_at,now()) ELSE finished_at END WHERE id = $1").bind(pipeline_id).bind(&pipeline_status).execute(&mut *connection).await.map_err(ApiError::internal)?;
-    // Emit a domain event exactly once, on the terminal transition, so
-    // outbox webhook fan-out fires (ADR-0006).
-    if matches!(pipeline_status.as_str(), "success" | "failed" | "canceled")
-        && previous.as_deref() != Some(pipeline_status.as_str())
-    {
-        let project_id: Option<Uuid> =
-            sqlx::query_scalar("SELECT project_id FROM pipelines WHERE id = $1")
-                .bind(pipeline_id)
-                .fetch_optional(&mut *connection)
-                .await
-                .map_err(ApiError::internal)?;
-        if let Some(project_id) = project_id {
-            crate::outbox::emit_pipeline_event_tx(
-                connection,
-                project_id,
-                pipeline_id,
-                &format!("pipeline.{pipeline_status}"),
-                &pipeline_status,
-            )
-            .await
-            .map_err(ApiError::internal)?;
-        }
-    }
-    Ok(())
 }
 
 #[utoipa::path(post, path="/api/v1/jobs/{job_id}/start", tag="jobs", params(("job_id"=Uuid, Path)), responses((status=200, body=ManualJobStartResult), (status=404), (status=409, description="job is not a waiting manual job")))]

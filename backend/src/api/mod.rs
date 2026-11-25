@@ -32,7 +32,6 @@ pub(crate) use authz_mw::{
 };
 #[cfg(test)]
 use axum::http::{Method, header};
-pub(crate) use jobs_routes::refresh_statuses;
 pub(crate) use pipelines_routes::create_pipeline_with_vars_idempotent;
 pub(crate) use readiness::PageParams;
 use router::build_router_from_env;
