@@ -4,13 +4,13 @@ import { LoadingState, Button, Notice } from "@pdlc/ui/ui";
 // K2: layout route guard driven by AuthProvider.
 
 import { Navigate, Outlet, useLocation } from "react-router";
-import { Activity, useCallback, useEffect, useState } from "react";
+import { useCallback } from "react";
 import { useAuth, ssoConfig } from "./auth-provider";
 import { clearSession, currentSession } from "@/api/auth";
 import {
   ApplicationAccessProvider,
   RequireApplicationAccess,
-  watchBrowserSession,
+  BrowserSessionBoundary,
 } from "@pdlc/ui/auth";
 import { getPlatformProduct } from "@pdlc/ui/platform";
 
@@ -19,7 +19,6 @@ export function ProtectedRoute() {
   const location = useLocation();
   const policyRequired = applicationPolicyRequired();
   const token = session?.access_token;
-  const [expiredToken, setExpiredToken] = useState<string>();
   const expire = useCallback(() => {
     if (currentSession()?.access_token !== token) return;
     clearSession();
@@ -27,39 +26,27 @@ export function ProtectedRoute() {
     getPlatformProduct()?.recheckAuthorization();
   }, [invalidate, token]);
 
-  useEffect(() => {
-    if (status !== "authenticated" || policyRequired || !session) return;
-    const deadline = performance.now() + session.expires_at * 1000 - Date.now();
-    const clock = watchBrowserSession({
-      token: session.access_token,
-      deadline: () => deadline,
-      renewal: () => ({ config: ssoConfig, replaceSession }),
-      onCredentialExpired: () => setExpiredToken(session.access_token),
-      onExpired: expire,
-    });
-    clock.check();
-    return clock.stop;
-  }, [status, policyRequired, session, replaceSession, expire]);
-
   if (status === "checking") {
     return <LoadingState />;
   }
   if (status === "authenticated") {
+    if (!session) return <LoadingState />;
     if (!policyRequired) {
-      const renewing = token !== undefined && expiredToken === token;
       return (
-        <>
-          <Activity mode={renewing ? "hidden" : "visible"}>
-            <SpaceAdmissionBoundary><Outlet /></SpaceAdmissionBoundary>
-          </Activity>
-          {renewing && <LoadingState message="Проверка доступа…" />}
-        </>
+        <BrowserSessionBoundary
+          token={session.access_token}
+          expiresAt={session.expires_at * 1000}
+          renewal={{ config: ssoConfig, replaceSession }}
+          onExpired={expire}
+        >
+          <SpaceAdmissionBoundary><Outlet /></SpaceAdmissionBoundary>
+        </BrowserSessionBoundary>
       );
     }
     return (
       <ApplicationAccessProvider
         issuer={ssoConfig.issuer}
-        token={session?.access_token ?? null}
+        token={session.access_token}
         sessionRenewal={{ config: ssoConfig, replaceSession }}
         onSessionExpired={expire}
       >
