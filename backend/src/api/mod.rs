@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use axum::{Json, Router, extract::State, http::StatusCode, response::IntoResponse};
 use sqlx::PgPool;
+#[cfg(test)]
 use uuid::Uuid;
 
 tokio::task_local! {
@@ -31,7 +32,6 @@ pub(crate) use authz_mw::{
 };
 #[cfg(test)]
 use axum::http::{Method, header};
-use dto::{Job, Pipeline, PipelineDetail, PipelinePlan, Stage, StageDetail};
 pub(crate) use jobs_routes::refresh_statuses;
 pub(crate) use pipelines_routes::create_pipeline_with_vars_idempotent;
 pub(crate) use readiness::PageParams;
@@ -281,8 +281,8 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         dto::Project, dto::CreateProject, projects_routes::UpdateProject, dto::ProjectMembership, dto::ProjectMembershipInput,
         crate::api::readiness::Readiness,
         crate::api::readiness::MigrationReadiness,
-        pipelines_routes::TaskTriggerPipeline, dto::Pipeline, dto::Stage, dto::Job,
-        dto::PipelineDetail, dto::PipelinePlan, dto::StageDetail, jobs_routes::JobAttempt, jobs_routes::JobLog, jobs_routes::JobLogPage, jobs_routes::ChangeStatus, jobs_routes::AppendLog,
+        pipelines_routes::TaskTriggerPipeline, cicd_infra::pipelines::Pipeline, cicd_infra::pipelines::Stage, cicd_infra::pipelines::Job,
+        cicd_infra::pipelines::PipelineDetail, cicd_infra::pipelines::PipelinePlan, cicd_infra::pipelines::StageDetail, jobs_routes::JobAttempt, jobs_routes::JobLog, jobs_routes::JobLogPage, jobs_routes::ChangeStatus, jobs_routes::AppendLog,
         jobs_routes::CanceledPipelineResult, jobs_routes::RetriedPipelineResult, jobs_routes::ManualJobStartResult,
         pipelines_routes::Release, pipelines_routes::CreateRelease, pipelines_routes::TestReport,
         crate::runner_protocol::RunnerRegisterRequest, crate::runner_protocol::RunnerRegisterResponse,
@@ -562,6 +562,15 @@ impl From<cicd_app::auth::AuthError> for ApiError {
     }
 }
 
+impl ApiError {
+    fn pipeline_read(error: sqlx::Error) -> Self {
+        match error {
+            sqlx::Error::RowNotFound => Self::not_found(),
+            error => Self::internal(error),
+        }
+    }
+}
+
 impl From<cicd_app::repository_sync::Error> for ApiError {
     fn from(error: cicd_app::repository_sync::Error) -> Self {
         use cicd_app::repository_sync::Error;
@@ -624,40 +633,6 @@ fn app_with(pool: Option<PgPool>, running: Option<crate::runner::RunningJobs>) -
     build_router_from_env(pool, crate::git_host::GitConfig::default(), running)
 }
 
-pub(crate) async fn pipeline_detail(
-    pool: &PgPool,
-    pipeline_id: Uuid,
-) -> Result<PipelineDetail, ApiError> {
-    let mut connection = pool.acquire().await.map_err(ApiError::internal)?;
-    pipeline_detail_on(&mut connection, pipeline_id).await
-}
-
-pub(crate) async fn pipeline_detail_on(
-    connection: &mut sqlx::PgConnection,
-    pipeline_id: Uuid,
-) -> Result<PipelineDetail, ApiError> {
-    let pipeline = sqlx::query_as::<_, Pipeline>("SELECT id, project_id, git_ref, status, created_at, started_at, finished_at FROM pipelines WHERE id = $1").bind(pipeline_id).fetch_optional(&mut *connection).await.map_err(ApiError::internal)?.ok_or_else(ApiError::not_found)?;
-    let plan = sqlx::query_as::<_, PipelinePlan>(
-        "SELECT pipeline_id, config_source, parser_version, git_ref, resolved_commit_sha, config_sha256, plan_sha256, raw_config, plan, created_at \
-         FROM pipeline_plans WHERE pipeline_id = $1",
-    )
-    .bind(pipeline_id)
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(ApiError::internal)?;
-    let stages = sqlx::query_as::<_, Stage>("SELECT id, pipeline_id, name, position, status FROM stages WHERE pipeline_id = $1 ORDER BY position").bind(pipeline_id).fetch_all(&mut *connection).await.map_err(ApiError::internal)?;
-    let mut details = Vec::with_capacity(stages.len());
-    for stage in stages {
-        let jobs = sqlx::query_as::<_, Job>("SELECT id, stage_id, name, image, command, required_tags, required_secrets, artifact_paths, position, status, started_at, finished_at FROM jobs WHERE stage_id = $1 ORDER BY position").bind(stage.id).fetch_all(&mut *connection).await.map_err(ApiError::internal)?;
-        details.push(StageDetail { stage, jobs });
-    }
-    Ok(PipelineDetail {
-        pipeline,
-        plan,
-        stages: details,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use axum::body::Body;
@@ -665,6 +640,18 @@ mod tests {
     use utoipa::OpenApi;
 
     use super::*;
+
+    #[test]
+    fn pipeline_read_distinguishes_missing_pipeline_from_unavailable_database() {
+        assert_eq!(
+            ApiError::pipeline_read(sqlx::Error::RowNotFound).status,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            ApiError::pipeline_read(sqlx::Error::PoolClosed).status,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
 
     #[tokio::test]
     async fn retired_namespace_readers_are_absent_from_router_and_openapi() {

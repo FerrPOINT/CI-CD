@@ -1,6 +1,6 @@
 //! Exact original task-pipeline read; no list, cross-task lookup or effect authority.
 use super::*;
-use crate::api::dto::PipelineDetail;
+use cicd_infra::pipelines::{self, PipelineDetail};
 
 fn bind_read(
     identity: &Identity,
@@ -62,19 +62,20 @@ pub(crate) async fn read(
         &state.config.secrets,
     )
     .await?;
-    let exact_source: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM pipelines WHERE id=$1 AND project_id=$2 AND commit_sha=$3)",
+    let exact_source = pipelines::has_exact_source_on(
+        &mut tx,
+        pipeline,
+        record.project_id,
+        &record.intent.source_commit,
     )
-    .bind(pipeline)
-    .bind(record.project_id)
-    .bind(&record.intent.source_commit)
-    .fetch_one(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
     if !exact_source {
         return Err(ApiError::forbidden());
     }
-    let detail = crate::api::pipeline_detail_on(&mut tx, pipeline).await?;
+    let detail = pipelines::fetch_detail_on(&mut tx, pipeline)
+        .await
+        .map_err(ApiError::pipeline_read)?;
     bound_detail(&detail, &record)?;
     tx.commit().await.map_err(ApiError::internal)?;
     if until.is_some_and(|until| Instant::now() >= until) {

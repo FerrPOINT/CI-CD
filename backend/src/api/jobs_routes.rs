@@ -1,6 +1,6 @@
 //! Jobs/attempts/logs pipeline-execution vertical (ADR-0012).
 
-use super::dto::Job;
+use cicd_infra::pipelines::Job;
 use super::{ApiError, ApiResult, AppState, pool};
 use crate::store::{active_or_latest_attempt_id, append_job_log};
 use axum::Json;

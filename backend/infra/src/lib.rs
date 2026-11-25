@@ -3,6 +3,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 pub mod central_directory;
 pub mod development_workspace;
+pub mod pipelines;
 pub mod pull_merge;
 pub mod repository_sync;
 mod repository_sync_schedule;

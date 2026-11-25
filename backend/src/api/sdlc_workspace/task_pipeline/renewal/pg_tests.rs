@@ -158,7 +158,7 @@ async fn pipeline_detail_readback_checks(
     seed(pool, &foreign, foreign_pipeline).await;
     let before = business(pool, pipeline).await;
     let expected =
-        serde_json::to_value(crate::api::pipeline_detail(pool, pipeline).await.unwrap()).unwrap();
+        serde_json::to_value(cicd_infra::pipelines::fetch_detail(pool, pipeline).await.unwrap()).unwrap();
     let app = Router::new()
         .route(
             "/api/v1/pipelines/{pipeline_id}",

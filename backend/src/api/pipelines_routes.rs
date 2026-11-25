@@ -1,9 +1,9 @@
 //! Pipelines + trigger + config parser vertical (ADR-0012).
 
-use super::dto::{Pipeline, PipelineDetail};
+use cicd_infra::pipelines::{self, Pipeline, PipelineDetail};
 use super::{
     ApiError, ApiResult, AppState, IDEMPOTENCY_KEY_HEADER, PIPELINE_TRIGGER_SOURCE_API, PageParams,
-    V1_PIPELINE_PLAN_PARSER_VERSION, pipeline_detail, pool,
+    V1_PIPELINE_PLAN_PARSER_VERSION, pool,
 };
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue};
@@ -109,8 +109,9 @@ pub(crate) async fn trigger_pipeline(
     if outcome.replayed {
         response_headers.insert("idempotency-replayed", HeaderValue::from_static("true"));
     }
-    pipeline_detail(pool, outcome.pipeline.id)
+    pipelines::fetch_detail(pool, outcome.pipeline.id)
         .await
+        .map_err(ApiError::pipeline_read)
         .map(Json)
         .map(|body| (response_headers, body))
 }
@@ -2291,8 +2292,9 @@ pub(crate) async fn get_pipeline(
         );
         return Ok(response);
     }
-    pipeline_detail(pool(&state)?, pipeline_id)
+    pipelines::fetch_detail(pool(&state)?, pipeline_id)
         .await
+        .map_err(ApiError::pipeline_read)
         .map(Json)
         .map(IntoResponse::into_response)
 }

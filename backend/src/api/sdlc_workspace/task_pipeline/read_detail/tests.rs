@@ -1,5 +1,5 @@
 use super::*;
-use crate::api::dto::{Pipeline, PipelinePlan};
+use cicd_infra::pipelines::{Pipeline, PipelinePlan};
 use cicd_domain::sdlc_workspace::WorkspaceRole;
 use pdlc_auth_core::AuthContext;
 

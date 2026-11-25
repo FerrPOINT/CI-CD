@@ -193,6 +193,16 @@ Header и содержит только локальную навигацию. �
 HTTP собирает вход синхронизации и вызывает операции приложения. Worker ведёт
 lease, журнал Git-действий и восстановление исхода по данным хранилища.
 
+### Чтение pipeline
+
+`backend/src/api/pipelines_routes.rs` обслуживает чтение pipeline по ID и
+возвращает результат создания. Оба маршрута используют SQL-проекцию
+`backend/infra/src/pipelines.rs` для плана, стадий и задач.
+Делегированное чтение в `api/sdlc_workspace/task_pipeline/read_detail.rs`
+вызывает ту же проекцию внутри транзакции чтения исходного намерения
+и сверяет проект, commit и срок допуска. Соседние случаи проверяет набор
+`api::sdlc_workspace::task_pipeline::read_detail::tests`.
+
 ```text
 CI-CD/
 ├── backend/
@@ -201,7 +211,7 @@ CI-CD/
 │   ├── cli/                  # cicd-cli: HTTP-клиент control plane     [готово]
 │   ├── src/                  # серверный crate (мигрирует в app/infra/api/server)
 │   │   ├── bin/forge-runner.rs # external shell runner process MVP
-│   │   ├── api.rs            # HTTP-роуты проектов/пайплайнов/джобов
+│   │   ├── api/              # HTTP-роуты проектов/пайплайнов/джобов
 │   │   ├── platform.rs       # HTTP-роуты платформенных ресурсов
 │   │   ├── git_host.rs       # bare-репо + Smart HTTP + post-receive
 │   │   ├── pulls.rs          # refs/commits/compare/pull requests
