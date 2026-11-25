@@ -237,7 +237,7 @@ async fn execute(
             .fetch_one(pool)
             .await
             .map_err(ApiError::internal)?;
-    if !crate::api::authz_mw::repository_scope_allows(
+    if !crate::repository_catalog::repository_scope_allows(
         pool,
         &storage,
         actor,
@@ -379,7 +379,16 @@ async fn execute(
                     .await
                     .map_err(ApiError::internal)?
                     .ok_or_else(ApiError::forbidden)?;
-                    if machine.is_none() && !crate::api::authz_mw::repository_scope_allows(pool,&repository,actor,global,Role::Developer,None).await? {
+                    if machine.is_none()
+                        && !crate::repository_catalog::repository_scope_allows(
+                            pool,
+                            &repository,
+                            actor,
+                            global,
+                            Role::Developer,
+                            None,
+                        ).await?
+                    {
                         return Err(ApiError::forbidden());
                     }
                     confirm_commit(&state.git.root,&repository,&source.commit,None).await?;

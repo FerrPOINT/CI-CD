@@ -1,11 +1,13 @@
 //! Projects + memberships vertical (ADR-0012).
 
-use super::dto::{CreateProject, Project, ProjectMembership, ProjectMembershipInput};
+use super::dto::{CreateProject, ProjectMembership, ProjectMembershipInput};
 use super::pipelines_routes::valid_project_role;
-use super::{ApiError, ApiResult, AppState, PageParams, list_projects_for_claims, pool};
+use super::{ApiError, ApiResult, AppState, PageParams, pool};
 use axum::Json;
 use axum::extract::{Extension, Path, State};
+use cicd_app::{Role, auth::AccessClaims};
 use cicd_domain::repository_url::validate_repository_url;
+use cicd_infra::projects::{Project, ProjectVisibility};
 use serde::{Deserialize, Deserializer};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -55,19 +57,33 @@ pub(crate) async fn list_projects(
 ) -> ApiResult<Vec<Project>> {
     let (limit, offset) = page.bounded();
     let db = pool(&state)?;
-    let projects = if state.auth_secret.is_some() {
+    let visibility = if state.auth_secret.is_some() {
         let claims = claims.ok_or_else(ApiError::unauthorized)?.0;
-        let role = crate::authz::Role::parse(&claims.role).ok_or_else(ApiError::unauthorized)?;
-        list_projects_for_claims(db, &claims, role, limit, offset).await?
+        let role = Role::parse(&claims.role).ok_or_else(ApiError::unauthorized)?;
+        let Some(visibility) = project_visibility(&claims, role) else {
+            return Ok(Json(Vec::new()));
+        };
+        visibility
     } else {
-        sqlx::query_as::<_, Project>("SELECT id, name, repository_url, default_branch, max_running_jobs, created_at FROM projects ORDER BY created_at DESC LIMIT $1 OFFSET $2")
-            .bind(limit)
-            .bind(offset)
-            .fetch_all(db)
-            .await
-            .map_err(ApiError::internal)?
+        ProjectVisibility::All
     };
+    let projects = cicd_infra::projects::list_projects(db, visibility, limit, offset)
+        .await
+        .map_err(ApiError::internal)?;
     Ok(Json(projects))
+}
+
+fn project_visibility(claims: &AccessClaims, role: Role) -> Option<ProjectVisibility> {
+    if claims.role == "service_account" {
+        return claims.token_project_id.map(ProjectVisibility::Bound);
+    }
+    Some(match role {
+        Role::Admin => claims.token_project_id.map_or(ProjectVisibility::All, ProjectVisibility::Bound),
+        _ => ProjectVisibility::Member {
+            user_id: claims.sub,
+            project_id: claims.token_project_id,
+        },
+    })
 }
 
 #[utoipa::path(get, path="/api/v1/projects/{project_id}/memberships", tag="memberships", params(("project_id"=Uuid, Path)), responses((status=200, body=[ProjectMembership]), (status=404)))]
@@ -578,6 +594,40 @@ mod tests {
         routing::{patch, post},
     };
     use tower::ServiceExt;
+
+    #[test]
+    fn project_list_respects_credential_binding_and_principal_kind() {
+        let user_id = Uuid::new_v4();
+        let project_id = Uuid::new_v4();
+        let mut claims: AccessClaims = serde_json::from_value(serde_json::json!({
+            "sub": user_id, "role": "service_account", "iat": 0
+        }))
+        .unwrap();
+        assert_eq!(project_visibility(&claims, Role::Developer), None);
+        claims.token_project_id = Some(project_id);
+        assert_eq!(
+            project_visibility(&claims, Role::Developer),
+            Some(ProjectVisibility::Bound(project_id))
+        );
+        claims.role = "developer".into();
+        assert_eq!(
+            project_visibility(&claims, Role::Developer),
+            Some(ProjectVisibility::Member {
+                user_id,
+                project_id: Some(project_id)
+            })
+        );
+        claims.role = "admin".into();
+        assert_eq!(
+            project_visibility(&claims, Role::Admin),
+            Some(ProjectVisibility::Bound(project_id))
+        );
+        claims.token_project_id = None;
+        assert_eq!(
+            project_visibility(&claims, Role::Admin),
+            Some(ProjectVisibility::All)
+        );
+    }
 
     #[test]
     fn default_agent_projection_requires_installed_subjects_and_rejects_invalid_map() {

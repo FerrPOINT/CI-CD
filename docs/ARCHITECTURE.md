@@ -228,6 +228,26 @@ commit. Ручной тест `external_runner_protocol_claims_acknowledges_rene
 таймауты проверок. Сопоставление и ответ HTTP при недоступной БД покрыты
 unit-тестами.
 
+### Проектный доступ и список проектов
+
+`backend/src/api/authz_mw.rs` распознаёт ресурс по маршруту и применяет
+ограничения учётных данных. `backend/infra/src/project_access.rs` связывает
+ресурс с проектом и читает его роли и связь с репозиторием. Проверку
+доступа человека к репозиторию в `backend/src/repository_catalog.rs`
+используют HTTP API, Git Smart HTTP и worker рабочих окружений. Git
+проверяет Git scopes и срок действия учётных данных на своей границе.
+
+В `GET /api/v1/projects` маршрут из `backend/src/api/projects_routes.rs`
+определяет видимость по типу учётных данных и привязке к проекту.
+`backend/infra/src/projects.rs` применяет это ограничение до пагинации.
+Для пользовательского токена с привязкой действуют членство в проекте
+или общий каталог. Видимость через активное членство в tenant применяется
+к пользовательскому списку без привязки. Режимы проверяет unit-тест
+`project_list_respects_credential_binding_and_principal_kind`.
+Целевые PostgreSQL-сценарии в `backend/tests/integration_db.rs` —
+`scoped_api_tokens_limit_project_routes_and_soft_revoke` и
+`service_account_tokens_authenticate_as_machine_principal`.
+
 ```text
 CI-CD/
 ├── backend/

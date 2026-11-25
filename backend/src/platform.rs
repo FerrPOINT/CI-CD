@@ -3587,8 +3587,9 @@ async fn validate_token_owner_and_project(
     if role == crate::authz::Role::Admin.as_str() {
         return Ok(());
     }
-    if crate::api::project_membership_role(pool, user_id, project_id)
-        .await?
+    if cicd_infra::project_access::project_membership_role(pool, user_id, project_id)
+        .await
+        .map_err(ApiError::internal)?
         .is_some()
     {
         Ok(())

@@ -5,16 +5,6 @@ use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use uuid::Uuid;
 
-#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
-pub(crate) struct Project {
-    pub(crate) id: Uuid,
-    pub(crate) name: String,
-    pub(crate) repository_url: String,
-    pub(crate) default_branch: String,
-    /// K4.3 dispatch cap: null = unlimited.
-    pub(crate) max_running_jobs: Option<i32>,
-    pub(crate) created_at: DateTime<Utc>,
-}
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub(crate) struct CreateProject {
     pub(crate) name: String,

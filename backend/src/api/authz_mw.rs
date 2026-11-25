@@ -1,11 +1,15 @@
 //! AuthN/AuthZ middleware + project/repository scope checks (ADR-0012).
 
-use super::dto::Project;
 use super::{ApiError, AppState, REQUEST_ID, pool};
+use crate::repository_catalog::repository_scope_allows;
 use axum::extract::ConnectInfo;
 use axum::extract::State;
 use axum::http::Extensions;
 use axum::http::Method;
+use cicd_infra::project_access::{
+    ProjectResource, project_for_resource, project_membership_role, project_repository_storage,
+    repository_linked_to_project,
+};
 use sqlx::PgPool;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -375,7 +379,8 @@ pub(crate) async fn require_auth(
                     read_storage.as_deref().ok_or_else(ApiError::forbidden)?,
                     project,
                 )
-                .await?
+                .await
+                .map_err(ApiError::internal)?
             }
             None => true,
         }
@@ -534,17 +539,7 @@ mod native_repository_tests {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProjectScopeRef {
-    Project(Uuid),
-    Pipeline(Uuid),
-    Job(Uuid),
-    Artifact(Uuid),
-    Secret(Uuid),
-    Environment(Uuid),
-    Deployment(Uuid),
-    Schedule(Uuid),
-    Webhook(Uuid),
-    OutboxDelivery(Uuid),
-    DevelopmentWorkspace(Uuid),
+    Resource(ProjectResource),
     Repository(String),
     CatalogRepository(Uuid),
 }
@@ -573,34 +568,23 @@ async fn project_scope_allows(
     let Some(pool) = state.pool.as_ref() else {
         return Err(ApiError::unavailable());
     };
-    let scope_ref = match scope_ref {
+    let (_, min_role) = crate::authz::required_role(method, path);
+    let resource = match scope_ref {
+        ProjectScopeRef::Resource(resource) => resource,
+        ProjectScopeRef::Repository(storage) => {
+            return repository_scope_for_claims(pool, &storage, claims, global_role, min_role)
+                .await;
+        }
         ProjectScopeRef::CatalogRepository(id) => {
-            ProjectScopeRef::Repository(crate::repository_catalog::storage_by_id(pool, id).await?)
+            let storage = crate::repository_catalog::storage_by_id(pool, id).await?;
+            return repository_scope_for_claims(pool, &storage, claims, global_role, min_role)
+                .await;
         }
-        other => other,
     };
-    let scope_ref = match scope_ref {
-        ProjectScopeRef::Repository(name) => {
-            if claims.role == "service_account" {
-                return match claims.token_project_id {
-                    Some(project_id) => repository_linked_to_project(pool, &name, project_id).await,
-                    None => Ok(false),
-                };
-            }
-            let (_, min_role) = crate::authz::required_role(method, path);
-            return repository_scope_allows(
-                pool,
-                &name,
-                claims.sub,
-                global_role,
-                min_role,
-                claims.token_project_id,
-            )
-            .await;
-        }
-        other => other,
-    };
-    let Some(project_id) = project_id_for_scope_ref(pool, scope_ref).await? else {
+    let Some(project_id) = project_for_resource(pool, resource)
+        .await
+        .map_err(ApiError::internal)?
+    else {
         return Ok(true);
     };
     if let Some(token_project_id) = claims.token_project_id {
@@ -614,15 +598,9 @@ async fn project_scope_allows(
     if global_role == crate::authz::Role::Admin {
         return Ok(true);
     }
-    let (_, min_role) = crate::authz::required_role(method, path);
-    let storage: Option<String> = sqlx::query_scalar(
-        "SELECT r.storage_name FROM projects p JOIN repository_catalog r ON r.id=p.repository_id WHERE p.id=$1",
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(ApiError::internal)?
-    .flatten();
+    let storage = project_repository_storage(pool, project_id)
+        .await
+        .map_err(ApiError::internal)?;
     if let Some(storage) = storage {
         if global_role >= min_role
             && crate::repository_catalog::shared_human_repository(
@@ -635,10 +613,39 @@ async fn project_scope_allows(
             return Ok(true);
         }
     }
-    let Some(project_role) = project_membership_role(pool, claims.sub, project_id).await? else {
+    let Some(project_role) = project_membership_role(pool, claims.sub, project_id)
+        .await
+        .map_err(ApiError::internal)?
+    else {
         return Ok(false);
     };
     Ok(project_role >= min_role)
+}
+
+async fn repository_scope_for_claims(
+    pool: &PgPool,
+    storage: &str,
+    claims: &cicd_app::auth::AccessClaims,
+    global_role: crate::authz::Role,
+    min_role: crate::authz::Role,
+) -> Result<bool, ApiError> {
+    if claims.role == "service_account" {
+        return match claims.token_project_id {
+            Some(project_id) => repository_linked_to_project(pool, storage, project_id)
+                .await
+                .map_err(ApiError::internal),
+            None => Ok(false),
+        };
+    }
+    repository_scope_allows(
+        pool,
+        storage,
+        claims.sub,
+        global_role,
+        min_role,
+        claims.token_project_id,
+    )
+    .await
 }
 
 fn pull_token_scope(method: &str, route: &str) -> Option<&'static str> {
@@ -714,263 +721,25 @@ pub(crate) fn project_scope_ref(path: &str) -> Option<ProjectScopeRef> {
         _ => {
             let id = segments.next().and_then(|raw| Uuid::parse_str(raw).ok())?;
             match resource {
-                "projects" => Some(ProjectScopeRef::Project(id)),
-                "pipelines" => Some(ProjectScopeRef::Pipeline(id)),
-                "jobs" => Some(ProjectScopeRef::Job(id)),
-                "artifacts" => Some(ProjectScopeRef::Artifact(id)),
-                "secrets" => Some(ProjectScopeRef::Secret(id)),
-                "environments" => Some(ProjectScopeRef::Environment(id)),
-                "deployments" => Some(ProjectScopeRef::Deployment(id)),
-                "schedules" => Some(ProjectScopeRef::Schedule(id)),
-                "webhooks" => Some(ProjectScopeRef::Webhook(id)),
-                "outbox-deliveries" => Some(ProjectScopeRef::OutboxDelivery(id)),
-                "development-workspaces" => Some(ProjectScopeRef::DevelopmentWorkspace(id)),
+                "projects" => Some(ProjectResource::Project(id)),
+                "pipelines" => Some(ProjectResource::Pipeline(id)),
+                "jobs" => Some(ProjectResource::Job(id)),
+                "artifacts" => Some(ProjectResource::Artifact(id)),
+                "secrets" => Some(ProjectResource::Secret(id)),
+                "environments" => Some(ProjectResource::Environment(id)),
+                "deployments" => Some(ProjectResource::Deployment(id)),
+                "schedules" => Some(ProjectResource::Schedule(id)),
+                "webhooks" => Some(ProjectResource::Webhook(id)),
+                "outbox-deliveries" => Some(ProjectResource::OutboxDelivery(id)),
+                "development-workspaces" => Some(ProjectResource::DevelopmentWorkspace(id)),
                 _ => None,
             }
+            .map(ProjectScopeRef::Resource)
         }
     }
 }
 
 /// Checks an already resolved storage identity; public names are resolved at ingress.
-pub(crate) async fn repository_scope_allows(
-    pool: &PgPool,
-    storage: &str,
-    user_id: Uuid,
-    global_role: crate::authz::Role,
-    min_role: crate::authz::Role,
-    token_project_id: Option<Uuid>,
-) -> Result<bool, ApiError> {
-    if global_role >= min_role
-        && crate::repository_catalog::shared_human_repository(pool, storage, token_project_id)
-            .await?
-    {
-        return Ok(true);
-    }
-    if global_role == crate::authz::Role::Admin {
-        return match token_project_id {
-            Some(project_id) => repository_linked_to_project(pool, storage, project_id).await,
-            None => Ok(true),
-        };
-    }
-    let roles = sqlx::query_scalar::<_, String>(
-        "SELECT m.role FROM projects p JOIN project_memberships m ON m.project_id=p.id JOIN repository_catalog r ON r.id=p.repository_id WHERE r.storage_name=$1 AND m.user_id=$2 AND ($3::uuid IS NULL OR p.id=$3)",
-    )
-    .bind(storage)
-    .bind(user_id)
-    .bind(token_project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(ApiError::internal)?;
-    Ok(roles
-        .iter()
-        .filter_map(|role| crate::authz::Role::parse(role))
-        .any(|role| role >= min_role))
-}
-
-pub(crate) async fn repository_linked_to_project(
-    pool: &PgPool,
-    repo: &str,
-    project_id: Uuid,
-) -> Result<bool, ApiError> {
-    sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM projects p JOIN repository_catalog r ON r.id=p.repository_id WHERE p.id=$1 AND r.storage_name=$2)",
-    )
-    .bind(project_id)
-    .bind(repo)
-    .fetch_one(pool)
-    .await
-    .map_err(ApiError::internal)
-}
-
-pub(crate) async fn list_projects_for_claims(
-    pool: &PgPool,
-    claims: &cicd_app::auth::AccessClaims,
-    role: crate::authz::Role,
-    limit: i64,
-    offset: i64,
-) -> Result<Vec<Project>, ApiError> {
-    if claims.role == "service_account" {
-        let Some(project_id) = claims.token_project_id else {
-            return Ok(Vec::new());
-        };
-        return sqlx::query_as::<_, Project>(
-            "SELECT id, name, repository_url, default_branch, max_running_jobs, created_at \
-             FROM projects WHERE id = $3 ORDER BY created_at DESC LIMIT $1 OFFSET $2",
-        )
-        .bind(limit)
-        .bind(offset)
-        .bind(project_id)
-        .fetch_all(pool)
-        .await
-        .map_err(ApiError::internal);
-    }
-    match (role, claims.token_project_id) {
-        (crate::authz::Role::Admin, Some(project_id)) => sqlx::query_as::<_, Project>(
-            "SELECT id, name, repository_url, default_branch, max_running_jobs, created_at \
-                 FROM projects WHERE id = $3 ORDER BY created_at DESC LIMIT $1 OFFSET $2",
-        )
-        .bind(limit)
-        .bind(offset)
-        .bind(project_id)
-        .fetch_all(pool)
-        .await
-        .map_err(ApiError::internal),
-        (crate::authz::Role::Admin, None) => sqlx::query_as::<_, Project>(
-            "SELECT id, name, repository_url, default_branch, max_running_jobs, created_at \
-                 FROM projects ORDER BY created_at DESC LIMIT $1 OFFSET $2",
-        )
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(pool)
-        .await
-        .map_err(ApiError::internal),
-        (_, Some(project_id)) => sqlx::query_as::<_, Project>(
-            "SELECT p.id, p.name, p.repository_url, p.default_branch, p.max_running_jobs, p.created_at \
-                 FROM projects p \
-                 LEFT JOIN project_memberships m ON m.project_id = p.id AND m.user_id = $3 \
-                 WHERE p.id = $4 AND (m.user_id = $3 OR EXISTS(SELECT 1 FROM repository_catalog r JOIN forge_space_catalog c ON c.group_id=r.group_id WHERE r.id=p.repository_id)) \
-                 ORDER BY p.created_at DESC LIMIT $1 OFFSET $2",
-        )
-        .bind(limit)
-        .bind(offset)
-        .bind(claims.sub)
-        .bind(project_id)
-        .fetch_all(pool)
-        .await
-        .map_err(ApiError::internal),
-        (_, None) => sqlx::query_as::<_, Project>(
-            // Tenant visibility (AUTHORIZATION target, bounded step): active
-            // tenant membership implies read access to that tenant's projects
-            // alongside the user's direct project memberships.
-            "SELECT DISTINCT p.id, p.name, p.repository_url, p.default_branch, p.max_running_jobs, p.created_at \
-                 FROM projects p \
-                 LEFT JOIN project_memberships m ON m.project_id = p.id AND m.user_id = $3 \
-                 LEFT JOIN tenant_memberships tm ON tm.user_id = $3 AND tm.tenant_id = p.tenant_id \
-                 LEFT JOIN tenants t ON t.id = p.tenant_id \
-                 WHERE m.user_id = $3 \
-                    OR (p.tenant_id IS NOT NULL AND tm.user_id = $3 AND t.status = 'active') \
-                    OR EXISTS(SELECT 1 FROM repository_catalog r JOIN forge_space_catalog c ON c.group_id=r.group_id WHERE r.id=p.repository_id) \
-                 ORDER BY p.created_at DESC LIMIT $1 OFFSET $2",
-        )
-        .bind(limit)
-        .bind(offset)
-        .bind(claims.sub)
-        .fetch_all(pool)
-        .await
-        .map_err(ApiError::internal),
-    }
-}
-
-async fn project_id_for_scope_ref(
-    pool: &PgPool,
-    scope_ref: ProjectScopeRef,
-) -> Result<Option<Uuid>, ApiError> {
-    match scope_ref {
-        ProjectScopeRef::Project(id) => Ok(Some(id)),
-        ProjectScopeRef::Pipeline(id) => {
-            sqlx::query_scalar("SELECT project_id FROM pipelines WHERE id = $1")
-                .bind(id)
-                .fetch_optional(pool)
-                .await
-                .map_err(ApiError::internal)
-        }
-        ProjectScopeRef::Job(id) => sqlx::query_scalar(
-            "SELECT p.project_id FROM jobs j \
-             JOIN stages s ON s.id = j.stage_id \
-             JOIN pipelines p ON p.id = s.pipeline_id \
-             WHERE j.id = $1",
-        )
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-        .map_err(ApiError::internal),
-        ProjectScopeRef::Artifact(id) => sqlx::query_scalar(
-            "SELECT p.project_id FROM artifacts a \
-             JOIN jobs j ON j.id = a.job_id \
-             JOIN stages s ON s.id = j.stage_id \
-             JOIN pipelines p ON p.id = s.pipeline_id \
-             WHERE a.id = $1",
-        )
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-        .map_err(ApiError::internal),
-        ProjectScopeRef::Secret(id) => {
-            sqlx::query_scalar("SELECT project_id FROM project_secrets WHERE id = $1")
-                .bind(id)
-                .fetch_optional(pool)
-                .await
-                .map_err(ApiError::internal)
-        }
-        ProjectScopeRef::Environment(id) => {
-            sqlx::query_scalar("SELECT project_id FROM environments WHERE id = $1")
-                .bind(id)
-                .fetch_optional(pool)
-                .await
-                .map_err(ApiError::internal)
-        }
-        ProjectScopeRef::Deployment(id) => sqlx::query_scalar(
-            "SELECT e.project_id FROM deployments d \
-             JOIN environments e ON e.id = d.environment_id \
-             WHERE d.id = $1",
-        )
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-        .map_err(ApiError::internal),
-        ProjectScopeRef::Schedule(id) => {
-            sqlx::query_scalar("SELECT project_id FROM schedules WHERE id = $1")
-                .bind(id)
-                .fetch_optional(pool)
-                .await
-                .map_err(ApiError::internal)
-        }
-        ProjectScopeRef::Webhook(id) => {
-            sqlx::query_scalar("SELECT project_id FROM webhooks WHERE id = $1")
-                .bind(id)
-                .fetch_optional(pool)
-                .await
-                .map_err(ApiError::internal)
-        }
-        ProjectScopeRef::DevelopmentWorkspace(id) => sqlx::query_scalar(
-            "SELECT project_id FROM development_workspaces WHERE id=$1",
-        ).bind(id).fetch_optional(pool).await.map_err(ApiError::internal),
-        ProjectScopeRef::OutboxDelivery(id) => sqlx::query_scalar(
-            "SELECT COALESCE( \
-                m.project_id, \
-                CASE WHEN m.payload->>'project_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (m.payload->>'project_id')::uuid END, \
-                CASE WHEN e.payload->>'project_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (e.payload->>'project_id')::uuid END, \
-                p.project_id \
-            ) \
-             FROM outbox_messages m \
-             JOIN domain_events e ON e.id = m.event_id \
-             LEFT JOIN pipelines p ON p.id = e.aggregate_id AND e.aggregate_type = 'pipeline' \
-             WHERE m.id = $1",
-        )
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-        .map_err(ApiError::internal),
-        ProjectScopeRef::Repository(_) | ProjectScopeRef::CatalogRepository(_) => Ok(None),
-    }
-}
-
-pub(crate) async fn project_membership_role(
-    pool: &PgPool,
-    user_id: Uuid,
-    project_id: Uuid,
-) -> Result<Option<crate::authz::Role>, ApiError> {
-    let role = sqlx::query_scalar::<_, String>(
-        "SELECT role FROM project_memberships WHERE user_id = $1 AND project_id = $2",
-    )
-    .bind(user_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(ApiError::internal)?;
-    Ok(role.and_then(|value| crate::authz::Role::parse(&value)))
-}
-
 /// JWT access tokens are bound to `sessions.id`; PATs (`cicd_...`) are
 /// resolved against api_tokens and carry explicit token scopes/bindings.
 async fn verified_bearer_identity(

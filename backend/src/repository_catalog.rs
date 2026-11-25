@@ -4,6 +4,7 @@ use axum::{
     Json,
     extract::{Path, Query, State},
 };
+use cicd_infra::project_access::{repository_linked_to_project, repository_membership_allows};
 use pdlc_shared::{
     resource_context::{SpaceRepositoryItem, SpaceRepositoryPage},
     space_access::SpaceRef,
@@ -369,6 +370,30 @@ pub(crate) async fn resolve_hosted(pool: &PgPool, raw: &str) -> Result<HostedRep
     })
 }
 
+pub(crate) async fn repository_scope_allows(
+    pool: &PgPool,
+    storage: &str,
+    user_id: Uuid,
+    global_role: crate::authz::Role,
+    min_role: crate::authz::Role,
+    token_project_id: Option<Uuid>,
+) -> Result<bool, ApiError> {
+    if global_role >= min_role && shared_human_repository(pool, storage, token_project_id).await? {
+        return Ok(true);
+    }
+    if global_role == crate::authz::Role::Admin {
+        return match token_project_id {
+            Some(project_id) => repository_linked_to_project(pool, storage, project_id)
+                .await
+                .map_err(ApiError::internal),
+            None => Ok(true),
+        };
+    }
+    repository_membership_allows(pool, storage, user_id, min_role, token_project_id)
+        .await
+        .map_err(ApiError::internal)
+}
+
 /// Namespace membership is context, not a human ACL. Callers must already have
 /// checked human identity, service scopes and the required global role.
 pub async fn shared_human_repository(
@@ -388,14 +413,9 @@ pub async fn shared_human_repository(
         return Ok(false);
     }
     if let Some(project) = project_token {
-        return sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND repository_id=(SELECT id FROM repository_catalog WHERE storage_name=$2))",
-        )
-        .bind(project)
-        .bind(storage)
-        .fetch_one(pool)
-        .await
-        .map_err(catalog_database_error);
+        return repository_linked_to_project(pool, storage, project)
+            .await
+            .map_err(catalog_database_error);
     }
     Ok(true)
 }

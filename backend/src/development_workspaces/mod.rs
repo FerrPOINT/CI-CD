@@ -138,8 +138,9 @@ async fn require_maintainer(
     configuration: Uuid,
 ) -> Result<(), ApiError> {
     if crate::authz::Role::parse(role).is_some_and(|role| role >= crate::authz::Role::Maintainer)
-        || crate::api::authz_mw::project_membership_role(pool, actor, configuration)
-            .await?
+        || cicd_infra::project_access::project_membership_role(pool, actor, configuration)
+            .await
+            .map_err(ApiError::internal)?
             .is_some_and(|role| role >= crate::authz::Role::Maintainer)
     {
         Ok(())
@@ -406,7 +407,7 @@ pub(crate) async fn detail(
             .fetch_one(pool(&state)?)
             .await
             .map_err(ApiError::internal)?;
-    let writable = crate::api::authz_mw::repository_scope_allows(
+    let writable = crate::repository_catalog::repository_scope_allows(
         pool(&state)?,
         &storage,
         identity.claims.sub,
@@ -800,8 +801,9 @@ async fn can_maintain(
 ) -> Result<bool, ApiError> {
     Ok(crate::authz::Role::parse(&identity.claims.role)
         .is_some_and(|role| role >= crate::authz::Role::Maintainer)
-        || crate::api::authz_mw::project_membership_role(pool, identity.claims.sub, project)
-            .await?
+        || cicd_infra::project_access::project_membership_role(pool, identity.claims.sub, project)
+            .await
+            .map_err(ApiError::internal)?
             .is_some_and(|role| role >= crate::authz::Role::Maintainer))
 }
 fn action_availability(

@@ -485,20 +485,17 @@ async fn check_repo_access(
         let project_id = claims.token_project_id.ok_or_else(ApiError::forbidden)?;
         git_repository_linked_to_project(pool, name, project_id).await?;
         false
-    } else if global_role >= min_role
-        && crate::repository_catalog::shared_human_repository(pool, name, claims.token_project_id)
-            .await?
+    } else if crate::repository_catalog::repository_scope_allows(
+        pool,
+        name,
+        claims.sub,
+        global_role,
+        min_role,
+        claims.token_project_id,
+    )
+    .await?
     {
         global_role == crate::authz::Role::Admin
-    } else if global_role == crate::authz::Role::Admin {
-        if let Some(project_id) = claims.token_project_id {
-            git_repository_linked_to_project(pool, name, project_id).await?;
-        }
-        true
-    } else if git_project_access_allows(pool, name, claims.sub, min_role, claims.token_project_id)
-        .await?
-    {
-        false
     } else {
         return Err(ApiError::forbidden());
     };
@@ -553,34 +550,14 @@ fn basic_password(headers: &HeaderMap) -> Result<Option<String>, ApiError> {
     Ok(None)
 }
 
-async fn git_project_access_allows(
-    pool: &PgPool,
-    repo: &str,
-    user_id: Uuid,
-    min_role: crate::authz::Role,
-    token_project_id: Option<Uuid>,
-) -> Result<bool, ApiError> {
-    let roles = sqlx::query_scalar::<_, String>(
-        "SELECT m.role FROM projects p JOIN project_memberships m ON m.project_id=p.id JOIN repository_catalog r ON r.id=p.repository_id WHERE r.storage_name=$1 AND m.user_id=$2 AND ($3::uuid IS NULL OR p.id=$3)",
-    )
-    .bind(repo)
-    .bind(user_id)
-    .bind(token_project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(ApiError::internal)?;
-    Ok(roles
-        .iter()
-        .filter_map(|role| crate::authz::Role::parse(role))
-        .any(|role| role >= min_role))
-}
-
 async fn git_repository_linked_to_project(
     pool: &PgPool,
     repo: &str,
     project_id: Uuid,
 ) -> Result<(), ApiError> {
-    let linked = crate::api::authz_mw::repository_linked_to_project(pool, repo, project_id).await?;
+    let linked = cicd_infra::project_access::repository_linked_to_project(pool, repo, project_id)
+        .await
+        .map_err(ApiError::internal)?;
     if linked {
         Ok(())
     } else {

@@ -26,11 +26,13 @@ use authz_mw::{
     rate_limit_rule,
 };
 pub(crate) use authz_mw::{
-    bearer_token_has_scope, identity_for_bearer_token, list_projects_for_claims,
-    project_membership_role, rate_limit_mw, request_id_mw, verified_identity_for_bearer_token,
+    bearer_token_has_scope, identity_for_bearer_token, rate_limit_mw, request_id_mw,
+    verified_identity_for_bearer_token,
 };
 #[cfg(test)]
 use axum::http::{Method, header};
+#[cfg(test)]
+use cicd_infra::project_access::ProjectResource;
 pub(crate) use pipelines_routes::create_pipeline_with_vars_idempotent;
 pub(crate) use dto::PageParams;
 use router::build_router_from_env;
@@ -275,7 +277,7 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         cicd_domain::sdlc_workspace::WorkspaceOperationStatus,
         cicd_domain::sdlc_workspace::WorkspaceOperationBlocker,
         cicd_app::auth::LoginRequest, cicd_app::auth::LogoutRequest, cicd_app::auth::LogoutResponse, cicd_app::auth::RefreshRequest, cicd_app::auth::TokenPair,
-        dto::Project, dto::CreateProject, projects_routes::UpdateProject, dto::ProjectMembership, dto::ProjectMembershipInput,
+        cicd_infra::projects::Project, dto::CreateProject, projects_routes::UpdateProject, dto::ProjectMembership, dto::ProjectMembershipInput,
         crate::database_readiness::Readiness,
         crate::database_readiness::MigrationReadiness,
         pipelines_routes::TaskTriggerPipeline, cicd_infra::pipelines::Pipeline, cicd_infra::pipelines::Stage, cicd_infra::pipelines::Job,
@@ -783,79 +785,79 @@ mod tests {
 
         assert_eq!(
             project_scope_ref(&format!("/api/v1/projects/{project_id}/secrets")),
-            Some(ProjectScopeRef::Project(project_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Project(project_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/projects/{project_id}/memberships")),
-            Some(ProjectScopeRef::Project(project_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Project(project_id)))
         );
         assert_eq!(
             project_scope_ref(&format!(
                 "/api/v1/projects/{project_id}/notification-events"
             )),
-            Some(ProjectScopeRef::Project(project_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Project(project_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/projects/{project_id}/outbox-deliveries")),
-            Some(ProjectScopeRef::Project(project_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Project(project_id)))
         );
         assert_eq!(
             project_scope_ref(&format!(
                 "/api/v1/projects/{project_id}/outbox-deliveries/page"
             )),
-            Some(ProjectScopeRef::Project(project_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Project(project_id)))
         );
         assert_eq!(
             project_scope_ref(&format!(
                 "/api/v1/projects/{project_id}/notifications/stream"
             )),
-            Some(ProjectScopeRef::Project(project_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Project(project_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/outbox-deliveries/{webhook_id}")),
-            Some(ProjectScopeRef::OutboxDelivery(webhook_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::OutboxDelivery(webhook_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/outbox-deliveries/{webhook_id}/requeue")),
-            Some(ProjectScopeRef::OutboxDelivery(webhook_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::OutboxDelivery(webhook_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/pipelines/{pipeline_id}/retry")),
-            Some(ProjectScopeRef::Pipeline(pipeline_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Pipeline(pipeline_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/jobs/{job_id}/attempts")),
-            Some(ProjectScopeRef::Job(job_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Job(job_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/artifacts/{artifact_id}/download")),
-            Some(ProjectScopeRef::Artifact(artifact_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Artifact(artifact_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/secrets/{secret_id}")),
-            Some(ProjectScopeRef::Secret(secret_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Secret(secret_id)))
         );
         assert_eq!(
             project_scope_ref(&format!(
                 "/api/v1/environments/{environment_id}/deployments"
             )),
-            Some(ProjectScopeRef::Environment(environment_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Environment(environment_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/deployments/{deployment_id}/approvals")),
-            Some(ProjectScopeRef::Deployment(deployment_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Deployment(deployment_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/deployments/{deployment_id}/rollback")),
-            Some(ProjectScopeRef::Deployment(deployment_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Deployment(deployment_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/schedules/{schedule_id}")),
-            Some(ProjectScopeRef::Schedule(schedule_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Schedule(schedule_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/webhooks/{webhook_id}")),
-            Some(ProjectScopeRef::Webhook(webhook_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Webhook(webhook_id)))
         );
         assert_eq!(
             project_scope_ref("/api/v1/repos/demo/refs"),
