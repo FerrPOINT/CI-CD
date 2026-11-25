@@ -437,13 +437,7 @@ pub(crate) async fn runs(
     } else { None };
     let mut tx = crate::workspace_spaces::view_snapshot(&sync_store.pool).await?;
     let included = if let Some(catalog) = &catalog {
-        let (groups, repositories) = catalog.view_bindings();
-        let predicate = crate::space_admission::view_repository_predicate(3, 4);
-        sqlx::query_scalar(&format!(
-            "SELECT EXISTS(SELECT 1 FROM repository_catalog r
-                WHERE r.id=$1 AND r.group_id=ANY($2::uuid[]) AND {predicate})"
-        )).bind(id).bind(&catalog.groups).bind(groups).bind(repositories)
-            .fetch_one(&mut *tx).await.map_err(ApiError::internal)?
+        crate::workspace_spaces::repository_in_view(&mut tx, id, catalog).await?
     } else {
         true
     };

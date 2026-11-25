@@ -243,6 +243,26 @@ pub(crate) async fn view_snapshot(pool: &PgPool) -> Result<sqlx::Transaction<'_,
     Ok(tx)
 }
 
+pub(crate) async fn repository_in_view(
+    snapshot: &mut sqlx::PgConnection,
+    repository_id: Uuid,
+    catalog: &CatalogRead,
+) -> Result<bool, ApiError> {
+    let (groups, repositories) = catalog.view_bindings();
+    let predicate = view_repository_predicate(3, 4);
+    sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT 1 FROM repository_catalog r
+            WHERE r.id=$1 AND r.group_id=ANY($2::uuid[]) AND {predicate})"
+    ))
+    .bind(repository_id)
+    .bind(&catalog.groups)
+    .bind(groups)
+    .bind(repositories)
+    .fetch_one(snapshot)
+    .await
+    .map_err(ApiError::internal)
+}
+
 pub(crate) const REPOSITORY_CANDIDATE_PROBE: i64 = VIEW_REPOSITORY_PAGE_SIZE as i64 + 1;
 
 pub(crate) fn bounded_repository_candidates(mut ids: Vec<Uuid>) -> Option<Vec<Uuid>> {
