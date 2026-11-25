@@ -1,7 +1,7 @@
 import { transportViewSelection } from '@pdlc/ui/lib'
-import { api } from './client'
+import { api } from '@/api/client'
 
-import type { components } from './schema'
+import type { components } from '@/api/schema'
 export type SyncDirection = components['schemas']['RepositorySyncDirection']
 export type SyncSettings = components['schemas']['RepositorySyncSettings']
 export type SyncRun = components['schemas']['RepositorySyncSyncRun']

@@ -41,7 +41,7 @@ import { QueryState } from "@/shared/ui/query-state";
 
 import { useDebouncedValue } from "@pdlc/ui/lib";
 
-import { PullRequestActions } from "./actions";
+import { PullRequestActions } from "@/features/pull-request";
 
 const pageSize = 20;
 const pullRequestStatuses: PullRequestStatus[] = ["open", "closed", "merged"];

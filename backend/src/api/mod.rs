@@ -17,6 +17,7 @@ pub(crate) mod jobs_routes;
 pub(crate) mod pipelines_routes;
 pub(crate) mod projects_routes;
 pub(crate) mod readiness;
+pub mod repository_sync_routes;
 pub(crate) mod router;
 pub(crate) mod sdlc_workspace;
 #[cfg(test)]
@@ -86,11 +87,11 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::development_workspaces::operations,
         crate::development_workspaces::operation,
         crate::development_workspaces::reconcile,
-        crate::repository_sync::list, crate::repository_sync::get_connection,
-        crate::repository_sync::save_connection, crate::repository_sync::check,
-        crate::repository_sync::start, crate::repository_sync::runs,
-        crate::repository_sync::run, crate::repository_sync::refs,
-        crate::repository_sync::get_schedule, crate::repository_sync::save_schedule,
+        repository_sync_routes::list, repository_sync_routes::get_connection,
+        repository_sync_routes::save_connection, repository_sync_routes::check,
+        repository_sync_routes::start, repository_sync_routes::runs,
+        repository_sync_routes::run, repository_sync_routes::refs,
+        repository_sync_routes::get_schedule, repository_sync_routes::save_schedule,
         crate::workspace_spaces::all_pipelines,
         crate::workspace_spaces::all_summary,
         crate::repository_catalog::all,
@@ -246,10 +247,10 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         cicd_domain::repository_sync::Settings,cicd_domain::repository_sync::SaveConnection,
         cicd_domain::repository_sync::CheckConnection,cicd_domain::repository_sync::CheckResult,
         cicd_domain::repository_sync::Connection,cicd_domain::repository_sync::SyncRun,
-        cicd_domain::repository_sync::RefResult,crate::repository_sync::ConnectionPage,
-        crate::repository_sync::RunPage,crate::repository_sync::RefPage,
+        cicd_domain::repository_sync::RefResult,repository_sync_routes::ConnectionPage,
+        repository_sync_routes::RunPage,repository_sync_routes::RefPage,
         cicd_domain::repository_sync::Schedule,cicd_domain::repository_sync::SaveSchedule,
-        crate::repository_sync::ScheduleStatus,
+        repository_sync_routes::ScheduleStatus,
         cicd_domain::sdlc_workspace::WorkspaceOperationRequest,
         cicd_domain::sdlc_workspace::WorkspaceTaskBinding,
         cicd_domain::sdlc_workspace::TaskWorkspaceIntent,
@@ -557,6 +558,20 @@ impl From<cicd_app::auth::AuthError> for ApiError {
             | cicd_app::auth::AuthError::Invalid
             | cicd_app::auth::AuthError::NotConfigured => ApiError::unauthorized(),
             cicd_app::auth::AuthError::Db(e) => ApiError::internal(e),
+        }
+    }
+}
+
+impl From<cicd_app::repository_sync::Error> for ApiError {
+    fn from(error: cicd_app::repository_sync::Error) -> Self {
+        use cicd_app::repository_sync::Error;
+
+        match error {
+            Error::Invalid(message) => Self::bad_request(message),
+            Error::Conflict(message) => Self::conflict(message),
+            Error::NotFound => Self::not_found(),
+            Error::Forbidden => Self::forbidden(),
+            Error::Unavailable(message) => Self::service_unavailable(message),
         }
     }
 }

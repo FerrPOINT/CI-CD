@@ -52,7 +52,7 @@ import {
   type SyncConnection,
   type SyncRun,
   type SyncSettings,
-} from "@/api/repository-sync";
+} from "./api";
 import type { components } from "@/api/schema";
 import { useNamespaceRef } from "@/widgets/namespace-context";
 

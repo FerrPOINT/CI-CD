@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { repositorySync, type SyncSchedule } from "@/api/repository-sync";
+import { repositorySync, type SyncSchedule } from "@/features/repository-sync";
 import { ApiError } from "@/api/client";
 import { SyncSchedulePanel } from "./sync-schedule";
 import "@/shared/i18n/config";

@@ -5,7 +5,7 @@ import {
   LoadingState, Notice, SectionHeader, UnsavedChangesGuard,
 } from "@pdlc/ui/ui";
 import { ApiError, apiRetry } from "@/api/client";
-import { repositorySync, syncScheduleKey, type SaveSyncSchedule, type SyncSchedule } from "@/api/repository-sync";
+import { repositorySync, syncScheduleKey, type SaveSyncSchedule, type SyncSchedule } from "@/features/repository-sync";
 import { useAuth } from "@/shared/auth/auth-provider";
 
 export function SyncSchedulePanel() {

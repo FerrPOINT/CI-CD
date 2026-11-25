@@ -6,7 +6,7 @@ import { ResourceStateView, NamespaceLink as Link, Button } from "@pdlc/ui/ui";
 import { useTranslation } from "react-i18next";
 import { ShieldAlert } from "lucide-react";
 
-export function ForbiddenPage() {
+export function ForbiddenState() {
   const { t } = useTranslation();
   return (
     <ResourceStateView

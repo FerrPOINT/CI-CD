@@ -300,8 +300,7 @@ impl PgSyncStore {
         decode(value)
     }
     pub async fn signal(&self, repository: Uuid) -> Result<(), Error> {
-        sqlx::query("UPDATE repository_sync_connections SET dirty=true WHERE repository_id=$1 AND (settings->>'automatic')::boolean AND settings->>'direction'<>'disabled'").bind(repository).execute(&self.pool).await.map_err(db)?;
-        Ok(())
+        mark_repository_dirty(&self.pool, repository).await
     }
     pub async fn schedule(&self, on_change: bool) -> Result<(), Error> {
         let mut tx = self.pool.begin().await.map_err(db)?;
@@ -676,4 +675,13 @@ impl Store for ConnectionStore<'_> {
         tx.commit().await.map_err(db)?;
         decode(value)
     }
+}
+
+pub async fn mark_repository_dirty(pool: &PgPool, repository: Uuid) -> Result<(), Error> {
+    sqlx::query("UPDATE repository_sync_connections SET dirty=true WHERE repository_id=$1 AND (settings->>'automatic')::boolean AND settings->>'direction'<>'disabled'")
+        .bind(repository)
+        .execute(pool)
+        .await
+        .map_err(db)?;
+    Ok(())
 }

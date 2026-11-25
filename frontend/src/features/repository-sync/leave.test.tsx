@@ -17,7 +17,7 @@ import {
   repositorySync,
   type SyncConnection,
   type SyncRun,
-} from '@/api/repository-sync'
+} from './api'
 import { RepositorySyncPage, RepositorySyncEditor } from './index'
 import '@/shared/i18n/config'
 

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { acceptSso, clearSession } from './auth'
-import { ApiError, apiRetry } from './client'
+import { acceptSso, clearSession } from '@/api/auth'
+import { ApiError, apiRetry } from '@/api/client'
 import {
   repositorySync,
   type Page,
@@ -9,7 +9,7 @@ import {
   type SyncRef,
   type SyncRun,
   type SyncSettings,
-} from './repository-sync'
+} from './'
 
 type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 

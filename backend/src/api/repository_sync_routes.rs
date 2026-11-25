@@ -7,7 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use cicd_app::repository_sync::{self as app, Access, Error, ScheduleStore};
+use cicd_app::repository_sync::{self as app, Access, ScheduleStore};
 use cicd_domain::repository_sync::*;
 use cicd_infra::{
     repository_sync::{PgSyncStore, SyncListFilter},
@@ -17,9 +17,6 @@ use cicd_infra::{
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, atomic::AtomicBool};
 use uuid::Uuid;
-#[path = "repository_sync_worker.rs"]
-mod worker;
-pub use worker::supervisor;
 
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ConnectionPage {
@@ -65,15 +62,6 @@ pub struct SyncRunsQuery {
     pub connection_id: Option<Uuid>,
 }
 
-pub(crate) fn api_error(error: Error) -> ApiError {
-    match error {
-        Error::Invalid(message) => ApiError::bad_request(message),
-        Error::Conflict(message) => ApiError::conflict(message),
-        Error::NotFound => ApiError::not_found(),
-        Error::Forbidden => ApiError::forbidden(),
-        Error::Unavailable(message) => ApiError::service_unavailable(message),
-    }
-}
 pub(crate) fn store(state: &AppState) -> Result<PgSyncStore, ApiError> {
     Ok(PgSyncStore {
         pool: state.pool.clone().ok_or_else(ApiError::unavailable)?,
@@ -103,7 +91,7 @@ async fn authorize(
         store(state)?
             .authorize(repository, access, write)
             .await
-            .map_err(api_error)?;
+            ?;
     }
     let repo = crate::repository_catalog::get_core(state, repository, None)
         .await?
@@ -192,7 +180,7 @@ pub(crate) async fn list(
     {
         let ids = filter.repository_candidates(
             pool, access.project_id, selected_spaces, crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE,
-        ).await.map_err(api_error)?;
+        ).await?;
         crate::workspace_spaces::bounded_repository_candidates(ids)
     } else { None };
     let admission = if scoped || enforced {
@@ -210,13 +198,13 @@ pub(crate) async fn list(
     if let Some(expected) = candidates.as_deref() {
         let actual = filter.repository_candidates(
             &mut *tx, access.project_id, selected_spaces, crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE,
-        ).await.map_err(api_error)?;
+        ).await?;
         crate::workspace_spaces::check_repository_candidates(expected, &actual)?;
     }
     let (mut items, total) = sync_store
         .list(&mut tx, access, &filter, query.limit.unwrap_or(20), query.offset.unwrap_or(0),
             admitted_groups, view_groups, bindings)
-        .await.map_err(api_error)?;
+        .await?;
     tx.commit().await.map_err(ApiError::internal)?;
     // Apply the owner's signed namespace projection validation, not just display data.
     for item in &mut items {
@@ -262,7 +250,7 @@ pub(crate) async fn get_connection(
     let mut connection = sync_store
         .connection_at(id, query.connection_id.unwrap_or(id), access)
         .await
-        .map_err(api_error)?
+        ?
         .unwrap_or(Connection {
             id: query.connection_id.unwrap_or(id),
             repository_id: id,
@@ -327,7 +315,7 @@ pub(crate) async fn save_connection(
         &state.config.git_sync.allowed_gitlab_origins,
     )
     .await
-    .map_err(api_error)?;
+    ?;
     result.can_manage_protected_branch_updates = access.can_manage_protected_branch_updates();
     Ok(Json(result))
 }
@@ -354,7 +342,7 @@ pub(crate) async fn check(
         input.token.as_deref(),
     )
     .await
-    .map_err(api_error)?;
+    ?;
     let storage = crate::repository_catalog::storage_by_id(
         state.pool.as_ref().ok_or_else(ApiError::unavailable)?,
         id,
@@ -364,14 +352,14 @@ pub(crate) async fn check(
     let guard = Arc::new(
         MutationGuard::acquire(&state.git.root, id)
             .await
-            .map_err(api_error)?,
+            ?,
     );
     crate::space_admission::require_write(permit.as_ref().map(|value| &value.0))?;
     let write = matches!(input.settings.direction, Direction::Push | Direction::Both);
     // Checks have no durable run UUID. Scope their scratch to the repository so
     // the next check can recover it after an API crash, under the same OS guard.
     let check_root = state.git.root.join(".forge-sync-checks");
-    GitSession::clean_recovered_scratch(&check_root, id).map_err(api_error)?;
+    GitSession::clean_recovered_scratch(&check_root, id)?;
     let canceled = Arc::new(AtomicBool::new(false));
     let mut git = GitSession::new(
         &check_root,
@@ -383,13 +371,13 @@ pub(crate) async fn check(
         canceled.clone(),
     )
     .await
-    .map_err(api_error)?;
+    ?;
     git.guard = Some(guard);
     let action = git.check(write);
     tokio::pin!(action);
     let result = if let Some(permit) = permit.as_ref() {
         tokio::select! {
-            result = &mut action => result.map_err(api_error)?,
+            result = &mut action => result?,
             _ = tokio::time::sleep_until(permit.proof().monotonic_deadline().into()) => {
                 canceled.store(true, std::sync::atomic::Ordering::SeqCst);
                 // Drain the owned Git process before releasing its guard/lease.
@@ -398,7 +386,7 @@ pub(crate) async fn check(
             }
         }
     } else {
-        action.await.map_err(api_error)?
+        action.await?
     };
     Ok(Json(result))
 }
@@ -426,7 +414,7 @@ pub(crate) async fn start(
             Some((operation(&headers)?, access)),
         )
         .await
-        .map_err(api_error)?;
+        ?;
     Ok((StatusCode::ACCEPTED, Json(run)))
 }
 #[utoipa::path(get,operation_id="forge_repository_sync_runs",path="/api/v1/catalog/repositories/{id}/sync/runs",tag="repository-sync",params(("id"=Uuid,Path),SyncRunsQuery),responses((status=200,body=RunPage)))]
@@ -466,7 +454,7 @@ pub(crate) async fn runs(
             query.connection_id.unwrap_or(id),
             query.limit.unwrap_or(20),
             query.offset.unwrap_or(0),
-        ).await.map_err(api_error)?
+        ).await?
     } else {
         (Vec::new(), 0)
     };
@@ -486,7 +474,7 @@ pub(crate) async fn run(
     Query(query): Query<SyncQuery>,
 ) -> Result<Json<SyncRun>, ApiError> {
     authorize(&state, id, &claims, false, common.is_some()).await?;
-    let run = store(&state)?.run(id, run_id).await.map_err(api_error)?;
+    let run = store(&state)?.run(id, run_id).await?;
     if query
         .connection_id
         .is_some_and(|connection| connection != run.connection_id)
@@ -504,7 +492,7 @@ pub(crate) async fn refs(
     Query(query): Query<SyncQuery>,
 ) -> Result<Json<RefPage>, ApiError> {
     authorize(&state, id, &claims, false, common.is_some()).await?;
-    let run = store(&state)?.run(id, run_id).await.map_err(api_error)?;
+    let run = store(&state)?.run(id, run_id).await?;
     if query
         .connection_id
         .is_some_and(|connection| connection != run.connection_id)
@@ -514,7 +502,7 @@ pub(crate) async fn refs(
     let (items, total) = store(&state)?
         .refs(run_id, query.limit.unwrap_or(50), query.offset.unwrap_or(0))
         .await
-        .map_err(api_error)?;
+        ?;
     Ok(Json(RefPage { items, total }))
 }
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]
@@ -556,7 +544,7 @@ pub(crate) async fn get_schedule(
     let policy = store(&state)?
         .read_schedule(schedule_defaults(&state))
         .await
-        .map_err(api_error)?;
+        ?;
     Ok(Json(schedule_status(&state, policy)))
 }
 #[utoipa::path(put,operation_id="forge_repository_sync_schedule_save",path="/api/v1/repository-sync-schedule",tag="repository-sync",params(("Idempotency-Key"=Uuid,Header)),request_body=SaveSchedule,responses((status=200,body=ScheduleStatus),(status=400),(status=403),(status=409)))]
@@ -577,12 +565,12 @@ pub(crate) async fn save_schedule(
         schedule_defaults(&state),
     )
     .await
-    .map_err(api_error)?;
+    ?;
     // A replay confirms its original command, but the form must display the current policy.
     let current = sync_store
         .read_schedule(schedule_defaults(&state))
         .await
-        .map_err(api_error)?;
+        ?;
     Ok(Json(schedule_status(&state, current)))
 }
 
@@ -610,15 +598,4 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/api/v1/catalog/repositories/{id}/sync/runs/{run_id}/refs",
             get(refs),
         )
-}
-
-pub(crate) async fn signal(pool: &sqlx::PgPool, repository: Uuid) {
-    let store = PgSyncStore {
-        pool: pool.clone(),
-        worker_enabled: false,
-        interval_seconds: 300,
-    };
-    if store.signal(repository).await.is_err() {
-        tracing::warn!(%repository,"sync change signal unavailable; periodic reconciliation will recover");
-    }
 }

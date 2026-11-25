@@ -1,9 +1,22 @@
 //! Existing worker-role composition. Git effects are journaled before subprocess execution.
-use super::*;
-use cicd_app::repository_sync::{Crypto, Store};
-use cicd_domain::repository_sync::{RefPlan, plan_ref};
+use axum::http::StatusCode;
+use cicd_app::repository_sync::{Crypto, Error, Store};
+use cicd_domain::repository_sync::*;
+use cicd_infra::{
+    repository_sync::PgSyncStore,
+    secrets::Secrets,
+    sync_git::{GitSession, MutationGuard},
+};
 use sqlx::PgPool;
-use std::{collections::BTreeSet, sync::atomic::Ordering, time::Duration};
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use uuid::Uuid;
 
 struct Heartbeat(tokio::task::JoinHandle<()>);
 impl Drop for Heartbeat {

@@ -1508,7 +1508,7 @@ mod workspace_deploy_parser_tests {
     fn legacy_jobs_cannot_ignore_a_deployment_declaration() {
         let raw = "stages:\n  - name: verify\n    jobs:\n      - name: verify\n        command: echo must-not-run\n        workspace_deploy:\n          compose: compose.json\n          images_manifest: images.json\n";
         let error = parse_pipeline_config(Some(raw)).err().unwrap();
-        assert!(error.contains("workspace_deploy execution is unavailable"));
+        assert!(error.contains("unknown field `stages`"));
     }
 
     #[test]
@@ -2513,12 +2513,6 @@ jobs:
             (
                 format!(
                     "version: 1\ndefaults:\n  image: {default_image}\njobs:\n  build:\n    image: {job_image}\n    commands: [echo build]\n"
-                ),
-                &job_image,
-            ),
-            (
-                format!(
-                    "stages:\n  - name: build\n    jobs:\n      - name: build\n        image: {job_image}\n        command: echo build\n"
                 ),
                 &job_image,
             ),

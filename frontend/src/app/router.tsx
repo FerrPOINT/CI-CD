@@ -13,12 +13,12 @@ import { AuthProvider } from "@/shared/auth/auth-provider";
 import { ProtectedRoute } from "@/shared/auth/protected-route";
 
 const RepositorySyncsPage = lazy(() =>
-  import("@/pages/repository-syncs").then((m) => ({
+  import("@/features/repository-sync").then((m) => ({
     default: m.RepositorySyncsPage,
   })),
 );
 const RepositorySyncPage = lazy(() =>
-  import("@/pages/repository-syncs").then((m) => ({
+  import("@/features/repository-sync").then((m) => ({
     default: m.RepositorySyncPage,
   })),
 );
@@ -41,7 +41,7 @@ const RepositoriesPage = lazy(() =>
   import("@/pages/repositories").then((m) => ({ default: m.RepositoriesPage })),
 );
 const RepositoryBrowserPage = lazy(() =>
-  import("@/pages/repository-browser").then((m) => ({
+  import("@/features/repository-browser").then((m) => ({
     default: m.RepositoryBrowserPage,
   })),
 );
@@ -68,7 +68,7 @@ const SsoCallbackPage = lazy(() =>
   import("@/pages/sso-callback").then((m) => ({ default: m.SsoCallbackPage })),
 );
 const ForbiddenPage = lazy(() =>
-  import("@/pages/forbidden").then((m) => ({ default: m.ForbiddenPage })),
+  import("@/shared/ui/forbidden-state").then((m) => ({ default: m.ForbiddenState })),
 );
 const RunnersPage = lazy(() =>
   import("@/pages/runners").then((m) => ({ default: m.RunnersPage })),

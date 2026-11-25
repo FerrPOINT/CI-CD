@@ -14,7 +14,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ApiError } from '@/api/client'
 import * as apiClient from '@/api/client'
 import type { components } from '@/api/schema'
-import { repositorySync, type SyncConnection, type SyncRun } from '@/api/repository-sync'
+import { repositorySync, type SyncConnection, type SyncRun } from './api'
 import {
   RepositorySyncEditor,
   RepositorySyncsPage,

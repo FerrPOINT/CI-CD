@@ -27,6 +27,15 @@ mod deadline;
 pub(crate) use deadline::GitDeadline;
 mod receive_hooks;
 
+pub(crate) async fn notify_repository_change(pool: &PgPool, repository: Uuid) {
+    if cicd_infra::repository_sync::mark_repository_dirty(pool, repository)
+        .await
+        .is_err()
+    {
+        tracing::warn!(%repository, "sync change signal unavailable; periodic reconciliation will recover");
+    }
+}
+
 /// PR native effects share the same fixed-clock owner and reference preparation
 /// guard as receive-pack. The detached PR owner holds its lease/MutationGuard.
 pub(crate) async fn pr_output(
@@ -48,7 +57,7 @@ pub(crate) async fn pr_output(
     let mut command = Command::new("git");
     guard
         .inherit(&mut command)
-        .map_err(crate::repository_sync::api_error)?;
+        .map_err(crate::api::ApiError::from)?;
     let hooks = if let Some(deadline) = deadline.filter(|_| args.first() == Some(&"update-ref")) {
         let hooks = receive_hooks::ReceiveHooks::prepare(
             state.pool.as_ref().ok_or_else(ApiError::unavailable)?,
@@ -779,7 +788,7 @@ async fn run_git_service(
             let guard =
                 cicd_infra::sync_git::MutationGuard::acquire(&state.git.root, repository.id)
                     .await
-                    .map_err(crate::repository_sync::api_error)?;
+                    .map_err(crate::api::ApiError::from)?;
             (Some(lease), Some(guard))
         } else {
             (None, None)
@@ -887,7 +896,7 @@ async fn run_git_service_owned(
         if let Some(hooks) = hooks {
             hooks.cleanup();
         }
-        return Err(crate::repository_sync::api_error(error));
+        return Err(crate::api::ApiError::from(error));
     }
     command.arg(service).arg("--stateless-rpc").arg(path);
     let output = deadline::output_spooled(&mut command, body, proof, path).await;
@@ -1123,7 +1132,7 @@ async fn process_git_push(
     // receive-pack owns the shared admission lease. Re-acquiring it here can
     // deadlock behind an archive waiter; pipeline INSERT owns its write guard.
     crate::repository_catalog::require_storage_writable(pool, name).await?;
-    crate::repository_sync::signal(pool, repository_id).await;
+    notify_repository_change(pool, repository_id).await;
     let short_ref = ref_name
         .strip_prefix("refs/heads/")
         .or_else(|| ref_name.strip_prefix("refs/tags/"))

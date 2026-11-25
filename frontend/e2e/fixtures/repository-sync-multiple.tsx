@@ -4,7 +4,7 @@ import { BrowserRouter, Routes, Route } from 'react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '@pdlc/ui/lib'
 import { acceptSso } from '../../src/api/auth'
-import { RepositorySyncPage, RepositorySyncsPage } from '../../src/pages/repository-syncs'
+import { RepositorySyncPage, RepositorySyncsPage } from '../../src/features/repository-sync'
 import '../../src/index.css'
 
 acceptSso('fictional-isolated-browser-session',Date.now()+3_600_000,'fixture')

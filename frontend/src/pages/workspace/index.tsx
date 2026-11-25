@@ -24,8 +24,8 @@ import type { components } from "@/api/schema";
 import { useNamespaceRef } from "@/widgets/namespace-context";
 import { WorkspaceLinks } from "@/widgets/workspace-links";
 import { ExecutionList } from "@/widgets/execution-list";
-import { RepositorySyncsPage } from "@/pages/repository-syncs";
-import { DevelopmentWorkspacesPage } from "@/pages/development-workspaces";
+import { RepositorySyncsPage } from "@/features/repository-sync";
+import { DevelopmentWorkspacesPage } from "@/features/development-workspaces";
 import { WorkspaceRepositories } from "./repositories";
 export function WorkspacePage() {
   const view = useViewSearch();

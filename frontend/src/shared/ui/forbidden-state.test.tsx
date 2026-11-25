@@ -1,7 +1,7 @@
 import { render, screen, fireEvent } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
-import { ForbiddenPage } from "./index";
+import { ForbiddenState } from "./forbidden-state";
 
 function Destination() {
   const location = useLocation();
@@ -19,7 +19,7 @@ describe("Forge forbidden resource", () => {
     render(
       <MemoryRouter initialEntries={["/forbidden" + query]}>
         <Routes>
-          <Route path="/forbidden" element={<ForbiddenPage />} />
+          <Route path="/forbidden" element={<ForbiddenState />} />
           <Route path="/" element={<Destination />} />
         </Routes>
       </MemoryRouter>,

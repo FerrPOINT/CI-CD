@@ -179,6 +179,20 @@ Header и содержит только локальную навигацию. �
 
 ## 3. Структура монорепозитория
 
+### Синхронизация репозиториев
+
+| Участок | Владелец |
+| --- | --- |
+| Список соединений и настройки репозитория | `frontend/src/features/repository-sync/index.ts`, маршруты в `frontend/src/app/router.tsx` |
+| HTTP запросы и типы экрана | `frontend/src/features/repository-sync/index.ts` и `frontend/src/api/schema.d.ts` |
+| Маршруты и DTO | `backend/src/api/repository_sync_routes.rs`, схема `openapi/openapi.yaml` |
+| Прикладные операции и планирование ссылок | `backend/app/src/repository_sync.rs` и `backend/domain/src/repository_sync.rs` |
+| Хранилище, Git-транспорт и управление worker | `backend/infra/src/repository_sync.rs`, `backend/infra/src/sync_git.rs`, `backend/src/repository_sync_worker.rs` |
+| Основные проверки | `frontend/src/features/repository-sync/` и `backend/tests/support/repository_sync*.rs` |
+
+HTTP собирает вход синхронизации и вызывает операции приложения. Worker ведёт
+lease, журнал Git-действий и восстановление исхода по данным хранилища.
+
 ```text
 CI-CD/
 ├── backend/

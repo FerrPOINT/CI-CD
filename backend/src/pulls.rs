@@ -1065,7 +1065,7 @@ async fn pr_action_owned(
         Some(
             cicd_infra::sync_git::MutationGuard::acquire(&state.git.root, repository_id)
                 .await
-                .map_err(crate::repository_sync::api_error)?,
+                .map_err(crate::api::ApiError::from)?,
         )
     } else {
         None
@@ -1353,7 +1353,7 @@ async fn pr_action_owned(
             }
             let updated =
                 complete_merge(pool, &repo, transaction, pr.id, &attempt, write.as_ref()).await?;
-            crate::repository_sync::signal(pool, repository_id).await;
+            crate::git_host::notify_repository_change(pool, repository_id).await;
             Ok(Json(updated))
         }
         "close" => {
@@ -1491,7 +1491,7 @@ async fn recover_merge(
             write,
         )
         .await?;
-        crate::repository_sync::signal(
+        crate::git_host::notify_repository_change(
             state.pool.as_ref().ok_or_else(ApiError::unavailable)?,
             attempt.repository_id,
         )
@@ -1622,7 +1622,7 @@ async fn publish_merge(
         if let Some(guard) = guard {
             guard
                 .inherit(&mut command)
-                .map_err(crate::repository_sync::api_error)?;
+                .map_err(crate::api::ApiError::from)?;
         }
         let mut child = command
             .spawn()

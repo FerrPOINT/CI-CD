@@ -37,8 +37,8 @@ import {
 import type { PullRequestStatus } from "@/api/types";
 import { formatDate } from "@/shared/lib/format";
 import { QueryState } from "@/shared/ui/query-state";
-import { PullRequestActions } from "@/pages/pull-requests/actions";
-import { PullComments } from "./comments";
+import { PullRequestActions } from "@/features/pull-request";
+import { PullComments } from "@/features/pull-request";
 
 const statusTones = {
   open: "info",

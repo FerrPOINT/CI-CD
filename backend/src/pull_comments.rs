@@ -285,7 +285,7 @@ pub(crate) async fn create(
     };
     let _git_guard = cicd_infra::sync_git::MutationGuard::acquire(&state.git.root, id)
         .await
-        .map_err(crate::repository_sync::api_error)?;
+        .map_err(crate::api::ApiError::from)?;
     let mut tx = pool.begin().await.map_err(ApiError::internal)?;
     let native_clock = if let Some(identity) = native {
         Some(

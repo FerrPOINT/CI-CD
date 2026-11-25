@@ -45,7 +45,7 @@ import { useTranslation } from "react-i18next";
 import { useDebouncedValue, useScrollViewport } from "@pdlc/ui/lib";
 import { ApiError } from "@/api/client";
 import { ConfigurationContext } from "@/widgets/configuration-context";
-import { ForbiddenPage } from "@/pages/forbidden";
+import { ForbiddenState } from "@/shared/ui/forbidden-state";
 import {
   usePipeline,
   useUpdateJobStatus,
@@ -105,7 +105,7 @@ export function PipelineDetailPage() {
   if (isLoading) return <LoadingState message={t("common.loading")} />;
   if (error && !data) {
     if (error instanceof ApiError && error.status === 403)
-      return <ForbiddenPage />;
+      return <ForbiddenState />;
     return (
       <Notice
         role="alert"
