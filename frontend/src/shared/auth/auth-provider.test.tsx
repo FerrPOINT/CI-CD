@@ -132,7 +132,7 @@ describe("AuthProvider", () => {
     expect(authMod.sessionRevision()).toBe(revision);
     expect(screen.getByRole("textbox", { name: "Draft" })).toBe(draft);
     expect(draft).toHaveValue("Current work");
-    fireEvent.click(screen.getByRole("button", { name: "Retire", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: /^Retire$/ }));
     expect(authMod.sessionRevision()).toBe(revision + 1);
     expect(screen.getByLabelText("Revision")).toHaveTextContent(String(revision + 1));
     expect(screen.getByRole("textbox", { name: "Draft" })).toHaveValue("");
