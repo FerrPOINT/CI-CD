@@ -4613,7 +4613,7 @@ async fn job_log_page_is_bounded_and_searchable() {
     for (sequence, message) in [
         (1, "compile started"),
         (2, "unit error: expected status"),
-        (3, "compile finished"),
+        (3, "compile finished (100%)"),
     ] {
         sqlx::query(
             "INSERT INTO job_logs (job_id, attempt_id, sequence, message) VALUES ($1, $2, $3, $4)",
@@ -4680,13 +4680,27 @@ async fn job_log_page_is_bounded_and_searchable() {
         "unit error: expected status"
     );
 
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/v1/jobs/{job_id}/logs/page?limit=10&q=100%25"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let literal_search = response_json(response).await;
+    assert_eq!(literal_search["total"], 1);
+    assert_eq!(literal_search["items"][0]["sequence"], 3);
+
     // K4.2: tail window via `before` returns the newest rows below the cursor
     // in ascending order, with total + has_more_before diagnostics.
     let response = app
         .clone()
         .oneshot(
             Request::get(format!(
-                "/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page?limit=2&before=4"
+                "/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page?limit=2&before=4&after=-1"
             ))
             .body(Body::empty())
             .unwrap(),

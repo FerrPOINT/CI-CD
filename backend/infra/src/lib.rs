@@ -1,8 +1,8 @@
-use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 pub mod central_directory;
 pub mod development_workspace;
+pub mod job_logs;
 pub mod pipelines;
 pub mod pull_merge;
 pub mod repository_sync;
@@ -541,28 +541,18 @@ pub async fn next_log_sequence(pool: &PgPool, job_id: Uuid) -> Result<i32, sqlx:
     next_attempt_log_sequence(pool, attempt_id).await
 }
 
-#[derive(Debug, sqlx::FromRow)]
-pub struct StoredJobLog {
-    pub id: i64,
-    pub job_id: Uuid,
-    pub attempt_id: Uuid,
-    pub sequence: i32,
-    pub message: String,
-    pub created_at: DateTime<Utc>,
-}
-
 pub async fn append_job_log(
     pool: &PgPool,
     job_id: Uuid,
     attempt_id: Uuid,
     message: &str,
-) -> Result<StoredJobLog, sqlx::Error> {
+) -> Result<job_logs::JobLog, sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))")
         .bind(attempt_id)
         .execute(&mut *tx)
         .await?;
-    let record = sqlx::query_as::<_, StoredJobLog>(
+    let record = sqlx::query_as::<_, job_logs::JobLog>(
         "WITH target_attempt AS ( \
              SELECT id FROM execution_attempts WHERE id = $2 AND job_id = $1 \
          ), next_log AS ( \

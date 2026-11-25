@@ -38,3 +38,21 @@ pub(crate) struct ProjectMembershipInput {
     pub(crate) user_id: Uuid,
     pub(crate) role: String,
 }
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub(crate) struct PageParams {
+    /// Max items (1..=200, default 50).
+    #[serde(default)]
+    pub(crate) limit: Option<i64>,
+    /// Offset (default 0).
+    #[serde(default)]
+    pub(crate) offset: Option<i64>,
+}
+
+impl PageParams {
+    pub(crate) fn bounded(&self) -> (i64, i64) {
+        let limit = self.limit.unwrap_or(50).clamp(1, 200);
+        let offset = self.offset.unwrap_or(0).max(0);
+        (limit, offset)
+    }
+}

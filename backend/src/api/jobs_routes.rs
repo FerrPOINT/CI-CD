@@ -5,10 +5,10 @@ use super::{ApiError, ApiResult, AppState, pool};
 use crate::store::{active_or_latest_attempt_id, append_job_log};
 use axum::Json;
 use axum::extract::{Path, State};
-use chrono::{DateTime, Utc};
+use cicd_infra::job_logs::{self, Cursor, JobAttempt, JobLog, JobLogPage};
 use cicd_domain::JobStatus;
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -650,10 +650,10 @@ fn job_log_events(
                     cursor,
                 )));
             }
-            cursor.rows = sqlx::query_as::<_, (i32, String)>(
-                "SELECT sequence, message FROM job_logs WHERE job_id = $1 AND attempt_id = $2 AND sequence > $3 ORDER BY sequence LIMIT 200")
-                .bind(cursor.job).bind(cursor.attempt).bind(cursor.after)
-                .fetch_all(&cursor.pool).await.map_err(failure)?.into();
+            cursor.rows = job_logs::tail(&cursor.pool, cursor.job, cursor.attempt, cursor.after)
+                .await
+                .map_err(failure)?
+                .into();
             if !cursor.rows.is_empty() {
                 continue;
             }
@@ -666,14 +666,9 @@ fn job_log_events(
                     cursor,
                 )));
             }
-            let status: String = sqlx::query_scalar(
-                "SELECT status FROM execution_attempts WHERE id = $1 AND job_id = $2",
-            )
-            .bind(cursor.attempt)
-            .bind(cursor.job)
-            .fetch_one(&cursor.pool)
-            .await
-            .map_err(failure)?;
+            let status = job_logs::attempt_status(&cursor.pool, cursor.job, cursor.attempt)
+                .await
+                .map_err(failure)?;
             if matches!(status.as_str(), "success" | "failed" | "canceled") {
                 // Observe the terminal commit before a final read: the tail may
                 // have committed between the empty page and the status query.
@@ -690,27 +685,10 @@ pub(crate) async fn list_job_attempts(
     State(state): State<Arc<AppState>>,
     Path(job_id): Path<Uuid>,
 ) -> ApiResult<Vec<JobAttempt>> {
-    let pool = pool(&state)?;
-    let job_exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM jobs WHERE id = $1)")
-        .bind(job_id)
-        .fetch_one(pool)
+    job_logs::list_attempts(pool(&state)?, job_id)
         .await
-        .map_err(ApiError::internal)?;
-    if !job_exists {
-        return Err(ApiError::not_found());
-    }
-    let _ = active_or_latest_attempt_id(pool, job_id)
-        .await
-        .map_err(attempt_lookup_error)?;
-    let attempts = sqlx::query_as::<_, JobAttempt>(
-        "SELECT id, job_id, attempt_no, status, trigger, exit_code, error_tail, created_at, started_at, finished_at \
-         FROM execution_attempts WHERE job_id = $1 ORDER BY attempt_no DESC",
-    )
-    .bind(job_id)
-    .fetch_all(pool)
-    .await
-    .map_err(ApiError::internal)?;
-    Ok(Json(attempts))
+        .map(Json)
+        .map_err(attempt_lookup_error)
 }
 
 #[utoipa::path(get, path="/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs", tag="jobs", params(("job_id"=Uuid, Path), ("attempt_id"=Uuid, Path)), responses((status=200, body=[JobLog]), (status=404)))]
@@ -718,17 +696,12 @@ pub(crate) async fn list_attempt_logs(
     State(state): State<Arc<AppState>>,
     Path((job_id, attempt_id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Vec<JobLog>> {
-    ensure_attempt_belongs_to_job(pool(&state)?, job_id, attempt_id).await?;
-    let logs = sqlx::query_as::<_, JobLog>(
-        "SELECT id, job_id, attempt_id, sequence, message, created_at \
-         FROM job_logs WHERE job_id = $1 AND attempt_id = $2 ORDER BY sequence",
-    )
-    .bind(job_id)
-    .bind(attempt_id)
-    .fetch_all(pool(&state)?)
-    .await
-    .map_err(ApiError::internal)?;
-    Ok(Json(logs))
+    let db = pool(&state)?;
+    ensure_attempt_belongs_to_job(db, job_id, attempt_id).await?;
+    job_logs::list(db, job_id, attempt_id)
+        .await
+        .map(Json)
+        .map_err(ApiError::internal)
 }
 
 #[utoipa::path(get, path="/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page", tag="jobs", params(("job_id"=Uuid, Path), ("attempt_id"=Uuid, Path), LogPageParams), responses((status=200, body=JobLogPage), (status=400), (status=404)))]
@@ -748,11 +721,14 @@ pub(crate) async fn list_logs(
     State(state): State<Arc<AppState>>,
     Path(job_id): Path<Uuid>,
 ) -> ApiResult<Vec<JobLog>> {
-    let attempt_id = active_or_latest_attempt_id(pool(&state)?, job_id)
+    let db = pool(&state)?;
+    let attempt_id = active_or_latest_attempt_id(db, job_id)
         .await
         .map_err(attempt_lookup_error)?;
-    let logs = sqlx::query_as::<_, JobLog>("SELECT id, job_id, attempt_id, sequence, message, created_at FROM job_logs WHERE job_id = $1 AND attempt_id = $2 ORDER BY sequence").bind(job_id).bind(attempt_id).fetch_all(pool(&state)?).await.map_err(ApiError::internal)?;
-    Ok(Json(logs))
+    job_logs::list(db, job_id, attempt_id)
+        .await
+        .map(Json)
+        .map_err(ApiError::internal)
 }
 
 #[utoipa::path(get, path="/api/v1/jobs/{job_id}/logs/page", tag="jobs", params(("job_id"=Uuid, Path), LogPageParams), responses((status=200, body=JobLogPage), (status=400), (status=404)))]
@@ -782,18 +758,10 @@ pub(crate) async fn append_log(
     let attempt_id = active_or_latest_attempt_id(pool, job_id)
         .await
         .map_err(attempt_lookup_error)?;
-    let record = append_job_log(pool, job_id, attempt_id, input.message.trim())
+    append_job_log(pool, job_id, attempt_id, input.message.trim())
         .await
-        .map_err(ApiError::internal)?;
-    let log = JobLog {
-        id: record.id,
-        job_id: record.job_id,
-        attempt_id: record.attempt_id,
-        sequence: record.sequence,
-        message: record.message,
-        created_at: record.created_at,
-    };
-    Ok(Json(log))
+        .map(Json)
+        .map_err(ApiError::internal)
 }
 
 async fn ensure_attempt_belongs_to_job(
@@ -801,19 +769,10 @@ async fn ensure_attempt_belongs_to_job(
     job_id: Uuid,
     attempt_id: Uuid,
 ) -> Result<(), ApiError> {
-    let attempt_belongs_to_job: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM execution_attempts WHERE id = $1 AND job_id = $2)",
-    )
-    .bind(attempt_id)
-    .bind(job_id)
-    .fetch_one(pool)
-    .await
-    .map_err(ApiError::internal)?;
-    if attempt_belongs_to_job {
-        Ok(())
-    } else {
-        Err(ApiError::not_found())
-    }
+    job_logs::attempt_status(pool, job_id, attempt_id)
+        .await
+        .map(|_| ())
+        .map_err(attempt_lookup_error)
 }
 
 async fn log_page(
@@ -823,106 +782,14 @@ async fn log_page(
     params: LogPageParams,
 ) -> Result<JobLogPage, ApiError> {
     let limit = params.bounded_limit()?;
-    let fetch_limit = limit + 1;
-    let search_pattern = params.search_pattern()?;
-    let pattern_ref = search_pattern.as_deref();
-
-    let (items, total, has_more_before): (Vec<JobLog>, i64, bool) =
-        if let Some(before) = params.before_sequence()? {
-            // Tail window: newest rows strictly below `before`, ascending.
-            let rows = sqlx::query_as::<_, JobLog>(
-                "SELECT id, job_id, attempt_id, sequence, message, created_at \
-                 FROM job_logs \
-                 WHERE job_id = $1 AND attempt_id = $2 AND sequence < $3 \
-                   AND ($4::TEXT IS NULL OR message ILIKE $4 ESCAPE '\\') \
-                 ORDER BY sequence DESC LIMIT $5",
-            )
-            .bind(job_id)
-            .bind(attempt_id)
-            .bind(before)
-            .bind(pattern_ref)
-            .bind(fetch_limit)
-            .fetch_all(pool)
-            .await
-            .map_err(ApiError::internal)?;
-            let (total,): (i64,) = sqlx::query_as(
-                "SELECT count(*) FROM job_logs \
-                 WHERE job_id = $1 AND attempt_id = $2 AND sequence < $3 \
-                   AND ($4::TEXT IS NULL OR message ILIKE $4 ESCAPE '\\')",
-            )
-            .bind(job_id)
-            .bind(attempt_id)
-            .bind(before)
-            .bind(pattern_ref)
-            .fetch_one(pool)
-            .await
-            .map_err(ApiError::internal)?;
-            let has_more = rows.len() as i64 > limit;
-            let mut rows = rows;
-            rows.truncate(limit as usize);
-            rows.reverse();
-            (rows, total, has_more)
-        } else {
-            let after = params.after_sequence()?;
-            let rows = sqlx::query_as::<_, JobLog>(
-                "SELECT id, job_id, attempt_id, sequence, message, created_at \
-                 FROM job_logs \
-                 WHERE job_id = $1 AND attempt_id = $2 AND sequence > $3 \
-                   AND ($4::TEXT IS NULL OR message ILIKE $4 ESCAPE '\\') \
-                 ORDER BY sequence LIMIT $5",
-            )
-            .bind(job_id)
-            .bind(attempt_id)
-            .bind(after)
-            .bind(pattern_ref)
-            .bind(fetch_limit)
-            .fetch_all(pool)
-            .await
-            .map_err(ApiError::internal)?;
-            let (total,): (i64,) = sqlx::query_as(
-                "SELECT count(*) FROM job_logs \
-                 WHERE job_id = $1 AND attempt_id = $2 AND sequence > $3 \
-                   AND ($4::TEXT IS NULL OR message ILIKE $4 ESCAPE '\\')",
-            )
-            .bind(job_id)
-            .bind(attempt_id)
-            .bind(after)
-            .bind(pattern_ref)
-            .fetch_one(pool)
-            .await
-            .map_err(ApiError::internal)?;
-            let mut rows = rows;
-            rows.truncate(limit as usize);
-            (rows, total, false)
-        };
-
-    let next_after = if has_more_before {
-        items.first().map(|log| log.sequence)
-    } else {
-        items
-            .last()
-            .map(|log| log.sequence)
-            .filter(|_| total > items.len() as i64)
+    let search = params.search_text()?;
+    let cursor = match params.before_sequence()? {
+        Some(before) => Cursor::Before(before),
+        None => Cursor::After(params.after_sequence()?),
     };
-    Ok(JobLogPage {
-        items,
-        next_after,
-        total,
-        has_more_before,
-    })
-}
-
-fn like_contains_pattern(value: &str) -> String {
-    let mut pattern = String::with_capacity(value.len() + 2);
-    pattern.push('%');
-    for ch in value.chars() {
-        if matches!(ch, '%' | '_' | '\\') {
-            pattern.push('\\');
-        }
-        pattern.push(ch);
-    }
-    pattern.push('%');
-    pattern
+    job_logs::page(pool, job_id, attempt_id, cursor, limit, search)
+        .await
+        .map_err(ApiError::internal)
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -940,40 +807,6 @@ pub(crate) struct RetriedPipelineResult {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct ManualJobStartResult {
     started: bool,
-}
-
-#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
-pub(crate) struct JobAttempt {
-    id: Uuid,
-    job_id: Uuid,
-    attempt_no: i32,
-    status: String,
-    trigger: String,
-    exit_code: Option<i32>,
-    error_tail: Option<String>,
-    created_at: DateTime<Utc>,
-    started_at: Option<DateTime<Utc>>,
-    finished_at: Option<DateTime<Utc>>,
-}
-
-#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
-pub(crate) struct JobLog {
-    id: i64,
-    job_id: Uuid,
-    attempt_id: Uuid,
-    sequence: i32,
-    message: String,
-    created_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct JobLogPage {
-    items: Vec<JobLog>,
-    next_after: Option<i32>,
-    /// Total matching rows for the current filter (K4.2 windowing).
-    pub(crate) total: i64,
-    /// True when a `before` window has older rows beyond this page.
-    pub(crate) has_more_before: bool,
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -1035,14 +868,14 @@ impl LogPageParams {
         Ok(limit)
     }
 
-    fn search_pattern(&self) -> Result<Option<String>, ApiError> {
+    fn search_text(&self) -> Result<Option<&str>, ApiError> {
         let Some(raw) = self.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) else {
             return Ok(None);
         };
         if raw.chars().count() > 128 {
             return Err(ApiError::bad_request("q must be at most 128 characters"));
         }
-        Ok(Some(like_contains_pattern(raw)))
+        Ok(Some(raw))
     }
 }
 
@@ -1100,7 +933,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn log_page_params_are_bounded_and_search_is_escaped() {
+    fn log_page_params_bound_input_before_storage() {
         let params = LogPageParams {
             after: Some(0),
             before: None,
@@ -1109,10 +942,7 @@ mod tests {
         };
         assert_eq!(params.after_sequence().unwrap(), 0);
         assert_eq!(params.bounded_limit().unwrap(), 200);
-        assert_eq!(
-            params.search_pattern().unwrap(),
-            Some("%100\\%\\_ok\\\\done%".to_string())
-        );
+        assert_eq!(params.search_text().unwrap(), Some("100%_ok\\done"));
 
         assert!(
             LogPageParams {
@@ -1141,7 +971,7 @@ mod tests {
                 limit: Some(50),
                 q: Some("x".repeat(129)),
             }
-            .search_pattern()
+            .search_text()
             .is_err()
         );
     }

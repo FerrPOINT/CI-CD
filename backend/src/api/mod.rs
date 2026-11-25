@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::{Json, Router, extract::State, http::StatusCode, response::IntoResponse};
 use sqlx::PgPool;
@@ -33,7 +32,7 @@ pub(crate) use authz_mw::{
 #[cfg(test)]
 use axum::http::{Method, header};
 pub(crate) use pipelines_routes::create_pipeline_with_vars_idempotent;
-pub(crate) use readiness::PageParams;
+pub(crate) use dto::PageParams;
 use router::build_router_from_env;
 pub use router::{app_with_auth_secret, app_with_git_and_auth_secret, app_with_git_and_config};
 #[cfg(test)]
@@ -53,7 +52,6 @@ pub struct AppState {
 
 type ApiResult<T> = Result<Json<T>, ApiError>;
 const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
-const READINESS_TIMEOUT: Duration = Duration::from_secs(2);
 const V1_PIPELINE_PLAN_PARSER_VERSION: &str = "forge-dsl/1.0.0";
 pub(super) const AUTH_REFRESH_COOKIE: &str = "forge_refresh";
 pub(super) const AUTH_CSRF_COOKIE: &str = "forge_csrf";
@@ -278,10 +276,11 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         cicd_domain::sdlc_workspace::WorkspaceOperationBlocker,
         cicd_app::auth::LoginRequest, cicd_app::auth::LogoutRequest, cicd_app::auth::LogoutResponse, cicd_app::auth::RefreshRequest, cicd_app::auth::TokenPair,
         dto::Project, dto::CreateProject, projects_routes::UpdateProject, dto::ProjectMembership, dto::ProjectMembershipInput,
-        crate::api::readiness::Readiness,
-        crate::api::readiness::MigrationReadiness,
+        crate::database_readiness::Readiness,
+        crate::database_readiness::MigrationReadiness,
         pipelines_routes::TaskTriggerPipeline, cicd_infra::pipelines::Pipeline, cicd_infra::pipelines::Stage, cicd_infra::pipelines::Job,
-        cicd_infra::pipelines::PipelineDetail, cicd_infra::pipelines::PipelinePlan, cicd_infra::pipelines::StageDetail, jobs_routes::JobAttempt, jobs_routes::JobLog, jobs_routes::JobLogPage, jobs_routes::ChangeStatus, jobs_routes::AppendLog,
+        cicd_infra::pipelines::PipelineDetail, cicd_infra::pipelines::PipelinePlan, cicd_infra::pipelines::StageDetail,
+        cicd_infra::job_logs::JobAttempt, cicd_infra::job_logs::JobLog, cicd_infra::job_logs::JobLogPage, jobs_routes::ChangeStatus, jobs_routes::AppendLog,
         jobs_routes::CanceledPipelineResult, jobs_routes::RetriedPipelineResult, jobs_routes::ManualJobStartResult,
         pipelines_routes::Release, pipelines_routes::CreateRelease, pipelines_routes::TestReport,
         crate::runner_protocol::RunnerRegisterRequest, crate::runner_protocol::RunnerRegisterResponse,
@@ -639,6 +638,26 @@ mod tests {
     use utoipa::OpenApi;
 
     use super::*;
+
+    #[tokio::test]
+    async fn readiness_reports_missing_database_with_migration_context() {
+        let app = app_with_auth_secret(None, None);
+        let response = app
+            .oneshot(
+                axum::http::Request::get("/api/v1/readiness")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(report["status"], "not_ready");
+        assert_eq!(report["database"], "unavailable");
+        assert_eq!(report["migrations"]["error"], "database pool is not configured");
+        assert!(report["migrations"]["latest_required_version"].as_i64().unwrap() > 0);
+    }
 
     #[test]
     fn pipeline_read_distinguishes_missing_pipeline_from_unavailable_database() {
