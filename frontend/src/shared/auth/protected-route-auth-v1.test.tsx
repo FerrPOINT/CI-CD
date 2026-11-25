@@ -1,4 +1,5 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ProtectedRoute } from "./protected-route";
 import { applicationPolicyRequired } from "./application-policy";
@@ -30,11 +31,23 @@ vi.mock("@pdlc/ui/platform", async (original) => ({
   ...await original<typeof import("@pdlc/ui/platform")>(),
   getPlatformProduct: () => undefined,
 }));
-vi.mock("react-router", () => ({
-  Outlet: () => <p>admitted-content</p>,
-  Navigate: () => <p>login-required</p>,
-  useLocation: () => ({ pathname: "/repository-syncs", search: "", hash: "" }),
-}));
+
+function AdmittedContent() {
+  return <><p>admitted-content</p><output>{useLocation().search}</output></>;
+}
+
+function renderProtectedRoute(path = "/repository-syncs") {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <Routes>
+        <Route element={<ProtectedRoute />}>
+          <Route path="/repository-syncs" element={<AdmittedContent />} />
+        </Route>
+        <Route path="/login" element={<p>login-required</p>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
 beforeEach(() => {
   state.token = "header." + btoa(JSON.stringify({
     sub: "fixture-central-human",
@@ -55,16 +68,18 @@ it("keeps Auth-v1 SSO admission without calling the absent application-access AP
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
   expect(applicationPolicyRequired()).toBe(false);
-  render(<ProtectedRoute />);
+  renderProtectedRoute();
   expect(screen.getByText("admitted-content")).toBeTruthy();
+  expect(screen.getByRole("status")).toHaveTextContent(/^\?view_spaces=all$/);
   expect(fetch).not.toHaveBeenCalled();
 });
 
 it("keeps an explicitly disabled deployment in the same legacy serving cohort", () => {
   vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "false");
   expect(applicationPolicyRequired()).toBe(false);
-  render(<ProtectedRoute />);
+  renderProtectedRoute("/repository-syncs?view_spaces=all&view_projects=none");
   expect(screen.getByText("admitted-content")).toBeTruthy();
+  expect(screen.getByRole("status")).toHaveTextContent("?view_spaces=all&view_projects=none");
 });
 
 it("uses the shared token deadline when application policy is disabled", () => {
@@ -73,7 +88,7 @@ it("uses the shared token deadline when application policy is disabled", () => {
   vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "false");
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
-  render(<ProtectedRoute />);
+  renderProtectedRoute("/repository-syncs?view_spaces=all&view_projects=all");
 
   act(() => vi.advanceTimersByTime(300_000 - 1));
   expect(state.clear).not.toHaveBeenCalled();
@@ -89,7 +104,7 @@ it("does not fall back to legacy admission after a required-policy endpoint fail
   vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "true");
   const fetch = vi.fn().mockResolvedValue(new Response("", { status: 404 }));
   vi.stubGlobal("fetch", fetch);
-  render(<ProtectedRoute />);
+  renderProtectedRoute();
   await waitFor(() => expect(fetch).toHaveBeenCalled());
   await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
   expect(screen.queryByText("admitted-content")).toBeNull();
