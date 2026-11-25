@@ -85,7 +85,13 @@ function renderShell(path = "/") {
 beforeEach(() => {
   vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "true");
   workspaceRequest.mockReset();
-  workspaceRequest.mockResolvedValue({ items: [], total: 0 });
+  workspaceRequest.mockImplementation(async (path: string) => {
+    if (path.startsWith("/view-spaces?")) return { spaces: [], total: 0 };
+    if (path.startsWith("/view-projects?") || path.startsWith("/workspace-spaces?")) {
+      return { items: [], total: 0 };
+    }
+    throw new Error("Unexpected catalog request: " + path);
+  });
   authState.logout.mockReset();
   authState.logout.mockResolvedValue(undefined);
   authState.session.username = "admin";
@@ -243,7 +249,7 @@ describe("AppShell navigation", () => {
     expect(media.removeEventListener).toHaveBeenCalledWith("change", listener);
   });
 
-  it("shares the current space catalog between the header and navigation", async () => {
+  it("loads the platform catalog and the workspace navigation page", async () => {
     const { container } = renderShell();
     const header = screen.getByRole("banner");
     expect(container.querySelectorAll("[data-platform-header]")).toHaveLength(
@@ -266,10 +272,17 @@ describe("AppShell navigation", () => {
     expect(container.querySelector("aside")).not.toContainElement(header);
     expect(container.querySelector("aside")).not.toHaveTextContent("admin");
     expect(await screen.findByRole("navigation", { name: "Пространства" })).toBeInTheDocument();
-    expect(workspaceRequest).toHaveBeenCalledExactlyOnceWith(
-      "/workspace-spaces?limit=100&offset=0",
+    expect(workspaceRequest).toHaveBeenCalledWith(
+      expect.stringMatching(/^\/view-spaces\?limit=10&offset=0&q=$/),
       { signal: expect.any(AbortSignal) },
     );
+    expect(workspaceRequest).toHaveBeenCalledWith(
+      expect.stringMatching(/^\/workspace-spaces\?.*include_metrics=false$/),
+      { signal: expect.any(AbortSignal) },
+    );
+    for (const endpoint of ["/view-spaces?", "/workspace-spaces?"]) {
+      expect(workspaceRequest.mock.calls.filter(([path]) => path.startsWith(endpoint))).toHaveLength(1);
+    }
   });
 
   it("keeps a long identity outside header layout and closes the account menu with Escape", () => {

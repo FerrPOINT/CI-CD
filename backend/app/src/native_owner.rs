@@ -99,7 +99,8 @@ mod tests {
     #[tokio::test]
     async fn confirmed_task_owner_limits_native_stages_and_each_required_application() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let issuer = format!("http://{}", listener.local_addr().unwrap());
+        let jwks_uri = format!("http://{}/oidc/jwks", listener.local_addr().unwrap());
+        let issuer = "https://central.fixture.test".to_owned();
         let owner = Uuid::new_v4();
         let calls = Arc::new(AtomicUsize::new(0));
         let observed_until = Arc::new(Mutex::new(None));
@@ -124,7 +125,7 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let client = pdlc_auth_core::application_access_client::ApplicationAccessClient::new(
             &issuer,
-            &issuer,
+            &jwks_uri,
             "fixture-restricted-forge-owner".into(),
             Duration::from_secs(2),
         )

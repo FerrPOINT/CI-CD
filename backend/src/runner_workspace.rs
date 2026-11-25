@@ -338,7 +338,7 @@ impl OwnedWorkspace {
         commit_sha: Option<&str>,
         git_ref: &str,
     ) -> anyhow::Result<()> {
-        self.clone_checkout_inner(repository, commit_sha, git_ref, false)
+        self.clone_checkout_inner(repository, commit_sha, git_ref, false, &[])
             .await
     }
 
@@ -349,7 +349,19 @@ impl OwnedWorkspace {
         repository: &str,
         commit_sha: &str,
     ) -> anyhow::Result<()> {
-        self.clone_checkout_inner(repository, Some(commit_sha), "", true)
+        self.clone_checkout_inner(repository, Some(commit_sha), "", true, &[])
+            .await
+    }
+
+    pub async fn checkout_hosted(
+        &self,
+        repository: &str,
+        commit_sha: Option<&str>,
+        git_ref: &str,
+        snapshot: bool,
+        headers: &[String],
+    ) -> anyhow::Result<()> {
+        self.clone_checkout_inner(repository, commit_sha, git_ref, snapshot, headers)
             .await
     }
 
@@ -359,6 +371,7 @@ impl OwnedWorkspace {
         commit_sha: Option<&str>,
         git_ref: &str,
         snapshot: bool,
+        headers: &[String],
     ) -> anyhow::Result<()> {
         self.verify_owner()?;
         if let Some(sha) = commit_sha {
@@ -377,6 +390,7 @@ impl OwnedWorkspace {
             remote.args(["remote", "add", "--", "origin", repository]);
             run_git(remote, "source snapshot remote failed").await?;
             let mut fetch = self.git(&self.checkout);
+            self.hosted_checkout_config(&mut fetch, repository, headers);
             fetch.args(["fetch", "--quiet", "--depth=1", "--no-tags", "origin", pin]);
             run_git(
                 fetch,
@@ -385,6 +399,7 @@ impl OwnedWorkspace {
             .await?;
         } else {
             let mut clone = self.git(&self.directory);
+            self.hosted_checkout_config(&mut clone, repository, headers);
             clone.args(["clone", "--quiet", "--no-checkout", "--no-hardlinks"]);
             if commit_sha.is_none() && !git_ref.is_empty() {
                 clone.args(["--branch", git_ref]);
@@ -419,6 +434,28 @@ impl OwnedWorkspace {
         );
         self.verify_owner()?;
         Ok(())
+    }
+
+    fn hosted_checkout_config(&self, command: &mut Command, repository: &str, headers: &[String]) {
+        if headers.is_empty() {
+            return;
+        }
+        command
+            .env("GIT_CONFIG_GLOBAL", self.directory.join("empty-git-config"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_CONFIG_PARAMETERS")
+            .env_remove("GIT_TRACE_CURL")
+            .env_remove("GIT_CURL_VERBOSE")
+            .env_remove("GIT_TRACE2_CONFIG_PARAMS")
+            .env("GIT_CONFIG_COUNT", (headers.len() + 1).to_string())
+            .env("GIT_CONFIG_KEY_0", "http.followRedirects")
+            .env("GIT_CONFIG_VALUE_0", "false");
+        for (index, header) in headers.iter().enumerate() {
+            let index = index + 1;
+            command
+                .env(format!("GIT_CONFIG_KEY_{index}"), format!("http.{repository}.extraHeader"))
+                .env(format!("GIT_CONFIG_VALUE_{index}"), header);
+        }
     }
 
     /// Read-only physical observation, never an SDLC admission or resource receipt.

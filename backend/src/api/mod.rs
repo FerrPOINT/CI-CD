@@ -75,6 +75,8 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         )
     ),
     paths(
+        crate::background_source::tree,
+        crate::background_source::blob,
         crate::development_workspaces::list,
         crate::development_workspaces::profiles,
         crate::development_workspaces::registration_projects,
@@ -227,6 +229,7 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::api::pipelines_routes::pipeline_badge, crate::api::pipelines_routes::pipeline_variables,
         crate::api::pipelines_routes::get_test_report, crate::api::pipelines_routes::upload_test_report,
     ),
+    modifiers(&BearerSecurity),
     components(schemas(
         crate::space_admission::HumanAdmissionWindowV1,
         pdlc_shared::space_lifecycle::SpaceOwnerCommandV2,
@@ -347,9 +350,22 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         (name = "repos", description = "Repository refs, commits and diff"),
         (name = "releases", description = "Repository release metadata"),
         (name = "pulls", description = "Pull requests"),
+        (name = "background", description = "Source reads for a Fleet research run"),
     )
 )]
 pub struct ApiDoc;
+
+struct BearerSecurity;
+
+impl utoipa::Modify for BearerSecurity {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
+        openapi.components.get_or_insert_with(Default::default).add_security_scheme(
+            "bearer_auth",
+            SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
+        );
+    }
+}
 
 #[utoipa::path(
     get,

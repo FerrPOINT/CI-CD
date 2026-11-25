@@ -135,7 +135,7 @@ describe("CI shell with the real Base service catalog", () => {
         if (service.key === "ci-cd") {
           expect(item).toHaveAttribute("aria-disabled", "true");
         } else {
-          const query = ["task-tracker", "wiki"].includes(service.key) ? "?view_projects=none" : "";
+          const query = ["task-tracker", "wiki", "fleet-control"].includes(service.key) ? "?view_projects=none" : "";
           expect(item).toHaveAttribute("href", service.ui_url + "/" + query);
           expect(item).not.toHaveAttribute("aria-disabled", "true");
         }
