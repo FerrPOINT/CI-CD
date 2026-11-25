@@ -9,6 +9,7 @@ export type Session = {
 }
 
 let session: Session | null = null
+let revision = 0
 
 function purgeLegacyRefreshToken(): void {
   try {
@@ -24,8 +25,13 @@ export function currentSession(): Session | null {
   return session
 }
 
+export function sessionRevision(): number {
+  return revision
+}
+
 export function clearSession(): void {
   session = null
+  revision += 1
   purgeLegacyRefreshToken()
   // Central SSO owns only the in-memory session. A host-wide legacy cookie
   // may still belong to another deployment on this hostname.
@@ -47,12 +53,29 @@ export function acceptSso(
   return session
 }
 
+export function renewSession(
+  previous: string,
+  accessToken: string,
+  expiresAt: number,
+  subject: string,
+): Session | null {
+  if (
+    session?.access_token !== previous ||
+    session.subject !== subject ||
+    !Number.isFinite(expiresAt) ||
+    expiresAt <= Date.now()
+  )
+    return null
+  session = { ...session, access_token: accessToken, expires_at: Math.floor(expiresAt / 1000) }
+  return session
+}
+
 export async function logout(): Promise<void> {
   clearSession()
 }
 
 /** Retire pending requests without changing credentials or central session. */
 export function rotateSessionAccess(): Session | null {
-  session = session ? { ...session } : null
+  if (session) revision += 1
   return session
 }

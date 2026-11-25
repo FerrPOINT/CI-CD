@@ -7,7 +7,7 @@ import { CatalogPullPage } from "@/pages/catalog-pull";
 import { WorkspacePage } from "@/pages/workspace";
 import { DeliveryConfigurationsPage } from "@/pages/delivery-configurations";
 import { lazy, Suspense, type ReactElement } from "react";
-import { Navigate, Outlet } from "react-router";
+import { Outlet } from "react-router";
 import { AppShell } from "@/widgets/app-shell";
 import { AuthProvider } from "@/shared/auth/auth-provider";
 import { ProtectedRoute } from "@/shared/auth/protected-route";

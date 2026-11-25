@@ -511,8 +511,8 @@ packages:
     hasBin: true
     peerDependencies:
       i18next: '>=25 <27'
-      react: '>=19 <20'
-      react-dom: '>=19 <20'
+      react: '>=19.2 <20'
+      react-dom: '>=19.2 <20'
       react-i18next: '>=15 <18'
       react-router: '>=8.1 <9'
       sonner: '>=2.0.8 <3'
