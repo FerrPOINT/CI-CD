@@ -1,3 +1,4 @@
+import { transportViewSelection } from '@pdlc/ui/lib'
 import { api } from './client'
 
 import type { components } from './schema'
@@ -43,8 +44,8 @@ export const repositorySync = {
       method: 'POST',
       headers: { 'Idempotency-Key': key },
     }),
-  runs: (id: string, offset: number, signal?: AbortSignal, connection?: string) =>
-    api<Page<SyncRun>>(selected(`${path(id)}/runs?limit=20&offset=${offset}`, connection), {
+  runs: (id: string, offset: number, signal?: AbortSignal, connection?: string, view = '') =>
+    api<Page<SyncRun>>(transportViewSelection(selected(`${path(id)}/runs?limit=20&offset=${offset}`, connection), view), {
       signal,
     }),
   refs: (id: string, run: string, offset: number, signal?: AbortSignal, connection?: string) =>

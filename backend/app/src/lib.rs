@@ -417,6 +417,8 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
         Role::Viewer,
     ),
     work(GET, "/api/v1/workspace-summary", Action::Read, Role::Viewer),
+    work(GET, "/api/v1/view-spaces", Action::Read, Role::Viewer),
+    work(GET, "/api/v1/view-projects", Action::Read, Role::Viewer),
     work(
         GET,
         "/api/v1/catalog/repositories",

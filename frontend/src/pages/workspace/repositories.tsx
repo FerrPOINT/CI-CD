@@ -24,6 +24,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { type NamespaceLocation, useSessionCommand, withNamespaceLocation } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
+import { useViewSearch } from "@pdlc/ui/lib";
+import { transportViewSelection } from "@pdlc/ui/lib";
 import { catalogErrorMessage } from "@/api/catalog-errors";
 import { useAuth } from "@/shared/auth/auth-provider";
 import type { components } from "@/api/schema";
@@ -41,6 +43,7 @@ export function WorkspaceRepositories({
   const cache = useQueryClient();
   const { session } = useAuth();
   const [params, setParams] = useSearchParams();
+  const view = useViewSearch();
   const offset = Math.max(0, Number(params.get("repository_offset")) || 0);
   const search = params.get("repository_search") ?? "";
   function setOffset(value: number) {
@@ -69,10 +72,11 @@ export function WorkspaceRepositories({
       groupId,
       offset,
       search,
+      view,
     ],
     queryFn: ({ signal }) =>
       api<components["schemas"]["CatalogPage"]>(
-        `/git-groups/${groupId}/repositories?limit=50&offset=${offset}&search=${encodeURIComponent(search)}`,
+        transportViewSelection(`/git-groups/${groupId}/repositories?limit=50&offset=${offset}&search=${encodeURIComponent(search)}`, view),
         { signal },
       ),
   });

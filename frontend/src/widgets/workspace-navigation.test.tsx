@@ -56,23 +56,44 @@ afterEach(() => {
   cleanup()
   vi.resetAllMocks()
 })
-it('opens product catalogs and the exact Admin space', () => {
-  render(<WorkspaceLinks space={projects[1]} />)
-  expect(screen.getByRole('link', { name: 'Проекты Tracker' })).toHaveAttribute('href', 'https://example.test/tracker/projects')
-  expect(screen.getByRole('link', { name: 'Пространства Wiki' })).toHaveAttribute('href', `https://example.test/wiki/spaces`)
-  expect(screen.getByRole('link', { name: 'Управление пространством' })).toHaveAttribute('href', `https://example.test/admin/spaces/manage?registry_instance_id=${registry}&space_id=${second}`)
+it('carries the selected view to Tracker and Wiki and opens the exact Admin space', () => {
+  const view = new URLSearchParams({
+    view_spaces: registry + '/' + first + ',' + registry + '/' + second,
+    view_projects: registry + '/' + first,
+  })
+  render(
+    <MemoryRouter initialEntries={['/spaces?' + view]}>
+      <WorkspaceLinks space={projects[1]} />
+    </MemoryRouter>,
+  )
+  expect(screen.getByRole('link', { name: 'Проекты Tracker' })).toHaveAttribute(
+    'href', 'https://example.test/tracker/projects?' + view,
+  )
+  expect(screen.getByRole('link', { name: 'Пространства Wiki' })).toHaveAttribute(
+    'href', 'https://example.test/wiki/spaces?' + view,
+  )
+  expect(screen.getByRole('link', { name: 'Управление пространством' })).toHaveAttribute(
+    'href', 'https://example.test/admin/spaces/manage?' + new URLSearchParams({
+      registry_instance_id: registry, space_id: second,
+    }),
+  )
 })
-describe('project navigation scope and persisted disclosures', () => {
-  it('keeps every section after navigating inside a project in all-project mode', async () => {
-    mount('/spaces?project_scope=all')
+
+describe('view selection and persisted disclosures', () => {
+  it('keeps every section after navigating inside a space with a multi-space selection', async () => {
+    mount('/spaces?' + new URLSearchParams({ view_spaces: registry + '/' + first + ',' + registry + '/' + second }))
     await screen.findByRole('button', { name: 'Same name · ONE' })
+    expect(api).toHaveBeenCalledWith(
+      expect.stringMatching(/^\/workspace-spaces\?.*\binclude_metrics=false\b/),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
     fireEvent.click(screen.getAllByRole('link', { name: 'Пайплайны' })[0])
     expect(screen.getByRole('button', { name: 'Same name · TWO' })).toBeInTheDocument()
-    expect(screen.getByRole('status')).toHaveTextContent('project_scope=all')
+    expect(screen.getByRole('status')).toHaveTextContent('view_spaces=')
     expect(screen.getByRole('status')).toHaveTextContent(first)
   })
   it('persists folds by ResourceRef after refresh while selection filters sections', async () => {
-    const view = mount('/spaces?project_scope=all')
+    const view = mount('/spaces?view_projects=none')
     const toggle = await screen.findByRole('button', { name: 'Same name · TWO' })
     fireEvent.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
@@ -80,8 +101,13 @@ describe('project navigation scope and persisted disclosures', () => {
       expect(localStorage.getItem('forge:collapsed-spaces:v1')).toContain(second),
     )
     view.unmount()
+    vi.mocked(api).mockImplementation(async (path) => {
+      const selected = new URL(path, 'https://forge.test').searchParams.get('view_spaces')
+      expect(selected).toBe(registry + '/' + second)
+      return { items: [projects[1]], total: 1 }
+    })
     mount(
-      `/workspaces/${registry}/${second}?registry_instance_id=${registry}&namespace_id=${second}`,
+      `/workspaces/${registry}/${second}?registry_instance_id=${registry}&namespace_id=${second}&view_spaces=${registry}/${second}`,
     )
     expect(await screen.findByRole('button', { name: 'Same name · TWO' })).toHaveAttribute(
       'aria-expanded',
@@ -100,7 +126,7 @@ describe('project navigation scope and persisted disclosures', () => {
         items: entries.filter((space) => space.state === 'active'),
         total: 1,
       });
-      mount("/spaces?project_scope=all");
+      mount("/spaces?view_projects=none");
       const activeKey = archived ? "ONE" : "TWO",
         archivedKey = archived ? "TWO" : "ONE";
       await screen.findByRole("button", { name: `Same name · ${activeKey}` });

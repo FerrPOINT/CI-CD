@@ -11,11 +11,15 @@ import {
   ErrorState,
   TextLink,
 } from "@pdlc/ui/ui";
+import { useViewSearch } from "@pdlc/ui/lib";
 import { useConfigurations } from "@/api/workspaces";
 export function DeliveryConfigurationsPage() {
-  const [offset, setOffset] = useState(0);
+  const view = useViewSearch();
+  const [page, setPage] = useState({ view, offset: 0 });
+  const offset = page.view === view ? page.offset : 0;
+  const setOffset = (offset: number) => setPage({ view, offset });
   const [search, setSearch] = useState("");
-  const configs = useConfigurations(undefined, offset, search);
+  const configs = useConfigurations(undefined, offset, search, view);
   return (
     <div className="space-y-5">
       <PageHeader title="Непривязанные CI-конфигурации" />

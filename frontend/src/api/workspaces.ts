@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { sortProjectNavigation, type NamespaceLocation } from '@pdlc/ui/lib'
+import { transportViewSelection, type NamespaceLocation } from '@pdlc/ui/lib'
 import type { components } from './schema'
 import { api } from './client'
 
@@ -21,37 +21,17 @@ export function useWorkspace(ref: NamespaceLocation | null) {
       api<Workspace>(`/workspace-spaces/${workspaceKey(ref!)}`, { signal }),
   })
 }
-export function useWorkspaceCatalog() {
-  return useQuery({
-    queryKey: ['workspace-catalog'],
-    refetchInterval: 60000,
-    queryFn: async ({ signal }) => {
-      const items: Workspace[] = []
-      for (let offset = 0; ; offset += 100) {
-        const page = await api<components['schemas']['WorkspaceSpacePage']>(
-          `/workspace-spaces?limit=100&offset=${offset}`,
-          { signal },
-        )
-        items.push(...page.items)
-        if (items.length >= page.total)
-          return sortProjectNavigation(items, (space) => space.name,
-            (space) => workspaceKey(workspaceLocation(space)))
-        if (!page.items.length)
-          throw new Error('Каталог изменился. Обновите страницу.')
-      }
-    },
-  })
-}
 export function useConfigurations(
   repositoryId?: string,
   offset = 0,
   search = '',
+  view = '',
 ) {
   return useQuery({
-    queryKey: ['delivery-configurations', repositoryId, offset, search],
+    queryKey: ['delivery-configurations', repositoryId, offset, search, view],
     queryFn: ({ signal }) =>
       api<components['schemas']['ConfigPage']>(
-        `${repositoryId ? '/catalog/repositories/' + repositoryId + '/delivery-configs' : '/delivery-configurations?unbound=true'}${repositoryId ? '?' : '&'}limit=50&offset=${offset}&search=${encodeURIComponent(search)}`,
+        transportViewSelection(`${repositoryId ? '/catalog/repositories/' + repositoryId + '/delivery-configs' : '/delivery-configurations?unbound=true'}${repositoryId ? '?' : '&'}limit=50&offset=${offset}&search=${encodeURIComponent(search)}`, view),
         { signal },
       ),
   })

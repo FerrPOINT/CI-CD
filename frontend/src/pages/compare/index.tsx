@@ -167,9 +167,12 @@ export function ComparePage() {
     const base = from.trim();
     const head = to.trim();
     if (!base || !head || base === head) return;
-    setSearchParams(new URLSearchParams({ from: base, to: head }), {
-      replace: true,
-    });
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      next.set("from", base);
+      next.set("to", head);
+      return next;
+    }, { replace: true });
   }
 
   return (

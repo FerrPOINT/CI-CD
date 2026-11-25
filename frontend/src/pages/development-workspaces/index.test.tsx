@@ -283,11 +283,11 @@ it("shows the named session owner and opens its real Tracker task", async () => 
       },
     }),
   );
-  mount();
+  mount(undefined, `/?workspace_configuration=${configuration}&development_workspace=${id}&view_projects=none`);
   const task = await screen.findByRole("link", { name: "DEV-7" });
   expect(task).toHaveAttribute(
     "href",
-    "https://platform.example.invalid/tracker/issues/DEV-7",
+    "https://platform.example.invalid/tracker/issues/DEV-7?view_projects=none",
   );
   expect(screen.getByText(/Владелец: session-developer/)).toBeVisible();
 });

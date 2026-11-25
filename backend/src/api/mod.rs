@@ -97,6 +97,8 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::space_admission::human_window,
         crate::delivery_configs::readback,
         crate::workspace_spaces::list,
+        crate::workspace_spaces::view_projects,
+        crate::workspace_spaces::view_spaces,
         crate::workspace_spaces::get,
         crate::workspace_spaces::summary,
         crate::workspace_spaces::pipelines,

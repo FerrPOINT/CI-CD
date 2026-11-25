@@ -98,7 +98,7 @@ describe('PipelinesPage', () => {
     expect(screen.getAllByRole('link', { name: /#000000/ })).toHaveLength(20)
     expect(screen.getByText('pipelines.page 1')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'projects.next' }))
-    expect(mocks.usePipelines).toHaveBeenLastCalledWith('project-1', 1, 20)
+    expect(mocks.usePipelines).toHaveBeenLastCalledWith('project-1', 1, 20, '')
     expect(screen.getAllByRole('link', { name: /#000000/ })).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'projects.next' })).toBeDisabled()
   })
@@ -114,7 +114,7 @@ describe('PipelinesPage', () => {
     setup()
     fireEvent.click(screen.getByRole('button', { name: 'projects.next' }))
     fireEvent.click(screen.getByRole('link', { name: 'Switch project' }))
-    expect(mocks.usePipelines).toHaveBeenLastCalledWith('project-2', 0, 20)
+    expect(mocks.usePipelines).toHaveBeenLastCalledWith('project-2', 0, 20, '')
   })
 
   it('opens a newly triggered pipeline instead of leaving the user in the list', () => {

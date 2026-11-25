@@ -260,6 +260,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/background/runs/{run}/repositories/{repository}/blob": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["background_source_blob"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/background/runs/{run}/repositories/{repository}/tree": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["background_source_tree"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/catalog/available-repositories": {
         parameters: {
             query?: never;
@@ -2415,6 +2447,38 @@ export interface paths {
         patch: operations["update_user"];
         trace?: never;
     };
+    "/api/v1/view-projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["view_projects"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/view-spaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["forge_visible_platform_spaces"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/webhooks/{webhook_id}": {
         parameters: {
             query?: never;
@@ -2680,6 +2744,13 @@ export interface components {
             allowed: boolean;
             reason?: string | null;
         };
+        /** @description Absolute Unix seconds from the original owner. Relays may only shorten this interval. */
+        AdmissionValidity: {
+            /** Format: int64 */
+            observed_at: number;
+            /** Format: int64 */
+            valid_until: number;
+        };
         ApiToken: {
             /** Format: date-time */
             created_at: string;
@@ -2874,6 +2945,10 @@ export interface components {
             state?: string | null;
             storage_name?: string | null;
             visibility: string;
+        };
+        CentralIdentity: {
+            issuer: string;
+            subject: string;
         };
         ChangeStatus: {
             status: components["schemas"]["JobStatus"];
@@ -4567,12 +4642,39 @@ export interface components {
             id: string;
             name: string;
         };
+        Source: {
+            branch: string;
+            /** Format: uuid */
+            repository: string;
+            sha: string;
+        };
+        SourceBlob: {
+            blob: components["schemas"]["BlobContent"];
+            source: components["schemas"]["Source"];
+        };
         SourceRepository: {
             checkout_path?: string | null;
             clone_url: string;
             key: string;
             /** Format: uuid */
             repository_id: string;
+        };
+        SourceTree: {
+            items: components["schemas"]["TreeEntry"][];
+            next_offset: number | null;
+            source: components["schemas"]["Source"];
+        };
+        SpaceCatalogEntry: {
+            metadata: components["schemas"]["SpaceMetadata"];
+            /** Format: int64 */
+            revision: number;
+            space: components["schemas"]["SpaceRef"];
+            state: components["schemas"]["SpaceState"];
+        };
+        SpaceCatalogOption: {
+            name: string;
+            slug: string;
+            space: components["schemas"]["SpaceRef"];
         };
         SpaceMetadata: {
             description: string;
@@ -4626,6 +4728,8 @@ export interface components {
             repositories: components["schemas"]["SpaceRepositoryItem"][];
             space: components["schemas"]["SpaceRef"];
         };
+        /** @enum {string} */
+        SpaceState: "active" | "archived" | "provisioning" | "archiving" | "restoring";
         Stage: {
             /** Format: uuid */
             id: string;
@@ -4867,6 +4971,33 @@ export interface components {
             /** Format: uuid */
             repository_id: string;
         };
+        ViewProjectChoice: {
+            key: string;
+            name: string;
+            project: components["schemas"]["ProjectRef"];
+        };
+        ViewProjectPage: {
+            items: components["schemas"]["ViewProjectChoice"][];
+            /** Format: int64 */
+            total: number;
+        };
+        VisibleSpaceCatalogV2: {
+            has_more: boolean;
+            identity: components["schemas"]["CentralIdentity"];
+            /** Format: int64 */
+            limit: number;
+            /** Format: int64 */
+            offset: number;
+            /** Format: int64 */
+            policy_revision: number;
+            /** Format: int32 */
+            schema_version: number;
+            selected_spaces?: components["schemas"]["SpaceCatalogOption"][] | null;
+            spaces: components["schemas"]["SpaceCatalogEntry"][];
+            /** Format: int64 */
+            total: number;
+            validity: components["schemas"]["AdmissionValidity"];
+        };
         Webhook: {
             /** Format: date-time */
             created_at: string;
@@ -5019,7 +5150,7 @@ export interface components {
             /** Format: uuid */
             registry_instance_id: string;
             /** Format: int64 */
-            repositories: number;
+            repositories?: number | null;
             slug: string;
             /** Format: uuid */
             space_id: string;
@@ -5575,9 +5706,123 @@ export interface operations {
             };
         };
     };
+    background_source_blob: {
+        parameters: {
+            query: {
+                branch: string;
+                path: string;
+            };
+            header?: never;
+            path: {
+                run: string;
+                repository: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceBlob"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    background_source_tree: {
+        parameters: {
+            query: {
+                branch: string;
+                path?: string;
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                run: string;
+                repository: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceTree"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     forge_unbound_repository_catalog: {
         parameters: {
             query?: {
+                view_spaces?: string | null;
+                view_projects?: string | null;
                 limit?: number | null;
                 offset?: number | null;
                 search?: string | null;
@@ -5604,6 +5849,8 @@ export interface operations {
     forge_repository_catalog_all: {
         parameters: {
             query?: {
+                view_spaces?: string | null;
+                view_projects?: string | null;
                 limit?: number | null;
                 offset?: number | null;
                 search?: string | null;
@@ -5680,6 +5927,8 @@ export interface operations {
     forge_delivery_list: {
         parameters: {
             query?: {
+                view_spaces?: string | null;
+                view_projects?: string | null;
                 limit?: number | null;
                 offset?: number | null;
                 search?: string | null;
@@ -5762,6 +6011,8 @@ export interface operations {
     forge_workspace_repository_deployments: {
         parameters: {
             query?: {
+                view_spaces?: string | null;
+                view_projects?: string | null;
                 limit?: number | null;
                 offset?: number | null;
                 search?: string | null;
@@ -5827,6 +6078,8 @@ export interface operations {
     forge_workspace_repository_pipelines: {
         parameters: {
             query?: {
+                view_spaces?: string | null;
+                view_projects?: string | null;
                 limit?: number | null;
                 offset?: number | null;
                 search?: string | null;
@@ -6092,6 +6345,8 @@ export interface operations {
     forge_pull_task_links: {
         parameters: {
             query?: {
+                view_spaces?: string | null;
+                view_projects?: string | null;
                 limit?: number | null;
                 offset?: number | null;
                 search?: string | null;
@@ -6195,11 +6450,6 @@ export interface operations {
             query?: {
                 limit?: number | null;
                 offset?: number | null;
-                search?: string | null;
-                provider?: string | null;
-                state?: string | null;
-                group_id?: string | null;
-                repository_id?: string | null;
                 connection_id?: string | null;
             };
             header?: never;
@@ -6231,11 +6481,6 @@ export interface operations {
             query?: {
                 limit?: number | null;
                 offset?: number | null;
-                search?: string | null;
-                provider?: string | null;
-                state?: string | null;
-                group_id?: string | null;
-                repository_id?: string | null;
                 connection_id?: string | null;
             };
             header: {
@@ -6273,11 +6518,6 @@ export interface operations {
             query?: {
                 limit?: number | null;
                 offset?: number | null;
-                search?: string | null;
-                provider?: string | null;
-                state?: string | null;
-                group_id?: string | null;
-                repository_id?: string | null;
                 connection_id?: string | null;
             };
             header?: never;
@@ -6311,13 +6551,10 @@ export interface operations {
     forge_repository_sync_runs: {
         parameters: {
             query?: {
+                view_spaces?: string | null;
+                view_projects?: string | null;
                 limit?: number | null;
                 offset?: number | null;
-                search?: string | null;
-                provider?: string | null;
-                state?: string | null;
-                group_id?: string | null;
-                repository_id?: string | null;
                 connection_id?: string | null;
             };
             header?: never;
@@ -6343,11 +6580,6 @@ export interface operations {
             query?: {
                 limit?: number | null;
                 offset?: number | null;
-                search?: string | null;
-                provider?: string | null;
-                state?: string | null;
-                group_id?: string | null;
-                repository_id?: string | null;
                 connection_id?: string | null;
             };
             header: {
@@ -6387,11 +6619,6 @@ export interface operations {
             query?: {
                 limit?: number | null;
                 offset?: number | null;
-                search?: string | null;
-                provider?: string | null;
-                state?: string | null;
-                group_id?: string | null;
-                repository_id?: string | null;
                 connection_id?: string | null;
             };
             header?: never;
@@ -6424,11 +6651,6 @@ export interface operations {
             query?: {
                 limit?: number | null;
                 offset?: number | null;
-                search?: string | null;
-                provider?: string | null;
-                state?: string | null;
-                group_id?: string | null;
-                repository_id?: string | null;
                 connection_id?: string | null;
             };
             header?: never;
@@ -6453,6 +6675,8 @@ export interface operations {
     forge_delivery_unbound: {
         parameters: {
             query?: {
+                view_spaces?: string | null;
+                view_projects?: string | null;
                 limit?: number | null;
                 offset?: number | null;
                 search?: string | null;
@@ -6966,6 +7190,8 @@ export interface operations {
     forge_repository_catalog_list: {
         parameters: {
             query?: {
+                view_spaces?: string | null;
+                view_projects?: string | null;
                 limit?: number | null;
                 offset?: number | null;
                 search?: string | null;
@@ -8697,7 +8923,12 @@ export interface operations {
     };
     list_pipelines: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number | null;
+                offset?: number | null;
+                view_spaces?: string | null;
+                view_projects?: string | null;
+            };
             header?: never;
             path: {
                 project_id: string;
@@ -8713,6 +8944,24 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Pipeline"][];
                 };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -10106,6 +10355,8 @@ export interface operations {
     forge_repository_sync_list: {
         parameters: {
             query?: {
+                view_spaces?: string | null;
+                view_projects?: string | null;
                 limit?: number | null;
                 offset?: number | null;
                 search?: string | null;
@@ -10113,7 +10364,6 @@ export interface operations {
                 state?: string | null;
                 group_id?: string | null;
                 repository_id?: string | null;
-                connection_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -11195,6 +11445,92 @@ export interface operations {
             };
         };
     };
+    view_projects: {
+        parameters: {
+            query?: {
+                view_spaces?: string | null;
+                view_projects?: string | null;
+                q?: string | null;
+                limit?: number | null;
+                offset?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ViewProjectPage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    forge_visible_platform_spaces: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                q?: string;
+                /** @description Include display labels for the selected space refs */
+                view_spaces?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VisibleSpaceCatalogV2"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     delete_webhook: {
         parameters: {
             query?: never;
@@ -11223,6 +11559,8 @@ export interface operations {
     forge_workspace_all_pipelines: {
         parameters: {
             query?: {
+                view_spaces?: string | null;
+                view_projects?: string | null;
                 limit?: number | null;
                 offset?: number | null;
                 search?: string | null;
@@ -11254,17 +11592,13 @@ export interface operations {
     forge_workspace_space_list: {
         parameters: {
             query?: {
+                view_spaces?: string | null;
+                view_projects?: string | null;
                 limit?: number | null;
                 offset?: number | null;
                 search?: string | null;
-                repository_id?: string | null;
-                configuration_id?: string | null;
-                status?: string | null;
-                git_ref?: string | null;
-                since?: string | null;
-                until?: string | null;
-                environment_id?: string | null;
-                approval_state?: string | null;
+                /** @description Include repository and pipeline metrics for this page. Defaults to true. */
+                include_metrics?: boolean | null;
             };
             header?: never;
             path?: never;
@@ -11314,6 +11648,8 @@ export interface operations {
     forge_workspace_deployments: {
         parameters: {
             query?: {
+                view_spaces?: string | null;
+                view_projects?: string | null;
                 limit?: number | null;
                 offset?: number | null;
                 search?: string | null;
@@ -11348,6 +11684,8 @@ export interface operations {
     forge_workspace_pipelines: {
         parameters: {
             query?: {
+                view_spaces?: string | null;
+                view_projects?: string | null;
                 limit?: number | null;
                 offset?: number | null;
                 search?: string | null;
@@ -11381,7 +11719,12 @@ export interface operations {
     };
     forge_workspace_summary: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Comma-separated registry/space UUID pairs, `none`, or `all`. Omission means all admitted spaces. */
+                view_spaces?: string;
+                /** @description Comma-separated Tracker/project UUID pairs, `none`, or `all`. Omission means all admitted projects. */
+                view_projects?: string;
+            };
             header?: never;
             path: {
                 registry: string;
@@ -11403,7 +11746,12 @@ export interface operations {
     };
     forge_workspace_all_summary: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Comma-separated registry/space UUID pairs, `none`, or `all`. Omission means all admitted spaces. */
+                view_spaces?: string;
+                /** @description Comma-separated Tracker/project UUID pairs, `none`, or `all`. Omission means all admitted projects. */
+                view_projects?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;

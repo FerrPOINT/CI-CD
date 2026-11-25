@@ -75,6 +75,15 @@ fn namespace_owner_and_reader_routes_never_grant_human_roles() {
 }
 
 #[test]
+fn view_selection_catalogs_use_existing_human_read_access() {
+    use cicd_app::{Role, allows};
+    for path in ["/api/v1/view-spaces", "/api/v1/view-projects"] {
+        assert!(allows(Role::Viewer, "GET", path));
+        assert!(!allows(Role::Viewer, "PUT", path));
+    }
+}
+
+#[test]
 fn git_and_repository_operations_have_explicit_object_contracts() {
     let doc = serde_json::to_value(<ApiDoc as utoipa::OpenApi>::openapi()).unwrap();
     let paths = &doc["paths"];

@@ -16,7 +16,8 @@ import {
   Notice,
   TextLink,
 } from "@pdlc/ui/ui";
-import { withNamespaceLocation } from "@pdlc/ui/lib";
+import { transportViewSelection, withNamespaceLocation } from "@pdlc/ui/lib";
+import { useViewSearch } from "@pdlc/ui/lib";
 import { useWorkspace, workspaceKey, workspacePath } from "@/api/workspaces";
 import { api } from "@/api/client";
 import type { components } from "@/api/schema";
@@ -27,7 +28,8 @@ import { RepositorySyncsPage } from "@/pages/repository-syncs";
 import { DevelopmentWorkspacesPage } from "@/pages/development-workspaces";
 import { WorkspaceRepositories } from "./repositories";
 export function WorkspacePage() {
-  const { ref, malformed, all } = useNamespaceRef();
+  const view = useViewSearch();
+  const { ref, malformed } = useNamespaceRef();
   const { "*": section = "" } = useParams();
   const project = useWorkspace(malformed ? null : ref);
   const summary = useQuery({
@@ -35,11 +37,12 @@ export function WorkspacePage() {
       "workspace-summary",
       ref?.registry_instance_id,
       ref?.namespace_id,
+      view,
     ],
     enabled: section === "" && !!ref && !!project.data?.group_id,
     queryFn: ({ signal }) =>
       api<components["schemas"]["WorkspaceSummary"]>(
-        `/workspace-spaces/${workspaceKey(ref!)}/summary`,
+        transportViewSelection(`/workspace-spaces/${workspaceKey(ref!)}/summary`, view),
         { signal },
       ),
     refetchInterval: (current) =>
@@ -67,7 +70,7 @@ export function WorkspacePage() {
   return (
     <div className="space-y-5">
       <TextLink asChild>
-        <Link to="/spaces?project_scope=all">Все пространства</Link>
+        <Link to="/spaces">Все пространства</Link>
       </TextLink>
       <PageHeader
         title={data.name}
@@ -93,7 +96,7 @@ export function WorkspacePage() {
             <Link
               key={path}
               to={withNamespaceLocation(
-                workspacePath(ref, path) + (all ? "?project_scope=all" : ""),
+                workspacePath(ref, path),
                 ref,
               )}
             >
@@ -128,7 +131,7 @@ export function WorkspacePage() {
         />
       ) : section === "" ? (
         <>
-          {summary.isError && !summary.data ? (
+          {summary.isError ? (
             <Notice
               role="alert"
               tone="danger"
@@ -166,12 +169,7 @@ export function WorkspacePage() {
                 <Card asChild interactive key={label}>
                   <Link
                     to={withNamespaceLocation(
-                      workspacePath(ref, String(target)) +
-                        (all
-                          ? String(target).includes("?")
-                            ? "&project_scope=all"
-                            : "?project_scope=all"
-                          : ""),
+                      workspacePath(ref, String(target)),
                       ref,
                     )}
                   >
@@ -186,11 +184,6 @@ export function WorkspacePage() {
           <p className="text-sm text-text-muted">
             Сводка по всем репозиториям пространства за всё время.
           </p>
-          {summary.isError && summary.data && (
-            <Notice role="alert" tone="warning" appearance="inline">
-              Не удалось обновить сводку. Показаны последние загруженные данные.
-            </Notice>
-          )}
           <SectionHeader
             title={<>Последние пайплайны</>}
             actions={
@@ -198,8 +191,7 @@ export function WorkspacePage() {
                 <TextLink asChild>
                   <Link
                     to={withNamespaceLocation(
-                      workspacePath(ref, "pipelines") +
-                        (all ? "?project_scope=all" : ""),
+                      workspacePath(ref, "pipelines"),
                       ref,
                     )}
                   >

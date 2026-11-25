@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { NamespaceLink as Link } from '@pdlc/ui/ui'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ComparePage } from './index'
 
@@ -18,6 +18,10 @@ vi.mock('@/api/hooks', () => ({
   useRepositoryComparison: mocks.comparison,
   useRepositoryRefs: mocks.refs,
 }))
+
+function CurrentQuery() {
+  return <span data-testid="current-query">{useLocation().search}</span>
+}
 
 function setup(
   path = '/repositories/platform/compare',
@@ -40,6 +44,7 @@ function setup(
   })
   render(
     <MemoryRouter initialEntries={[path]}>
+      <CurrentQuery />
       <Link to="/repositories/platform/compare?from=release%2F1&to=feature%2Fcache">
         Switch comparison
       </Link>
@@ -80,6 +85,20 @@ describe('ComparePage', () => {
     await waitFor(() => expect(screen.getByLabelText('compare.baseRef')).toHaveValue('release/1'))
     expect(screen.getByLabelText('compare.headRef')).toHaveValue('feature/cache')
     expect(mocks.comparison).toHaveBeenLastCalledWith('platform', 'release/1', 'feature/cache')
+  })
+
+  it('updates the compared refs without dropping the active PDLC view', () => {
+    setup('/repositories/platform/compare?view_spaces=all&view_projects=none')
+    fireEvent.change(screen.getByLabelText('compare.baseRef'), { target: { value: 'main' } })
+    fireEvent.change(screen.getByLabelText('compare.headRef'), { target: { value: 'feature/cache' } })
+    fireEvent.submit(screen.getByRole('form', { name: 'compare.title' }))
+    const query = new URLSearchParams(screen.getByTestId('current-query').textContent ?? '')
+    expect(Object.fromEntries(query)).toEqual({
+      view_spaces: 'all',
+      view_projects: 'none',
+      from: 'main',
+      to: 'feature/cache',
+    })
   })
 
   it('shows accurate status and a binary marker instead of invented line counts', () => {

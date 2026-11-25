@@ -1,5 +1,6 @@
 import { useForgePermissions } from "@/shared/auth/application-policy";
 import { usePlatformServices, TextLink } from "@pdlc/ui/ui";
+import { transportViewSelection, useViewSearch } from "@pdlc/ui/lib";
 import type { Workspace } from "@/api/workspaces";
 
 export function WorkspaceLinks({
@@ -12,6 +13,7 @@ export function WorkspaceLinks({
 }) {
   const { services } = usePlatformServices();
   const access = useForgePermissions();
+  const view = useViewSearch();
   const links = [
     { key: "task-tracker", label: "Проекты Tracker", path: "/projects" },
     { key: "wiki", label: "Пространства Wiki", path: "/spaces" },
@@ -31,8 +33,10 @@ export function WorkspaceLinks({
         .filter(({ key }) => access?.permits([key], key === "admin-panel"))
         .map(({ key, label, path }) => {
           const url = services.find((service) => service.key === key)?.ui_url;
-          return url ? (
-            <TextLink key={key} href={url.replace(/\/+$/, "") + path}>
+          const destination = url && url.replace(/\/+$/, "") + path;
+          const href = destination && (key === "admin-panel" ? destination : transportViewSelection(destination, view));
+          return href ? (
+            <TextLink key={key} href={href}>
               {label}
             </TextLink>
           ) : (

@@ -1,6 +1,6 @@
 import { applicationPolicyRequired } from "./application-policy";
 import { SpaceAdmissionBoundary } from "./space-admission-boundary";
-import { LoadingState, Button, Notice } from "@pdlc/ui/ui";
+import { LoadingState, Button, Notice, ViewSelectionSession } from "@pdlc/ui/ui";
 // K2: layout route guard driven by AuthProvider.
 
 import { Navigate, Outlet, useLocation } from "react-router";
@@ -11,6 +11,7 @@ import {
   ApplicationAccessProvider,
   RequireApplicationAccess,
   BrowserSessionBoundary,
+  browserTokenIdentity,
 } from "@pdlc/ui/auth";
 import { getPlatformProduct } from "@pdlc/ui/platform";
 
@@ -32,6 +33,8 @@ export function ProtectedRoute() {
   if (status === "authenticated") {
     if (!session) return <LoadingState />;
     if (!policyRequired) {
+      const actor = browserTokenIdentity(session.access_token);
+      const identity = actor ? { issuer: ssoConfig.issuer, subject: actor.subject } : null;
       return (
         <BrowserSessionBoundary
           token={session.access_token}
@@ -39,7 +42,11 @@ export function ProtectedRoute() {
           renewal={{ config: ssoConfig, replaceSession }}
           onExpired={expire}
         >
-          <SpaceAdmissionBoundary><Outlet /></SpaceAdmissionBoundary>
+          <SpaceAdmissionBoundary>
+            <ViewSelectionSession identity={identity}>
+              <Outlet />
+            </ViewSelectionSession>
+          </SpaceAdmissionBoundary>
         </BrowserSessionBoundary>
       );
     }
@@ -52,7 +59,9 @@ export function ProtectedRoute() {
       >
         <RequireApplicationAccess application="ci-cd">
           <SpaceAdmissionBoundary>
-            <Outlet />
+            <ViewSelectionSession>
+              <Outlet />
+            </ViewSelectionSession>
           </SpaceAdmissionBoundary>
         </RequireApplicationAccess>
       </ApplicationAccessProvider>

@@ -64,19 +64,98 @@ pub async fn all(
     Query(page): Query<Page>,
     request: axum::extract::Request,
 ) -> Result<axum::response::Response, ApiError> {
+    read_page(state, page, request, None).await
+}
+
+async fn read_page(
+    state: Arc<AppState>,
+    mut page: Page,
+    request: axum::extract::Request,
+    exact_group: Option<Uuid>,
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
+    if let Some(group) = exact_group {
+        if page.group_id.is_some_and(|supplied| supplied != group) {
+            return Err(ApiError::bad_request("repository_group_mismatch"));
+        }
+        page.group_id = Some(group);
+    }
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let identity = request
         .extensions()
         .get::<crate::api::authz_mw::VerifiedRequestIdentity>()
         .cloned();
     drop(request);
-    let admission = crate::space_admission::catalog_read(pool, identity).await?;
-    let groups = admission.as_ref().map(|scope| scope.groups.clone());
+    let view = crate::workspace_spaces::parse_view_selection(page.view_spaces, page.view_projects)?;
     let search = page.search.as_deref().unwrap_or("");
     let managed = page.managed.unwrap_or(false);
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM repository_catalog r JOIN repositories s ON s.id=r.id LEFT JOIN git_groups g ON g.id=r.group_id LEFT JOIN forge_space_catalog c ON c.group_id=g.id WHERE ($5::uuid[] IS NULL OR r.group_id=ANY($5)) AND ($1::uuid IS NULL OR r.group_id=$1) AND position(lower($2) in lower(COALESCE(g.slug||'/'||r.slug,r.slug)))>0 AND (NOT $3 OR c.space_id IS NOT NULL) AND (NOT $4 OR (r.kind='hosted' AND r.ready AND COALESCE(c.state,'active')='active'))")
-        .bind(page.group_id).bind(search).bind(managed).bind(page.sync_available.unwrap_or(false)).bind(groups.clone()).fetch_one(pool).await.map_err(catalog_database_error)?;
-    let rows:Vec<serde_json::Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',r.id,'group_id',r.group_id,'slug',r.slug,'kind',r.kind,'ready',r.ready,'external_url',r.external_url,'provider_refs',r.provider_refs,'public_name',COALESCE(g.slug||'/'||r.slug,r.slug),'storage_name',r.storage_name,'visibility',s.visibility,'namespace',CASE WHEN c.space_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',c.registry_instance_id,'namespace_id',c.space_id) ELSE NULL END,'state',c.state) FROM repository_catalog r JOIN repositories s ON s.id=r.id LEFT JOIN git_groups g ON g.id=r.group_id LEFT JOIN forge_space_catalog c ON c.group_id=g.id WHERE ($7::uuid[] IS NULL OR r.group_id=ANY($7)) AND ($3::uuid IS NULL OR r.group_id=$3) AND position(lower($4) in lower(COALESCE(g.slug||'/'||r.slug,r.slug)))>0 AND (NOT $5 OR c.space_id IS NOT NULL) AND (NOT $6 OR (r.kind='hosted' AND r.ready AND COALESCE(c.state,'active')='active')) ORDER BY g.slug NULLS LAST,r.slug,r.id LIMIT $1 OFFSET $2").bind(page.limit.unwrap_or(50).clamp(1,100)).bind(page.offset.unwrap_or(0).max(0)).bind(page.group_id).bind(search).bind(managed).bind(page.sync_available.unwrap_or(false)).bind(groups).fetch_all(pool).await.map_err(catalog_database_error)?;
+    let sync_available = page.sync_available.unwrap_or(false);
+    let filters = "FROM repository_catalog r JOIN repositories s ON s.id=r.id
+        LEFT JOIN git_groups g ON g.id=r.group_id LEFT JOIN forge_space_catalog c ON c.group_id=g.id
+        WHERE ($1::uuid IS NULL OR r.group_id=$1)
+          AND strpos(lower(COALESCE(g.slug||'/'||r.slug,r.slug)),lower($2))>0
+          AND (NOT $3 OR c.space_id IS NOT NULL)
+          AND (NOT $4 OR (r.kind='hosted' AND r.ready AND COALESCE(c.state,'active')='active'))";
+    let scoped = view.spaces.is_some() || view.projects.is_some();
+    let unfiltered = if scoped {
+        None
+    } else {
+        crate::space_admission::catalog_read(pool, identity.clone()).await?
+    };
+    let (registries, spaces) = crate::space_admission::space_ref_columns(view.spaces.as_deref());
+    let space_filter = crate::space_admission::candidate_space_predicate("c", 5);
+    let probe_sql = format!("SELECT r.id {filters} AND {space_filter} LIMIT $7");
+    let probe = || sqlx::query_scalar(&probe_sql)
+        .bind(page.group_id).bind(search).bind(managed).bind(sync_available)
+        .bind(registries.as_deref()).bind(spaces.as_deref())
+        .bind(crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE);
+    let repository_ids = if view.projects.as_ref().is_some_and(|projects| !projects.is_empty())
+        && (page.group_id.is_some() || !search.is_empty() || managed || sync_available)
+    {
+        let ids = probe().fetch_all(pool).await.map_err(catalog_database_error)?;
+        crate::workspace_spaces::bounded_repository_candidates(ids)
+    } else { None };
+    let admission = if scoped {
+        let identity = identity.as_ref().ok_or_else(ApiError::forbidden)?;
+        Some(crate::workspace_spaces::view_catalog(pool, identity, view, repository_ids.clone()).await?)
+    } else {
+        unfiltered
+    };
+    if let Some(group) = exact_group {
+        if let Some(scope) = &admission {
+            if !scope.groups.contains(&group) {
+                return admission.unwrap().response(Json(CatalogPage { items: Vec::new(), total: 0 }).into_response());
+            }
+        }
+    }
+    let mut tx = crate::workspace_spaces::view_snapshot(pool).await?;
+    if let Some(expected) = repository_ids.as_deref() {
+        crate::workspace_spaces::check_repository_candidates(
+            expected, &probe().fetch_all(&mut *tx).await.map_err(catalog_database_error)?,
+        )?;
+    }
+    let groups = admission.as_ref().map(|scope| scope.groups.as_slice());
+    let (view_groups, view_repositories) = admission.as_ref().map_or((None, None), |scope| scope.view_bindings());
+    let scope = format!(
+        "{filters} AND ($5::uuid[] IS NULL OR r.group_id=ANY($5)) AND {}",
+        crate::space_admission::view_repository_predicate(6, 7),
+    );
+    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {scope}"))
+        .bind(page.group_id).bind(search).bind(managed).bind(sync_available).bind(groups)
+        .bind(view_groups).bind(view_repositories)
+        .fetch_one(&mut *tx).await.map_err(catalog_database_error)?;
+    let rows: Vec<serde_json::Value> = sqlx::query_scalar(&format!(
+        "SELECT jsonb_build_object('id',r.id,'group_id',r.group_id,'slug',r.slug,'kind',r.kind,'ready',r.ready,'external_url',r.external_url,'provider_refs',r.provider_refs,'public_name',COALESCE(g.slug||'/'||r.slug,r.slug),'storage_name',r.storage_name,'visibility',s.visibility,'namespace',CASE WHEN c.space_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',c.registry_instance_id,'namespace_id',c.space_id) ELSE NULL END,'state',c.state) {scope}
+         ORDER BY g.slug NULLS LAST,r.slug,r.id LIMIT $8 OFFSET $9"
+    ))
+        .bind(page.group_id).bind(search).bind(managed).bind(sync_available).bind(groups)
+        .bind(view_groups).bind(view_repositories)
+        .bind(page.limit.unwrap_or(50).clamp(1,100)).bind(page.offset.unwrap_or(0).max(0))
+        .fetch_all(&mut *tx).await.map_err(catalog_database_error)?;
+    tx.commit().await.map_err(catalog_database_error)?;
+    if let Some(group) = exact_group {
+        crate::namespace::binding(pool, group).await?;
+    }
     let mut items = Vec::new();
     for value in rows {
         let mut repo: CatalogRepository = serde_json::from_value(value)
@@ -87,7 +166,6 @@ pub async fn all(
         check_availability(&state, &mut repo).await;
         items.push(repo);
     }
-    use axum::response::IntoResponse;
     let response = Json(CatalogPage { items, total }).into_response();
     match admission {
         Some(scope) => scope.response(response),
@@ -110,6 +188,8 @@ pub struct AttachReadback {
 }
 #[derive(Deserialize, utoipa::IntoParams)]
 pub struct Page {
+    pub view_spaces: Option<String>,
+    pub view_projects: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
     pub search: Option<String>,
@@ -500,46 +580,7 @@ pub async fn list(
     Query(page): Query<Page>,
     request: axum::extract::Request,
 ) -> Result<axum::response::Response, ApiError> {
-    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let identity = request
-        .extensions()
-        .get::<crate::api::authz_mw::VerifiedRequestIdentity>()
-        .cloned();
-    drop(request);
-    let admission = crate::space_admission::catalog_read(pool, identity).await?;
-    use axum::response::IntoResponse;
-    let admission = match admission {
-        Some(scope) if !scope.groups.contains(&id) => {
-            return scope.response(
-                Json(CatalogPage {
-                    items: Vec::new(),
-                    total: 0,
-                })
-                .into_response(),
-            );
-        }
-        scope => scope,
-    };
-    crate::namespace::binding(pool, id).await?;
-    let items: Vec<serde_json::Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',r.id,'group_id',r.group_id,'slug',r.slug,'kind',r.kind,'ready',r.ready,'external_url',r.external_url,'provider_refs',r.provider_refs,'public_name',g.slug||'/'||r.slug,'storage_name',r.storage_name,'visibility',s.visibility,'namespace',CASE WHEN c.space_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',c.registry_instance_id,'namespace_id',c.space_id) ELSE NULL END,'state',c.state) FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id JOIN repositories s ON s.id=r.id LEFT JOIN forge_space_catalog c ON c.group_id=g.id WHERE r.group_id=$1 AND position(lower($4) in lower(r.slug))>0 ORDER BY r.slug,r.id LIMIT $2 OFFSET $3")
-        .bind(id).bind(page.limit.unwrap_or(50).clamp(1,100)).bind(page.offset.unwrap_or(0).max(0)).bind(page.search.as_deref().unwrap_or("")) .fetch_all(pool).await.map_err(catalog_database_error)?;
-    let mut items = items
-        .into_iter()
-        .map(|value| {
-            serde_json::from_value(value)
-                .map_err(|_| ApiError::service_unavailable("invalid_repository_catalog"))
-        })
-        .collect::<Result<Vec<CatalogRepository>, _>>()?;
-    for repository in &mut items {
-        check_availability(&state, repository).await;
-    }
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM repository_catalog r JOIN repositories s ON s.id=r.id WHERE r.group_id=$1 AND position(lower($2) in lower(r.slug))>0")
-        .bind(id).bind(page.search.as_deref().unwrap_or("")).fetch_one(pool).await.map_err(catalog_database_error)?;
-    let response = Json(CatalogPage { items, total }).into_response();
-    match admission {
-        Some(scope) => scope.response(response),
-        None => Ok(response),
-    }
+    read_page(state, page, request, Some(id)).await
 }
 
 #[utoipa::path(get,operation_id="forge_unbound_repository_catalog",path="/api/v1/catalog/available-repositories",tag="namespaces",params(Page),responses((status=200,body=CatalogPage)))]

@@ -75,6 +75,36 @@ fn command(provider: Provider, automatic: bool) -> SaveConnection {
 }
 
 #[tokio::test]
+async fn sync_history_counts_and_pages_share_the_callers_snapshot() {
+    let (pool, store, repository, access, secrets) = fixture().await;
+    app::save(
+        &store.scoped(repository), &secrets, repository, Uuid::new_v4(), access,
+        command(Provider::Github, false), &[],
+    ).await.unwrap();
+    let first = store.enqueue(repository, "manual", None).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx).await.unwrap();
+    let before = PgSyncStore::runs_at(&mut *tx, repository, repository, 1, 0).await.unwrap();
+    assert_eq!((before.0[0].id, before.1), (first.id, 1));
+
+    let second = Uuid::new_v4();
+    sqlx::query("INSERT INTO repository_sync_runs(id,repository_id,connection_version,settings,source,state,connection_id,created_at) VALUES($1,$2,$3,$4,'schedule','success',$2,now()+interval '1 second')")
+        .bind(second).bind(repository).bind(first.connection_version)
+        .bind(serde_json::to_value(&first.settings).unwrap()).execute(&pool).await.unwrap();
+    let during = PgSyncStore::runs_at(&mut *tx, repository, repository, 1, 1).await.unwrap();
+    assert!(during.0.is_empty());
+    assert_eq!(during.1, 1);
+    tx.commit().await.unwrap();
+
+    let page1 = PgSyncStore::runs_at(&pool, repository, repository, 1, 0).await.unwrap();
+    let page2 = PgSyncStore::runs_at(&pool, repository, repository, 1, 1).await.unwrap();
+    assert_eq!((page1.0[0].id, page1.1), (second, 2));
+    assert_eq!((page2.0[0].id, page2.1), (first.id, 2));
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn multiple_sync_hourly_ignores_dirty_and_pulls_before_pushes() {
     let (pool, mut store, repository, access, secrets) = fixture().await;
     store.interval_seconds = 3600;
@@ -135,8 +165,7 @@ async fn multiple_sync_hourly_ignores_dirty_and_pulls_before_pushes() {
     store.signal(repository).await.unwrap();
     store.schedule(false).await.unwrap();
     assert_eq!(
-        store
-            .runs_at(repository, repository, 20, 0)
+        PgSyncStore::runs_at(&store.pool, repository, repository, 20, 0)
             .await
             .unwrap()
             .1,
@@ -337,8 +366,7 @@ async fn global_sync_policy_updates_existing_worker_and_next_check_without_resta
     sqlx::query("UPDATE repository_sync_connections SET next_check_at=now()-interval '1 second' WHERE id=$1")
         .bind(repository).execute(&pool).await.unwrap();
     store.schedule(false).await.unwrap();
-    let initial = store
-        .runs_at(repository, repository, 20, 0)
+    let initial = PgSyncStore::runs_at(&store.pool, repository, repository, 20, 0)
         .await
         .unwrap()
         .0;
@@ -371,8 +399,7 @@ async fn global_sync_policy_updates_existing_worker_and_next_check_without_resta
     store.signal(repository).await.unwrap();
     store.schedule(true).await.unwrap();
     assert_eq!(
-        store
-            .runs_at(repository, repository, 20, 0)
+        PgSyncStore::runs_at(&store.pool, repository, repository, 20, 0)
             .await
             .unwrap()
             .1,
@@ -381,8 +408,7 @@ async fn global_sync_policy_updates_existing_worker_and_next_check_without_resta
     );
     sqlx::query("UPDATE repository_sync_connections SET next_check_at=now()-interval '1 second' WHERE id=$1").bind(repository).execute(&pool).await.unwrap();
     store.schedule(true).await.unwrap();
-    let latest = store
-        .runs_at(repository, repository, 20, 0)
+    let latest = PgSyncStore::runs_at(&store.pool, repository, repository, 20, 0)
         .await
         .unwrap()
         .0;

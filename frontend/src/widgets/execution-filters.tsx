@@ -10,7 +10,7 @@ import {
   SearchableSelect,
   Notice,
 } from "@pdlc/ui/ui";
-import type { NamespaceLocation } from "@pdlc/ui/lib";
+import { transportViewSelection, type NamespaceLocation } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
 import type { components } from "@/api/schema";
 import type { Environment } from "@/api/types";
@@ -59,6 +59,7 @@ export function ResourceChoice({
   value,
   onChange,
   allowEmpty = true,
+  view = "",
 }: {
   kind: "repository" | "configuration";
   namespace?: NamespaceLocation;
@@ -66,6 +67,7 @@ export function ResourceChoice({
   value: string;
   onChange: (value: string) => void;
   allowEmpty?: boolean;
+  view?: string;
 }) {
   const workspace = useWorkspace(namespace ?? null);
   const [search, setSearch] = useState("");
@@ -88,6 +90,7 @@ export function ResourceChoice({
       : repositoryId
         ? `/catalog/repositories/${repositoryId}/delivery-configs`
         : "/delivery-configurations";
+  const requestPath = transportViewSelection(`${path}?${query}`, view);
   const choices = useQuery<
     components["schemas"]["CatalogPage"] | components["schemas"]["ConfigPage"]
   >({
@@ -97,15 +100,15 @@ export function ResourceChoice({
       namespace?.registry_instance_id,
       namespace?.namespace_id,
       repositoryId,
-      query.toString(),
+      requestPath,
     ],
     enabled: !namespace || !!workspace.data?.group_id,
     queryFn: ({ signal }) =>
       kind === "repository"
-        ? api<components["schemas"]["CatalogPage"]>(`${path}?${query}`, {
+        ? api<components["schemas"]["CatalogPage"]>(requestPath, {
             signal,
           })
-        : api<components["schemas"]["ConfigPage"]>(`${path}?${query}`, {
+        : api<components["schemas"]["ConfigPage"]>(requestPath, {
             signal,
           }),
   });
@@ -169,6 +172,7 @@ export function ResourceChoice({
 }
 
 export function ExecutionFilterForm({
+  view,
   params,
   namespace,
   repositoryId,
@@ -176,6 +180,7 @@ export function ExecutionFilterForm({
   onApply,
   onCancel,
 }: {
+  view: string;
   params: URLSearchParams;
   namespace?: NamespaceLocation;
   repositoryId?: string;
@@ -242,6 +247,7 @@ export function ExecutionFilterForm({
           <div className="space-y-1.5">
             <p className="text-sm font-medium">Репозиторий</p>
             <ResourceChoice
+              view={view}
               kind="repository"
               namespace={namespace}
               value={draft.repository_id}
@@ -259,6 +265,7 @@ export function ExecutionFilterForm({
         <div className="space-y-1.5">
           <p className="text-sm font-medium">CI-конфигурация</p>
           <ResourceChoice
+            view={view}
             kind="configuration"
             namespace={namespace}
             repositoryId={repositoryId ?? draft.repository_id}

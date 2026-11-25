@@ -79,7 +79,8 @@ revocation, expiry и прежним scopes/project pin. Единственно�
 подлежит миграционному разбору, без создания нового пользователя или токена.
 
 Для обязательной app policy сервер использует общий SDK owner reader через
-CICD_AUTH__CENTRAL_APPLICATION_ACCESS_READER_TOKEN и настроенный issuer.
+CICD_AUTH__CENTRAL_APPLICATION_ACCESS_READER_TOKEN, центральный issuer и
+внутренний адрес Auth из CICD_AUTH__CENTRAL_JWKS_URI.
 Это отдельный ограниченный machine credential, зарегистрированный в Auth
 для application-access:read; пользовательский bearer им не заменяется.
 Reader создаётся один раз, подтверждение текущего владельца получает каждый
