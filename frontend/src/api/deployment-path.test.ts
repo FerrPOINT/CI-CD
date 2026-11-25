@@ -1,6 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest'
 
-vi.mock('./auth', () => ({ currentSession: () => null }))
+vi.mock('./auth', async (original) => ({
+  ...(await original<typeof import('./auth')>()),
+  currentSession: () => null,
+}))
 
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.resetModules() })
 

@@ -21,8 +21,10 @@ import { getPlatformProduct } from '@pdlc/ui/platform'
 import {
   acceptSso as acceptApiSso,
   clearSession,
+  renewSession,
   rotateSessionAccess,
   currentSession,
+  sessionRevision,
   type Session,
 } from '@/api/auth'
 
@@ -39,6 +41,7 @@ interface AuthContextValue {
   status: AuthStatus
   session: Session | null
   acceptSso: (sso: SsoSession) => void
+  replaceSession: (previous: string, session: SsoSession) => boolean
   logout: () => Promise<void>
   /** Force a session re-check (e.g. after a terminal 401). */
   accessVersion: number
@@ -54,22 +57,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [invalidateNonce, setInvalidateNonce] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const generation = useRef(0)
-  const privateGeneration = useRef(0)
-  const [accessVersion, setAccessVersion] = useState(0)
+  const [accessVersion, setAccessVersion] = useState(sessionRevision)
   const retirePrivateState = useCallback(() => {
     const next = rotateSessionAccess()
     queryClient.clear()
-    privateGeneration.current++
-    setAccessVersion(privateGeneration.current)
+    setAccessVersion(sessionRevision())
     return next
   }, [])
   const retireAccess = useCallback((expectedVersion: number) => {
-    if (privateGeneration.current !== expectedVersion) return
+    if (sessionRevision() !== expectedVersion) return
     if (!currentSession()) return
     generation.current++
     const next = retirePrivateState()
     setSession(next)
   }, [retirePrivateState])
+
+  const replaceSession = useCallback((previous: string, replacement: SsoSession) => {
+    const next = renewSession(previous, replacement.accessToken, replacement.expiresAt, replacement.subject)
+    if (!next) return false
+    setSession(next)
+    return true
+  }, [])
+
+  const activateSession = useCallback((sso: SsoSession) => {
+    applySsoSession(sso, () => {
+      const next = acceptApiSso(sso.accessToken, sso.expiresAt, sso.name, sso.subject)
+      queryClient.clear()
+      setAccessVersion(sessionRevision())
+      setError(null); setSession(next); setStatus('authenticated')
+    })
+  }, [])
 
   // Tokens stay in memory. A hard reload re-enters the central browser session.
   useEffect(() => {
@@ -82,18 +99,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setStatus('checking')
     void restoreSso(ssoConfig).then(sso => {
       if (!active || epoch !== generation.current) return
-      applySsoSession(sso, () => {
-        retirePrivateState()
-        const next = acceptApiSso(sso.accessToken, sso.expiresAt, sso.name, sso.subject)
-        setSession(next); setStatus('authenticated')
-      })
+      activateSession(sso)
     }).catch(caught => {
       if (!active || epoch !== generation.current || isSsoNavigationInterruption(caught)) return
       if (isSsoLoginRequired(caught)) setStatus('anonymous')
       else { const message = 'Не удалось восстановить сессию CI/CD.'; setError(message); setStatus('unavailable'); getPlatformProduct()?.readiness({ ready: false, error: message }) }
     })
     return () => { active = false }
-  }, [invalidateNonce, retirePrivateState])
+  }, [activateSession, invalidateNonce, retirePrivateState])
 
   // Terminal 401 anywhere in the app: drop to anonymous (router redirects).
   useEffect(() => {
@@ -110,12 +123,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const acceptSso = useCallback((sso: SsoSession) => {
     generation.current++
-    applySsoSession(sso, () => {
-      retirePrivateState()
-      const next = acceptApiSso(sso.accessToken, sso.expiresAt, sso.name, sso.subject)
-      setError(null); setSession(next); setStatus('authenticated')
-    })
-  }, [retirePrivateState])
+    activateSession(sso)
+  }, [activateSession])
 
   const logout = useCallback(async () => {
     // Keep pending API requests authenticated until Central Auth owns navigation.
@@ -130,8 +139,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo<AuthContextValue>(
-    () => ({ status, session, error, acceptSso, logout, invalidate, accessVersion, retireAccess }),
-    [status, session, error, acceptSso, logout, invalidate, accessVersion, retireAccess],
+    () => ({ status, session, error, acceptSso, replaceSession, logout, invalidate, accessVersion, retireAccess }),
+    [status, session, error, acceptSso, replaceSession, logout, invalidate, accessVersion, retireAccess],
   )
 
   return <AuthContext.Provider value={value}><Fragment key={accessVersion}>{children}</Fragment></AuthContext.Provider>

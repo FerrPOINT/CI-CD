@@ -9,6 +9,7 @@ vi.mock('@/api/auth', () => ({
   currentSession: () => session.current,
   acceptSso: vi.fn(),
   clearSession: () => { session.current = null },
+  sessionRevision: () => 0,
   rotateSessionAccess: () => { session.current = session.current ? { ...session.current } : null; return session.current },
 }))
 vi.mock('@pdlc/ui/sso', async (importOriginal) => ({

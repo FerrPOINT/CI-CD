@@ -7,6 +7,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { MemoryRouter, Routes, Route } from "react-router";
+import { useState } from "react";
 import { AuthProvider, useAuth, ssoConfig } from "./auth-provider";
 import { ProtectedRoute } from "./protected-route";
 
@@ -19,6 +20,8 @@ const authMod = vi.hoisted(() => ({
   login: vi.fn(),
   logout: vi.fn(),
   clearSession: vi.fn(),
+  sessionRevision: vi.fn(() => 0),
+  renewSession: vi.fn(),
   rotateSessionAccess: vi.fn(),
 }));
 
@@ -48,17 +51,22 @@ function Probe() {
 describe("AuthProvider", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    let revision = 0;
+    authMod.sessionRevision.mockImplementation(() => revision);
     authMod.currentSession.mockReturnValue(null);
-    authMod.clearSession.mockImplementation(() =>
-      authMod.currentSession.mockReturnValue(null),
-    );
+    authMod.clearSession.mockImplementation(() => {
+      revision++;
+      authMod.currentSession.mockReturnValue(null);
+    });
     authMod.rotateSessionAccess.mockImplementation(() => {
       const current = authMod.currentSession();
+      if (current) revision++;
       const next = current ? { ...(current as Record<string, unknown>) } : null;
       authMod.currentSession.mockReturnValue(next);
       return next;
     });
     authMod.acceptSso.mockImplementation((token, expiresAt, username) => {
+      revision++;
       const next = {
         access_token: token,
         expires_at: expiresAt / 1000,
@@ -87,6 +95,47 @@ describe("AuthProvider", () => {
     await waitFor(() =>
       expect(screen.getByTestId("probe").textContent).toBe("authenticated"),
     );
+  });
+
+  it("uses the transport revision to retire private state and keeps it through token renewal", () => {
+    const first = liveSession();
+    authMod.currentSession.mockReturnValue(first);
+    authMod.renewSession.mockImplementation((previous, replacement) => {
+      expect(previous).toBe(first.access_token);
+      const session = { ...first, access_token: replacement };
+      authMod.currentSession.mockReturnValue(session);
+      return session;
+    });
+    function PrivateForm() {
+      const { accessVersion, replaceSession, retireAccess, session } = useAuth();
+      const [draft, setDraft] = useState("");
+      return (
+        <>
+          <output aria-label="Revision">{accessVersion}</output>
+          <input aria-label="Draft" value={draft} onChange={event => setDraft(event.target.value)} />
+          <button onClick={() => replaceSession(session!.access_token, {
+            accessToken: "new", expiresAt: Date.now() + 60_000, subject,
+            email: "user@example.test", name: "User", returnTo: "/",
+          })}>Renew</button>
+          <button onClick={() => retireAccess(accessVersion - 1)}>Stale retirement</button>
+          <button onClick={() => retireAccess(accessVersion)}>Retire</button>
+        </>
+      );
+    }
+    render(<AuthProvider><PrivateForm /></AuthProvider>);
+    const revision = authMod.sessionRevision();
+    expect(screen.getByLabelText("Revision")).toHaveTextContent(String(revision));
+    const draft = screen.getByRole("textbox", { name: "Draft" });
+    fireEvent.change(draft, { target: { value: "Current work" } });
+    fireEvent.click(screen.getByRole("button", { name: "Renew" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stale retirement" }));
+    expect(authMod.sessionRevision()).toBe(revision);
+    expect(screen.getByRole("textbox", { name: "Draft" })).toBe(draft);
+    expect(draft).toHaveValue("Current work");
+    fireEvent.click(screen.getByRole("button", { name: /^Retire$/ }));
+    expect(authMod.sessionRevision()).toBe(revision + 1);
+    expect(screen.getByLabelText("Revision")).toHaveTextContent(String(revision + 1));
+    expect(screen.getByRole("textbox", { name: "Draft" })).toHaveValue("");
   });
 
   it("requires central login after a hard reload", async () => {
