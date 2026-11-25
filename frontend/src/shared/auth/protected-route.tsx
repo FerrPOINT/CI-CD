@@ -4,7 +4,7 @@ import { LoadingState, Button, Notice } from "@pdlc/ui/ui";
 // K2: layout route guard driven by AuthProvider.
 
 import { Navigate, Outlet, useLocation } from "react-router";
-import { useCallback, useEffect } from "react";
+import { Activity, useCallback, useEffect, useState } from "react";
 import { useAuth, ssoConfig } from "./auth-provider";
 import { clearSession, currentSession } from "@/api/auth";
 import {
@@ -19,6 +19,7 @@ export function ProtectedRoute() {
   const location = useLocation();
   const policyRequired = applicationPolicyRequired();
   const token = session?.access_token;
+  const [expiredToken, setExpiredToken] = useState<string>();
   const expire = useCallback(() => {
     if (currentSession()?.access_token !== token) return;
     clearSession();
@@ -33,6 +34,7 @@ export function ProtectedRoute() {
       token: session.access_token,
       deadline: () => deadline,
       renewal: () => ({ config: ssoConfig, replaceSession }),
+      onCredentialExpired: () => setExpiredToken(session.access_token),
       onExpired: expire,
     });
     clock.check();
@@ -44,7 +46,15 @@ export function ProtectedRoute() {
   }
   if (status === "authenticated") {
     if (!policyRequired) {
-      return <SpaceAdmissionBoundary><Outlet /></SpaceAdmissionBoundary>;
+      const renewing = token !== undefined && expiredToken === token;
+      return (
+        <>
+          <Activity mode={renewing ? "hidden" : "visible"}>
+            <SpaceAdmissionBoundary><Outlet /></SpaceAdmissionBoundary>
+          </Activity>
+          {renewing && <LoadingState message="Проверка доступа…" />}
+        </>
+      );
     }
     return (
       <ApplicationAccessProvider

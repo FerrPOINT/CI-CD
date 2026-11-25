@@ -77,7 +77,9 @@ it("uses the shared token deadline when application policy is disabled", () => {
 
   act(() => vi.advanceTimersByTime(300_000 - 1));
   expect(state.clear).not.toHaveBeenCalled();
+  expect(screen.getByText("admitted-content")).toBeVisible();
   act(() => vi.advanceTimersByTime(1));
+  expect(screen.getByText("admitted-content")).not.toBeVisible();
   expect(state.clear).toHaveBeenCalledOnce();
   expect(state.retire).toHaveBeenCalledOnce();
   expect(fetch).not.toHaveBeenCalled();
