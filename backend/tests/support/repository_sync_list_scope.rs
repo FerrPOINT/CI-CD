@@ -21,8 +21,10 @@ async fn page(router: &axum::Router, query: &str) -> serde_json::Value {
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    response_json(response).await
+    let status = response.status();
+    let value = response_json(response).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    value
 }
 
 fn identities(page: &serde_json::Value) -> BTreeMap<Uuid, (Uuid, String)> {
