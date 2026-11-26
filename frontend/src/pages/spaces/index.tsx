@@ -29,27 +29,27 @@ export function SpacesPage() {
   const { t } = useTranslation();
   const [search, setSearch] = useState("");
   const view = useViewSearch();
-  const capacity = usePageCapacity(72, 100);
+  const { ref: resultsRef, size, height, mobile, ready } = usePageCapacity(72, 100);
   const [page, setPage] = useState({ view, offset: 0 });
-  const offset = alignPageOffset(page.view === view ? page.offset : 0, capacity.size);
+  const offset = alignPageOffset(page.view === view ? page.offset : 0, size);
   const setOffset = (offset: number) => setPage({ view, offset });
-  const currentPage = Math.ceil(offset / capacity.size) + 1;
+  const currentPage = offset / size + 1;
   const catalog = useInfiniteQuery({
     queryKey: [
       "workspace-spaces",
       sessionRevision(),
       view,
       search,
-      capacity.mobile,
-      capacity.mobile ? 0 : offset,
-      capacity.mobile ? 0 : capacity.size,
+      mobile,
+      mobile ? 0 : offset,
+      mobile ? 0 : size,
     ],
-    enabled: capacity.ready,
-    initialPageParam: capacity.mobile ? 0 : offset,
+    enabled: ready,
+    initialPageParam: mobile ? 0 : offset,
     queryFn: ({ pageParam, signal }) =>
       api<components["schemas"]["WorkspaceSpacePage"]>(
         transportViewSelection(
-          `/workspace-spaces?limit=${capacity.size}&offset=${pageParam}&search=${encodeURIComponent(search)}`,
+          `/workspace-spaces?limit=${size}&offset=${pageParam}&search=${encodeURIComponent(search)}`,
           view,
         ),
         { signal },
@@ -64,7 +64,7 @@ export function SpacesPage() {
     catalog.error instanceof ApiError &&
     (catalog.error.kind === "network" || catalog.error.status >= 500);
   const unavailable = catalog.isError && !loadMoreError;
-  const pending = catalog.isPending || (!capacity.mobile && catalog.isFetching);
+  const pending = catalog.isPending || (!mobile && catalog.isFetching);
   const pages = unavailable || pending ? [] : (catalog.data?.pages ?? []);
   const spaces = Array.from(
     new Map(
@@ -95,9 +95,9 @@ export function SpacesPage() {
         className="max-w-md"
       />
       <div
-        ref={capacity.ref}
+        ref={resultsRef}
         className="flex flex-col"
-        style={{ minHeight: capacity.mobile ? undefined : capacity.height }}
+        style={{ minHeight: mobile ? undefined : height }}
       >
         {pending ? (
           <LoadingState message="Загружаем пространства…" />
@@ -186,18 +186,14 @@ export function SpacesPage() {
         )}
         <div className="mt-auto">
           <AdaptivePageNavigation
-            mobile={capacity.mobile}
-            page={capacity.mobile ? pages.length : currentPage}
+            mobile={mobile}
+            page={mobile ? pages.length : currentPage}
             hasNext={catalog.hasNextPage}
             pending={catalog.isFetching}
             loadMore={() => void catalog.fetchNextPage()}
             loadMoreError={loadMoreError}
             onPageChange={(nextPage) =>
-              setOffset(
-                nextPage < currentPage
-                  ? Math.max(0, offset - capacity.size)
-                  : offset + capacity.size,
-              )
+              setOffset((nextPage - 1) * size)
             }
             label="Страницы пространств"
             previousLabel="Назад"
