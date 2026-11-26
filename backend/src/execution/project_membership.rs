@@ -179,11 +179,9 @@ pub(crate) async fn grant_creator(
     project: Uuid,
     creator: Uuid,
     global_role: &str,
-) -> Result<(), ApiError> {
+) -> Result<(), sqlx::Error> {
     if let Some(role) = default_project_role(global_role) {
-        store::upsert(connection, project, creator, role)
-            .await
-            .map_err(ApiError::internal)?;
+        store::upsert(connection, project, creator, role).await?;
     }
     Ok(())
 }

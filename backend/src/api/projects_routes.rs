@@ -4,14 +4,27 @@ use super::dto::ProjectMembershipInput;
 use super::{ApiError, ApiResult, AppState, PageParams, pool};
 use crate::execution::{
     project_membership,
-    projects::{self, CreateProject, UpdateProject},
+    projects::{self, CreateProject, ProjectError, UpdateProject},
 };
 use axum::Json;
 use axum::extract::{Extension, Path, State};
 use cicd_app::auth::AccessClaims;
-use cicd_infra::projects::{self as store, Project, memberships::ProjectMembership};
+use cicd_infra::projects::{Project, memberships::ProjectMembership};
 use std::sync::Arc;
 use uuid::Uuid;
+
+impl From<ProjectError> for ApiError {
+    fn from(error: ProjectError) -> Self {
+        match error {
+            ProjectError::Invalid(message) => Self::bad_request(message),
+            ProjectError::Unavailable => Self::unavailable(),
+            ProjectError::Unauthorized => Self::unauthorized(),
+            ProjectError::NotFound => Self::not_found(),
+            ProjectError::Database(error) => Self::internal(error),
+            ProjectError::Delete(error) => Self::resource_delete(error),
+        }
+    }
+}
 
 #[utoipa::path(post, path="/api/v1/projects", tag="projects", request_body=CreateProject, responses((status=200, body=Project), (status=400, description="validation error")))]
 pub(crate) async fn create_project(
@@ -36,7 +49,7 @@ pub(crate) async fn list_projects(
 ) -> ApiResult<Vec<Project>> {
     let (limit, offset) = page.bounded();
     let projects = projects::list(
-        pool(&state)?,
+        state.pool.as_ref(),
         state.auth_secret.is_some(),
         claims.as_ref().map(|claims| &claims.0),
         limit,
@@ -96,10 +109,7 @@ pub(crate) async fn get_project(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Project> {
-    let project = store::get(pool(&state)?, project_id)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(ApiError::not_found)?;
+    let project = projects::get(state.pool.as_ref(), project_id).await?;
     Ok(Json(project))
 }
 
@@ -118,10 +128,7 @@ pub(crate) async fn delete_project(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<serde_json::Value> {
-    let deleted = store::delete(pool(&state)?, project_id)
-        .await
-        .map_err(ApiError::resource_delete)?
-        .ok_or_else(ApiError::not_found)?;
+    let deleted = projects::delete(state.pool.as_ref(), project_id).await?;
     Ok(Json(serde_json::json!({"deleted": deleted})))
 }
 
@@ -130,17 +137,20 @@ mod tests {
     use super::*;
     use axum::{
         Router,
-        body::Body,
+        body::{Body, to_bytes},
         http::{Request, StatusCode},
-        routing::{patch, post},
+        routing::{get, post},
     };
     use tower::ServiceExt;
 
     fn project_router() -> Router {
         let config = crate::config::RuntimeConfig::from_env_source(|_| None, false).unwrap();
         Router::new()
-            .route("/projects", post(create_project))
-            .route("/projects/{project_id}", patch(update_project))
+            .route("/projects", get(list_projects).post(create_project))
+            .route(
+                "/projects/{project_id}",
+                get(get_project).patch(update_project).delete(delete_project),
+            )
             .route(
                 "/projects/{project_id}/memberships",
                 post(upsert_project_membership),
@@ -154,6 +164,28 @@ mod tests {
                 running_jobs: None,
                 rate_limiter: Arc::new(crate::rate_limit::RateLimiter::default()),
             }))
+    }
+
+    #[tokio::test]
+    async fn project_reads_and_deletion_preserve_the_unavailable_error_envelope() {
+        let project = "/projects/00000000-0000-0000-0000-000000000001";
+        for (method, path) in [("GET", "/projects"), ("GET", project), ("DELETE", project)] {
+            let response = project_router()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"]["code"], "unavailable");
+            assert_eq!(body["error"]["message"], "database is unavailable");
+        }
     }
 
     #[tokio::test]

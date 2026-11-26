@@ -7,7 +7,21 @@ use serde::{Deserialize, Deserializer};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::api::ApiError;
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ProjectError {
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error("database is unavailable")]
+    Unavailable,
+    #[error("unauthorized")]
+    Unauthorized,
+    #[error("resource not found")]
+    NotFound,
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+    #[error(transparent)]
+    Delete(sqlx::Error),
+}
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub(crate) struct CreateProject {
@@ -22,24 +36,22 @@ pub(crate) async fn create(
     pool: Option<&PgPool>,
     creator: Option<&AccessClaims>,
     input: CreateProject,
-) -> Result<Project, ApiError> {
+) -> Result<Project, ProjectError> {
     let name = input.name.trim();
     let repository_url = input.repository_url.trim();
     if name.is_empty() || repository_url.is_empty() {
-        return Err(ApiError::bad_request(
+        return Err(ProjectError::Invalid(
             "name and repository_url are required",
         ));
     }
-    validate_repository_url(&input.repository_url).map_err(ApiError::bad_request)?;
+    validate_repository_url(&input.repository_url).map_err(ProjectError::Invalid)?;
 
-    let pool = pool.ok_or_else(ApiError::unavailable)?;
-    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    let pool = pool.ok_or(ProjectError::Unavailable)?;
+    let mut tx = pool.begin().await?;
     if let Some(tenant) = input.tenant_id
-        && !store::lock_active_tenant(&mut tx, tenant)
-            .await
-            .map_err(ApiError::internal)?
+        && !store::lock_active_tenant(&mut tx, tenant).await?
     {
-        return Err(ApiError::bad_request("unknown or suspended tenant"));
+        return Err(ProjectError::Invalid("unknown or suspended tenant"));
     }
     let project = store::insert(
         &mut tx,
@@ -49,26 +61,26 @@ pub(crate) async fn create(
         input.default_branch.as_deref().unwrap_or("main"),
         input.tenant_id,
     )
-    .await
-    .map_err(ApiError::internal)?;
+    .await?;
     if let Some(creator) = creator {
         super::project_membership::grant_creator(&mut tx, project.id, creator.sub, &creator.role)
             .await?;
     }
-    tx.commit().await.map_err(ApiError::internal)?;
+    tx.commit().await?;
     Ok(project)
 }
 
 pub(crate) async fn list(
-    pool: &PgPool,
+    pool: Option<&PgPool>,
     auth_required: bool,
     claims: Option<&AccessClaims>,
     limit: i64,
     offset: i64,
-) -> Result<Vec<Project>, ApiError> {
+) -> Result<Vec<Project>, ProjectError> {
+    let pool = pool.ok_or(ProjectError::Unavailable)?;
     let visibility = if auth_required {
-        let claims = claims.ok_or_else(ApiError::unauthorized)?;
-        let role = Role::parse(&claims.role).ok_or_else(ApiError::unauthorized)?;
+        let claims = claims.ok_or(ProjectError::Unauthorized)?;
+        let role = Role::parse(&claims.role).ok_or(ProjectError::Unauthorized)?;
         let Some(visibility) = project_visibility(claims, role) else {
             return Ok(Vec::new());
         };
@@ -76,9 +88,7 @@ pub(crate) async fn list(
     } else {
         ProjectVisibility::All
     };
-    store::list_projects(pool, visibility, limit, offset)
-        .await
-        .map_err(ApiError::internal)
+    Ok(store::list_projects(pool, visibility, limit, offset).await?)
 }
 
 fn project_visibility(claims: &AccessClaims, role: Role) -> Option<ProjectVisibility> {
@@ -120,21 +130,21 @@ pub(crate) async fn update(
     pool: Option<&PgPool>,
     project: Uuid,
     input: UpdateProject,
-) -> Result<Project, ApiError> {
+) -> Result<Project, ProjectError> {
     if let (None, None, None, None) = (
         &input.name,
         &input.repository_url,
         &input.default_branch,
         &input.max_running_jobs,
     ) {
-        return Err(ApiError::bad_request(
+        return Err(ProjectError::Invalid(
             "at least one of name, repository_url, default_branch, max_running_jobs is required",
         ));
     }
     if let Some(cap) = input.max_running_jobs.flatten()
         && !(1..=4096).contains(&cap)
     {
-        return Err(ApiError::bad_request(
+        return Err(ProjectError::Invalid(
             "max_running_jobs must be between 1 and 4096",
         ));
     }
@@ -143,14 +153,14 @@ pub(crate) async fn update(
         .flatten()
     {
         if field.trim().is_empty() {
-            return Err(ApiError::bad_request("fields cannot be empty"));
+            return Err(ProjectError::Invalid("fields cannot be empty"));
         }
     }
     if let Some(url) = &input.repository_url {
-        validate_repository_url(url).map_err(ApiError::bad_request)?;
+        validate_repository_url(url).map_err(ProjectError::Invalid)?;
     }
 
-    let pool = pool.ok_or_else(ApiError::unavailable)?;
+    let pool = pool.ok_or(ProjectError::Unavailable)?;
     store::update(
         pool,
         project,
@@ -161,9 +171,21 @@ pub(crate) async fn update(
             max_running_jobs: input.max_running_jobs,
         },
     )
-    .await
-    .map_err(ApiError::internal)?
-    .ok_or_else(ApiError::not_found)
+    .await?
+    .ok_or(ProjectError::NotFound)
+}
+
+pub(crate) async fn get(pool: Option<&PgPool>, project: Uuid) -> Result<Project, ProjectError> {
+    let pool = pool.ok_or(ProjectError::Unavailable)?;
+    store::get(pool, project).await?.ok_or(ProjectError::NotFound)
+}
+
+pub(crate) async fn delete(pool: Option<&PgPool>, project: Uuid) -> Result<Uuid, ProjectError> {
+    let pool = pool.ok_or(ProjectError::Unavailable)?;
+    store::delete(pool, project)
+        .await
+        .map_err(ProjectError::Delete)?
+        .ok_or(ProjectError::NotFound)
 }
 
 #[cfg(test)]
