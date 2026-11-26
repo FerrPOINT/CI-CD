@@ -2562,6 +2562,7 @@ pub(crate) struct NotificationInput {
 pub(crate) struct NotificationEventsParams {
     /// Maximum number of recent notification events to return.
     limit: Option<i64>,
+    offset: Option<u32>,
 }
 impl NotificationEventsParams {
     fn bounded_limit(&self) -> Result<i64, ApiError> {
@@ -3010,7 +3011,7 @@ pub(crate) async fn list_notification_events(
 ) -> ApiResult<Vec<NotificationEvent>> {
     let limit = params.bounded_limit()?;
     Ok(Json(
-        recent_notification_events(pool(&state)?, project_id, limit)
+        recent_notification_events(pool(&state)?, project_id, limit, params.offset.unwrap_or(0))
             .await
             .map_err(ApiError::internal)?,
     ))
@@ -3066,6 +3067,7 @@ async fn recent_notification_events(
     pool: &PgPool,
     project_id: Uuid,
     limit: i64,
+    offset: u32,
 ) -> Result<Vec<NotificationEvent>, sqlx::Error> {
     sqlx::query_as::<_, NotificationEvent>(
         "SELECT id, event_id, subscription_id, \
@@ -3078,10 +3080,11 @@ async fn recent_notification_events(
             attempts, delivered_at, last_error, created_at \
          FROM outbox_messages \
          WHERE channel = 'notification' AND destination = $1 \
-         ORDER BY created_at DESC, id DESC LIMIT $2",
+         ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
     )
     .bind(crate::outbox::notification_destination(project_id))
     .bind(limit)
+    .bind(i64::from(offset))
     .fetch_all(pool)
     .await
 }

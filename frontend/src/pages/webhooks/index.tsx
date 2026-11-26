@@ -824,7 +824,18 @@ function NotificationsSection() {
   const { t } = useTranslation();
   const { projectId } = useParams();
   const notificationsQuery = useNotifications(projectId);
-  const eventsQuery = useNotificationEvents(projectId);
+  const [params, setParams] = useSearchParams();
+  const rawOffset = Number(params.get("events_offset"));
+  const anchor = Number.isSafeInteger(rawOffset) && rawOffset >= 0 && rawOffset <= 0xffffffff ? rawOffset : 0;
+  const changeOffset = useCallback((offset: number) => {
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      if (offset) next.set("events_offset", String(offset));
+      else next.delete("events_offset");
+      return next;
+    });
+  }, [setParams]);
+  const eventsQuery = useNotificationEvents(projectId, anchor, changeOffset);
   const save = useSaveNotifications(projectId);
   const [items, setItems] = useState<NotificationInput[]>([]);
   const [loadedData, setLoadedData] = useState<
@@ -963,12 +974,13 @@ function NotificationsSection() {
           </QueryState>
         </CardContent>
       </Card>
+      <div ref={eventsQuery.ref} className="flex flex-col" style={{ minHeight: eventsQuery.minHeight }}>
       <QueryState
-        data={eventsQuery.data}
-        isLoading={eventsQuery.isLoading}
+        data={eventsQuery.items}
+        isLoading={eventsQuery.pending}
         error={eventsQuery.error}
         errorMessage={t("notifications.eventsFailed")}
-        onRetry={() => void eventsQuery.refetch()}
+        onRetry={eventsQuery.retry}
       >
         {(events) =>
           events.length === 0 ? (
@@ -1048,6 +1060,16 @@ function NotificationsSection() {
           )
         }
       </QueryState>
+        {eventsQuery.refreshError && (
+          <Notice role="alert" appearance="inline" tone="warning">
+            {t("notifications.eventsFailed")}
+            <Button variant="outline" size="sm" onClick={eventsQuery.retry}>{t("common.retry")}</Button>
+          </Notice>
+        )}
+        <AdaptivePageNavigation className="mt-auto pt-3" hideSinglePage
+          {...eventsQuery.navigation} label={t("notifications.eventsPages")}
+          previousLabel={t("common.previous")} nextLabel={t("common.next")} />
+      </div>
     </div>
   );
 }
