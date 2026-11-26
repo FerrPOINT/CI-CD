@@ -1,4 +1,4 @@
-import { useForgePermissions } from "@/shared/auth/application-policy";
+import { useApplicationAccess } from "@pdlc/ui/auth";
 import {
   SidebarList,
   AccountMenu,
@@ -50,7 +50,7 @@ function NavigationList({
   const { t } = useTranslation();
   const location = useLocation();
 
-  const canAdmin = useForgePermissions()?.permits([], true) === true;
+  const canAdmin = useApplicationAccess()?.permits([], true) === true;
   const navItems = [
     { to: "/", icon: LayoutDashboard, label: t("navigation.dashboard") },
     { to: "/spaces", icon: FolderGit2, label: "Пространства" },

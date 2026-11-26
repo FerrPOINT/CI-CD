@@ -75,7 +75,6 @@ function mount() {
   );
 }
 beforeEach(() => {
-  vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "true");
   accessActor.role = "user";
   accessActor.applications = ["ci-cd"];
 });
