@@ -84,3 +84,11 @@ pub async fn list_projects(
         .await,
     }
 }
+
+pub async fn repository_id(pool: &PgPool, project_id: Uuid) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar::<_, Option<Uuid>>("SELECT repository_id FROM projects WHERE id=$1")
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await
+        .map(Option::flatten)
+}

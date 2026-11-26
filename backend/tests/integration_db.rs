@@ -13,6 +13,9 @@
 #[path = "support/pull_fixture.rs"]
 mod pull_fixture;
 
+#[path = "support/pipeline_reports.rs"]
+mod pipeline_reports;
+
 use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Request, StatusCode},

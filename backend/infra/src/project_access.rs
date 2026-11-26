@@ -168,3 +168,12 @@ pub async fn repository_membership_allows(
         .filter_map(|role| Role::parse(role))
         .any(|role| role >= min_role))
 }
+
+/// SQL predicate with explicit parameter positions for paired group / repository
+/// references. The surrounding query must expose repository_catalog as r.
+pub fn view_repository_predicate(groups: usize, repositories: usize) -> String {
+    format!("(${groups}::uuid[] IS NULL OR EXISTS (
+        SELECT 1 FROM unnest(${groups}::uuid[],${repositories}::uuid[]) AS view_repo(group_id,id)
+        WHERE view_repo.group_id=r.group_id AND view_repo.id=r.id
+    ))")
+}

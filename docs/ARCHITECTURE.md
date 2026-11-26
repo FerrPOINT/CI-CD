@@ -234,6 +234,22 @@ scope. Маршруты чтения и обновления credentials нах�
 `backend/src/api/sdlc_workspace/task_pipeline/`. Проверки допуска и срока
 лежат в `backend/src/execution/task_pipeline/tests.rs`.
 
+### Список запусков и отчёты
+
+`backend/src/api/pipelines_routes.rs` принимает параметры списка и передаёт
+проверенный контекст пространства. `backend/infra/src/pipelines.rs` применяет
+группы и пары группа–репозиторий до сортировки и пагинации. SQL-предикат
+доступа из `backend/infra/src/project_access.rs` общий для списка, каталога
+репозиториев и чтения пространства. Привязка проекта к репозиторию читается
+через `backend/infra/src/projects.rs`.
+
+`backend/src/api/report_routes.rs` принимает запрос сводки проекта и чтение
+или загрузку отчёта задания. Сводка и строки JUnit читаются из
+`backend/infra/src/reports.rs`. Разбор JUnit принадлежит
+`backend/app/src/test_reports.rs`. При загрузке хранилище блокирует запись
+задания, заменяет все строки отчёта и фиксирует их в одной транзакции.
+Сценарии HTTP и PostgreSQL находятся в `backend/tests/support/pipeline_reports.rs`.
+
 ### Пересчёт статусов выполнения
 
 `backend/src/execution/pipeline_status.rs` владеет пересчётом статусов

@@ -242,12 +242,9 @@ async fn enqueue(
 }
 
 async fn configuration_repository(state: &AppState, project: Uuid) -> Result<Uuid, ApiError> {
-    sqlx::query_scalar::<_, Option<Uuid>>("SELECT repository_id FROM projects WHERE id=$1")
-        .bind(project)
-        .fetch_optional(pool(state)?)
+    cicd_infra::projects::repository_id(pool(state)?, project)
         .await
         .map_err(ApiError::internal)?
-        .flatten()
         .ok_or_else(ApiError::not_found)
 }
 

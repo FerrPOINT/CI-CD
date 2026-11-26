@@ -136,3 +136,46 @@ pub async fn has_exact_source_on(
     .fetch_one(connection)
     .await
 }
+
+pub async fn list_for_project(
+    pool: &PgPool,
+    project_id: Uuid,
+    limit: i64,
+    offset: i64,
+    groups: Option<&[Uuid]>,
+    (view_groups, view_repositories): (Option<&[Uuid]>, Option<&[Uuid]>),
+) -> Result<Vec<Pipeline>, sqlx::Error> {
+    let predicate = crate::project_access::view_repository_predicate(5, 6);
+    sqlx::query_as(&format!(
+        "SELECT x.id,x.project_id,x.git_ref,x.status,x.created_at,x.started_at,x.finished_at
+         FROM pipelines x JOIN projects p ON p.id=x.project_id
+         LEFT JOIN repository_catalog r ON r.id=p.repository_id
+         WHERE x.project_id=$1 AND ($4::uuid[] IS NULL OR r.group_id=ANY($4)) AND {predicate}
+         ORDER BY x.created_at DESC,x.id DESC LIMIT $2 OFFSET $3"
+    ))
+    .bind(project_id)
+    .bind(limit)
+    .bind(offset)
+    .bind(groups)
+    .bind(view_groups)
+    .bind(view_repositories)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn pipeline_status(pool: &PgPool, pipeline_id: Uuid) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar("SELECT status FROM pipelines WHERE id = $1")
+        .bind(pipeline_id)
+        .fetch_one(pool)
+        .await
+}
+
+pub async fn pipeline_variables(
+    pool: &PgPool,
+    pipeline_id: Uuid,
+) -> Result<Option<Option<serde_json::Value>>, sqlx::Error> {
+    sqlx::query_scalar("SELECT variables FROM pipelines WHERE id = $1")
+        .bind(pipeline_id)
+        .fetch_optional(pool)
+        .await
+}

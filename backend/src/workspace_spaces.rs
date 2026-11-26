@@ -1,13 +1,14 @@
 //! Forge catalog and execution history scoped by admitted owner spaces.
 use crate::api::{ApiError, AppState};
 use crate::api::authz_mw::VerifiedRequestIdentity;
-use crate::space_admission::{CatalogRead, view_repository_predicate};
+use crate::space_admission::CatalogRead;
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
     response::{IntoResponse, Response},
 };
 use chrono::{DateTime, Utc};
+use cicd_infra::project_access::view_repository_predicate;
 use pdlc_auth_core::service_bridge::{SpaceAdmissionError, SpaceCatalogClient};
 use pdlc_shared::{
     project_spaces::ProjectContextSelector,

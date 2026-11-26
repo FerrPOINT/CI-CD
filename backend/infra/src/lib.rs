@@ -7,6 +7,7 @@ pub mod pipelines;
 pub mod project_access;
 pub mod projects;
 pub mod pull_merge;
+pub mod reports;
 pub mod repository_sync;
 mod repository_sync_schedule;
 pub mod sdlc_workspace;

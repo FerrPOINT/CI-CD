@@ -590,15 +590,6 @@ pub(crate) async fn repository_request_storage(
     storage.map(Some).ok_or_else(ApiError::not_found)
 }
 
-/// SQL predicate with explicit parameter positions for paired group / repository
-/// references. The surrounding query must expose repository_catalog as r.
-pub(crate) fn view_repository_predicate(groups: usize, repositories: usize) -> String {
-    format!("(${groups}::uuid[] IS NULL OR EXISTS (
-        SELECT 1 FROM unnest(${groups}::uuid[],${repositories}::uuid[]) AS view_repo(group_id,id)
-        WHERE view_repo.group_id=r.group_id AND view_repo.id=r.id
-    ))")
-}
-
 impl CatalogRead {
     pub(crate) fn select_view(
         mut self,

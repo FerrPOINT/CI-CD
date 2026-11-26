@@ -400,9 +400,7 @@ pub(crate) async fn pipeline_badge(
     Path(pipeline_id): Path<Uuid>,
 ) -> axum::response::Response {
     let status: String = match state.pool.as_ref() {
-        Some(pool) => sqlx::query_scalar("SELECT status FROM pipelines WHERE id = $1")
-            .bind(pipeline_id)
-            .fetch_one(pool)
+        Some(pool) => pipelines::pipeline_status(pool, pipeline_id)
             .await
             .unwrap_or_else(|_| "unknown".into()),
         None => "unknown".into(),
@@ -444,163 +442,11 @@ pub(crate) async fn pipeline_variables(
     Path(pipeline_id): Path<Uuid>,
 ) -> ApiResult<serde_json::Value> {
     let vars: Option<serde_json::Value> =
-        sqlx::query_scalar("SELECT variables FROM pipelines WHERE id = $1")
-            .bind(pipeline_id)
-            .fetch_optional(pool(&state)?)
+        pipelines::pipeline_variables(pool(&state)?, pipeline_id)
             .await
             .map_err(ApiError::internal)?
             .ok_or_else(ApiError::not_found)?;
     Ok(Json(vars.unwrap_or_else(|| serde_json::json!({}))))
-}
-
-// ---- JUnit test reports (P1) ----
-
-#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub(crate) struct TestReport {
-    pub(crate) id: Uuid,
-    pub(crate) job_id: Uuid,
-    pub(crate) suite_name: String,
-    pub(crate) tests_total: i32,
-    pub(crate) tests_passed: i32,
-    pub(crate) tests_failed: i32,
-    pub(crate) tests_skipped: i32,
-    pub(crate) duration_ms: Option<i32>,
-    pub(crate) created_at: DateTime<Utc>,
-}
-
-#[utoipa::path(get, path="/api/v1/jobs/{job_id}/test-report", tag="jobs", params(("job_id"=Uuid, Path)), responses((status=200, body=[TestReport])))]
-pub(crate) async fn get_test_report(
-    State(state): State<Arc<AppState>>,
-    Path(job_id): Path<Uuid>,
-) -> ApiResult<Vec<TestReport>> {
-    let rows = sqlx::query_as::<_, TestReport>(
-        "SELECT id, job_id, suite_name, tests_total, tests_passed, tests_failed, tests_skipped, duration_ms, created_at \
-         FROM test_reports WHERE job_id = $1 ORDER BY suite_name",
-    )
-    .bind(job_id)
-    .fetch_all(pool(&state)?)
-    .await
-    .map_err(ApiError::internal)?;
-    Ok(Json(rows))
-}
-
-/// Minimal JUnit XML parser: sums testsuite/testcase counts and failures.
-#[utoipa::path(post, path="/api/v1/jobs/{job_id}/test-report", tag="jobs", params(("job_id"=Uuid, Path)), request_body=String, responses((status=200, body=[TestReport]), (status=413, description="test report body exceeds 10 MiB")))]
-pub(crate) async fn upload_test_report(
-    State(state): State<Arc<AppState>>,
-    Path(job_id): Path<Uuid>,
-    Json(body): Json<String>,
-) -> ApiResult<Vec<TestReport>> {
-    // Delete previous reports for the job (idempotent re-upload).
-    sqlx::query("DELETE FROM test_reports WHERE job_id = $1")
-        .bind(job_id)
-        .execute(pool(&state)?)
-        .await
-        .map_err(ApiError::internal)?;
-    let mut reports = Vec::new();
-    for suite in parse_junit(&body) {
-        let row = sqlx::query_as::<_, TestReport>(
-            "INSERT INTO test_reports (id, job_id, suite_name, tests_total, tests_passed, tests_failed, tests_skipped, duration_ms) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
-             RETURNING id, job_id, suite_name, tests_total, tests_passed, tests_failed, tests_skipped, duration_ms, created_at",
-        )
-        .bind(Uuid::new_v4())
-        .bind(job_id)
-        .bind(&suite.name)
-        .bind(suite.total)
-        .bind(suite.passed)
-        .bind(suite.failed)
-        .bind(suite.skipped)
-        .bind(suite.duration_ms)
-        .fetch_one(pool(&state)?)
-        .await
-        .map_err(ApiError::internal)?;
-        reports.push(row);
-    }
-    Ok(Json(reports))
-}
-
-#[derive(Debug)]
-struct JunitSuite {
-    name: String,
-    total: i32,
-    passed: i32,
-    failed: i32,
-    skipped: i32,
-    duration_ms: Option<i32>,
-}
-
-/// Extracts `<testsuite ...>` attributes and counts `<testcase>` children with
-/// failure/skipped children. String-scanning keeps the parser allocation-light
-/// and dependency-free.
-fn parse_junit(xml: &str) -> Vec<JunitSuite> {
-    let mut out = Vec::new();
-    // Iterate over each <testsuite ...> ... </testsuite> block by scanning
-    // opening tags and slicing to the matching close.
-    let mut search_from = 0usize;
-    let mut suite_idx = 0;
-    while let Some(open_rel) = xml[search_from..]
-        .find("<testsuite ")
-        .or_else(|| xml[search_from..].find("<testsuite>"))
-    {
-        let open_at = search_from + open_rel;
-        let attrs_start = open_at
-            + if xml[open_at..].starts_with("<testsuite ") {
-                "<testsuite ".len()
-            } else {
-                "<testsuite>".len()
-            };
-        let attrs_end = xml[attrs_start..]
-            .find('>')
-            .map(|e| attrs_start + e)
-            .unwrap_or(xml.len());
-        let attrs = &xml[attrs_start..attrs_end];
-        let body_start = (attrs_end + 1).min(xml.len());
-        let close_at = xml[body_start..]
-            .find("</testsuite>")
-            .map(|e| body_start + e)
-            .unwrap_or(xml.len());
-        let body = &xml[body_start..close_at];
-        suite_idx += 1;
-
-        let get_int = |key: &str| -> Option<i32> {
-            let pat = format!("{key}=\"");
-            let start = attrs.find(&pat)? + pat.len();
-            let rest = &attrs[start..];
-            let end = rest.find('"')?;
-            rest[..end].parse().ok()
-        };
-        let get_float = |key: &str| -> Option<f64> {
-            let pat = format!("{key}=\"");
-            let start = attrs.find(&pat)? + pat.len();
-            let rest = &attrs[start..];
-            let end = rest.find('"')?;
-            rest[..end].parse().ok()
-        };
-        let name = {
-            let pat = "name=\"";
-            attrs.find(pat).and_then(|p| {
-                let rest = &attrs[p + pat.len()..];
-                rest.find('"').map(|e| rest[..e].to_string())
-            })
-        }
-        .unwrap_or_else(|| format!("suite-{suite_idx}"));
-
-        let total_cases = body.matches("<testcase").count() as i32;
-        let failed = (body.matches("<failure").count() + body.matches("<error").count()) as i32;
-        let skipped = body.matches("<skipped").count() as i32;
-        let total = get_int("tests").unwrap_or(total_cases);
-        out.push(JunitSuite {
-            name,
-            total,
-            passed: (total - failed - skipped).max(0),
-            failed,
-            skipped,
-            duration_ms: get_float("time").map(|s| (s * 1000.0) as i32),
-        });
-        search_from = (close_at + "</testsuite>".len()).min(xml.len());
-    }
-    out
 }
 
 pub(crate) fn valid_project_role(role: &str) -> bool {
@@ -625,36 +471,37 @@ pub(crate) async fn list_pipelines(
     axum::extract::Query(page): axum::extract::Query<PipelinePage>,
 ) -> Result<axum::response::Response, ApiError> {
     use axum::response::IntoResponse;
-    use crate::space_admission::view_repository_predicate;
-    let (limit, offset) = PageParams { limit: page.limit, offset: page.offset }.bounded();
+    let (limit, offset) = PageParams {
+        limit: page.limit,
+        offset: page.offset,
+    }
+    .bounded();
     let view = pdlc_shared::view_selection::ViewSelectionQuery {
         view_spaces: page.view_spaces,
         view_projects: page.view_projects,
-    }.checked().map_err(|error| ApiError::bad_request(error.to_string()))?;
+    }
+    .checked()
+    .map_err(|error| ApiError::bad_request(error.to_string()))?;
     let pool = pool(&state)?;
     let catalog = if view.spaces.is_some() || view.projects.is_some() {
         let Extension(identity) = identity.ok_or_else(ApiError::forbidden)?;
         let repository_ids = if view.projects.as_ref().is_some_and(|projects| !projects.is_empty()) {
-            Some(sqlx::query_scalar("SELECT repository_id FROM projects WHERE id=$1 AND repository_id IS NOT NULL")
-                .bind(project_id).fetch_all(pool).await.map_err(ApiError::internal)?)
-        } else { None };
+            let repository = cicd_infra::projects::repository_id(pool, project_id)
+                .await
+                .map_err(ApiError::internal)?;
+            Some(repository.into_iter().collect())
+        } else {
+            None
+        };
         Some(crate::workspace_spaces::view_catalog(pool, &identity, view, repository_ids).await?)
     } else {
         None
     };
     let admitted = catalog.as_ref().map_or((None, None), |read| read.view_bindings());
     let groups = catalog.as_ref().map(|read| read.groups.as_slice());
-    let predicate = view_repository_predicate(5, 6);
-    let pipelines = sqlx::query_as::<_, Pipeline>(&format!(
-        "SELECT x.id,x.project_id,x.git_ref,x.status,x.created_at,x.started_at,x.finished_at
-         FROM pipelines x JOIN projects p ON p.id=x.project_id
-         LEFT JOIN repository_catalog r ON r.id=p.repository_id
-         WHERE x.project_id=$1 AND ($4::uuid[] IS NULL OR r.group_id=ANY($4)) AND {predicate}
-         ORDER BY x.created_at DESC,x.id DESC LIMIT $2 OFFSET $3"
-    ))
-        .bind(project_id).bind(limit).bind(offset).bind(groups)
-        .bind(admitted.0).bind(admitted.1)
-        .fetch_all(pool).await.map_err(ApiError::internal)?;
+    let pipelines = pipelines::list_for_project(pool, project_id, limit, offset, groups, admitted)
+        .await
+        .map_err(ApiError::internal)?;
     let response = Json(pipelines).into_response();
     match catalog {
         Some(catalog) => catalog.response(response),
@@ -695,32 +542,6 @@ pub(crate) async fn get_pipeline(
 mod tests {
     use super::*;
     use crate::api::projects_routes::default_project_role;
-
-    #[test]
-    fn parse_junit_extracts_suite_names_and_counts() {
-        let xml = r#"<?xml version="1.0"?>
-<testsuites>
-  <testsuite name="unit::core" tests="4" time="0.845">
-    <testcase name="a"/><testcase name="b"/>
-    <testcase name="c"><failure message="x"/></testcase>
-    <testcase name="d"><skipped/></testcase>
-  </testsuite>
-  <testsuite name="integration::api" tests="2" time="1.9">
-    <testcase name="e"/><testcase name="f"><error message="y"/></testcase>
-  </testsuite>
-</testsuites>"#;
-        let suites = parse_junit(xml);
-        assert_eq!(suites.len(), 2, "expected 2 suites, got {suites:?}");
-        assert_eq!(suites[0].name, "unit::core");
-        assert_eq!(suites[0].total, 4);
-        assert_eq!(suites[0].failed, 1);
-        assert_eq!(suites[0].skipped, 1);
-        assert_eq!(suites[0].passed, 2);
-        assert_eq!(suites[0].duration_ms, Some(845));
-        assert_eq!(suites[1].name, "integration::api");
-        assert_eq!(suites[1].failed, 1);
-        assert_eq!(suites[1].duration_ms, Some(1900));
-    }
 
     #[test]
     fn project_membership_roles_exclude_instance_admin() {

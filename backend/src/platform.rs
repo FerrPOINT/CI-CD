@@ -153,7 +153,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         )
         .route(
             "/api/v1/projects/{project_id}/reports/summary",
-            get(project_report),
+            get(crate::api::report_routes::project_report),
         )
         .route("/api/v1/audit-log", get(list_audit_log))
         .route("/api/v1/audit-log/page", get(list_audit_log_page))
@@ -2948,22 +2948,6 @@ async fn notification_events_after(
     .bind(limit)
     .fetch_all(pool)
     .await
-}
-
-#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
-pub(crate) struct Report {
-    total_pipelines: i64,
-    successful_pipelines: i64,
-    failed_pipelines: i64,
-    success_rate: f64,
-    average_duration_seconds: f64,
-}
-#[utoipa::path(get, path = "/api/v1/projects/{project_id}/reports/summary", tag = "reports", params(("project_id" = Uuid, Path)), responses((status = 200, body = Report)))]
-async fn project_report(
-    State(state): State<Arc<AppState>>,
-    Path(project_id): Path<Uuid>,
-) -> ApiResult<Report> {
-    Ok(Json(sqlx::query_as("SELECT count(*)::bigint AS total_pipelines, count(*) FILTER (WHERE status = 'success')::bigint AS successful_pipelines, count(*) FILTER (WHERE status = 'failed')::bigint AS failed_pipelines, COALESCE(count(*) FILTER (WHERE status = 'success')::float8 / NULLIF(count(*) FILTER (WHERE status IN ('success', 'failed', 'canceled')), 0), 0)::float8 AS success_rate, COALESCE(avg(EXTRACT(EPOCH FROM (finished_at - started_at))) FILTER (WHERE finished_at IS NOT NULL AND started_at IS NOT NULL), 0)::float8 AS average_duration_seconds FROM pipelines WHERE project_id = $1").bind(project_id).fetch_one(pool(&state)?).await.map_err(ApiError::internal)?))
 }
 
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]

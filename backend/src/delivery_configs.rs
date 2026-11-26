@@ -178,7 +178,7 @@ async fn read_configs(
               OR EXISTS(SELECT 1 FROM tenant_memberships tm JOIN tenants t ON t.id=tm.tenant_id
                         WHERE tm.tenant_id=p.tenant_id AND tm.user_id=$8 AND t.status='active'))))
           AND (NOT $10 OR c.group_id=ANY($9::uuid[]))
-          AND {}", crate::space_admission::view_repository_predicate(11,12));
+          AND {}", cicd_infra::project_access::view_repository_predicate(11,12));
     let count_sql = format!("SELECT count(*){filter}");
     let total = bind_filters!(sqlx::query_scalar(&count_sql))
         .bind(admin).bind(user).bind(groups).bind(scoped)

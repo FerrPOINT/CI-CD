@@ -139,7 +139,7 @@ async fn read_page(
     let (view_groups, view_repositories) = admission.as_ref().map_or((None, None), |scope| scope.view_bindings());
     let scope = format!(
         "{filters} AND ($5::uuid[] IS NULL OR r.group_id=ANY($5)) AND {}",
-        crate::space_admission::view_repository_predicate(6, 7),
+        cicd_infra::project_access::view_repository_predicate(6, 7),
     );
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {scope}"))
         .bind(page.group_id).bind(search).bind(managed).bind(sync_available).bind(groups)

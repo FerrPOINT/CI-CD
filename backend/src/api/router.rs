@@ -384,8 +384,8 @@ pub(crate) fn build_router_with_cors(
         )
         .route(
             "/api/v1/jobs/{job_id}/test-report",
-            get(crate::api::pipelines_routes::get_test_report)
-                .post(crate::api::pipelines_routes::upload_test_report)
+            get(crate::api::report_routes::get_test_report)
+                .post(crate::api::report_routes::upload_test_report)
                 .layer(DefaultBodyLimit::max(
                     crate::body_limits::TEST_REPORT_UPLOAD_BYTES,
                 )),

@@ -9,6 +9,7 @@ pub mod native_owner;
 pub mod pipeline_plan;
 pub mod product_token;
 pub mod repository_sync;
+pub mod test_reports;
 
 const GET: &[&str] = &["GET"];
 const POST: &[&str] = &["POST"];
