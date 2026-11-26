@@ -15,25 +15,6 @@ use uuid::Uuid;
 
 use super::task_pipeline::authorize_machine;
 
-pub(crate) fn verify_lookup(
-    receipt: &WorkspaceOperationReceipt,
-    expected: &WorkspaceOperationLookup,
-) -> Result<(), ApiError> {
-    let b = &receipt.request.binding;
-    if expected.request_hash != receipt.request_hash
-        || expected.task_id != b.task_id
-        || expected.root_task_id != b.root_task_id
-        || expected.assignment_id != b.assignment_id
-        || expected.execution_id != b.execution_id
-        || expected.fencing_token != b.fencing_token
-    {
-        return Err(ApiError::conflict(
-            "original operation binding or hash mismatch",
-        ));
-    }
-    Ok(())
-}
-
 fn source_lease_matches(
     request: &WorkspaceOperationRequest,
     lease: &ledger::LeaseObservation,
@@ -221,7 +202,7 @@ async fn authorized_receipt(
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::not_found_named("workspace operation"))?;
-    verify_lookup(&receipt, expected)?;
+    expected.verify(&receipt)?;
     Ok(receipt)
 }
 

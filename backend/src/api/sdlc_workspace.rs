@@ -12,6 +12,12 @@ use uuid::Uuid;
 
 pub(crate) mod task_pipeline;
 
+impl From<WorkspaceOperationMismatch> for ApiError {
+    fn from(error: WorkspaceOperationMismatch) -> Self {
+        Self::conflict(error.to_string())
+    }
+}
+
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(

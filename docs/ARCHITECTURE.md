@@ -465,9 +465,12 @@ unit-тестами.
 
 `backend/src/api/sdlc_workspace.rs` разбирает HTTP и передаёт запрос
 в `backend/src/execution/workspace_operations.rs`. Прикладной модуль
-проверяет исходный ключ, полномочия и наблюдение lease. Из него и из
-делегированной доставки используется одна проверка необходимости
-reconciliation. SQL и начало снимка с repeatable read принадлежат
+проверяет исходный ключ, полномочия и наблюдение lease. Привязку квитанции
+к исходному хешу, задаче, назначению, исполнению и fencing token проверяет
+`WorkspaceOperationLookup::verify` в `backend/domain/src/sdlc_workspace.rs`.
+Чтение, доставка и DevOps используют этот метод. HTTP сохраняет `409`
+при несовпадении. Чтение и делегированная доставка используют одну
+проверку необходимости восстановления. SQL и начало снимка с repeatable read принадлежат
 `backend/infra/src/sdlc_workspace.rs`.
 
 `backend/src/candidate_evidence.rs` проверяет поколение lease, точный

@@ -1648,7 +1648,9 @@ pub async fn local_command(
     )
     .await?
     .context("original operation unavailable")?;
-    workspace_operations::verify_lookup(&original, &command.original)
+    command
+        .original
+        .verify(&original)
         .map_err(|_| anyhow::anyhow!("original binding mismatch"))?;
     check_owner_root(
         &state,

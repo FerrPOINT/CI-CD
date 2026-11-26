@@ -109,7 +109,7 @@ impl Binding {
         original: &WorkspaceOperationReceipt,
     ) -> Result<(), ApiError> {
         self.validate(context)?;
-        workspace_operations::verify_lookup(original, &self.command.original)?;
+        self.command.original.verify(original)?;
         let source = &original.request;
         let current = &context.intent;
         let a = &source.binding;
@@ -426,7 +426,7 @@ pub(crate) async fn workspace(
         .await
         .map_err(ApiError::internal)?;
     let session = Session::load(state, &mut tx, identity, project, key).await?;
-    workspace_operations::verify_lookup(&session.original, expected)?;
+    expected.verify(&session.original)?;
     let result = workspace_operations::observe_receipt(&mut tx, session.original.clone()).await?;
     let permit = session.refresh(state, &mut tx).await?;
     tx.commit().await.map_err(ApiError::internal)?;
@@ -446,7 +446,7 @@ pub(crate) async fn candidate_read(
         .await
         .map_err(ApiError::internal)?;
     let session = Session::load(state, &mut tx, identity, project, key).await?;
-    workspace_operations::verify_lookup(&session.original, expected)?;
+    expected.verify(&session.original)?;
     let value = crate::candidate_evidence::observe(
         &state.git.root,
         &state.config.artifacts.root,
@@ -552,7 +552,7 @@ pub(crate) async fn readback(
         .await
         .map_err(ApiError::internal)?;
     let session = Session::load(state, &mut tx, identity, project, key).await?;
-    workspace_operations::verify_lookup(&session.original, expected)?;
+    expected.verify(&session.original)?;
     if session.binding.command.operation_key != delivery_key {
         return Err(ApiError::forbidden());
     }

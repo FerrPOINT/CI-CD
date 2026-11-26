@@ -826,7 +826,9 @@ pub async fn local_command(
     )
     .await?
     .context("original workspace operation unavailable")?;
-    workspace_operations::verify_lookup(&original, &command.original)
+    command
+        .original
+        .verify(&original)
         .map_err(|_| anyhow::anyhow!("original operation binding mismatch"))?;
     let target = configured_target(&state, project, !read_only)?;
     let result = if read_only {
@@ -890,7 +892,7 @@ pub(crate) async fn execute_task_delivery(
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::not_found_named("workspace operation"))?;
-    workspace_operations::verify_lookup(&original, &command.original)?;
+    command.original.verify(&original)?;
     authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:read")
     .await?;
     let fence = command
@@ -992,7 +994,7 @@ pub(crate) async fn get_local_delivery(
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::not_found_named("workspace operation"))?;
-    workspace_operations::verify_lookup(&original, &expected)?;
+    expected.verify(&original)?;
     if delivery_key.is_empty()
         || delivery_key.len() > 128
         || !delivery_key
