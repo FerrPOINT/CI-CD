@@ -140,6 +140,14 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
                 assert!(uri.query().is_none(), "one current introspection contract");
                 assert_eq!(headers["authorization"], "Bearer pdlc_pat_fixture_product_roles");
                 let observed_at = chrono::Utc::now();
+                if profile.role == "service_account"
+                    && cicd::namespace::registered_machine(&profile.subject.to_string())
+                {
+                    return Json(serde_json::json!({
+                        "sub": profile.subject, "subject_kind": "service",
+                        "scopes": profile.scopes, "observed_at": observed_at, "expires_at": null,
+                    }));
+                }
                 let access = (profile.role != "service_account").then(|| {
                     let role = if profile.role == "admin" { HumanRole::Admin } else { HumanRole::User };
                     application_access(issuer, profile.subject, role)
