@@ -285,10 +285,13 @@ Base и общую функцию форматирования дат. Запр�
 при совпадении namespace и идентификатора. Список настроек репозитория и
 выбор push-конфигурации делят запрос при одинаковой странице и фильтре.
 
-`backend/src/api/delivery_config_routes.rs` проверяет вход и допуск к
-репозиторию. `backend/infra/src/delivery_configs.rs` читает список и счётчик
-по одному фильтру в снимке транзакции. Обработчик получает список кандидатов
-до подтверждения прав и сверяет его при чтении снимка.
+`backend/src/api/delivery_config_routes.rs` разбирает параметры и проверяет
+scope запроса. `backend/src/execution/delivery_config.rs` получает кандидатов
+до подтверждения прав и сверяет их в снимке транзакции.
+`backend/infra/src/delivery_configs.rs` применяет один фильтр к списку и
+счётчику в этом снимке. HTTP формирует ответ с подтверждённым сроком допуска.
+Пагинацию и фильтр managed проверяет
+`repository_and_configuration_catalogs_paginate_managed_records` из `integration_db`.
 
 `backend/src/execution/delivery_config.rs` владеет созданием, чтением
 сохранённого результата и изменением push policy. Создание сначала блокирует

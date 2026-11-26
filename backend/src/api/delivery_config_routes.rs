@@ -1,4 +1,4 @@
-//! Delivery configuration HTTP entry points and admission.
+//! Delivery configuration HTTP entry points.
 use crate::api::{ApiError, AppState, authz_mw::VerifiedRequestIdentity};
 use crate::execution::delivery_config::{self as operations, CreateConfig};
 use axum::{
@@ -6,9 +6,7 @@ use axum::{
     extract::{Path, Query, State},
     response::{IntoResponse, Response},
 };
-use cicd_infra::delivery_configs::{
-    self as store, ConfigFilters, ConfigPage, ConfigVisibility, DeliveryConfig,
-};
+use cicd_infra::delivery_configs::{self as store, ConfigFilters, ConfigPage, DeliveryConfig};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -67,96 +65,35 @@ pub async fn readback(
     .map(Json)
 }
 async fn read_configs(
-    pool: &sqlx::PgPool,
+    state: &AppState,
     repo: Option<Uuid>,
     query: ConfigQuery,
     identity: &VerifiedRequestIdentity,
 ) -> Result<Response, ApiError> {
+    let pool = super::pool(state)?;
     if query.registry_instance_id.is_some() != query.namespace_id.is_some() {
         return Err(ApiError::bad_request("invalid_namespace_ref"));
     }
     identity.require_scope("ci-cd:read")?;
-    let user = identity.claims.sub;
-    let admin = identity.claims.role == "admin";
-    let unbound = query.unbound.unwrap_or(false);
     let selection =
         crate::workspace_spaces::parse_view_selection(query.view_spaces, query.view_projects)?;
-    let scoped = selection.spaces.is_some() || selection.projects.is_some();
-    let search = query.search.unwrap_or_default();
-    let managed = query.managed.unwrap_or(false);
     let filters = ConfigFilters {
         repository: repo,
-        unbound,
-        search: &search,
+        unbound: query.unbound.unwrap_or(false),
+        search: query.search.as_deref().unwrap_or_default(),
         registry: query.registry_instance_id,
         namespace: query.namespace_id,
-        managed,
+        managed: query.managed.unwrap_or(false),
     };
-    let (registries, spaces) =
-        crate::space_admission::space_ref_columns(selection.spaces.as_deref());
-    let candidate_scope = (registries.as_deref(), spaces.as_deref());
-    let probe_limit = crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE;
-    let repository_ids = if selection
-        .projects
-        .as_ref()
-        .is_some_and(|projects| !projects.is_empty())
-        && (repo.is_some()
-            || unbound
-            || !search.is_empty()
-            || query.namespace_id.is_some()
-            || managed)
-    {
-        let ids = store::repository_candidates(pool, &filters, candidate_scope, probe_limit)
-            .await
-            .map_err(ApiError::internal)?;
-        crate::workspace_spaces::bounded_repository_candidates(ids)
-    } else {
-        None
-    };
-    let catalog = if unbound && !scoped {
-        None
-    } else {
-        Some(
-            crate::workspace_spaces::view_catalog(
-                pool,
-                identity,
-                selection,
-                repository_ids.clone(),
-            )
-            .await?,
-        )
-    };
-    let mut tx = crate::workspace_spaces::view_snapshot(pool).await?;
-    if let Some(expected) = repository_ids.as_deref() {
-        crate::workspace_spaces::check_repository_candidates(
-            expected,
-            &store::repository_candidates(&mut *tx, &filters, candidate_scope, probe_limit)
-                .await
-                .map_err(ApiError::internal)?,
-        )?;
-    }
-    let groups = catalog
-        .as_ref()
-        .map_or(&[][..], |scope| scope.groups.as_slice());
-    let (view_groups, view_repositories) = catalog
-        .as_ref()
-        .map_or((None, None), |scope| scope.view_bindings());
-    let page = store::page(
-        &mut tx,
+    let (page, catalog) = operations::list(
+        pool,
+        identity,
+        selection,
         &filters,
-        ConfigVisibility {
-            admin,
-            user,
-            groups,
-            scoped,
-            bindings: (view_groups, view_repositories),
-        },
         query.limit.unwrap_or(50).clamp(1, 100),
         query.offset.unwrap_or(0).max(0),
     )
-    .await
-    .map_err(ApiError::internal)?;
-    tx.commit().await.map_err(ApiError::internal)?;
+    .await?;
     let response = Json(page).into_response();
     match catalog {
         Some(scope) => scope.response(response),
@@ -169,13 +106,7 @@ pub(crate) async fn unbound(
     Extension(identity): Extension<VerifiedRequestIdentity>,
     Query(query): Query<ConfigQuery>,
 ) -> Result<Response, ApiError> {
-    read_configs(
-        state.pool.as_ref().ok_or_else(ApiError::unavailable)?,
-        None,
-        query,
-        &identity,
-    )
-    .await
+    read_configs(&state, None, query, &identity).await
 }
 #[utoipa::path(get,operation_id="forge_delivery_list",path="/api/v1/catalog/repositories/{id}/delivery-configs",tag="delivery-configurations",params(("id"=Uuid,Path),ConfigQuery),responses((status=200,body=ConfigPage)))]
 pub(crate) async fn list(
@@ -184,8 +115,7 @@ pub(crate) async fn list(
     Extension(identity): Extension<VerifiedRequestIdentity>,
     Query(query): Query<ConfigQuery>,
 ) -> Result<Response, ApiError> {
-    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    read_configs(pool, Some(id), query, &identity).await
+    read_configs(&state, Some(id), query, &identity).await
 }
 #[utoipa::path(post,operation_id="forge_delivery_create",path="/api/v1/catalog/repositories/{id}/delivery-configs",tag="delivery-configurations",params(("id"=Uuid,Path)),request_body=CreateConfig,responses((status=200,body=DeliveryConfig),(status=409,description="Original operation conflict")))]
 pub(crate) async fn create(

@@ -1,6 +1,9 @@
-//! Replay and admission for delivery configuration commands.
+//! Catalog reads, command replay and admission for delivery configurations.
 
-use cicd_infra::delivery_configs::{self as store, DeliveryConfig};
+use cicd_infra::delivery_configs::{
+    self as store, ConfigFilters, ConfigPage, ConfigVisibility, DeliveryConfig,
+};
+use pdlc_shared::view_selection::ViewSelection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgPool;
@@ -9,7 +12,75 @@ use uuid::Uuid;
 use crate::{
     api::{ApiError, authz_mw::VerifiedRequestIdentity},
     config::SdlcWorkspaceConfig,
+    space_admission::{self, CatalogRead},
+    workspace_spaces,
 };
+
+pub(crate) async fn list(
+    pool: &PgPool,
+    identity: &VerifiedRequestIdentity,
+    selection: ViewSelection,
+    filters: &ConfigFilters<'_>,
+    limit: i64,
+    offset: i64,
+) -> Result<(ConfigPage, Option<CatalogRead>), ApiError> {
+    let scoped = selection.spaces.is_some() || selection.projects.is_some();
+    let (registries, spaces) = space_admission::space_ref_columns(selection.spaces.as_deref());
+    let candidate_scope = (registries.as_deref(), spaces.as_deref());
+    let probe_limit = workspace_spaces::REPOSITORY_CANDIDATE_PROBE;
+    let repository_ids = if selection
+        .projects
+        .as_ref()
+        .is_some_and(|projects| !projects.is_empty())
+        && (filters.repository.is_some()
+            || filters.unbound
+            || !filters.search.is_empty()
+            || filters.namespace.is_some()
+            || filters.managed)
+    {
+        let ids = store::repository_candidates(pool, filters, candidate_scope, probe_limit)
+            .await
+            .map_err(ApiError::internal)?;
+        workspace_spaces::bounded_repository_candidates(ids)
+    } else {
+        None
+    };
+    let catalog = if filters.unbound && !scoped {
+        None
+    } else {
+        Some(workspace_spaces::view_catalog(pool, identity, selection, repository_ids.clone()).await?)
+    };
+    let mut tx = workspace_spaces::view_snapshot(pool).await?;
+    if let Some(expected) = repository_ids.as_deref() {
+        let actual = store::repository_candidates(&mut *tx, filters, candidate_scope, probe_limit)
+            .await
+            .map_err(ApiError::internal)?;
+        workspace_spaces::check_repository_candidates(expected, &actual)?;
+    }
+    let groups = catalog
+        .as_ref()
+        .map_or(&[][..], |scope| scope.groups.as_slice());
+    let bindings = catalog
+        .as_ref()
+        .map_or((None, None), CatalogRead::view_bindings);
+    let page = store::page(
+        &mut tx,
+        filters,
+        ConfigVisibility {
+            admin: identity.claims.role == "admin",
+            user: identity.claims.sub,
+            groups,
+            scoped,
+            bindings,
+        },
+        limit,
+        offset,
+    )
+    .await
+    .map_err(ApiError::internal)?;
+    tx.commit().await.map_err(ApiError::internal)?;
+    Ok((page, catalog))
+}
 
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
