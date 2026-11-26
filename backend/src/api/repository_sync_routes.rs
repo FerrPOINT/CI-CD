@@ -179,14 +179,14 @@ pub(crate) async fn list(
         && (!filter.search.is_empty() || !provider.is_empty() || !status.is_empty() || filter.group.is_some())
     {
         let ids = filter.repository_candidates(
-            pool, access.project_id, selected_spaces, crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE,
+            pool, access.project_id, selected_spaces, crate::space_admission::REPOSITORY_CANDIDATE_PROBE,
         ).await?;
-        crate::workspace_spaces::bounded_repository_candidates(ids)
+        crate::space_admission::bounded_repository_candidates(ids)
     } else { None };
     let admission = if scoped || enforced {
         let Extension(identity) = identity.ok_or_else(ApiError::forbidden)?;
         let repository_ids = query.repository_id.map(|id| vec![id]).or_else(|| candidates.clone());
-        Some(crate::workspace_spaces::view_catalog(pool, &identity, view, repository_ids).await?)
+        Some(crate::space_admission::view_catalog(pool, &identity, view, repository_ids).await?)
     } else {
         None
     };
@@ -197,9 +197,9 @@ pub(crate) async fn list(
     let mut tx = cicd_infra::read_snapshot(pool).await.map_err(ApiError::internal)?;
     if let Some(expected) = candidates.as_deref() {
         let actual = filter.repository_candidates(
-            &mut *tx, access.project_id, selected_spaces, crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE,
+            &mut *tx, access.project_id, selected_spaces, crate::space_admission::REPOSITORY_CANDIDATE_PROBE,
         ).await?;
-        crate::workspace_spaces::check_repository_candidates(expected, &actual)?;
+        crate::space_admission::check_repository_candidates(expected, &actual)?;
     }
     let (mut items, total) = sync_store
         .list(&mut tx, access, &filter, query.limit.unwrap_or(20), query.offset.unwrap_or(0),
@@ -431,7 +431,7 @@ pub(crate) async fn runs(
     let view = crate::workspace_spaces::parse_view_selection(query.view_spaces, query.view_projects)?;
     let catalog = if view.spaces.is_some() || view.projects.is_some() {
         let Extension(identity) = identity.ok_or_else(ApiError::forbidden)?;
-        Some(crate::workspace_spaces::view_catalog(
+        Some(crate::space_admission::view_catalog(
             &sync_store.pool, &identity, view, Some(vec![id]),
         ).await?)
     } else { None };

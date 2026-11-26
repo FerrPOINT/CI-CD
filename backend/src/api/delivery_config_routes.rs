@@ -28,6 +28,7 @@ impl From<DeliveryError> for ApiError {
             DeliveryError::Catalog(source) => source.into(),
             DeliveryError::Origin(source) => source.into(),
             DeliveryError::Membership(source) => source.into(),
+            DeliveryError::View(source) => source.into(),
         }
     }
 }
@@ -200,9 +201,11 @@ pub async fn push_put(
 mod tests {
     use super::*;
     use crate::{
+        development_workspaces::tracker::TrackerReadError,
         execution::project_membership::MembershipError,
         namespace::ProjectionError,
         repository_catalog::{CatalogWriteError, GitOriginError},
+        space_admission::CatalogError,
     };
     use axum::http::StatusCode;
 
@@ -238,6 +241,21 @@ mod tests {
                 MembershipError::Forbidden.into(),
                 StatusCode::FORBIDDEN,
                 "forbidden",
+            ),
+            (
+                CatalogError::Tracker(TrackerReadError::Denied).into(),
+                StatusCode::FORBIDDEN,
+                "forbidden",
+            ),
+            (
+                CatalogError::Tracker(TrackerReadError::Unavailable).into(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "workspace_tracker_reader_unavailable",
+            ),
+            (
+                CatalogError::Unavailable("view_repository_candidates_changed").into(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "view_repository_candidates_changed",
             ),
         ] {
             let mapped = ApiError::from(error);

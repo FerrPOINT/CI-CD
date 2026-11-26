@@ -303,6 +303,10 @@ Base и общую функцию форматирования дат. Запр�
 `backend/src/api/delivery_config_routes.rs` разбирает параметры и проверяет
 scope запроса. `backend/src/execution/delivery_config.rs` получает кандидатов
 до подтверждения прав и сверяет их в снимке транзакции.
+`backend/src/space_admission.rs` владеет подтверждением области видимости
+и проверкой множества кандидатов. Связи проектов читает адаптер Tracker в
+`backend/src/development_workspaces/tracker.rs`. Операция списка возвращает
+`DeliveryError`, включая причины отказа каталога и смены области видимости.
 `backend/infra/src/delivery_configs.rs` применяет один фильтр к списку и
 счётчику в этом снимке. HTTP формирует ответ с подтверждённым сроком допуска.
 Пагинацию и фильтр managed проверяет

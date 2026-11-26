@@ -1,7 +1,10 @@
 //! Forge catalog and execution history scoped by admitted owner spaces.
 use crate::api::{ApiError, AppState};
 use crate::request_identity::VerifiedRequestIdentity;
-use crate::space_admission::CatalogRead;
+use crate::space_admission::{
+    CatalogRead, REPOSITORY_CANDIDATE_PROBE, bounded_repository_candidates,
+    check_repository_candidates, view_catalog,
+};
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
@@ -17,10 +20,9 @@ use pdlc_shared::{
     project_spaces::ProjectContextSelector,
     space_access::{ProjectRef, SpaceRef},
     space_catalog::{SpaceCatalogQuery, VisibleSpaceCatalogV2},
-    view_selection::{VIEW_REPOSITORY_PAGE_SIZE, ViewRepositoryPage, ViewSelection, ViewSelectionQuery},
+    view_selection::{ViewRepositoryPage, ViewSelection, ViewSelectionQuery},
 };
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -196,38 +198,6 @@ pub(crate) async fn all_summary(
     let catalog = view_catalog(pool, &identity, view, None).await?;
     let summary = summarize(pool, &catalog, None, Some(registry)).await?;
     catalog.response(Json(summary).into_response())
-}
-
-pub(crate) async fn view_catalog(
-    pool: &PgPool,
-    identity: &VerifiedRequestIdentity,
-    view: ViewSelection,
-    repository_ids: Option<Vec<Uuid>>,
-) -> Result<CatalogRead, ApiError> {
-    let registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
-    let (catalog, scope) = crate::space_admission::read_view_scope(
-        pool, identity, registry, view.spaces.clone(), &view,
-        Some(ViewRepositoryPage { after: None, repository_ids }),
-    ).await?;
-    catalog.select_view(&view, scope.as_ref())
-}
-
-pub(crate) const REPOSITORY_CANDIDATE_PROBE: i64 = VIEW_REPOSITORY_PAGE_SIZE as i64 + 1;
-
-pub(crate) fn bounded_repository_candidates(mut ids: Vec<Uuid>) -> Option<Vec<Uuid>> {
-    if ids.len() > VIEW_REPOSITORY_PAGE_SIZE {
-        return None;
-    }
-    ids.sort_unstable();
-    Some(ids)
-}
-
-pub(crate) fn check_repository_candidates(expected: &[Uuid], actual: &[Uuid]) -> Result<(), ApiError> {
-    // The owner already checked the sorted candidate set. A smaller set is covered.
-    if actual.iter().any(|id| expected.binary_search(id).is_err()) {
-        return Err(ApiError::service_unavailable("view_repository_candidates_changed"));
-    }
-    Ok(())
 }
 
 async fn summarize<'e>(

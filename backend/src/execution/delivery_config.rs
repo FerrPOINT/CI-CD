@@ -11,12 +11,10 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
-    api::ApiError,
     config::SdlcWorkspaceConfig,
     repository_catalog::{CatalogWriteError, GitOriginError, catalog_write_lease_on_pool},
     request_identity::VerifiedRequestIdentity,
-    space_admission::{self, CatalogRead},
-    workspace_spaces,
+    space_admission::{self, CatalogError, CatalogRead},
 };
 
 pub(crate) async fn list(
@@ -26,11 +24,11 @@ pub(crate) async fn list(
     filters: &ConfigFilters<'_>,
     limit: i64,
     offset: i64,
-) -> Result<(ConfigPage, Option<CatalogRead>), ApiError> {
+) -> Result<(ConfigPage, Option<CatalogRead>), DeliveryError> {
     let scoped = selection.spaces.is_some() || selection.projects.is_some();
     let (registries, spaces) = space_admission::space_ref_columns(selection.spaces.as_deref());
     let candidate_scope = (registries.as_deref(), spaces.as_deref());
-    let probe_limit = workspace_spaces::REPOSITORY_CANDIDATE_PROBE;
+    let probe_limit = space_admission::REPOSITORY_CANDIDATE_PROBE;
     let repository_ids = if selection
         .projects
         .as_ref()
@@ -41,24 +39,24 @@ pub(crate) async fn list(
             || filters.namespace.is_some()
             || filters.managed)
     {
-        let ids = store::repository_candidates(pool, filters, candidate_scope, probe_limit)
-            .await
-            .map_err(ApiError::internal)?;
-        workspace_spaces::bounded_repository_candidates(ids)
+        let ids = store::repository_candidates(pool, filters, candidate_scope, probe_limit).await?;
+        space_admission::bounded_repository_candidates(ids)
     } else {
         None
     };
     let catalog = if filters.unbound && !scoped {
         None
     } else {
-        Some(workspace_spaces::view_catalog(pool, identity, selection, repository_ids.clone()).await?)
+        Some(
+            space_admission::view_catalog(pool, identity, selection, repository_ids.clone())
+                .await?,
+        )
     };
-    let mut tx = cicd_infra::read_snapshot(pool).await.map_err(ApiError::internal)?;
+    let mut tx = cicd_infra::read_snapshot(pool).await?;
     if let Some(expected) = repository_ids.as_deref() {
-        let actual = store::repository_candidates(&mut *tx, filters, candidate_scope, probe_limit)
-            .await
-            .map_err(ApiError::internal)?;
-        workspace_spaces::check_repository_candidates(expected, &actual)?;
+        let actual =
+            store::repository_candidates(&mut *tx, filters, candidate_scope, probe_limit).await?;
+        space_admission::check_repository_candidates(expected, &actual)?;
     }
     let groups = catalog
         .as_ref()
@@ -79,9 +77,8 @@ pub(crate) async fn list(
         limit,
         offset,
     )
-    .await
-    .map_err(ApiError::internal)?;
-    tx.commit().await.map_err(ApiError::internal)?;
+    .await?;
+    tx.commit().await?;
     Ok((page, catalog))
 }
 
@@ -115,6 +112,8 @@ pub(crate) enum DeliveryError {
     Origin(#[from] GitOriginError),
     #[error(transparent)]
     Membership(#[from] super::project_membership::MembershipError),
+    #[error(transparent)]
+    View(#[from] CatalogError),
 }
 
 pub(crate) async fn get(

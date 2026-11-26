@@ -619,6 +619,34 @@ impl From<crate::space_owner::OwnerConfigError> for ApiError {
     }
 }
 
+impl From<crate::development_workspaces::tracker::TrackerReadError> for ApiError {
+    fn from(error: crate::development_workspaces::tracker::TrackerReadError) -> Self {
+        use crate::development_workspaces::tracker::TrackerReadError;
+
+        match error {
+            TrackerReadError::Denied => Self::forbidden(),
+            TrackerReadError::Unavailable => Self::service_unavailable(error.to_string()),
+            TrackerReadError::Configuration(source) => source.into(),
+        }
+    }
+}
+
+impl From<crate::space_admission::CatalogError> for ApiError {
+    fn from(error: crate::space_admission::CatalogError) -> Self {
+        use crate::space_admission::CatalogError;
+
+        match error {
+            CatalogError::Forbidden => Self::forbidden(),
+            CatalogError::Unavailable(message) => Self::service_unavailable(message),
+            CatalogError::Identity(source) => source.into(),
+            CatalogError::Admission(source) => source.into(),
+            CatalogError::Tracker(source) => source.into(),
+            CatalogError::Configuration(source) => source.into(),
+            CatalogError::Storage(source) => Self::internal(source),
+        }
+    }
+}
+
 impl From<crate::namespace::ProjectionError> for ApiError {
     fn from(error: crate::namespace::ProjectionError) -> Self {
         use crate::namespace::ProjectionError;

@@ -377,7 +377,7 @@ pub(crate) async fn list_pipelines(
         } else {
             None
         };
-        Some(crate::workspace_spaces::view_catalog(pool, &identity, view, repository_ids).await?)
+        Some(crate::space_admission::view_catalog(pool, &identity, view, repository_ids).await?)
     } else {
         None
     };

@@ -109,16 +109,16 @@ async fn read_page(
     let probe = || sqlx::query_scalar(&probe_sql)
         .bind(page.group_id).bind(search).bind(managed).bind(sync_available)
         .bind(registries.as_deref()).bind(spaces.as_deref())
-        .bind(crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE);
+        .bind(crate::space_admission::REPOSITORY_CANDIDATE_PROBE);
     let repository_ids = if view.projects.as_ref().is_some_and(|projects| !projects.is_empty())
         && (page.group_id.is_some() || !search.is_empty() || managed || sync_available)
     {
         let ids = probe().fetch_all(pool).await.map_err(catalog_database_error)?;
-        crate::workspace_spaces::bounded_repository_candidates(ids)
+        crate::space_admission::bounded_repository_candidates(ids)
     } else { None };
     let admission = if scoped {
         let identity = identity.as_ref().ok_or_else(ApiError::forbidden)?;
-        Some(crate::workspace_spaces::view_catalog(pool, identity, view, repository_ids.clone()).await?)
+        Some(crate::space_admission::view_catalog(pool, identity, view, repository_ids.clone()).await?)
     } else {
         unfiltered
     };
@@ -131,7 +131,7 @@ async fn read_page(
     }
     let mut tx = cicd_infra::read_snapshot(pool).await.map_err(ApiError::internal)?;
     if let Some(expected) = repository_ids.as_deref() {
-        crate::workspace_spaces::check_repository_candidates(
+        crate::space_admission::check_repository_candidates(
             expected, &probe().fetch_all(&mut *tx).await.map_err(catalog_database_error)?,
         )?;
     }
