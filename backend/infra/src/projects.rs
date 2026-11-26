@@ -1,10 +1,10 @@
-//! PostgreSQL projections for projects and their list visibility.
+//! PostgreSQL storage for project metadata and visibility.
 
 pub mod memberships;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;
 
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
@@ -104,5 +104,85 @@ pub async fn belongs_to_repository<'e>(
         .bind(configuration)
         .bind(repository)
         .fetch_one(db)
+        .await
+}
+
+pub async fn lock_active_tenant(
+    connection: &mut PgConnection,
+    tenant: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let tenant: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM tenants WHERE id = $1 AND status = 'active' FOR SHARE")
+            .bind(tenant)
+            .fetch_optional(connection)
+            .await?;
+    Ok(tenant.is_some())
+}
+
+pub async fn insert(
+    connection: &mut PgConnection,
+    project: Uuid,
+    name: &str,
+    repository_url: &str,
+    default_branch: &str,
+    tenant: Option<Uuid>,
+) -> Result<Project, sqlx::Error> {
+    sqlx::query_as(
+        "INSERT INTO projects (id, name, repository_url, default_branch, tenant_id) VALUES ($1, $2, $3, $4, $5) RETURNING id, name, repository_url, default_branch, max_running_jobs, created_at"
+    )
+    .bind(project)
+    .bind(name)
+    .bind(repository_url)
+    .bind(default_branch)
+    .bind(tenant)
+    .fetch_one(connection)
+    .await
+}
+
+pub async fn get(pool: &PgPool, project: Uuid) -> Result<Option<Project>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, name, repository_url, default_branch, max_running_jobs, created_at FROM projects WHERE id = $1",
+    )
+    .bind(project)
+    .fetch_optional(pool)
+    .await
+}
+
+pub struct ProjectPatch<'a> {
+    pub name: Option<&'a str>,
+    pub repository_url: Option<&'a str>,
+    pub default_branch: Option<&'a str>,
+    pub max_running_jobs: Option<Option<i32>>,
+}
+
+pub async fn update(
+    pool: &PgPool,
+    project: Uuid,
+    patch: ProjectPatch<'_>,
+) -> Result<Option<Project>, sqlx::Error> {
+    sqlx::query_as(
+        "UPDATE projects SET name = COALESCE($2, name), repository_url = COALESCE($3, repository_url), default_branch = COALESCE($4, default_branch), max_running_jobs = CASE WHEN $5 THEN $6 ELSE max_running_jobs END WHERE id = $1 RETURNING id, name, repository_url, default_branch, max_running_jobs, created_at",
+    )
+    .bind(project)
+    .bind(patch.name)
+    .bind(patch.repository_url)
+    .bind(patch.default_branch)
+    .bind(patch.max_running_jobs.is_some())
+    .bind(patch.max_running_jobs.flatten())
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn delete(pool: &PgPool, project: Uuid) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar("DELETE FROM projects WHERE id = $1 RETURNING id")
+        .bind(project)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn project_exists(pool: &PgPool, project: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id = $1)")
+        .bind(project)
+        .fetch_one(pool)
         .await
 }

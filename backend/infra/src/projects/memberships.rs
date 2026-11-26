@@ -30,13 +30,6 @@ pub async fn list(pool: &PgPool, project: Uuid) -> Result<Vec<ProjectMembership>
     .await
 }
 
-pub async fn project_exists(pool: &PgPool, project: Uuid) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id = $1)")
-        .bind(project)
-        .fetch_one(pool)
-        .await
-}
-
 pub async fn user_exists(pool: &PgPool, user: Uuid) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)")
         .bind(user)

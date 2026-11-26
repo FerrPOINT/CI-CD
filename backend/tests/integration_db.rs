@@ -558,30 +558,91 @@ async fn job_log_append_serializes_concurrent_attempt_writes() {
 #[tokio::test]
 async fn project_crud_roundtrip() {
     let pool = test_pool().await;
-    let id = Uuid::new_v4();
-    let name = format!("it-project-{}", id.simple());
+    let app = authenticated_app(pool.clone()).await;
+    let create = || {
+        Request::post("/api/v1/projects")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"name":"it-project-crud","repository_url":"https://example.invalid/repo.git"}"#,
+            ))
+            .unwrap()
+    };
 
-    sqlx::query("INSERT INTO projects (id, name, repository_url) VALUES ($1, $2, $3)")
-        .bind(id)
-        .bind(&name)
-        .bind("https://example.invalid/repo.git")
-        .execute(&pool)
-        .await
-        .expect("insert project");
+    sqlx::raw_sql(
+        "CREATE FUNCTION reject_creator_membership() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN RAISE EXCEPTION 'fixture membership failure'; END; $$; \
+         CREATE TRIGGER reject_creator_membership BEFORE INSERT ON project_memberships \
+         FOR EACH ROW EXECUTE FUNCTION reject_creator_membership();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let response = app.clone().oneshot(create()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let persisted: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE name = 'it-project-crud')")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!persisted, "failed creator grant must roll back the project");
 
-    let (got_name,): (String,) = sqlx::query_as("SELECT name FROM projects WHERE id = $1")
-        .bind(id)
+    sqlx::raw_sql(
+        "DROP TRIGGER reject_creator_membership ON project_memberships; \
+         DROP FUNCTION reject_creator_membership();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let response = app.clone().oneshot(create()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let project = response_json(response).await;
+    assert_eq!(project["name"], "it-project-crud");
+    assert_eq!(project["default_branch"], "main");
+    let project_id = project["id"].as_str().unwrap();
+    let role: String = sqlx::query_scalar("SELECT role FROM project_memberships WHERE project_id = $1")
+        .bind(Uuid::parse_str(project_id).unwrap())
         .fetch_one(&pool)
         .await
-        .expect("select project");
-    assert_eq!(got_name, name);
+        .unwrap();
+    assert_eq!(role, "maintainer");
 
-    let deleted = sqlx::query_scalar::<_, Uuid>("DELETE FROM projects WHERE id = $1 RETURNING id")
-        .bind(id)
-        .fetch_one(&pool)
+    let path = format!("/api/v1/projects/{project_id}");
+    let response = app
+        .clone()
+        .oneshot(Request::get(path.as_str()).body(Body::empty()).unwrap())
         .await
-        .expect("delete project");
-    assert_eq!(deleted, id);
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response_json(response).await, project);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::patch(path.as_str())
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"name":"renamed","max_running_jobs":2}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let updated = response_json(response).await;
+    assert_eq!(updated["name"], "renamed");
+    assert_eq!(updated["max_running_jobs"], 2);
+    assert_eq!(updated["repository_url"], project["repository_url"]);
+
+    let response = app
+        .clone()
+        .oneshot(Request::delete(path.as_str()).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response_json(response).await["deleted"], project_id);
+    let response = app
+        .oneshot(Request::get(path.as_str()).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

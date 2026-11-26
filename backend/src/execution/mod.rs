@@ -4,5 +4,6 @@ pub mod kubernetes;
 pub(crate) mod pipeline_status;
 pub(crate) mod pipeline_trigger;
 pub(crate) mod project_membership;
+pub(crate) mod projects;
 pub mod publication;
 pub(crate) mod task_pipeline;

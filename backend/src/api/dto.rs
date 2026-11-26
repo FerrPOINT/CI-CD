@@ -10,14 +10,6 @@ pub(crate) fn trim_optional(value: Option<String>) -> Option<String> {
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
-pub(crate) struct CreateProject {
-    pub(crate) name: String,
-    pub(crate) repository_url: String,
-    pub(crate) default_branch: Option<String>,
-    /// Target-model tenancy (AUTHORIZATION): optional during backfill.
-    pub(crate) tenant_id: Option<Uuid>,
-}
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub(crate) struct ProjectMembershipInput {
     pub(crate) user_id: Uuid,
     pub(crate) role: String,

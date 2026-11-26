@@ -301,7 +301,14 @@ Git push, слияние и синхронизация используют од
 события. Сценарии повтора и архива покрывает
 `delivery_configurations_replay_and_archive_preserve_identity_and_history`.
 
-### Членство в проекте
+### Проекты и членство
+
+`backend/src/api/projects_routes.rs` принимает команды и параметры списка.
+`backend/src/execution/projects.rs` проверяет настройки, выбирает область
+видимости списка и создаёт проект вместе с ролью создателя в одной транзакции.
+`backend/infra/src/projects.rs` владеет SQL метаданных и списка. При удалении
+ограничение базы защищает историю SDLC. `project_crud_roundtrip` проверяет
+HTTP-операции и откат проекта при сбое записи членства.
 
 Маршруты списка, назначения и удаления участников находятся в
 `backend/src/api/projects_routes.rs`. Правила ролей, допуск Central Auth и

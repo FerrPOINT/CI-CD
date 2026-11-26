@@ -134,7 +134,7 @@ async fn record_manual_change(
 }
 
 async fn ensure_project_exists(pool: &PgPool, project: Uuid) -> Result<(), ApiError> {
-    if !store::project_exists(pool, project)
+    if !cicd_infra::projects::project_exists(pool, project)
         .await
         .map_err(ApiError::internal)?
     {
@@ -148,13 +148,13 @@ fn valid_project_role(role: &str) -> bool {
 }
 
 pub(crate) async fn grant_creator(
-    pool: &PgPool,
+    connection: &mut sqlx::PgConnection,
     project: Uuid,
     creator: Uuid,
     global_role: &str,
 ) -> Result<(), ApiError> {
     if let Some(role) = default_project_role(global_role) {
-        store::upsert(pool, project, creator, role)
+        store::upsert(connection, project, creator, role)
             .await
             .map_err(ApiError::internal)?;
     }
