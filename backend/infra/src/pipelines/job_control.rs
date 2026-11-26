@@ -1,10 +1,233 @@
-//! PostgreSQL operations for manual job commands.
+//! PostgreSQL operations for job and pipeline execution commands.
 
 use cicd_domain::JobStatus;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::Job;
+
+pub async fn pipeline_status(pool: &PgPool, pipeline: Uuid) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT status FROM pipelines WHERE id = $1")
+        .bind(pipeline)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn pipeline_jobs(pool: &PgPool, pipeline: Uuid) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT j.id FROM jobs j JOIN stages s ON s.id = j.stage_id WHERE s.pipeline_id = $1",
+    )
+    .bind(pipeline)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn mark_pipeline_and_jobs_canceled(
+    pool: &PgPool,
+    pipeline: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE pipelines SET status = 'canceled', finished_at = now() WHERE id = $1")
+        .bind(pipeline)
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        "UPDATE jobs SET status = 'canceled', finished_at = now() \
+         WHERE status IN ('queued','running') AND stage_id IN \
+         (SELECT id FROM stages WHERE pipeline_id = $1)",
+    )
+    .bind(pipeline)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "UPDATE execution_attempts \
+         SET status = 'canceled', \
+             finished_at = COALESCE(finished_at, now()), \
+             error_tail = COALESCE(error_tail, 'pipeline canceled') \
+         WHERE status IN ('queued','running') \
+           AND job_id IN ( \
+             SELECT j.id FROM jobs j \
+             JOIN stages s ON s.id = j.stage_id \
+             WHERE s.pipeline_id = $1 \
+           )",
+    )
+    .bind(pipeline)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn cancel_pipeline_stages(pool: &PgPool, pipeline: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE stages SET status = 'canceled' \
+         WHERE status IN ('queued','running') AND pipeline_id = $1",
+    )
+    .bind(pipeline)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn lock_pipeline_jobs(
+    connection: &mut PgConnection,
+    pipeline: Uuid,
+) -> Result<Vec<(Uuid, String)>, sqlx::Error> {
+    sqlx::query_as("SELECT j.id,j.status FROM jobs j JOIN stages s ON s.id=j.stage_id WHERE s.pipeline_id=$1 ORDER BY j.id FOR UPDATE OF j")
+        .bind(pipeline)
+        .fetch_all(connection)
+        .await
+}
+
+pub async fn retire_queued_pipeline_attempts(
+    connection: &mut PgConnection,
+    pipeline: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE job_queue q SET state='canceled',completed_at=clock_timestamp(),updated_at=clock_timestamp() FROM jobs j JOIN stages s ON s.id=j.stage_id WHERE q.job_id=j.id AND s.pipeline_id=$1 AND j.status='queued' AND q.state='queued'")
+        .bind(pipeline)
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query("UPDATE execution_attempts a SET status='canceled',finished_at=clock_timestamp() FROM jobs j JOIN stages s ON s.id=j.stage_id WHERE a.job_id=j.id AND s.pipeline_id=$1 AND j.status='queued' AND a.status='queued'")
+        .bind(pipeline)
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
+pub async fn has_unconfirmed_external_retry_lease(
+    connection: &mut PgConnection,
+    pipeline: Uuid,
+    job: Option<Uuid>,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM job_leases l JOIN jobs j ON j.id=l.job_id JOIN stages s ON s.id=j.stage_id \
+         WHERE s.pipeline_id=$1 AND ($2::uuid IS NULL OR l.job_id=$2) \
+         AND l.runner_id IS NOT NULL AND l.lease_token_hash IS NOT NULL \
+         AND (l.lease_status='active' OR (l.acknowledged_at IS NOT NULL AND l.completion_received_at IS NULL)))",
+    )
+    .bind(pipeline)
+    .bind(job)
+    .fetch_one(connection)
+    .await
+}
+
+pub async fn embedded_attempts_for_retry(
+    connection: &mut PgConnection,
+    pipeline: Uuid,
+    job: Option<Uuid>,
+) -> Result<Vec<(Uuid, Uuid)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT l.job_id,l.attempt_id FROM job_leases l JOIN jobs j ON j.id=l.job_id \
+         JOIN stages s ON s.id=j.stage_id WHERE s.pipeline_id=$1 \
+         AND ($2::uuid IS NULL OR l.job_id=$2) AND j.status IN ('failed','canceled') \
+         AND NOT (l.runner_id IS NOT NULL AND l.lease_token_hash IS NOT NULL)",
+    )
+    .bind(pipeline)
+    .bind(job)
+    .fetch_all(connection)
+    .await
+}
+
+pub async fn close_retry_leases(
+    connection: &mut PgConnection,
+    pipeline: Uuid,
+    job: Option<Uuid>,
+    reason: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE job_leases l SET lease_status='canceled',completed_at=COALESCE(l.completed_at,now()), \
+         terminal_status='canceled',error_tail=COALESCE(l.error_tail,$3) \
+         FROM jobs j JOIN stages s ON s.id=j.stage_id WHERE l.job_id=j.id AND s.pipeline_id=$1 \
+         AND ($2::uuid IS NULL OR l.job_id=$2) AND j.status IN ('failed','canceled') AND l.lease_status='active'",
+    )
+    .bind(pipeline)
+    .bind(job)
+    .bind(reason)
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query(
+        "UPDATE job_queue q SET state='canceled',completed_at=COALESCE(q.completed_at,now()),updated_at=now() \
+         FROM jobs j JOIN stages s ON s.id=j.stage_id WHERE q.job_id=j.id AND s.pipeline_id=$1 \
+         AND ($2::uuid IS NULL OR q.job_id=$2) AND j.status IN ('failed','canceled') AND q.state IN ('queued','leased')",
+    )
+    .bind(pipeline)
+    .bind(job)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+pub async fn prepare_pipeline_retry(
+    connection: &mut PgConnection,
+    pipeline: Uuid,
+    admission_active: bool,
+) -> Result<Vec<(Uuid, Uuid)>, sqlx::Error> {
+    let attempts = sqlx::query_as(
+        "WITH retry_jobs AS ( \
+             SELECT j.id \
+             FROM jobs j JOIN stages s ON s.id = j.stage_id \
+             WHERE s.pipeline_id = $1 AND (j.status IN ('failed','canceled') OR ($2::boolean AND j.status='queued')) \
+         ), nexts AS ( \
+             SELECT r.id AS job_id, COALESCE(MAX(a.attempt_no), 0) + 1 AS attempt_no \
+             FROM retry_jobs r LEFT JOIN execution_attempts a ON a.job_id = r.id \
+             GROUP BY r.id \
+         ) \
+         INSERT INTO execution_attempts (id, job_id, attempt_no, status, trigger) \
+         SELECT gen_random_uuid(), job_id, attempt_no, 'queued', 'pipeline_retry' FROM nexts RETURNING job_id,id",
+    )
+    .bind(pipeline)
+    .bind(admission_active)
+    .fetch_all(&mut *connection)
+    .await?;
+    sqlx::query(
+        "UPDATE jobs SET status = 'queued', started_at = NULL, finished_at = NULL WHERE status IN ('failed','canceled') AND stage_id IN (SELECT id FROM stages WHERE pipeline_id = $1)",
+    )
+    .bind(pipeline)
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query(
+        "UPDATE stages SET status = 'queued' WHERE status IN ('failed','canceled') AND pipeline_id = $1",
+    )
+    .bind(pipeline)
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query(
+        "UPDATE pipelines SET status = 'queued', started_at = NULL, finished_at = NULL WHERE id = $1",
+    )
+    .bind(pipeline)
+    .execute(connection)
+    .await?;
+    Ok(attempts)
+}
+
+pub async fn prepare_job_retry(
+    connection: &mut PgConnection,
+    job: &Job,
+    attempt: Uuid,
+) -> Result<Job, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO execution_attempts (id, job_id, attempt_no, status, trigger) \
+         SELECT $2, $1, COALESCE(MAX(attempt_no), 0) + 1, 'queued', 'job_retry' \
+         FROM execution_attempts WHERE job_id = $1",
+    )
+    .bind(job.id)
+    .bind(attempt)
+    .execute(&mut *connection)
+    .await?;
+    let updated = sqlx::query_as("UPDATE jobs SET status = 'queued', started_at = NULL, finished_at = NULL WHERE id = $1 RETURNING id, stage_id, name, image, command, required_tags, required_secrets, artifact_paths, position, status, started_at, finished_at")
+        .bind(job.id)
+        .fetch_one(&mut *connection)
+        .await?;
+    sqlx::query(
+        "UPDATE stages SET status = 'queued' WHERE id = $1 AND status IN ('failed','canceled')",
+    )
+    .bind(job.stage_id)
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query("UPDATE pipelines SET status = 'running', finished_at = NULL WHERE id = (SELECT pipeline_id FROM stages WHERE id = $1) AND status IN ('failed','canceled')")
+        .bind(job.stage_id)
+        .execute(connection)
+        .await?;
+    Ok(updated)
+}
 
 pub async fn pipeline_id(
     connection: &mut PgConnection,

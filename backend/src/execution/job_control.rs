@@ -1,16 +1,14 @@
-//! Manual job commands and their execution-custody checks.
+//! Job and pipeline execution commands and their custody checks.
 
 use cicd_domain::JobStatus;
 use cicd_infra::pipelines::{Job, job_control as store};
 use sqlx::{PgConnection, PgPool};
+use std::collections::HashMap;
 use uuid::Uuid;
 
-use crate::{api::ApiError, runner::RunningJobs};
+use crate::{api::ApiError, pipeline_authority, runner::RunningJobs};
 
-pub(crate) async fn pipeline_for_job(
-    connection: &mut PgConnection,
-    job: Uuid,
-) -> Result<Uuid, ApiError> {
+async fn pipeline_for_job(connection: &mut PgConnection, job: Uuid) -> Result<Uuid, ApiError> {
     store::pipeline_id(connection, job)
         .await
         .map_err(ApiError::internal)?
@@ -187,10 +185,233 @@ fn validate_waiting_job(
     }
 }
 
+pub(crate) async fn cancel_pipeline(
+    pool: &PgPool,
+    running_jobs: Option<&RunningJobs>,
+    pipeline: Uuid,
+) -> Result<(), ApiError> {
+    let status = store::pipeline_status(pool, pipeline)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(ApiError::not_found)?;
+    if !matches!(status.as_str(), "queued" | "running") {
+        return Err(ApiError::conflict("pipeline is not active"));
+    }
+    let jobs = store::pipeline_jobs(pool, pipeline)
+        .await
+        .map_err(ApiError::internal)?;
+    // Keep embedded reservations until the workers finish cleanup.
+    let running = match running_jobs {
+        Some(jobs) => Some(jobs.lock().await),
+        None => None,
+    };
+    store::mark_pipeline_and_jobs_canceled(pool, pipeline)
+        .await
+        .map_err(ApiError::internal)?;
+    crate::runner::cancel_active_leases_for_pipeline(pool, pipeline, "pipeline canceled")
+        .await
+        .map_err(ApiError::internal)?;
+    store::cancel_pipeline_stages(pool, pipeline)
+        .await
+        .map_err(ApiError::internal)?;
+    if let Some(running) = running.as_ref() {
+        for job in jobs {
+            if let Some(pid) = running.get(&job).copied().filter(|pid| *pid != 0) {
+                crate::runner::stop_embedded_job(job, pid).await;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn retry_pipeline(
+    pool: &PgPool,
+    running_jobs: Option<&RunningJobs>,
+    pipeline: Uuid,
+) -> Result<(), ApiError> {
+    // Hold the embedded reservation fence through publication. A terminal
+    // status alone does not confirm that the worker has exited.
+    let running = match running_jobs {
+        Some(jobs) => Some(jobs.lock().await),
+        None => None,
+    };
+    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    let status = store::lock_pipeline_status(&mut tx, pipeline)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(ApiError::not_found)?;
+    if !can_retry(&status) {
+        return Err(ApiError::conflict(
+            "only failed or canceled pipelines can be retried",
+        ));
+    }
+    let jobs = store::lock_pipeline_jobs(&mut tx, pipeline)
+        .await
+        .map_err(ApiError::internal)?;
+    if let Some(running) = running.as_ref() {
+        ensure_retry_reservations_released(
+            jobs.iter()
+                .filter(|(_, status)| can_retry(status))
+                .map(|(id, _)| id),
+            running,
+        )?;
+    }
+    let _ = pipeline_authority::retry_origin(&mut tx, pipeline).await?;
+    let admission_active = crate::central_auth::application_policy_required()?;
+    if admission_active {
+        store::retire_queued_pipeline_attempts(&mut tx, pipeline)
+            .await
+            .map_err(ApiError::internal)?;
+    }
+    settle_retry_custody(
+        &mut tx,
+        pipeline,
+        None,
+        "pipeline retry superseded canceled lease",
+    )
+    .await?;
+    let attempts = store::prepare_pipeline_retry(&mut tx, pipeline, admission_active)
+        .await
+        .map_err(ApiError::internal)?;
+    for (job, attempt) in attempts {
+        pipeline_authority::record_retry(&mut tx, pipeline, attempt).await?;
+        crate::store::enqueue_job_attempt_tx(&mut tx, job, attempt)
+            .await
+            .map_err(ApiError::internal)?;
+    }
+    tx.commit().await.map_err(ApiError::internal)?;
+    crate::dispatch_signal::notify_runner_work_available();
+    Ok(())
+}
+
+pub(crate) async fn retry_job(
+    pool: &PgPool,
+    running_jobs: Option<&RunningJobs>,
+    job_id: Uuid,
+) -> Result<Job, ApiError> {
+    let running = match running_jobs {
+        Some(jobs) => Some(jobs.lock().await),
+        None => None,
+    };
+    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    let pipeline = pipeline_for_job(&mut tx, job_id).await?;
+    store::lock_pipeline_status(&mut tx, pipeline)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(ApiError::not_found)?;
+    let job = store::lock_job(&mut tx, job_id)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(ApiError::not_found)?;
+    if !can_retry(&job.status) {
+        return Err(ApiError::conflict(
+            "only failed or canceled jobs can be retried",
+        ));
+    }
+    if let Some(running) = running.as_ref() {
+        ensure_retry_reservations_released(std::iter::once(&job_id), running)?;
+    }
+    let _ = pipeline_authority::retry_origin(&mut tx, pipeline).await?;
+    settle_retry_custody(
+        &mut tx,
+        pipeline,
+        Some(job_id),
+        "job retry superseded canceled lease",
+    )
+    .await?;
+    let attempt = Uuid::new_v4();
+    let updated = store::prepare_job_retry(&mut tx, &job, attempt)
+        .await
+        .map_err(ApiError::internal)?;
+    pipeline_authority::record_retry(&mut tx, pipeline, attempt).await?;
+    crate::store::enqueue_job_attempt_tx(&mut tx, job_id, attempt)
+        .await
+        .map_err(ApiError::internal)?;
+    tx.commit().await.map_err(ApiError::internal)?;
+    crate::dispatch_signal::notify_runner_work_available();
+    Ok(updated)
+}
+
+fn can_retry(status: &str) -> bool {
+    matches!(status, "failed" | "canceled")
+}
+
+fn ensure_retry_reservations_released<'a>(
+    jobs: impl IntoIterator<Item = &'a Uuid>,
+    running: &HashMap<Uuid, u32>,
+) -> Result<(), ApiError> {
+    if jobs.into_iter().any(|id| running.contains_key(id)) {
+        return Err(ApiError::conflict(
+            "previous embedded execution has not released its reservation",
+        ));
+    }
+    Ok(())
+}
+
+async fn settle_retry_custody(
+    connection: &mut PgConnection,
+    pipeline: Uuid,
+    job: Option<Uuid>,
+    reason: &str,
+) -> Result<(), ApiError> {
+    if store::has_unconfirmed_external_retry_lease(connection, pipeline, job)
+        .await
+        .map_err(ApiError::internal)?
+    {
+        return Err(ApiError::conflict(
+            "previous external runner termination is unconfirmed",
+        ));
+    }
+    let embedded = store::embedded_attempts_for_retry(connection, pipeline, job)
+        .await
+        .map_err(ApiError::internal)?;
+    for (job, attempt) in embedded {
+        if crate::execution::kubernetes::retry_unconfirmed(
+            std::path::Path::new("/workspaces"),
+            attempt,
+        )
+        .map_err(|_| ApiError::conflict("Kubernetes custody unavailable"))?
+        {
+            return Err(ApiError::conflict(
+                "previous Kubernetes execution has not completed recovery",
+            ));
+        }
+        let pending = crate::runner_docker::retry_unconfirmed(job, attempt)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%job, %attempt, %error, "embedded retry recovery evidence unavailable");
+                ApiError::conflict("previous embedded execution recovery confirmation is unavailable")
+            })?;
+        if pending {
+            return Err(ApiError::conflict(
+                "previous embedded execution has not completed recovery",
+            ));
+        }
+    }
+    store::close_retry_leases(connection, pipeline, job, reason)
+        .await
+        .map_err(ApiError::internal)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use axum::http::StatusCode;
+
+    #[test]
+    fn retry_rejects_a_reserved_target_including_preparation() {
+        let reserved = Uuid::new_v4();
+        let idle = Uuid::new_v4();
+        let running = HashMap::from([(reserved, 0)]);
+        assert!(ensure_retry_reservations_released([&idle], &running).is_ok());
+        let error = ensure_retry_reservations_released([&idle, &reserved], &running).unwrap_err();
+        assert_eq!(error.status, StatusCode::CONFLICT);
+        assert!(can_retry("failed"));
+        assert!(can_retry("canceled"));
+        for status in ["queued", "running", "success"] {
+            assert!(!can_retry(status));
+        }
+    }
 
     #[test]
     fn manual_start_only_accepts_waiting_manual_jobs() {

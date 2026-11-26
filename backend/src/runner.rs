@@ -438,6 +438,31 @@ pub async fn complete_active_lease_for_job(
     Ok(result.rows_affected())
 }
 
+/// Kill a running job process: try Docker container stop by name, then
+/// SIGTERM and SIGKILL the child PID as fallback.
+pub(crate) async fn stop_embedded_job(job_id: Uuid, pid: u32) {
+    // Kubernetes workers observe cancellation in the durable ledger. Never signal a fake PID.
+    if pid == u32::MAX {
+        return;
+    }
+    let _ = tokio::time::timeout(
+        Duration::from_secs(15),
+        crate::runner_docker::stop_job(job_id),
+    )
+    .await;
+    let _ = tokio::process::Command::new("kill")
+        .arg("-TERM")
+        .arg(pid.to_string())
+        .status()
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let _ = tokio::process::Command::new("kill")
+        .arg("-KILL")
+        .arg(pid.to_string())
+        .status()
+        .await;
+}
+
 pub async fn cancel_active_leases_for_pipeline(
     pool: &PgPool,
     pipeline_id: Uuid,

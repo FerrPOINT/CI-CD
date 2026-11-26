@@ -1,15 +1,15 @@
 //! Jobs/attempts/logs pipeline-execution vertical (ADR-0012).
 
-use cicd_infra::pipelines::Job;
 use super::{ApiError, ApiResult, AppState, pool};
 use crate::execution::job_control;
 use crate::store::{active_or_latest_attempt_id, append_job_log};
 use axum::Json;
 use axum::extract::{Path, State};
-use cicd_infra::job_logs::{self, Cursor, JobAttempt, JobLog, JobLogPage};
 use cicd_domain::JobStatus;
+use cicd_infra::job_logs::{self, Cursor, JobAttempt, JobLog, JobLogPage};
+use cicd_infra::pipelines::Job;
 use serde::{Deserialize, Serialize};
-use sqlx::{PgConnection, PgPool};
+use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -42,105 +42,10 @@ pub(crate) async fn cancel_pipeline(
     State(state): State<Arc<AppState>>,
     Path(pipeline_id): Path<Uuid>,
 ) -> ApiResult<CanceledPipelineResult> {
-    let pool = pool(&state)?;
-    let pipeline = sqlx::query_scalar::<_, String>("SELECT status FROM pipelines WHERE id = $1")
-        .bind(pipeline_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(ApiError::not_found)?;
-    if pipeline != "queued" && pipeline != "running" {
-        return Err(ApiError::conflict("pipeline is not active"));
-    }
-    let job_ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT j.id FROM jobs j JOIN stages s ON s.id = j.stage_id WHERE s.pipeline_id = $1",
-    )
-    .bind(pipeline_id)
-    .fetch_all(pool)
-    .await
-    .map_err(ApiError::internal)?;
-    // Serialize cancellation with the final pre-spawn check; keep the job
-    // reserved until its worker has completed cleanup, including preparation.
-    let guard = match state.running_jobs.as_ref() {
-        Some(running) => Some(running.lock().await),
-        None => None,
-    };
-    sqlx::query("UPDATE pipelines SET status = 'canceled', finished_at = now() WHERE id = $1")
-        .bind(pipeline_id)
-        .execute(pool)
-        .await
-        .map_err(ApiError::internal)?;
-    sqlx::query(
-        "UPDATE jobs SET status = 'canceled', finished_at = now() \
-         WHERE status IN ('queued','running') AND stage_id IN \
-         (SELECT id FROM stages WHERE pipeline_id = $1)",
-    )
-    .bind(pipeline_id)
-    .execute(pool)
-    .await
-    .map_err(ApiError::internal)?;
-    sqlx::query(
-        "UPDATE execution_attempts \
-         SET status = 'canceled', \
-             finished_at = COALESCE(finished_at, now()), \
-             error_tail = COALESCE(error_tail, 'pipeline canceled') \
-         WHERE status IN ('queued','running') \
-           AND job_id IN ( \
-             SELECT j.id FROM jobs j \
-             JOIN stages s ON s.id = j.stage_id \
-             WHERE s.pipeline_id = $1 \
-           )",
-    )
-    .bind(pipeline_id)
-    .execute(pool)
-    .await
-    .map_err(ApiError::internal)?;
-    crate::runner::cancel_active_leases_for_pipeline(pool, pipeline_id, "pipeline canceled")
-        .await
-        .map_err(ApiError::internal)?;
-    sqlx::query(
-        "UPDATE stages SET status = 'canceled' \
-         WHERE status IN ('queued','running') AND pipeline_id = $1",
-    )
-    .bind(pipeline_id)
-    .execute(pool)
-    .await
-    .map_err(ApiError::internal)?;
-    if let Some(guard) = guard.as_ref() {
-        for job_id in job_ids {
-            if let Some(pid) = guard.get(&job_id).copied().filter(|pid| *pid != 0) {
-                kill_running_job(job_id, pid).await;
-            }
-        }
-    }
+    job_control::cancel_pipeline(pool(&state)?, state.running_jobs.as_ref(), pipeline_id).await?;
     Ok(Json(CanceledPipelineResult {
         canceled: pipeline_id,
     }))
-}
-
-/// Kill a running job process: try Docker container stop by name, then
-/// SIGTERM and SIGKILL the child PID as fallback.
-pub(crate) async fn kill_running_job(job_id: Uuid, pid: u32) {
-    // Kubernetes workers observe cancellation in the durable ledger. Never signal a fake PID.
-    if pid == u32::MAX {
-        return;
-    }
-    let _ = tokio::time::timeout(
-        Duration::from_secs(15),
-        crate::runner_docker::stop_job(job_id),
-    )
-    .await;
-    let _ = tokio::process::Command::new("kill")
-        .arg("-TERM")
-        .arg(pid.to_string())
-        .status()
-        .await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let _ = tokio::process::Command::new("kill")
-        .arg("-KILL")
-        .arg(pid.to_string())
-        .status()
-        .await;
 }
 
 #[utoipa::path(post, path="/api/v1/pipelines/{pipeline_id}/retry", tag="pipelines", params(("pipeline_id"=Uuid, Path)), responses((status=200, body=RetriedPipelineResult), (status=404), (status=409)))]
@@ -148,183 +53,10 @@ pub(crate) async fn retry_pipeline(
     State(state): State<Arc<AppState>>,
     Path(pipeline_id): Path<Uuid>,
 ) -> ApiResult<RetriedPipelineResult> {
-    let pool = pool(&state)?;
-    // Match cancellation's lock order and retain the reservation fence until
-    // publication commits. A terminal DB status alone does not prove exit.
-    let running = match state.running_jobs.as_ref() {
-        Some(running) => Some(running.lock().await),
-        None => None,
-    };
-    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
-    let status =
-        sqlx::query_scalar::<_, String>("SELECT status FROM pipelines WHERE id = $1 FOR UPDATE")
-            .bind(pipeline_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(ApiError::internal)?
-            .ok_or_else(ApiError::not_found)?;
-    if status != "failed" && status != "canceled" {
-        return Err(ApiError::conflict(
-            "only failed or canceled pipelines can be retried",
-        ));
-    }
-    let jobs = sqlx::query_as::<_, (Uuid, String)>("SELECT j.id,j.status FROM jobs j JOIN stages s ON s.id=j.stage_id WHERE s.pipeline_id=$1 ORDER BY j.id FOR UPDATE OF j")
-        .bind(pipeline_id)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
-    if jobs.iter().any(|(id, status)| {
-        matches!(status.as_str(), "failed" | "canceled")
-            && running.as_ref().is_some_and(|jobs| jobs.contains_key(id))
-    }) {
-        return Err(ApiError::conflict(
-            "previous embedded execution has not released its reservation",
-        ));
-    }
-    let _ = crate::pipeline_authority::retry_origin(&mut tx, pipeline_id).await?;
-    let admission_active = crate::central_auth::application_policy_required()?;
-    if admission_active {
-        sqlx::query("UPDATE job_queue q SET state='canceled',completed_at=clock_timestamp(),updated_at=clock_timestamp() FROM jobs j JOIN stages s ON s.id=j.stage_id WHERE q.job_id=j.id AND s.pipeline_id=$1 AND j.status='queued' AND q.state='queued'").bind(pipeline_id).execute(&mut *tx).await.map_err(ApiError::internal)?;
-        sqlx::query("UPDATE execution_attempts a SET status='canceled',finished_at=clock_timestamp() FROM jobs j JOIN stages s ON s.id=j.stage_id WHERE a.job_id=j.id AND s.pipeline_id=$1 AND j.status='queued' AND a.status='queued'").bind(pipeline_id).execute(&mut *tx).await.map_err(ApiError::internal)?;
-    }
-    close_retry_leases(
-        &mut tx,
-        pipeline_id,
-        None,
-        "pipeline retry superseded canceled lease",
-    )
-    .await?;
-    let attempts = sqlx::query_as::<_, (Uuid, Uuid)>(
-        "WITH retry_jobs AS ( \
-             SELECT j.id \
-             FROM jobs j JOIN stages s ON s.id = j.stage_id \
-             WHERE s.pipeline_id = $1 AND (j.status IN ('failed','canceled') OR ($2::boolean AND j.status='queued')) \
-         ), nexts AS ( \
-             SELECT r.id AS job_id, COALESCE(MAX(a.attempt_no), 0) + 1 AS attempt_no \
-             FROM retry_jobs r LEFT JOIN execution_attempts a ON a.job_id = r.id \
-             GROUP BY r.id \
-         ) \
-         INSERT INTO execution_attempts (id, job_id, attempt_no, status, trigger) \
-         SELECT gen_random_uuid(), job_id, attempt_no, 'queued', 'pipeline_retry' FROM nexts RETURNING job_id,id",
-    )
-    .bind(pipeline_id)
-    .bind(admission_active)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(ApiError::internal)?;
-    sqlx::query(
-        "UPDATE jobs SET status = 'queued', started_at = NULL, finished_at = NULL WHERE status IN ('failed','canceled') AND stage_id IN (SELECT id FROM stages WHERE pipeline_id = $1)",
-    )
-    .bind(pipeline_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(ApiError::internal)?;
-    sqlx::query(
-        "UPDATE stages SET status = 'queued' WHERE status IN ('failed','canceled') AND pipeline_id = $1",
-    )
-    .bind(pipeline_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(ApiError::internal)?;
-    sqlx::query(
-        "UPDATE pipelines SET status = 'queued', started_at = NULL, finished_at = NULL WHERE id = $1",
-    )
-    .bind(pipeline_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(ApiError::internal)?;
-    for (job, attempt) in attempts {
-        crate::pipeline_authority::record_retry(&mut tx, pipeline_id, attempt).await?;
-        crate::store::enqueue_job_attempt_tx(&mut tx, job, attempt)
-            .await
-            .map_err(ApiError::internal)?;
-    }
-    tx.commit().await.map_err(ApiError::internal)?;
-    crate::dispatch_signal::notify_runner_work_available();
+    job_control::retry_pipeline(pool(&state)?, state.running_jobs.as_ref(), pipeline_id).await?;
     Ok(Json(RetriedPipelineResult {
         retried: pipeline_id,
     }))
-}
-
-async fn close_retry_leases(
-    connection: &mut PgConnection,
-    pipeline: Uuid,
-    job: Option<Uuid>,
-    reason: &str,
-) -> Result<(), ApiError> {
-    let unconfirmed: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM job_leases l JOIN jobs j ON j.id=l.job_id JOIN stages s ON s.id=j.stage_id \
-         WHERE s.pipeline_id=$1 AND ($2::uuid IS NULL OR l.job_id=$2) \
-         AND l.runner_id IS NOT NULL AND l.lease_token_hash IS NOT NULL \
-         AND (l.lease_status='active' OR (l.acknowledged_at IS NOT NULL AND l.completion_received_at IS NULL)))",
-    )
-    .bind(pipeline)
-    .bind(job)
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(ApiError::internal)?;
-    if unconfirmed {
-        return Err(ApiError::conflict(
-            "previous external runner termination is unconfirmed",
-        ));
-    }
-    let embedded = sqlx::query_as::<_, (Uuid, Uuid)>(
-        "SELECT l.job_id,l.attempt_id FROM job_leases l JOIN jobs j ON j.id=l.job_id \
-         JOIN stages s ON s.id=j.stage_id WHERE s.pipeline_id=$1 \
-         AND ($2::uuid IS NULL OR l.job_id=$2) AND j.status IN ('failed','canceled') \
-         AND NOT (l.runner_id IS NOT NULL AND l.lease_token_hash IS NOT NULL)",
-    )
-    .bind(pipeline)
-    .bind(job)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(ApiError::internal)?;
-    for (job, attempt) in embedded {
-        if crate::execution::kubernetes::retry_unconfirmed(
-            std::path::Path::new("/workspaces"),
-            attempt,
-        )
-        .map_err(|_| ApiError::conflict("Kubernetes custody unavailable"))?
-        {
-            return Err(ApiError::conflict(
-                "previous Kubernetes execution has not completed recovery",
-            ));
-        }
-        let pending = crate::runner_docker::retry_unconfirmed(job, attempt)
-            .await
-            .map_err(|error| {
-                tracing::warn!(%job, %attempt, %error, "embedded retry recovery evidence unavailable");
-                ApiError::conflict("previous embedded execution recovery confirmation is unavailable")
-            })?;
-        if pending {
-            return Err(ApiError::conflict(
-                "previous embedded execution has not completed recovery",
-            ));
-        }
-    }
-    sqlx::query(
-        "UPDATE job_leases l SET lease_status='canceled',completed_at=COALESCE(l.completed_at,now()), \
-         terminal_status='canceled',error_tail=COALESCE(l.error_tail,$3) \
-         FROM jobs j JOIN stages s ON s.id=j.stage_id WHERE l.job_id=j.id AND s.pipeline_id=$1 \
-         AND ($2::uuid IS NULL OR l.job_id=$2) AND j.status IN ('failed','canceled') AND l.lease_status='active'",
-    )
-    .bind(pipeline)
-    .bind(job)
-    .bind(reason)
-    .execute(&mut *connection)
-    .await
-    .map_err(ApiError::internal)?;
-    sqlx::query(
-        "UPDATE job_queue q SET state='canceled',completed_at=COALESCE(q.completed_at,now()),updated_at=now() \
-         FROM jobs j JOIN stages s ON s.id=j.stage_id WHERE q.job_id=j.id AND s.pipeline_id=$1 \
-         AND ($2::uuid IS NULL OR q.job_id=$2) AND j.status IN ('failed','canceled') AND q.state IN ('queued','leased')",
-    )
-    .bind(pipeline)
-    .bind(job)
-    .execute(&mut *connection)
-    .await
-    .map_err(ApiError::internal)?;
-    Ok(())
 }
 
 #[utoipa::path(post, path="/api/v1/jobs/{job_id}/retry", tag="jobs", params(("job_id"=Uuid, Path)), responses((status=200, body=Job), (status=404), (status=409)))]
@@ -332,80 +64,8 @@ pub(crate) async fn retry_job(
     State(state): State<Arc<AppState>>,
     Path(job_id): Path<Uuid>,
 ) -> ApiResult<Job> {
-    let pool = pool(&state)?;
-    // The embedded worker keeps this reservation through stop and cleanup,
-    // including preparation (PID zero) and uncertain process termination.
-    let running = match state.running_jobs.as_ref() {
-        Some(running) => Some(running.lock().await),
-        None => None,
-    };
-    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
-    let pipeline = job_control::pipeline_for_job(&mut tx, job_id).await?;
-    sqlx::query("SELECT id FROM pipelines WHERE id=$1 FOR UPDATE")
-        .bind(pipeline)
-        .execute(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
-    let job = cicd_infra::pipelines::job_control::lock_job(&mut tx, job_id)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(ApiError::not_found)?;
-    if job.status != "failed" && job.status != "canceled" {
-        return Err(ApiError::conflict(
-            "only failed or canceled jobs can be retried",
-        ));
-    }
-    if running
-        .as_ref()
-        .is_some_and(|jobs| jobs.contains_key(&job_id))
-    {
-        return Err(ApiError::conflict(
-            "previous embedded execution has not released its reservation",
-        ));
-    }
-    let _ = crate::pipeline_authority::retry_origin(&mut tx, pipeline).await?;
-    close_retry_leases(
-        &mut tx,
-        pipeline,
-        Some(job_id),
-        "job retry superseded canceled lease",
-    )
-    .await?;
-    let attempt_id = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO execution_attempts (id, job_id, attempt_no, status, trigger) \
-         SELECT $2, $1, COALESCE(MAX(attempt_no), 0) + 1, 'queued', 'job_retry' \
-         FROM execution_attempts WHERE job_id = $1",
-    )
-    .bind(job_id)
-    .bind(attempt_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(ApiError::internal)?;
-    let updated = sqlx::query_as::<_, Job>("UPDATE jobs SET status = 'queued', started_at = NULL, finished_at = NULL WHERE id = $1 RETURNING id, stage_id, name, image, command, required_tags, required_secrets, artifact_paths, position, status, started_at, finished_at")
-        .bind(job_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
-    sqlx::query(
-        "UPDATE stages SET status = 'queued' WHERE id = $1 AND status IN ('failed','canceled')",
-    )
-    .bind(job.stage_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(ApiError::internal)?;
-    sqlx::query("UPDATE pipelines SET status = 'running', finished_at = NULL WHERE id = (SELECT pipeline_id FROM stages WHERE id = $1) AND status IN ('failed','canceled')")
-        .bind(job.stage_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
-    crate::pipeline_authority::record_retry(&mut tx, pipeline, attempt_id).await?;
-    crate::store::enqueue_job_attempt_tx(&mut tx, job_id, attempt_id)
-        .await
-        .map_err(ApiError::internal)?;
-    tx.commit().await.map_err(ApiError::internal)?;
-    crate::dispatch_signal::notify_runner_work_available();
-    Ok(Json(updated))
+    let job = job_control::retry_job(pool(&state)?, state.running_jobs.as_ref(), job_id).await?;
+    Ok(Json(job))
 }
 
 #[utoipa::path(post, path="/api/v1/jobs/{job_id}/start", tag="jobs", params(("job_id"=Uuid, Path)), responses((status=200, body=ManualJobStartResult), (status=404), (status=409, description="job is not a waiting manual job")))]

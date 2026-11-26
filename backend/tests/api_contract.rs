@@ -71,6 +71,24 @@ async fn pipeline_trigger_requires_auth_before_header_validation() {
 }
 
 #[tokio::test]
+async fn execution_control_commands_require_database() {
+    let app = app(None);
+    let id = "00000000-0000-0000-0000-000000000000";
+    for route in [
+        format!("/api/v1/pipelines/{id}/cancel"),
+        format!("/api/v1/pipelines/{id}/retry"),
+        format!("/api/v1/jobs/{id}/retry"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(Request::post(route).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+}
+
+#[tokio::test]
 async fn artifact_upload_allows_documented_payloads_above_axum_default() {
     let response = app(None)
         .oneshot(
