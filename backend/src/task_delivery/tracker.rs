@@ -1,6 +1,7 @@
 //! Read the existing Tracker lifecycle; never claim, renew, release or dispatch.
 use super::{files::sha, probes::TaskExecutionPolicy};
 use crate::api::{ApiError, AppState};
+use crate::config::SdlcWorkspaceConfig;
 use anyhow::ensure;
 use cicd_domain::{sdlc_workspace::WorkspaceOperationReceipt, task_delivery::TaskDeliveryFence};
 use serde_json::{Value, json};
@@ -179,84 +180,102 @@ fn validate_source(
     Ok(())
 }
 
-async fn get(client: &reqwest::Client, url: reqwest::Url, token: &str) -> Result<Value, ApiError> {
-    let unavailable =
-        || ApiError::service_unavailable("Readback жизненного цикла Tracker недоступен");
-    let mut response = client
-        .get(url)
-        .bearer_auth(token)
-        .header("accept-encoding", "identity")
-        .header("cache-control", "no-store")
-        .send()
-        .await
-        .map_err(|_| unavailable())?;
-    if response.status() != reqwest::StatusCode::OK
-        || response
-            .headers()
-            .get("content-encoding")
-            .is_some_and(|v| v != "identity")
-        || response.content_length().is_some_and(|n| n > 262_144)
-    {
-        return Err(unavailable());
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
-        if bytes.len().saturating_add(chunk.len()) > 262_144 {
-            return Err(unavailable());
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum LifecycleReadError {
+    #[error("Tracker lifecycle недоступен")]
+    Settings,
+    #[error("Readback жизненного цикла Tracker недоступен")]
+    Readback,
+}
+
+struct TrackerReader<'a> {
+    client: reqwest::Client,
+    origin: reqwest::Url,
+    token: &'a str,
+}
+
+impl<'a> TrackerReader<'a> {
+    fn new(config: &'a SdlcWorkspaceConfig) -> Result<Self, LifecycleReadError> {
+        let raw = config
+            .tracker_read_url
+            .as_deref()
+            .ok_or(LifecycleReadError::Settings)?;
+        let origin = reqwest::Url::parse(raw).map_err(|_| LifecycleReadError::Settings)?;
+        if !matches!(origin.scheme(), "http" | "https")
+            || origin.host_str().is_none()
+            || !origin.username().is_empty()
+            || origin.password().is_some()
+            || origin.path() != "/"
+            || origin.query().is_some()
+            || origin.fragment().is_some()
+        {
+            return Err(LifecycleReadError::Settings);
         }
-        bytes.extend_from_slice(&chunk);
+        let token = config
+            .tracker_read_token
+            .as_deref()
+            .filter(|token| !token.trim().is_empty())
+            .ok_or(LifecycleReadError::Settings)?;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(3))
+            .build()
+            .map_err(|_| LifecycleReadError::Settings)?;
+        Ok(Self {
+            client,
+            origin,
+            token,
+        })
     }
-    serde_json::from_slice(&bytes).map_err(|_| unavailable())
+
+    async fn get(&self, path: &str) -> Result<Value, LifecycleReadError> {
+        const LIMIT: usize = 262_144;
+        let mut url = self.origin.clone();
+        url.set_path(path);
+        let mut response = self
+            .client
+            .get(url)
+            .bearer_auth(self.token)
+            .header("accept-encoding", "identity")
+            .header("cache-control", "no-store")
+            .send()
+            .await
+            .map_err(|_| LifecycleReadError::Readback)?;
+        if response.status() != reqwest::StatusCode::OK
+            || response
+                .headers()
+                .get("content-encoding")
+                .is_some_and(|v| v != "identity")
+            || response.content_length().is_some_and(|n| n > LIMIT as u64)
+        {
+            return Err(LifecycleReadError::Readback);
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| LifecycleReadError::Readback)?
+        {
+            if bytes.len().saturating_add(chunk.len()) > LIMIT {
+                return Err(LifecycleReadError::Readback);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&bytes).map_err(|_| LifecycleReadError::Readback)
+    }
 }
 
-/// Existing server-only reader. Returns the request start time, not a renewed receipt clock.
+fn lifecycle_path(task: uuid::Uuid) -> String {
+    format!("/api/v1/issues/{task}/sdlc/lifecycle")
+}
+
 pub(crate) async fn read_lifecycle(
-    config: &crate::config::SdlcWorkspaceConfig,
+    config: &SdlcWorkspaceConfig,
     task: uuid::Uuid,
-) -> Result<(Instant, Value), ApiError> {
-    read_task(config, task, "lifecycle").await
-}
-
-async fn read_task(
-    config: &crate::config::SdlcWorkspaceConfig,
-    task: uuid::Uuid,
-    resource: &str,
-) -> Result<(Instant, Value), ApiError> {
-    read_resource(config, &format!("/api/v1/issues/{task}/sdlc/{resource}")).await
-}
-
-async fn read_resource(
-    config: &crate::config::SdlcWorkspaceConfig,
-    path: &str,
-) -> Result<(Instant, Value), ApiError> {
-    let unavailable = || ApiError::service_unavailable("Tracker lifecycle недоступен");
-    let mut url = reqwest::Url::parse(config.tracker_read_url.as_deref().ok_or_else(unavailable)?)
-        .map_err(|_| unavailable())?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.path() != "/"
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(unavailable());
-    }
-    let token = config
-        .tracker_read_token
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(unavailable)?;
-    url.set_path(path);
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .timeout(Duration::from_secs(3))
-        .build()
-        .map_err(|_| unavailable())?;
-    let start = Instant::now();
-    Ok((start, get(&client, url, token).await?))
+) -> Result<Value, LifecycleReadError> {
+    TrackerReader::new(config)?.get(&lifecycle_path(task)).await
 }
 
 pub(super) async fn read(
@@ -277,50 +296,18 @@ pub(super) async fn read_bound(
     reconciliation: bool,
     expected_result_hash: Option<&str>,
 ) -> Result<Permit, ApiError> {
-    let unavailable =
-        || ApiError::service_unavailable("Readback жизненного цикла Tracker недоступен");
-    let config = &state.config.sdlc_workspace;
-    let raw = config.tracker_read_url.as_deref().ok_or_else(unavailable)?;
-    let token = config
-        .tracker_read_token
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(unavailable)?;
-    let mut url = reqwest::Url::parse(raw).map_err(|_| unavailable())?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.path() != "/"
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(unavailable());
-    }
-    url.set_path(&format!(
-        "/api/v1/issues/{}/sdlc/lifecycle",
-        original.request.binding.task_id
-    ));
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .timeout(Duration::from_secs(3))
-        .build()
-        .map_err(|_| unavailable())?;
-    let mut result_url = url.clone();
-    result_url.set_path(&format!(
-        "{}/results/{}",
-        url.path(),
-        fence.development_result_id
-    ));
-    let accepted = get(&client, result_url, token).await?;
+    let reader = TrackerReader::new(&state.config.sdlc_workspace)
+        .map_err(|_| LifecycleReadError::Readback)?;
+    let path = lifecycle_path(original.request.binding.task_id);
+    let accepted = reader
+        .get(&format!("{path}/results/{}", fence.development_result_id))
+        .await?;
     if let Some(expected) = expected_result_hash
         && crate::delegated_credentials::digest(&accepted["receipt"])? != expected
     {
         return Err(ApiError::conflict("Accepted Developer result changed"));
     }
-    let value = get(&client, url, token).await?;
+    let value = reader.get(&path).await?;
     validate(&value, policy, original, fence, reconciliation)
         .map_err(|_| ApiError::conflict("Текущее назначение DevOps Tracker не совпадает"))?;
     validate_source(
@@ -662,16 +649,24 @@ mod tests {
                     }
                 }));
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let result = read(&state(url), &policy, &original, &fence, false).await;
+            let state = state(url);
+            let result = read(&state, &policy, &original, &fence, false).await;
+            let lifecycle = read_lifecycle(
+                &state.config.sdlc_workspace,
+                original.request.binding.task_id,
+            )
+            .await;
             server.abort();
             assert_eq!(
                 hits.load(std::sync::atomic::Ordering::SeqCst),
-                if valid { 2 } else { 1 }
+                if valid { 3 } else { 2 }
             );
             if valid {
                 assert!(result.is_ok());
+                assert_eq!(lifecycle.unwrap(), value);
                 continue;
             }
+            assert!(matches!(lifecycle, Err(LifecycleReadError::Readback)));
             let error = match result {
                 Err(error) => error,
                 Ok(_) => panic!("unsafe upstream response accepted"),

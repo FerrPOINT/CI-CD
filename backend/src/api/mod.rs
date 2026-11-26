@@ -635,6 +635,37 @@ impl From<crate::space_owner::OwnerConfigError> for ApiError {
     }
 }
 
+impl From<crate::task_owner::TaskOwnerError> for ApiError {
+    fn from(error: crate::task_owner::TaskOwnerError) -> Self {
+        use crate::task_owner::TaskOwnerError;
+
+        match error {
+            TaskOwnerError::Denied => Self::forbidden(),
+            TaskOwnerError::Unavailable => Self::service_unavailable(error.to_string()),
+            TaskOwnerError::Reader(source) => source.into(),
+        }
+    }
+}
+
+impl From<crate::task_delivery::tracker::LifecycleReadError> for ApiError {
+    fn from(error: crate::task_delivery::tracker::LifecycleReadError) -> Self {
+        Self::service_unavailable(error.to_string())
+    }
+}
+
+impl From<crate::development_workspaces::machine::PipelineBindingError> for ApiError {
+    fn from(error: crate::development_workspaces::machine::PipelineBindingError) -> Self {
+        use crate::development_workspaces::machine::PipelineBindingError;
+
+        match error {
+            PipelineBindingError::Denied => Self::forbidden(),
+            PipelineBindingError::Changed => Self::conflict(error.to_string()),
+            PipelineBindingError::Deadline(source) => source.into(),
+            PipelineBindingError::Storage(source) => Self::internal(source),
+        }
+    }
+}
+
 impl From<crate::development_workspaces::tracker::TrackerReadError> for ApiError {
     fn from(error: crate::development_workspaces::tracker::TrackerReadError) -> Self {
         use crate::development_workspaces::tracker::TrackerReadError;

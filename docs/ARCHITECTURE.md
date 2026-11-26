@@ -238,6 +238,10 @@ Git push, синхронизацию, расписание, деплой и ра
 и конфликт при другом запросе покрывает `pipeline_trigger_replays_same_idempotency_key`
 в `backend/tests/integration_db.rs`.
 
+Для рабочего окружения `development_workspaces/machine.rs` выдаёт допуск,
+связанный с текущей операцией и исходным сроком действия. Привязку pipeline
+записывает `infra/src/development_workspace.rs` в той же транзакции.
+
 ### Допуск и подготовка SDLC pipeline
 
 `backend/src/pipeline_authority.rs` определяет полномочия текущего владельца,
@@ -246,6 +250,10 @@ Git push, синхронизацию, расписание, деплой и ра
 `backend/src/product_tokens.rs` читает актуальное решение Central Auth.
 Прикладные `AuthorityError` и `OwnerReadError` преобразуются в HTTP в
 `backend/src/api/mod.rs`.
+
+Допуск запуска и доставка читают жизненный цикл Tracker через один клиент
+в `task_delivery/tracker.rs`. Он владеет настройками запроса и проверкой
+ответа. `task_owner.rs` сверяет допуск владельца задачи с решением Central Auth.
 
 `backend/src/execution/task_pipeline.rs` проверяет исходный ключ, право
 машинной учётной записи, допуск Tracker и закреплённый lease. HTTP передаёт

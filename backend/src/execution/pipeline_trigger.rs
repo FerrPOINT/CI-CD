@@ -152,11 +152,13 @@ pub(crate) async fn create_pipeline_bound(
     expected_commit: Option<&str>,
     workspace_recipe: Option<&str>,
 ) -> Result<PipelineTriggerOutcome, ApiError> {
-    let developer_origin = workspace_recipe.is_some()
-        && source == "development-workspace"
-        && crate::development_workspaces::machine::creation_allowed(&variables);
+    let workspace_creation = if workspace_recipe.is_some() && source == "development-workspace" {
+        crate::development_workspaces::machine::creation_for(&variables)
+    } else {
+        None
+    };
     let human_origin =
-        crate::pipeline_authority::require_creation(task.is_some() || developer_origin)?;
+        crate::pipeline_authority::require_creation(task.is_some() || workspace_creation.is_some())?;
     crate::repository_catalog::require_project_writable(pool, project_id).await?;
     let storage_name =
         crate::repository_catalog::local_storage_for_project(pool, project_id).await?;
@@ -347,9 +349,8 @@ pub(crate) async fn create_pipeline_bound(
         source.starts_with("deployment-") || source == PIPELINE_TRIGGER_SOURCE_SCHEDULE,
     )
     .await?;
-    if developer_origin {
-        crate::development_workspaces::machine::bind_pipeline(&mut tx, &variables, pipeline.id)
-            .await?;
+    if let Some(creation) = workspace_creation {
+        creation.bind(&mut tx, pipeline.id).await?;
     }
     store::insert_plan(&mut tx, pipeline.id, &plan_snapshot)
         .await

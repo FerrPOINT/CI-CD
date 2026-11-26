@@ -208,8 +208,7 @@ pub(crate) async fn tracker_bound(
     intent: &TaskWorkspaceIntent,
     context: Option<&TaskCredentialContext>,
 ) -> Result<Option<Instant>, ApiError> {
-    let (_, value) =
-        crate::task_delivery::tracker::read_lifecycle(config, intent.binding.task_id).await?;
+    let value = crate::task_delivery::tracker::read_lifecycle(config, intent.binding.task_id).await?;
     if context.is_some_and(|context| !context.native_matches(&value)) {
         return Err(ApiError::conflict("Original native task run changed"));
     }
@@ -222,6 +221,7 @@ pub(crate) async fn tracker_bound(
         None,
     )
     .await
+    .map_err(Into::into)
 }
 
 pub(crate) async fn authorize_saved(
