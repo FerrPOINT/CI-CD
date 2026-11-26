@@ -19,7 +19,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::{
-    api::{ApiError, AppState, pool},
+    api::{ApiError, AppState, PageParams, pool},
     body_limits,
     config::{ArtifactsConfig, SecretsConfig},
 };
@@ -2179,12 +2179,33 @@ pub(crate) struct CreateWebhook {
     #[serde(default)]
     secret: Option<String>,
 }
-#[utoipa::path(get, path = "/api/v1/projects/{project_id}/webhooks", tag = "webhooks", params(("project_id" = Uuid, Path)), responses((status = 200, body = [Webhook])))]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WebhookPage {
+    items: Vec<Webhook>,
+    has_next: bool,
+}
+
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/webhooks", tag = "webhooks", params(("project_id" = Uuid, Path), PageParams), responses((status = 200, body = WebhookPage)))]
 async fn list_webhooks(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
-) -> ApiResult<Vec<Webhook>> {
-    Ok(Json(sqlx::query_as("SELECT id, project_id, url, events, enabled, created_at FROM webhooks WHERE project_id = $1 ORDER BY created_at DESC").bind(project_id).fetch_all(pool(&state)?).await.map_err(ApiError::internal)?))
+    Query(page): Query<PageParams>,
+) -> ApiResult<WebhookPage> {
+    let (limit, offset) = page.bounded();
+    let mut items = sqlx::query_as(
+        "SELECT id, project_id, url, events, enabled, created_at FROM webhooks
+         WHERE project_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
+    )
+    .bind(project_id)
+    .bind(limit + 1)
+    .bind(offset)
+    .fetch_all(pool(&state)?)
+    .await
+    .map_err(ApiError::internal)?;
+    let has_next = items.len() > limit as usize;
+    items.truncate(limit as usize);
+    Ok(Json(WebhookPage { items, has_next }))
 }
 #[utoipa::path(post, path = "/api/v1/projects/{project_id}/webhooks", tag = "webhooks", request_body = CreateWebhook, params(("project_id" = Uuid, Path)), responses((status = 200, body = Webhook), (status = 400)))]
 async fn create_webhook(

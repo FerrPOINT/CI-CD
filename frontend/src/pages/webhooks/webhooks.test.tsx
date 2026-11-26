@@ -1,6 +1,6 @@
 import { chooseValue } from '../../test/choice'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebhooksPage } from './index'
@@ -58,6 +58,7 @@ function renderWebhooksPage(requests: string[], options: {
   writes?: string[]
   notificationGetError?: boolean
   deliveryCount?: number
+  webhookCount?: number
   notificationCount?: number
   initialSearch?: string
 } = {}) {
@@ -70,21 +71,30 @@ function renderWebhooksPage(requests: string[], options: {
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input.toString()
     requests.push(`${init?.method ?? 'GET'} ${url}`)
-    if (url === `/api/v1/projects/${projectId}/webhooks`) {
+    const parsed = new URL(url, 'https://cicd.test')
+    if (parsed.pathname === `/api/v1/projects/${projectId}/webhooks` && !init?.method) {
       webhookReads++
       if (options.failWebhookLoadOnce && webhookReads === 1) return failure()
-      return json([{
-        id: webhookId, project_id: projectId, url: webhookUrl,
-        events: ['pipeline.started', 'pipeline.finished'], enabled: true,
-        created_at: '2026-08-31T12:00:00Z',
-      }])
+      const limit = Number(parsed.searchParams.get('limit'))
+      const offset = Number(parsed.searchParams.get('offset'))
+      const count = options.webhookCount ?? 1
+      return json({
+        items: Array.from({ length: Math.min(limit, Math.max(0, count - offset)) }, (_, index) => ({
+          id: offset + index === 0 ? webhookId : `hook-${offset + index}`,
+          project_id: projectId,
+          url: offset + index === 0 ? webhookUrl : `https://example.invalid/hooks/${offset + index + 1}`,
+          events: ['pipeline.started', 'pipeline.finished'],
+          enabled: true,
+          created_at: '2026-08-31T12:00:00Z',
+        })),
+        hasNext: offset + limit < count,
+      })
     }
     if (url === `/api/v1/webhooks/${webhookId}` && init?.method === 'DELETE') {
       deleteRequests++
       if (options.failDeleteOnce && deleteRequests === 1) return failure()
       return json({ deleted: webhookId })
     }
-    const parsed = new URL(url, 'https://cicd.test')
     if (parsed.pathname === `/api/v1/projects/${projectId}/outbox-deliveries/page`) {
       deliveryReads++
       if (options.failDeliveryLoadOnce && deliveryReads === 1) return failure()
@@ -240,6 +250,45 @@ describe('WebhooksPage', () => {
     expect(screen.queryByText('Event 20')).toBeNull()
     expect(requests).toContain(`GET /api/v1/projects/${projectId}/notification-events?limit=21&offset=20`)
     expect(screen.getByTestId('location')).toHaveTextContent('events_offset=20')
+  })
+
+  it('replaces desktop subscription rows using the measured server page', async () => {
+    const requests: string[] = []
+    renderWebhooksPage(requests, { webhookCount: 27 })
+    expect(await screen.findAllByText('https://example.invalid/hooks/23')).toHaveLength(2)
+    expect(screen.queryByText('https://example.invalid/hooks/24')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'common.next' }))
+    expect(await screen.findAllByText('https://example.invalid/hooks/24')).toHaveLength(2)
+    expect(screen.queryByText(webhookUrl)).toBeNull()
+    expect(requests).toContain(`GET /api/v1/projects/${projectId}/webhooks?limit=23&offset=23`)
+    expect(screen.getByTestId('location')).toHaveTextContent('webhook_offset=23')
+  })
+
+  it('appends mobile subscriptions when the bottom marker is reached', async () => {
+    let reachBottom: (() => void) | undefined
+    vi.stubGlobal('matchMedia', vi.fn((media: string) => ({
+      media, matches: media.includes('639px'), addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    })))
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: IntersectionObserverCallback) {
+        reachBottom = () => callback(
+          [{ isIntersecting: true } as IntersectionObserverEntry],
+          this as unknown as IntersectionObserver,
+        )
+      }
+      observe() {}
+      disconnect() {}
+    })
+    const requests: string[] = []
+    renderWebhooksPage(requests, { webhookCount: 27 })
+    expect(await screen.findAllByText('https://example.invalid/hooks/24')).toHaveLength(2)
+    expect(screen.queryByText('https://example.invalid/hooks/25')).toBeNull()
+    await waitFor(() => expect(reachBottom).toBeDefined())
+    await act(async () => reachBottom?.())
+    expect(await screen.findAllByText('https://example.invalid/hooks/25')).toHaveLength(2)
+    expect(screen.getAllByText(webhookUrl)).toHaveLength(2)
+    expect(requests).toContain(`GET /api/v1/projects/${projectId}/webhooks?limit=24&offset=24`)
+    expect(screen.queryByRole('button', { name: 'common.next' })).toBeNull()
   })
 
   it('keeps delivery filters and pagination in the URL', async () => {
