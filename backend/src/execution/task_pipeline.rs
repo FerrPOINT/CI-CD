@@ -21,6 +21,7 @@ use std::time::Instant;
 use uuid::Uuid;
 
 pub(crate) mod attempt;
+pub(crate) mod detail;
 pub(crate) mod receipt;
 
 pub(crate) async fn authorize_machine(
@@ -75,6 +76,8 @@ pub(crate) enum TaskPipelineError {
     Operation(#[from] WorkspaceOperationError),
     #[error(transparent)]
     Storage(#[from] sqlx::Error),
+    #[error(transparent)]
+    Detail(sqlx::Error),
     #[error(transparent)]
     Repository(#[from] RepositoryAccessError),
     #[error(transparent)]

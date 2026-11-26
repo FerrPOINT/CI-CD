@@ -11,7 +11,6 @@ use cicd_domain::sdlc_workspace::WorkspaceOperationReceipt;
 use std::sync::Arc;
 use uuid::Uuid;
 
-pub(crate) mod read_detail;
 pub(crate) mod renewal;
 
 /// Authenticated original locator: pending is null, not accepted/success; no lease token.

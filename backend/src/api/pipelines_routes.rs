@@ -4,7 +4,11 @@ use cicd_infra::pipelines::{self, Pipeline, PipelineDetail};
 use super::{
     ApiError, ApiResult, AppState, IDEMPOTENCY_KEY_HEADER, PageParams, pool,
 };
-use crate::execution::pipeline_trigger::{PIPELINE_TRIGGER_SOURCE_API, create_pipeline_bound};
+use crate::execution::{
+    pipeline_list,
+    pipeline_trigger::{PIPELINE_TRIGGER_SOURCE_API, create_pipeline_bound},
+    task_pipeline,
+};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue};
 use axum::{Extension, Json};
@@ -366,26 +370,15 @@ pub(crate) async fn list_pipelines(
     }
     .checked()
     .map_err(|error| ApiError::bad_request(error.to_string()))?;
-    let pool = pool(&state)?;
-    let catalog = if view.spaces.is_some() || view.projects.is_some() {
-        let Extension(identity) = identity.ok_or_else(ApiError::forbidden)?;
-        let repository_ids = if view.projects.as_ref().is_some_and(|projects| !projects.is_empty()) {
-            let repository = cicd_infra::projects::repository_id(pool, project_id)
-                .await
-                .map_err(ApiError::internal)?;
-            Some(repository.into_iter().collect())
-        } else {
-            None
-        };
-        Some(crate::space_admission::view_catalog(pool, &identity, view, repository_ids).await?)
-    } else {
-        None
-    };
-    let admitted = catalog.as_ref().map_or((None, None), |read| read.view_bindings());
-    let groups = catalog.as_ref().map(|read| read.groups.as_slice());
-    let pipelines = pipelines::list_for_project(pool, project_id, limit, offset, groups, admitted)
-        .await
-        .map_err(ApiError::internal)?;
+    let (pipelines, catalog) = pipeline_list::for_project(
+        pool(&state)?,
+        project_id,
+        limit,
+        offset,
+        identity.as_ref().map(|Extension(identity)| identity),
+        view,
+    )
+    .await?;
     let response = Json(pipelines).into_response();
     match catalog {
         Some(catalog) => catalog.response(response),
@@ -405,10 +398,15 @@ pub(crate) async fn get_pipeline(
         if claims.is_some() {
             return Err(ApiError::forbidden());
         }
-        let detail =
-            super::sdlc_workspace::task_pipeline::read_detail::read(&state, &identity, pipeline_id)
-                .await?;
-        let mut response = detail.into_response();
+        let detail = task_pipeline::detail::read(
+            pool(&state)?,
+            &state.config.sdlc_workspace,
+            &state.config.secrets,
+            &identity,
+            pipeline_id,
+        )
+        .await?;
+        let mut response = Json(detail).into_response();
         response.headers_mut().insert(
             axum::http::header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),

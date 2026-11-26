@@ -700,6 +700,7 @@ impl From<crate::execution::task_pipeline::TaskPipelineError> for ApiError {
             TaskPipelineError::Credential(source) => source.into(),
             TaskPipelineError::Operation(source) => source.into(),
             TaskPipelineError::Storage(source) => Self::internal(source),
+            TaskPipelineError::Detail(source) => Self::pipeline_read(source),
             TaskPipelineError::Repository(source) => source.into(),
             TaskPipelineError::Deadline(source) => source.into(),
             TaskPipelineError::Policy(source) => source.into(),
@@ -917,6 +918,7 @@ mod tests {
         for path in [
             format!("/api/v1/projects/{project}/pipelines"),
             format!("/api/v1/projects/{project}/reports/summary"),
+            format!("/api/v1/pipelines/{pipeline}"),
             format!("/api/v1/pipelines/{pipeline}/variables"),
             format!("/api/v1/jobs/{job}/test-report"),
         ] {
@@ -999,12 +1001,22 @@ mod tests {
 
     #[test]
     fn pipeline_read_distinguishes_missing_pipeline_from_unavailable_database() {
+        use crate::execution::task_pipeline::TaskPipelineError;
+
         assert_eq!(
             ApiError::pipeline_read(sqlx::Error::RowNotFound).status,
             StatusCode::NOT_FOUND
         );
         assert_eq!(
             ApiError::pipeline_read(sqlx::Error::PoolClosed).status,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            ApiError::from(TaskPipelineError::Detail(sqlx::Error::RowNotFound)).status,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            ApiError::from(TaskPipelineError::Detail(sqlx::Error::PoolClosed)).status,
             StatusCode::INTERNAL_SERVER_ERROR
         );
     }

@@ -213,10 +213,11 @@ lease, журнал Git-действий и восстановление исх�
 `backend/src/api/pipelines_routes.rs` обслуживает чтение pipeline по ID и
 возвращает результат создания. Оба маршрута используют SQL-проекцию
 `backend/infra/src/pipelines.rs` для плана, стадий и задач.
-Делегированное чтение в `api/sdlc_workspace/task_pipeline/read_detail.rs`
+Делегированное чтение в `backend/src/execution/task_pipeline/detail.rs`
 вызывает ту же проекцию внутри транзакции чтения исходного намерения
 и сверяет проект, commit и срок допуска. Соседние случаи проверяет набор
-`api::sdlc_workspace::task_pipeline::read_detail::tests`.
+`execution::task_pipeline::detail::tests`. HTTP сериализует результат
+и выставляет заголовок `Cache-Control: no-store`.
 
 ### Создание pipeline
 
@@ -290,12 +291,14 @@ scope. `delegated_credentials/custody.rs` выбирает действующи�
 `pages/reports/query.ts`, отчёт задания из
 `pages/pipeline-detail/test-report-query.ts`. Типы ответов берутся из OpenAPI.
 
-`backend/src/api/pipelines_routes.rs` принимает параметры списка и передаёт
-проверенный контекст пространства. `backend/infra/src/pipelines.rs` применяет
+`backend/src/api/pipelines_routes.rs` принимает параметры списка.
+`backend/src/execution/pipeline_list.rs` определяет допустимые группы
+и привязки репозиториев. `backend/infra/src/pipelines.rs` применяет
 группы и пары группа–репозиторий до сортировки и пагинации. SQL-предикат
 доступа из `backend/infra/src/project_access.rs` общий для списка, каталога
 репозиториев и чтения пространства. Привязка проекта к репозиторию читается
-через `backend/infra/src/projects.rs`.
+через `backend/infra/src/projects.rs`. Срок подтверждённой видимости проверяется
+при формировании HTTP-ответа после чтения списка.
 
 `backend/src/api/report_routes.rs` принимает запрос сводки проекта и чтение
 или загрузку отчёта задания. Сводка и строки JUnit читаются из
