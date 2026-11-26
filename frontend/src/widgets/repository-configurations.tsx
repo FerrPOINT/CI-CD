@@ -55,6 +55,7 @@ function AdministrativeRepositoryConfigurations({
     key: ["delivery-configurations", repositoryId],
     anchor: offset,
     rowHeight: 72,
+    measureRows: true,
     onOffsetChange: setOffset,
     load: (limit, offset, signal) =>
       listConfigurations(repositoryId, limit, offset, "", "", signal),
@@ -220,65 +221,74 @@ function AdministrativeRepositoryConfigurations({
       <div
         ref={listRef}
         className="flex flex-col"
-        style={{ minHeight }}
+        style={{ height: minHeight }}
       >
-        {configs.pending ? (
-          <LoadingState message="Загружаем конфигурации…" />
-        ) : configs.unavailable ? (
-          <Notice role="alert" tone="danger" appearance="inline">
-            Конфигурации недоступны.
-          </Notice>
-        ) : (
-          <ResourceList asChild variant="bordered" density="comfortable">
-            <ul>
-              {configs.items.map((config) => (
-                <ResourceListRow asChild key={config.id}>
-                  <li className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <ResourceListTitle asChild>
-                        <p>{config.name}</p>
-                      </ResourceListTitle>
-                      <ResourceListDescription asChild technical>
-                        <p>Ветка: {config.default_branch}</p>
-                      </ResourceListDescription>
-                    </div>
-                    <div className="flex flex-wrap gap-3 text-sm">
-                      {[
-                        ["settings", "Настройки"],
-                        ["pipelines", "Запуски"],
-                        ["secrets", "Секреты"],
-                        ["environments", "Окружения"],
-                        ["schedules", "Расписания"],
-                        ["webhooks", "Вебхуки"],
-                        ["reports", "Отчёты"],
-                      ].map(([path, label]) => (
-                        <TextLink key={path} asChild>
-                          <Link to={`/delivery-configs/${config.id}/${path}`}>
-                            {label}
-                          </Link>
-                        </TextLink>
-                      ))}
-                    </div>
-                  </li>
-                </ResourceListRow>
-              ))}
-              {!configs.total && (
-                <ResourceListRow asChild>
-                  <li className="text-text-muted">Конфигураций пока нет.</li>
-                </ResourceListRow>
-              )}
-            </ul>
-          </ResourceList>
+        <div
+          data-page-viewport
+          className={
+            configs.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"
+          }
+        >
+          {configs.pending ? (
+            <LoadingState message="Загружаем конфигурации…" />
+          ) : configs.unavailable ? (
+            <Notice role="alert" tone="danger" appearance="inline">
+              Конфигурации недоступны.
+            </Notice>
+          ) : (
+            <ResourceList asChild variant="bordered" density="comfortable">
+              <ul data-page-rows={configs.items.length > 0 || undefined}>
+                {configs.items.map((config) => (
+                  <ResourceListRow asChild key={config.id}>
+                    <li className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <ResourceListTitle asChild>
+                          <p>{config.name}</p>
+                        </ResourceListTitle>
+                        <ResourceListDescription asChild technical>
+                          <p>Ветка: {config.default_branch}</p>
+                        </ResourceListDescription>
+                      </div>
+                      <div className="flex flex-wrap gap-3 text-sm">
+                        {[
+                          ["settings", "Настройки"],
+                          ["pipelines", "Запуски"],
+                          ["secrets", "Секреты"],
+                          ["environments", "Окружения"],
+                          ["schedules", "Расписания"],
+                          ["webhooks", "Вебхуки"],
+                          ["reports", "Отчёты"],
+                        ].map(([path, label]) => (
+                          <TextLink key={path} asChild>
+                            <Link to={`/delivery-configs/${config.id}/${path}`}>
+                              {label}
+                            </Link>
+                          </TextLink>
+                        ))}
+                      </div>
+                    </li>
+                  </ResourceListRow>
+                ))}
+                {!configs.total && (
+                  <ResourceListRow asChild>
+                    <li className="text-text-muted">Конфигураций пока нет.</li>
+                  </ResourceListRow>
+                )}
+              </ul>
+            </ResourceList>
+          )}
+        </div>
+        {(configs.total > 0 || configs.navigation.mobile) && (
+          <AdaptivePageNavigation
+            {...configs.navigation}
+            className="shrink-0"
+            compact
+            summary={`Найдено ${configs.total}`}
+            label="Страницы CI-конфигураций"
+            previousLabel="Назад"
+            nextLabel="Далее"
+          />
         )}
-        <AdaptivePageNavigation
-          {...configs.navigation}
-          hideSinglePage
-          className="mt-auto"
-          summary={`Найдено ${configs.total}`}
-          label="Страницы CI-конфигураций"
-          previousLabel="Назад"
-          nextLabel="Далее"
-        />
       </div>
       {error && management === null && (
         <Notice role="alert" tone="danger" appearance="inline">

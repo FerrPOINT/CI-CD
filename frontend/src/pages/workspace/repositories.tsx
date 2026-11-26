@@ -84,6 +84,7 @@ export function WorkspaceRepositories({
     ],
     anchor: offset,
     rowHeight: 84,
+    measureRows: true,
     onOffsetChange: setOffset,
     load: (limit, offset, signal) =>
       api<components["schemas"]["CatalogPage"]>(
@@ -181,104 +182,116 @@ export function WorkspaceRepositories({
       <div
         ref={listRef}
         className="flex flex-col"
-        style={{ minHeight }}
+        style={{ height: minHeight }}
       >
-        {repositories.pending ? (
-          <LoadingState message="Загружаем репозитории…" />
-        ) : repositories.unavailable ? (
-          <Notice role="alert" tone="danger" appearance="inline">
-            Каталог репозиториев недоступен.
-          </Notice>
-        ) : (
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {repositories.items.map((repo) => (
-              <Card asChild key={repo.id}>
-                <article>
-                  <CardContent className="space-y-3">
-                    <CardTitle asChild>
-                      <h2>
-                        <TextLink asChild>
-                          <Link
-                            to={withNamespaceLocation(
-                              `/catalog/repositories/${repo.id}`,
-                              namespace,
-                            )}
-                          >
-                            {repo.public_name}
-                          </Link>
-                        </TextLink>
-                      </h2>
-                    </CardTitle>
-                    <ResourceListDescription asChild>
-                      <p className="mt-2">
-                        {repo.kind === "hosted" ? "Git в Forge" : "Внешний Git"}{" "}
-                        ·{" "}
-                        {repo.availability
-                          ? "Git-хранилище недоступно"
-                          : repo.ready
-                            ? "Подключён"
-                            : "Инициализируется"}
-                      </p>
-                    </ResourceListDescription>
-                    <div className="flex flex-wrap gap-3 text-sm">
-                      {[
-                        ["pipelines", "Пайплайны"],
-                        ["deployments", "Деплои"],
-                        ["configurations", "CI-конфигурации"],
-                      ].map(([tab, label]) => (
-                        <TextLink asChild>
-                          <Link
-                            key={tab}
+        <div
+          data-page-viewport
+          className={
+            repositories.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"
+          }
+        >
+          {repositories.pending ? (
+            <LoadingState message="Загружаем репозитории…" />
+          ) : repositories.unavailable ? (
+            <Notice role="alert" tone="danger" appearance="inline">
+              Каталог репозиториев недоступен.
+            </Notice>
+          ) : (
+            <div
+              className="grid gap-3 md:grid-cols-2 xl:grid-cols-3"
+              data-page-rows={repositories.items.length > 0 || undefined}
+            >
+              {repositories.items.map((repo) => (
+                <Card asChild key={repo.id}>
+                  <article>
+                    <CardContent className="space-y-3">
+                      <CardTitle asChild>
+                        <h2>
+                          <TextLink asChild>
+                            <Link
+                              to={withNamespaceLocation(
+                                `/catalog/repositories/${repo.id}`,
+                                namespace,
+                              )}
+                            >
+                              {repo.public_name}
+                            </Link>
+                          </TextLink>
+                        </h2>
+                      </CardTitle>
+                      <ResourceListDescription asChild>
+                        <p className="mt-2">
+                          {repo.kind === "hosted" ? "Git в Forge" : "Внешний Git"}{" "}
+                          ·{" "}
+                          {repo.availability
+                            ? "Git-хранилище недоступно"
+                            : repo.ready
+                              ? "Подключён"
+                              : "Инициализируется"}
+                        </p>
+                      </ResourceListDescription>
+                      <div className="flex flex-wrap gap-3 text-sm">
+                        {[
+                          ["pipelines", "Пайплайны"],
+                          ["deployments", "Деплои"],
+                          ["configurations", "CI-конфигурации"],
+                        ].map(([tab, label]) => (
+                          <TextLink asChild>
+                            <Link
+                              key={tab}
 
-                            to={withNamespaceLocation(
-                              `/catalog/repositories/${repo.id}?tab=${tab}`,
-                              namespace,
-                            )}
-                          >
-                            {label}
-                          </Link>
-                        </TextLink>
-                      ))}
-                    </div>
-                  </CardContent>
-                </article>
-              </Card>
-            ))}
-            {repositories.items.length === 0 && (
-              <EmptyState
-                message={
-                  search ? "Репозитории не найдены." : "Репозиториев пока нет."
-                }
-                action={
-                  search && (
-                    <Button
-                      variant="outline"
-                      onClick={() =>
-                        setParams((current) => {
-                          const next = new URLSearchParams(current);
-                          next.delete("repository_search");
-                          next.delete("repository_offset");
-                          return next;
-                        })
-                      }
-                    >
-                      Сбросить поиск
-                    </Button>
-                  )
-                }
-              />
-            )}
-          </div>
+                              to={withNamespaceLocation(
+                                `/catalog/repositories/${repo.id}?tab=${tab}`,
+                                namespace,
+                              )}
+                            >
+                              {label}
+                            </Link>
+                          </TextLink>
+                        ))}
+                      </div>
+                    </CardContent>
+                  </article>
+                </Card>
+              ))}
+              {repositories.items.length === 0 && (
+                <EmptyState
+                  message={
+                    search ? "Репозитории не найдены." : "Репозиториев пока нет."
+                  }
+                  action={
+                    search && (
+                      <Button
+                        variant="outline"
+                        onClick={() =>
+                          setParams((current) => {
+                            const next = new URLSearchParams(current);
+                            next.delete("repository_search");
+                            next.delete("repository_offset");
+                            return next;
+                          })
+                        }
+                      >
+                        Сбросить поиск
+                      </Button>
+                    )
+                  }
+                />
+              )}
+            </div>
+          )}
+        </div>
+        {(repositories.total > 0 || repositories.navigation.mobile) && (
+          <AdaptivePageNavigation
+            {...repositories.navigation}
+            className="shrink-0"
+            compact
+            summary={`Найдено ${repositories.total}`}
+            label="Страницы репозиториев"
+            previousLabel="Назад"
+            nextLabel="Далее"
+          />
         )}
-        <AdaptivePageNavigation
-          {...repositories.navigation}
-          className="mt-auto"
-          summary={`Найдено ${repositories.total}`}
-          hideSinglePage
-          label="Страницы репозиториев"
-          previousLabel="Назад"
-          nextLabel="Далее"
-        />
       </div>
       {writable && (
         <Dialog

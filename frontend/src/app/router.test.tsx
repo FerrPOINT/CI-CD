@@ -640,16 +640,19 @@ function mockFetch(
     ]);
   }
   if (path === `/projects/${projectId}/webhooks`) {
-    return json([
-      {
+    return json({
+      items: [{
         id: "webhook-1",
         project_id: projectId,
         url: "https://hooks.example.com/ci",
         events: ["pipeline.failed"],
         enabled: true,
         created_at: now,
-      },
-    ]);
+      }],
+      total: 1,
+      limit: Number(url.searchParams.get("limit")),
+      offset: Number(url.searchParams.get("offset")),
+    });
   }
   if (path === `/projects/${projectId}/outbox-deliveries`) {
     return json([

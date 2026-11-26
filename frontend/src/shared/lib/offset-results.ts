@@ -3,6 +3,7 @@ import {
   type InfiniteData,
   type QueryKey,
 } from "@tanstack/react-query";
+import { useEffect } from "react";
 import { alignPageOffset, usePageCapacity } from "@pdlc/ui/ui";
 import { ApiError, apiRetry } from "@/api/client";
 import { sessionRevision } from "@/api/auth";
@@ -40,7 +41,7 @@ export function useOffsetResults<
   isActive?: (row: Page["items"][number]) => boolean;
   retainOnRefreshFailure?: boolean;
   retry?: false | typeof apiRetry;
-  onOffsetChange: (offset: number) => void;
+  onOffsetChange: (offset: number, replace?: boolean) => void;
 }) {
   const { ref, size, height, ready, mobile } = usePageCapacity(
     rowHeight,
@@ -87,6 +88,14 @@ export function useOffsetResults<
   const unavailable = query.isError && !loadMoreError && !refreshError;
   const pages =
     !enabled || unavailable || pending ? [] : (query.data?.pages ?? []);
+  const total = pages[0]?.total;
+  const pageCount = total === undefined ? undefined : Math.max(1, Math.ceil(total / size));
+  const lastOffset = pageCount === undefined ? undefined : (pageCount - 1) * size;
+  useEffect(() => {
+    if (!mobile && lastOffset !== undefined && offset > lastOffset) {
+      onOffsetChange(lastOffset, true);
+    }
+  }, [lastOffset, mobile, offset, onOffsetChange]);
   const items: Page["items"] = Array.from(
     new Map(
       pages.flatMap((page) => page.items).map((item) => [item.id, item]),
@@ -96,7 +105,7 @@ export function useOffsetResults<
     ref,
     minHeight: mobile ? undefined : height,
     items,
-    total: pages[0]?.total ?? 0,
+    total: total ?? 0,
     first: pages[0],
     error: unavailable ? query.error : null,
     size,
@@ -108,9 +117,9 @@ export function useOffsetResults<
     navigation: {
       mobile,
       page: mobile ? Math.max(1, pages.length) : offset / size + 1,
-      ...(mobile || pages[0]?.total === undefined
+      ...(mobile || pageCount === undefined
         ? { hasNext: !unavailable && query.hasNextPage }
-        : { pageCount: Math.max(1, Math.ceil(pages[0].total / size)) }),
+        : { pageCount, numbered: true }),
       pending: query.isFetching,
       loadMore: () => void query.fetchNextPage(),
       loadMoreError,

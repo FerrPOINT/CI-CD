@@ -413,19 +413,6 @@ export function PullRequestsPage() {
       ),
     onOffsetChange: changeOffset,
   });
-  useEffect(() => {
-    if (!pulls.first || pulls.navigation.mobile) return;
-    const lastOffset =
-      Math.max(0, Math.ceil(pulls.total / pulls.size) - 1) * pulls.size;
-    if (pulls.offset > lastOffset) changeOffset(lastOffset, true);
-  }, [
-    pulls.first,
-    pulls.navigation.mobile,
-    pulls.offset,
-    pulls.size,
-    pulls.total,
-    changeOffset,
-  ]);
   const hasFilters = Boolean(urlSearch || status !== "all");
 
   useEffect(() => setSearchDraft(urlSearch), [urlSearch]);

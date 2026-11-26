@@ -89,13 +89,13 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
-it("keeps management forms closed until requested and omits a single-page pager", async () => {
+it("keeps management forms closed until requested and shows the single page", async () => {
   await mount();
   await screen.findByText("Build");
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  expect(
-    screen.queryByRole("button", { name: "Далее" }),
-  ).not.toBeInTheDocument();
+  const navigation = screen.getByRole("navigation", { name: "Страницы CI-конфигураций" });
+  expect(navigation).toHaveTextContent("Страница 1 из 1");
+  expect(screen.getByRole("button", { name: "Далее" })).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "Создать конфигурацию" }));
   expect(screen.getByRole("dialog")).toBeInTheDocument();
   expect(screen.getByLabelText("Название")).toBeInTheDocument();

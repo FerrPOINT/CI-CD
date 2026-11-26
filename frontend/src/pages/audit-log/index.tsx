@@ -70,19 +70,6 @@ export function AuditLogPage() {
   const actions = audit.first?.actions ?? [];
   const actionOptions =
     action && !actions.includes(action) ? [action, ...actions] : actions;
-  useEffect(() => {
-    if (!audit.first || audit.navigation.mobile) return;
-    const lastOffset =
-      Math.max(0, Math.ceil(audit.total / audit.size) - 1) * audit.size;
-    if (audit.offset > lastOffset) changeOffset(lastOffset, true);
-  }, [
-    audit.first,
-    audit.navigation.mobile,
-    audit.offset,
-    audit.size,
-    audit.total,
-    changeOffset,
-  ]);
   const hasFilters = Boolean(action || query);
   const timeFormatter = new Intl.DateTimeFormat(i18n.language, {
     dateStyle: "short",
@@ -353,7 +340,6 @@ export function AuditLogPage() {
                     previousLabel={t("auditLog.previous")}
                     nextLabel={t("auditLog.next")}
                     compact
-                    numbered
                   />
                 )}
               </section>
