@@ -1,3 +1,5 @@
+import { sessionRevision } from "./auth";
+import { useOffsetResults } from "@/shared/lib/offset-results";
 import { transportViewSelection } from '@pdlc/ui/lib'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
@@ -464,8 +466,51 @@ export function browserNotificationStreamEnabled(): boolean {
   return typeof window !== 'undefined' && !window.navigator.userAgent.toLowerCase().includes('jsdom')
 }
 
-export function useRunners() {
-  return useQuery({ queryKey: PLATFORM_KEYS.runners, queryFn: () => api<Runner[]>('/runners'), refetchInterval: 30_000 })
+type ResourceListOptions = {
+  search: string;
+  status?: string;
+  anchor: number;
+  onOffsetChange: (offset: number) => void;
+  parameters?: Record<string, string>;
+};
+
+function usePlatformResults<T extends { id: string }>(
+  key: readonly unknown[],
+  path: string,
+  options: ResourceListOptions,
+  rowHeight: number,
+  enabled = true,
+  refetchInterval?: number,
+) {
+  const { search, status, anchor, onOffsetChange, parameters } = options;
+  const q = search.trim();
+  const { ref, minHeight, ...results } = useOffsetResults({
+    key: [...key, q, status, parameters],
+    anchor,
+    rowHeight,
+    enabled,
+    retry: false,
+    onOffsetChange,
+    refetchInterval,
+    load: async (size, offset, signal) => {
+      const query = new URLSearchParams({ limit: String(size + 1), offset: String(offset), q, ...parameters });
+      if (status && status !== 'all') query.set('status', status);
+      const items = await api<T[]>(`${path}?${query}`, { signal });
+      return { items: items.slice(0, size), hasNext: items.length > size };
+    },
+  });
+
+  useEffect(() => {
+    if (!results.navigation.mobile && results.first && results.first.items.length === 0 && results.offset > 0) {
+      onOffsetChange(Math.max(0, results.offset - results.size));
+    }
+  }, [onOffsetChange, results.first, results.navigation.mobile, results.offset, results.size]);
+
+  return { ref, minHeight, ...results };
+}
+
+export function useRunners(options: ResourceListOptions) {
+  return usePlatformResults<Runner>(PLATFORM_KEYS.runners, '/runners', options, 88, true, 30_000);
 }
 
 export function useRegisterRunner() {
@@ -485,12 +530,21 @@ export function useDeleteRunner() {
   })
 }
 
-export function useSecrets(projectId: string | undefined) {
+export function useSecrets(projectId: string | undefined, options: ResourceListOptions) {
+  return usePlatformResults<SecretMetadata>(PLATFORM_KEYS.secrets(projectId ?? ''), `/projects/${projectId}/secrets`, options, 84, Boolean(projectId));
+}
+
+export function useSecretKey(projectId: string | undefined, key: string, enabled: boolean) {
   return useQuery({
-    queryKey: PLATFORM_KEYS.secrets(projectId ?? ''),
-    queryFn: () => api<SecretMetadata[]>(`/projects/${projectId}/secrets`),
-    enabled: Boolean(projectId),
-  })
+    queryKey: [...PLATFORM_KEYS.secrets(projectId ?? ''), 'key', key, sessionRevision()],
+    queryFn: async ({ signal }) => {
+      const params = new URLSearchParams({ exact_key: key, limit: '1' });
+      const rows = await api<SecretMetadata[]>(`/projects/${projectId}/secrets?${params}`, { signal });
+      return rows.length > 0;
+    },
+    enabled: Boolean(projectId && key && enabled),
+    retry: false,
+  });
 }
 
 export function useUpsertSecret(projectId: string | undefined) {
@@ -510,20 +564,30 @@ export function useDeleteSecret() {
   })
 }
 
-export function useArtifacts(jobId: string | undefined) {
-  return useQuery({
-    queryKey: PLATFORM_KEYS.artifacts(jobId ?? ''),
-    queryFn: () => api<Artifact[]>(`/jobs/${jobId}/artifacts`),
-    enabled: Boolean(jobId),
-  })
+export function useArtifacts(jobId: string | undefined, options: ResourceListOptions) {
+  return usePlatformResults<Artifact>(PLATFORM_KEYS.artifacts(jobId ?? ''), `/jobs/${jobId}/artifacts`, options, 128, Boolean(jobId));
 }
 
-export function useEnvironments(projectId: string | undefined) {
+export function useEnvironments(
+  projectId: string | undefined,
+  options: ResourceListOptions,
+) {
+  return usePlatformResults<Environment>(
+    PLATFORM_KEYS.environments(projectId ?? ''), `/projects/${projectId}/environments`,
+    { ...options, parameters: { exclude_workspace_targets: "true" } }, 90, Boolean(projectId),
+  );
+}
+
+export function useSelectedEnvironment(projectId: string | undefined, id: string | null, enabled: boolean) {
   return useQuery({
-    queryKey: PLATFORM_KEYS.environments(projectId ?? ''),
-    queryFn: () => api<Environment[]>(`/projects/${projectId}/environments`),
-    enabled: Boolean(projectId),
-  })
+    queryKey: [...PLATFORM_KEYS.environments(projectId ?? ''), 'selected', id, sessionRevision()],
+    queryFn: async ({ signal }) => {
+      const params = new URLSearchParams({ id: id!, limit: '1' });
+      const [selected] = await api<Environment[]>(`/projects/${projectId}/environments?${params}`, { signal });
+      return selected ?? null;
+    },
+    enabled: Boolean(projectId && id && enabled),
+  });
 }
 
 export function useCreateEnvironment(projectId: string | undefined) {
@@ -543,12 +607,32 @@ export function useDeleteEnvironment() {
   })
 }
 
-export function useDeployments(environmentId: string | undefined) {
+export function useDeployments(environmentId: string, options: ResourceListOptions) {
+  return usePlatformResults<Deployment>(
+    PLATFORM_KEYS.deployments(environmentId), `/environments/${environmentId}/deployments`,
+    options, 92,
+  );
+}
+
+export function useSelectedDeployment(environmentId: string, id: string | null, enabled: boolean) {
   return useQuery({
-    queryKey: PLATFORM_KEYS.deployments(environmentId ?? ''),
-    queryFn: () => api<Deployment[]>(`/environments/${environmentId}/deployments`),
-    enabled: Boolean(environmentId),
-  })
+    queryKey: [...PLATFORM_KEYS.deployments(environmentId), 'selected', id, sessionRevision()],
+    queryFn: async ({ signal }) => {
+      const selected = await api<Deployment>(`/deployments/${id}`, { signal });
+      return selected.environment_id === environmentId ? selected : null;
+    },
+    enabled: Boolean(id && enabled),
+  });
+}
+
+export function useConfirmedDeployment(environmentId: string) {
+  return useQuery({
+    queryKey: [...PLATFORM_KEYS.deployments(environmentId), 'confirmed', sessionRevision()],
+    queryFn: async ({ signal }) => {
+      const [latest] = await api<Deployment[]>(`/environments/${environmentId}/deployments?limit=1&confirmed=true`, { signal });
+      return latest ?? null;
+    },
+  });
 }
 
 export function useCreateDeployment(environmentId: string | undefined) {
@@ -599,12 +683,8 @@ export function useRollbackDeployment(environmentId: string | undefined) {
   })
 }
 
-export function useSchedules(projectId: string | undefined) {
-  return useQuery({
-    queryKey: PLATFORM_KEYS.schedules(projectId ?? ''),
-    queryFn: () => api<Schedule[]>(`/projects/${projectId}/schedules`),
-    enabled: Boolean(projectId),
-  })
+export function useSchedules(projectId: string | undefined, options: ResourceListOptions) {
+  return usePlatformResults<Schedule>(PLATFORM_KEYS.schedules(projectId ?? ''), `/projects/${projectId}/schedules`, options, 110, Boolean(projectId));
 }
 
 export function useCreateSchedule(projectId: string | undefined) {

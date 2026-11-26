@@ -2389,6 +2389,32 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          maximum: 101
+          minimum: 1
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+      - name: confirmed
+        in: query
+        required: false
+        schema:
+          type: boolean
       responses:
         '200':
           description: ''
@@ -2398,6 +2424,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Deployment'
+        '400':
+          description: ''
     post:
       tags:
       - environments
@@ -2595,6 +2623,32 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          maximum: 101
+          minimum: 1
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+      - name: status
+        in: query
+        required: false
+        schema:
+          type: string
       responses:
         '200':
           description: ''
@@ -2604,6 +2658,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Artifact'
+        '400':
+          description: ''
     post:
       tags:
       - artifacts
@@ -3659,6 +3715,43 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          maximum: 101
+          minimum: 1
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+      - name: status
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+      - name: exclude_workspace_targets
+        in: query
+        required: false
+        schema:
+          type: boolean
       responses:
         '200':
           description: ''
@@ -3668,6 +3761,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Environment'
+        '400':
+          description: ''
     post:
       tags:
       - environments
@@ -4367,6 +4462,27 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          maximum: 101
+          minimum: 1
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
       responses:
         '200':
           description: ''
@@ -4376,6 +4492,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Schedule'
+        '400':
+          description: ''
     post:
       tags:
       - schedules
@@ -4719,6 +4837,32 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          maximum: 101
+          minimum: 1
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+      - name: exact_key
+        in: query
+        required: false
+        schema:
+          type: string
       responses:
         '200':
           description: ''
@@ -4728,6 +4872,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/SecretMetadata'
+        '400':
+          description: ''
     post:
       tags:
       - secrets
@@ -6100,6 +6246,33 @@ paths:
       tags:
       - runners
       operationId: list_runners
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          maximum: 101
+          minimum: 1
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+      - name: status
+        in: query
+        required: false
+        schema:
+          type: string
       responses:
         '200':
           description: ''
@@ -6109,6 +6282,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Runner'
+        '400':
+          description: ''
     post:
       tags:
       - runners

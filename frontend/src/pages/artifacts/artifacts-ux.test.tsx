@@ -1,3 +1,5 @@
+import type { Artifact } from '@/api/types'
+import { fixtureResourcePage, type FixturePageOptions } from '@/test/resource-page'
 import { chooseValue } from '../../test/choice'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
@@ -20,7 +22,7 @@ vi.mock('react-i18next', () => ({
         options?.count !== undefined ? key + ' ' + options.count + '/' + options.total : key,
   }),
 }))
-vi.mock('@/api/hooks', () => ({ useArtifacts: mocks.useArtifacts }))
+vi.mock('@/api/hooks', () => ({ useArtifacts: (_id: string | undefined, options: FixturePageOptions) => fixtureResourcePage<Artifact>(mocks.useArtifacts(), options, row => row.name + " " + row.content_type, row => row.purged_at ? "purged" : Date.parse(row.expires_at) <= Date.now() ? "expired" : "available") }))
 vi.mock('@/api/client', () => ({
   ApiError: class ApiError extends Error {},
   downloadArtifact: mocks.download,

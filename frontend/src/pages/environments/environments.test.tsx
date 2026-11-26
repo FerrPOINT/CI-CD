@@ -23,14 +23,19 @@ const pipelineId = '11111111-1111-4111-8111-111111111111'
 const now = '2026-09-01T12:00:00Z'
 
 function renderEnvironmentsPage(requests: string[], override?: (url: string, method: string) => Promise<Response> | undefined, suffix = '') {
+  vi.stubGlobal('innerHeight', 1880)
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input.toString()
     const method = init?.method ?? 'GET'
     requests.push(`${method} ${url}`)
-    const response = override?.(url, method)
-    if (response) return response
-    if (url === `/api/v1/projects/${projectId}/environments`) {
-      return json([
+    const target = new URL(url, 'https://forge-fixture.invalid')
+    const list = method === 'GET' && /\/(environments|deployments)$/.test(target.pathname)
+    const response = override?.(target.pathname, method)
+    if (response) return list ? response.then(result => result.ok
+        ? result.json().then(rows => json(resourcePage(rows, target.searchParams)))
+        : result) : response
+    if (target.pathname === `/api/v1/projects/${projectId}/environments`) {
+      return json(resourcePage([
         {
           id: environmentId,
           project_id: projectId,
@@ -53,10 +58,10 @@ function renderEnvironmentsPage(requests: string[], override?: (url: string, met
           required_approvals: 0,
           created_at: now,
         },
-      ])
+      ], target.searchParams))
     }
-    if (url === `/api/v1/environments/${environmentId}/deployments`) {
-      return json([
+    if (target.pathname === `/api/v1/environments/${environmentId}/deployments`) {
+      return json(resourcePage([
         {
           id: pendingDeploymentId,
           environment_id: environmentId,
@@ -83,7 +88,7 @@ function renderEnvironmentsPage(requests: string[], override?: (url: string, met
           required_approvals: 0,
           created_at: now,
         },
-      ])
+      ], target.searchParams))
     }
     if (url === `/api/v1/deployments/${pendingDeploymentId}/approvals`) {
       return json({
@@ -135,6 +140,26 @@ function renderEnvironmentsPage(requests: string[], override?: (url: string, met
     </QueryClientProvider>,
   )
   return client
+}
+
+type ListRow = {
+  id: string; status: string; name?: string; git_ref?: string;
+  url?: string | null; purpose?: string;
+  runtime_receipt?: { phase: string; receipt?: unknown };
+};
+function resourcePage<Row extends ListRow>(rows: Row[], params: URLSearchParams) {
+  const offset = Number(params.get('offset') ?? 0);
+  const limit = Number(params.get('limit') ?? 100);
+  const q = params.get('q')?.toLowerCase() ?? '';
+  const status = params.get('status');
+  const id = params.get('id');
+  return rows.filter((row) =>
+    (!id || row.id === id) &&
+    (!status || row.status === status) &&
+    (params.get('exclude_workspace_targets') !== 'true' || row.purpose !== 'workspace_target') &&
+    (params.get('confirmed') !== 'true' || Boolean(row.runtime_receipt?.receipt)) &&
+    `${row.name ?? ''} ${row.git_ref ?? ''} ${row.url ?? ''}`.toLowerCase().includes(q)
+  ).slice(offset, offset + limit);
 }
 
 function json(value: unknown): Promise<Response> {
@@ -209,11 +234,14 @@ describe('EnvironmentsPage protected delivery controls', () => {
     expect(screen.queryByRole('link', { name: 'javascript:alert(1)' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'environments.deploymentsFor env-01' })).toHaveClass('h-10', 'w-10')
     fireEvent.click(screen.getByRole('button', { name: 'environments.next' }))
+    await screen.findByText('env-25')
     expect(screen.getAllByRole('listitem')).toHaveLength(5)
     fireEvent.change(screen.getByRole('searchbox', { name: 'environments.search' }), { target: { value: 'env-07' } })
+    await screen.findByText('env-07')
     expect(screen.getAllByRole('listitem')).toHaveLength(1)
     fireEvent.change(screen.getByRole('searchbox', { name: 'environments.search' }), { target: { value: '' } })
     await chooseValue(screen.getByRole('combobox', { name: 'environments.statusFilter' }), 'stopped')
+    await screen.findByText('env-02')
     expect(screen.getAllByRole('listitem')).toHaveLength(1)
     expect(screen.getByRole('listitem')).toHaveTextContent('environments.statusStopped')
     expect(screen.getByRole('combobox', { name: 'environments.statusFilter' })).toHaveTextContent('environments.statusStopped')
