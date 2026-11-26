@@ -303,7 +303,7 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::platform::DeploymentApproval, crate::platform::RecordDeploymentApproval,
         crate::platform::RollbackDeployment,
         crate::platform::Schedule, crate::platform::ScheduleInput,
-        crate::platform::Webhook, crate::platform::CreateWebhook,
+        crate::platform::Webhook, crate::platform::CreateWebhook, crate::platform::WebhookPage,
         crate::platform::OutboxDelivery, crate::platform::OutboxDeliveryPage,
         crate::platform::OutboxDeliveryAttempt,
         crate::platform::OutboxDeliveryDetail, crate::platform::RequeuedOutboxDelivery,

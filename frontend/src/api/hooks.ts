@@ -50,6 +50,7 @@ import type {
   User,
   UserInput,
   Webhook,
+  WebhookPage,
 } from './types'
 
 const KEYS = {
@@ -713,12 +714,11 @@ export function useDeleteSchedule() {
   })
 }
 
-export function useWebhooks(projectId: string | undefined) {
-  return useQuery({
-    queryKey: PLATFORM_KEYS.webhooks(projectId ?? ''),
-    queryFn: () => api<Webhook[]>(`/projects/${projectId}/webhooks`),
-    enabled: Boolean(projectId),
-  })
+export function listWebhooks(projectId: string, limit: number, offset: number, signal: AbortSignal) {
+  const search = new URLSearchParams({ limit: String(limit), offset: String(offset) })
+  return api<WebhookPage>(
+    `/projects/${encodeURIComponent(projectId)}/webhooks?${search}`, { signal },
+  )
 }
 
 export function useCreateWebhook(projectId: string | undefined) {

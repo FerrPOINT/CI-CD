@@ -5009,6 +5009,10 @@ export interface components {
             project_id: string;
             url: string;
         };
+        WebhookPage: {
+            hasNext: boolean;
+            items: components["schemas"]["Webhook"][];
+        };
         /** @enum {string} */
         WorkspaceAccess: "read_only" | "read_write";
         WorkspaceAction: {
@@ -9671,7 +9675,12 @@ export interface operations {
     };
     list_webhooks: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Max items (1..=200, default 50). */
+                limit?: number | null;
+                /** @description Offset (default 0). */
+                offset?: number | null;
+            };
             header?: never;
             path: {
                 project_id: string;
@@ -9685,7 +9694,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Webhook"][];
+                    "application/json": components["schemas"]["WebhookPage"];
                 };
             };
         };
