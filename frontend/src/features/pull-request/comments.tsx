@@ -7,7 +7,7 @@ import {
   Select, Textarea, TextLink,
 } from "@pdlc/ui/ui";
 import { isUnknownWriteOutcome, useSessionCommand, withNamespaceLocation } from "@pdlc/ui/lib";
-import { usePullReviewContext } from "@/api/hooks";
+import { usePullReviewContext } from "./queries";
 import { api, ApiError, downloadPullPatch, saveDownloadedArtifact } from "@/api/client";
 import type { Status } from "@/api/types";
 import { useAuth } from "@/shared/auth/auth-provider";

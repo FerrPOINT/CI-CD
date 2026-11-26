@@ -193,6 +193,18 @@ Header и содержит только локальную навигацию. �
 HTTP собирает вход синхронизации и вызывает операции приложения. Worker ведёт
 lease, журнал Git-действий и восстановление исхода по данным хранилища.
 
+### Ревью pull request
+
+Маршрут `/repositories/:repo/pulls/:number` передаёт публичное имя репозитория
+в `frontend/src/pages/pull-request-detail`. Страница использует его для ссылок
+и сравнения. `NamespaceLink` из Base сохраняет выбор пространств и проектов.
+Параметр `view=diff` переключает режим просмотра.
+
+`frontend/src/features/pull-request/queries.ts` владеет ключом и запросом
+контекста ревью по UUID репозитория и номеру PR. Детали и комментарии используют
+один запрос с типом из OpenAPI. `frontend/src/app/router.test.tsx` проверяет
+переход к diff, запрос сравнения по SHA и возврат с тем же выбором.
+
 ### Чтение pipeline
 
 `backend/src/api/pipelines_routes.rs` обслуживает чтение pipeline по ID и

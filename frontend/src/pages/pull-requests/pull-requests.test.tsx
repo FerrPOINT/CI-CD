@@ -53,9 +53,12 @@ vi.mock("@/api/hooks", () => ({
   usePullRequest: mocks.detail,
   useRepositoryRefs: mocks.refs,
   useRepositoryComparison: mocks.comparison,
-  usePullReviewContext: () => ({ data: { base_sha: "a".repeat(40), head_sha: "b".repeat(40) } }),
   useCreatePullRequest: () => ({ mutate: mocks.create, isPending: false }),
   usePullRequestAction: () => ({ mutate: mocks.action, isPending: false }),
+}));
+vi.mock("@/features/pull-request", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/features/pull-request")>()),
+  usePullReviewContext: () => ({ data: { base_sha: "a".repeat(40), head_sha: "b".repeat(40) } }),
 }));
 vi.mock("@/api/client", async (original) => ({
   ...await original<typeof import("@/api/client")>(),

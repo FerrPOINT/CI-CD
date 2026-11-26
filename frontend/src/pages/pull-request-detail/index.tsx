@@ -25,7 +25,7 @@ import {
 } from "@pdlc/ui/ui";
 import { useParams, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
-import { usePullRequest, usePullReviewContext, useRepositoryComparison } from "@/api/hooks";
+import { usePullRequest, useRepositoryComparison } from "@/api/hooks";
 import { ApiError } from "@/api/client";
 
 import {
@@ -37,8 +37,7 @@ import {
 import type { PullRequestStatus } from "@/api/types";
 import { formatDate } from "@/shared/lib/format";
 import { QueryState } from "@/shared/ui/query-state";
-import { PullRequestActions } from "@/features/pull-request";
-import { PullComments } from "@/features/pull-request";
+import { PullComments, PullRequestActions, usePullReviewContext } from "@/features/pull-request";
 
 const statusTones = {
   open: "info",
@@ -125,6 +124,9 @@ export function PullRequestDetailPage() {
       />
     );
 
+  const pullsPath = `/repositories/${encodeURIComponent(repo)}/pulls`;
+  const pullPath = `${pullsPath}/${pr.number}`;
+
   if (showDiff) {
     return (
       <div className="space-y-6">
@@ -141,7 +143,7 @@ export function PullRequestDetailPage() {
             <ChevronRight className="h-3 w-3" />
             <TextLink asChild>
               <Link
-                to={`/repositories/${encodeURIComponent(repo)}/pulls`}
+                to={pullsPath}
                 className="inline-flex min-h-10 items-center"
               >
                 {t("repositoryBrowser.pullRequests")}
@@ -150,7 +152,7 @@ export function PullRequestDetailPage() {
             <ChevronRight className="h-3 w-3" />
             <TextLink asChild>
               <Link
-                to={`/repositories/${encodeURIComponent(repo)}/pulls/${pr.number}`}
+                to={pullPath}
                 className="inline-flex min-h-10 items-center"
               >
                 #{pr.number}
@@ -310,7 +312,7 @@ export function PullRequestDetailPage() {
           <ChevronRight className="h-3 w-3" />
           <TextLink asChild>
             <Link
-              to={`/repositories/${encodeURIComponent(repo)}/pulls`}
+              to={pullsPath}
               className="inline-flex min-h-10 items-center"
             >
               {t("repositoryBrowser.pullRequests")}
@@ -392,7 +394,7 @@ export function PullRequestDetailPage() {
           />
           <ActionGroup orientation="vertical" className="mt-3">
             <Button asChild variant="outline" className="justify-start">
-              <Link to={`/repositories/${encodeURIComponent(repo)}/pulls/${pr.number}?view=diff`}>
+              <Link to={`${pullPath}?view=diff`}>
                 <FileDiff className="h-4 w-4" /> {t("pulls.viewDiff")}
               </Link>
             </Button>
