@@ -13,19 +13,29 @@ use uuid::Uuid;
 /// Env prefix: CICD_AUTH__CENTRAL_{JWKS_URI,ISSUER,TIMEOUT_SECS}.
 pub static BRIDGE: ServiceBridge = ServiceBridge::for_application("CICD_AUTH__CENTRAL", "ci-cd");
 
+#[derive(Debug, thiserror::Error)]
+pub enum VerificationError {
+    #[error("Central Auth denied the requested identity")]
+    Forbidden,
+    #[error("Central Auth confirmation unavailable")]
+    Unavailable,
+    #[error("Central Auth did not verify the credential")]
+    Unauthorized,
+    #[error("Central delegated identity unavailable")]
+    DelegatedUnavailable,
+}
+
 /// One current SDK identity for human, machine and delegated authentication.
 pub async fn try_verified_central(
     token: &str,
-) -> Result<Option<pdlc_auth_core::service_bridge::VerifiedCentralToken>, crate::api::ApiError> {
+) -> Result<Option<pdlc_auth_core::service_bridge::VerifiedCentralToken>, VerificationError> {
     use pdlc_auth_core::service_bridge::VerifiedBridgeError;
     match BRIDGE.try_verified_token(token).await {
         Ok(actor) => Ok(Some(actor)),
         Err(VerifiedBridgeError::NotConfigured | VerifiedBridgeError::NotOurs) => Ok(None),
-        Err(VerifiedBridgeError::Forbidden) => Err(crate::api::ApiError::forbidden()),
-        Err(VerifiedBridgeError::Unavailable) => Err(crate::api::ApiError::service_unavailable(
-            "Central Auth confirmation unavailable",
-        )),
-        Err(_) => Err(crate::api::ApiError::unauthorized()),
+        Err(VerifiedBridgeError::Forbidden) => Err(VerificationError::Forbidden),
+        Err(VerifiedBridgeError::Unavailable) => Err(VerificationError::Unavailable),
+        Err(_) => Err(VerificationError::Unauthorized),
     }
 }
 
@@ -33,22 +43,21 @@ pub async fn try_verified_central(
 /// narrowed only by an operation proof. Grant and task binding remain with the caller.
 pub(crate) async fn delegated_central(
     token: &str,
-) -> Result<(AuthContext, std::time::Instant), crate::api::ApiError> {
-    use crate::api::ApiError;
+) -> Result<(AuthContext, std::time::Instant), VerificationError> {
     if !pdlc_auth_core::is_personal_token(token) {
-        return Err(ApiError::forbidden());
+        return Err(VerificationError::Forbidden);
     }
     let verified = try_verified_central(token)
         .await?
-        .ok_or_else(|| ApiError::service_unavailable("Central delegated identity unavailable"))?;
+        .ok_or(VerificationError::DelegatedUnavailable)?;
     if verified.subject_kind != VerifiedSubjectKind::Agent {
-        return Err(ApiError::forbidden());
+        return Err(VerificationError::Forbidden);
     }
     let until = verified
         .lifetime
         .monotonic_deadline()
         .filter(|_| verified.lifetime.source_expires_at.is_some() && verified.lifetime.is_current())
-        .ok_or_else(ApiError::forbidden)?;
+        .ok_or(VerificationError::Forbidden)?;
     Ok((verified.context, until))
 }
 

@@ -564,6 +564,33 @@ impl From<crate::central_auth::InvalidApplicationPolicy> for ApiError {
     }
 }
 
+impl From<crate::central_auth::VerificationError> for ApiError {
+    fn from(error: crate::central_auth::VerificationError) -> Self {
+        use crate::central_auth::VerificationError;
+
+        match error {
+            VerificationError::Forbidden => Self::forbidden(),
+            VerificationError::Unauthorized => Self::unauthorized(),
+            VerificationError::Unavailable | VerificationError::DelegatedUnavailable => {
+                Self::service_unavailable(error.to_string())
+            }
+        }
+    }
+}
+
+impl From<crate::delegated_credentials::CredentialError> for ApiError {
+    fn from(error: crate::delegated_credentials::CredentialError) -> Self {
+        use crate::delegated_credentials::CredentialError;
+
+        match error {
+            CredentialError::Invalid(message) => Self::bad_request(message),
+            CredentialError::Forbidden => Self::forbidden(),
+            CredentialError::EncryptionUnavailable => Self::service_unavailable(error.to_string()),
+            CredentialError::Central(source) => source.into(),
+        }
+    }
+}
+
 impl From<crate::request_identity::IdentityError> for ApiError {
     fn from(error: crate::request_identity::IdentityError) -> Self {
         use crate::request_identity::IdentityError;
@@ -653,6 +680,46 @@ impl From<crate::task_delivery::tracker::LifecycleReadError> for ApiError {
     }
 }
 
+impl From<crate::execution::task_pipeline::AdmissionError> for ApiError {
+    fn from(error: crate::execution::task_pipeline::AdmissionError) -> Self {
+        use crate::execution::task_pipeline::AdmissionError;
+
+        match error {
+            AdmissionError::Forbidden => Self::forbidden(),
+            AdmissionError::Invalid(message) => Self::bad_request(message),
+            AdmissionError::Conflict(message) => Self::conflict(message),
+            AdmissionError::Unavailable(message) => Self::service_unavailable(message),
+            AdmissionError::Catalog(source) => source.into(),
+            AdmissionError::Tracker(source) => source.into(),
+            AdmissionError::Lifecycle(source) => source.into(),
+            AdmissionError::Owner(source) => source.into(),
+            AdmissionError::Credential(source) => source.into(),
+            AdmissionError::Operation(source) => source.into(),
+            AdmissionError::Storage(source) => Self::internal(source),
+        }
+    }
+}
+
+impl From<crate::execution::pipeline_trigger::PipelineTriggerError> for ApiError {
+    fn from(error: crate::execution::pipeline_trigger::PipelineTriggerError) -> Self {
+        use crate::execution::pipeline_trigger::PipelineTriggerError;
+
+        match error {
+            PipelineTriggerError::Invalid(message) => Self::bad_request(message),
+            PipelineTriggerError::Conflict(message) => Self::conflict(message),
+            PipelineTriggerError::NotFound => Self::not_found(),
+            PipelineTriggerError::Forbidden => Self::forbidden(),
+            PipelineTriggerError::RecipeUnavailable => Self::service_unavailable(error.to_string()),
+            PipelineTriggerError::Repository(source) => source.into(),
+            PipelineTriggerError::Authority(source) => source.into(),
+            PipelineTriggerError::Credential(source) => source.into(),
+            PipelineTriggerError::Task(source) => source.into(),
+            PipelineTriggerError::Workspace(source) => source.into(),
+            PipelineTriggerError::Storage(source) => Self::internal(source),
+        }
+    }
+}
+
 impl From<crate::development_workspaces::machine::PipelineBindingError> for ApiError {
     fn from(error: crate::development_workspaces::machine::PipelineBindingError) -> Self {
         use crate::development_workspaces::machine::PipelineBindingError;
@@ -672,6 +739,10 @@ impl From<crate::development_workspaces::tracker::TrackerReadError> for ApiError
 
         match error {
             TrackerReadError::Denied => Self::forbidden(),
+            TrackerReadError::TaskNotInProject | TrackerReadError::InvalidContext => {
+                Self::bad_request(error.to_string())
+            }
+            TrackerReadError::ContextChanged(message) => Self::conflict(message),
             TrackerReadError::Unavailable => Self::service_unavailable(error.to_string()),
             TrackerReadError::Configuration(source) => source.into(),
         }

@@ -1,6 +1,12 @@
 //! Create or replay a pipeline in the same transaction as its plan and queue.
 
-use crate::{api::ApiError, execution::task_pipeline};
+use crate::{
+    delegated_credentials::CredentialError,
+    development_workspaces::machine::PipelineBindingError,
+    execution::task_pipeline,
+    pipeline_authority::AuthorityError,
+    repository_catalog::RepositoryAccessError,
+};
 use cicd_infra::pipelines::{self, Pipeline, trigger as store};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -20,6 +26,32 @@ pub(crate) struct PipelineTriggerOutcome {
     pub(crate) replayed: bool,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PipelineTriggerError {
+    #[error("{0}")]
+    Invalid(String),
+    #[error("{0}")]
+    Conflict(String),
+    #[error("Pipeline trigger target not found")]
+    NotFound,
+    #[error("Pipeline trigger denied")]
+    Forbidden,
+    #[error("Git recipe read unavailable")]
+    RecipeUnavailable,
+    #[error(transparent)]
+    Repository(#[from] RepositoryAccessError),
+    #[error(transparent)]
+    Authority(#[from] AuthorityError),
+    #[error(transparent)]
+    Credential(#[from] CredentialError),
+    #[error(transparent)]
+    Task(#[from] task_pipeline::AdmissionError),
+    #[error(transparent)]
+    Workspace(#[from] PipelineBindingError),
+    #[error(transparent)]
+    Storage(#[from] sqlx::Error),
+}
+
 #[derive(Debug, Clone, Copy)]
 struct DeploymentTrigger {
     id: Uuid,
@@ -28,7 +60,7 @@ struct DeploymentTrigger {
 }
 
 impl DeploymentTrigger {
-    fn from_request(source: &str, variables: &Value) -> Result<Option<Self>, ApiError> {
+    fn from_request(source: &str, variables: &Value) -> Result<Option<Self>, PipelineTriggerError> {
         if !matches!(source, "deployment-approval" | "deployment-rollback") {
             return Ok(None);
         }
@@ -36,7 +68,9 @@ impl DeploymentTrigger {
             .get("deployment_id")
             .and_then(Value::as_str)
             .and_then(|value| Uuid::parse_str(value).ok())
-            .ok_or_else(|| ApiError::conflict("deployment operation identity missing"))?;
+            .ok_or_else(|| {
+                PipelineTriggerError::Conflict("deployment operation identity missing".into())
+            })?;
         Ok(Some(Self {
             id,
             approval: source == "deployment-approval",
@@ -50,13 +84,10 @@ impl DeploymentTrigger {
         self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         pipeline: Uuid,
-    ) -> Result<(), ApiError> {
-        if !store::link_deployment(tx, self.id, pipeline)
-            .await
-            .map_err(ApiError::internal)?
-        {
-            return Err(ApiError::conflict(
-                "deployment pipeline publication conflict",
+    ) -> Result<(), PipelineTriggerError> {
+        if !store::link_deployment(tx, self.id, pipeline).await? {
+            return Err(PipelineTriggerError::Conflict(
+                "deployment pipeline publication conflict".into(),
             ));
         }
         Ok(())
@@ -71,7 +102,7 @@ pub(crate) async fn create_pipeline_with_vars_idempotent(
     source: &str,
     idempotency_key: Option<&str>,
     git_root: &FsPath,
-) -> Result<PipelineTriggerOutcome, ApiError> {
+) -> Result<PipelineTriggerOutcome, PipelineTriggerError> {
     create_pipeline_bound(
         pool,
         project_id,
@@ -95,7 +126,7 @@ pub(crate) async fn create_pipeline_at_commit(
     key: &str,
     git_root: &FsPath,
     sha: &str,
-) -> Result<PipelineTriggerOutcome, ApiError> {
+) -> Result<PipelineTriggerOutcome, PipelineTriggerError> {
     create_pipeline_bound(
         pool,
         project_id,
@@ -122,7 +153,7 @@ pub(crate) async fn create_development_pipeline(
     mut variables: serde_json::Value,
     key: &str,
     git_root: &FsPath,
-) -> Result<PipelineTriggerOutcome, ApiError> {
+) -> Result<PipelineTriggerOutcome, PipelineTriggerError> {
     variables["workspace_recipe_hash"] = serde_json::json!(sha256_hex(recipe.as_bytes()));
     create_pipeline_bound(
         pool,
@@ -151,7 +182,7 @@ pub(crate) async fn create_pipeline_bound(
     task: Option<&task_pipeline::Submission>,
     expected_commit: Option<&str>,
     workspace_recipe: Option<&str>,
-) -> Result<PipelineTriggerOutcome, ApiError> {
+) -> Result<PipelineTriggerOutcome, PipelineTriggerError> {
     let workspace_creation = if workspace_recipe.is_some() && source == "development-workspace" {
         crate::development_workspaces::machine::creation_for(&variables)
     } else {
@@ -166,12 +197,12 @@ pub(crate) async fn create_pipeline_bound(
     // before git-receive-pack finishes. Local config is read from the bare repo.
     let commit_sha = if let Some(sha) = expected_commit {
         if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(ApiError::bad_request("invalid_push_commit"));
+            return Err(PipelineTriggerError::Invalid("invalid_push_commit".into()));
         }
         Some(
             resolve_commit_sha(storage_name.as_deref(), sha, git_root)
                 .await
-                .ok_or_else(|| ApiError::conflict("push_commit_unavailable"))?,
+                .ok_or_else(|| PipelineTriggerError::Conflict("push_commit_unavailable".into()))?,
         )
     } else {
         resolve_commit_sha(storage_name.as_deref(), &git_ref, git_root).await
@@ -182,50 +213,46 @@ pub(crate) async fn create_pipeline_bound(
     )?;
     // Git push keys already include the exact event SHA. Preserve the historical
     // fingerprint so recovery also replays receipts created before this release.
-    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    let mut tx = pool.begin().await?;
     let deployment = DeploymentTrigger::from_request(source, &variables)?;
     if let Some(deployment) = deployment {
         let canceled = store::lock_deployment_cancellation(&mut tx, deployment.id, project_id)
-            .await
-            .map_err(ApiError::internal)?
-            .ok_or_else(ApiError::not_found)?;
+            .await?
+            .ok_or(PipelineTriggerError::NotFound)?;
         if canceled {
-            return Err(ApiError::conflict(
-                "deployment cancellation already accepted",
+            return Err(PipelineTriggerError::Conflict(
+                "deployment cancellation already accepted".into(),
             ));
         }
     }
 
     if let Some(idempotency_key) = idempotency_key {
         store::lock_trigger(&mut tx, project_id, source, idempotency_key)
-            .await
-            .map_err(ApiError::internal)?;
+            .await?;
         if let Some((pipeline_id, existing_fingerprint)) =
             store::find_trigger(&mut tx, project_id, source, idempotency_key)
-                .await
-                .map_err(ApiError::internal)?
+                .await?
         {
             if existing_fingerprint != fingerprint {
-                return Err(ApiError::conflict(
-                    "idempotency key was already used for a different pipeline trigger",
+                return Err(PipelineTriggerError::Conflict(
+                    "idempotency key was already used for a different pipeline trigger".into(),
                 ));
             }
             if let Some(task) = task.filter(|task| task.delegated.is_some()) {
                 let until = task_pipeline::verify_submission(&mut tx, project_id, task).await?;
                 if until.is_some_and(|until| std::time::Instant::now() >= until) {
-                    return Err(ApiError::conflict(
-                        "Current admission expired during replay",
+                    return Err(PipelineTriggerError::Conflict(
+                        "Current admission expired during replay".into(),
                     ));
                 }
             }
             crate::pipeline_authority::replay(&mut tx, pipeline_id, human_origin).await?;
             let pipeline = pipelines::fetch_pipeline_on(&mut tx, pipeline_id)
-                .await
-                .map_err(ApiError::internal)?;
+                .await?;
             if let Some(deployment) = deployment {
                 deployment.link(&mut tx, pipeline.id).await?;
             }
-            tx.commit().await.map_err(ApiError::internal)?;
+            tx.commit().await?;
             return Ok(PipelineTriggerOutcome {
                 pipeline,
                 replayed: true,
@@ -235,15 +262,13 @@ pub(crate) async fn create_pipeline_bound(
 
     let publication = if let Some(deployment) = deployment.filter(|trigger| trigger.approval) {
         store::stand_publication(&mut tx, deployment.id, project_id)
-            .await
-            .map_err(ApiError::internal)?
+            .await?
     } else {
         None
     };
     let rollback = if let Some(deployment) = deployment.filter(|trigger| trigger.rollback) {
         store::rollback_source(&mut tx, deployment.id, project_id)
-            .await
-            .map_err(ApiError::internal)?
+            .await?
     } else {
         None
     };
@@ -253,13 +278,13 @@ pub(crate) async fn create_pipeline_bound(
         publication
     {
         if commit_sha.as_deref() != Some(sha.as_str()) {
-            return Err(ApiError::conflict(
-                "Stand release commit differs from its approved input",
+            return Err(PipelineTriggerError::Conflict(
+                "Stand release commit differs from its approved input".into(),
             ));
         }
         let target: cicd_domain::helm_deploy::KubernetesTarget = serde_json::from_value(target)
-            .map_err(|_| ApiError::conflict("Invalid stand target"))?;
-        target.validate().map_err(ApiError::conflict)?;
+            .map_err(|_| PipelineTriggerError::Conflict("Invalid stand target".into()))?;
+        target.validate().map_err(PipelineTriggerError::Conflict)?;
         let recipe = json!({"version":1,"jobs":{"deploy":{"helm_deploy":{
             "environment_id":environment,"source_pipeline_id":publication_id,
             "images":target.publication_images,"receipt_artifact":".forge-output/release-receipt.json"
@@ -271,21 +296,21 @@ pub(crate) async fn create_pipeline_bound(
         ("development_workspace", recipe.to_owned())
     } else {
         let sha = commit_sha.as_deref().ok_or_else(|| {
-            ApiError::conflict("Pipeline recipe requires a resolved local commit")
+            PipelineTriggerError::Conflict("Pipeline recipe requires a resolved local commit".into())
         })?;
         let recipe = read_local_forge_ci_config(storage_name.as_deref(), sha, git_root).await?;
         ("repository", recipe)
     };
     let mut parsed_config =
-        parse_pipeline_config(Some(&raw_config)).map_err(ApiError::bad_request)?;
+        parse_pipeline_config(Some(&raw_config)).map_err(PipelineTriggerError::Invalid)?;
     if let Some(environment) = rollback_environment {
         parsed_config
             .helm_rollback_only(environment)
-            .map_err(ApiError::conflict)?;
+            .map_err(PipelineTriggerError::Conflict)?;
     }
     if (parsed_config.has_image_build() || parsed_config.has_workspace_deploy()) && task.is_none() {
-        return Err(ApiError::bad_request(
-            "image_build/workspace_deploy доступны только для авторизованного task pipeline",
+        return Err(PipelineTriggerError::Invalid(
+            "image_build/workspace_deploy доступны только для авторизованного task pipeline".into(),
         ));
     }
     if parsed_config.has_workspace_deploy()
@@ -293,8 +318,8 @@ pub(crate) async fn create_pipeline_bound(
             submission.intent.role != cicd_domain::sdlc_workspace::WorkspaceRole::Devops
         })
     {
-        return Err(ApiError::bad_request(
-            "workspace_deploy требует текущий DevOps task intent",
+        return Err(PipelineTriggerError::Invalid(
+            "workspace_deploy требует текущий DevOps task intent".into(),
         ));
     }
     let plan_snapshot = build_pipeline_plan_snapshot(
@@ -306,8 +331,7 @@ pub(crate) async fn create_pipeline_bound(
     );
     let task_until = if let Some(task) = task {
         store::lock_task_operation(&mut tx, project_id, &task.intent.operation_key)
-            .await
-            .map_err(ApiError::internal)?;
+            .await?;
         if commit_sha.as_deref() != Some(task.intent.source_commit.as_str())
             || git_ref != task.intent.source_commit
             || config_source != "repository"
@@ -317,16 +341,15 @@ pub(crate) async fn create_pipeline_bound(
                 .flat_map(|s| &s.jobs)
                 .any(|j| j.manual || !j.required_tags.is_empty())
         {
-            return Err(ApiError::conflict(
-                "Task pipeline требует exact repository SHA и embedded jobs",
+            return Err(PipelineTriggerError::Conflict(
+                "Task pipeline требует exact repository SHA и embedded jobs".into(),
             ));
         }
         let conflict =
             store::task_operation_exists(&mut tx, project_id, &task.intent.operation_key)
-                .await
-                .map_err(ApiError::internal)?;
+                .await?;
         if conflict {
-            return Err(ApiError::conflict("Task operation key уже занят"));
+            return Err(PipelineTriggerError::Conflict("Task operation key уже занят".into()));
         }
         task_pipeline::verify_submission(&mut tx, project_id, task).await?
     } else {
@@ -340,8 +363,7 @@ pub(crate) async fn create_pipeline_bound(
         commit_sha.as_deref(),
         &variables,
     )
-    .await
-    .map_err(ApiError::internal)?;
+    .await?;
     crate::pipeline_authority::record(
         &mut tx,
         pipeline.id,
@@ -353,14 +375,12 @@ pub(crate) async fn create_pipeline_bound(
         creation.bind(&mut tx, pipeline.id).await?;
     }
     store::insert_plan(&mut tx, pipeline.id, &plan_snapshot)
-        .await
-        .map_err(ApiError::internal)?;
+        .await?;
     let preparation_job = store::insert_initial_jobs(&mut tx, pipeline.id, &parsed_config.stages)
-        .await
-        .map_err(ApiError::internal)?;
+        .await?;
     if let Some(task) = task {
         let job =
-            preparation_job.ok_or_else(|| ApiError::conflict("Task pipeline не содержит jobs"))?;
+            preparation_job.ok_or_else(|| PipelineTriggerError::Conflict("Task pipeline не содержит jobs".into()))?;
         if let Some(stored) = &task.delegated {
             crate::store::sdlc_workspace::append_delegated_task_pipeline(
                 &mut tx,
@@ -370,20 +390,18 @@ pub(crate) async fn create_pipeline_bound(
                 job,
                 &task.intent,
             )
-            .await
-            .map_err(ApiError::internal)?;
+            .await?;
         } else {
             crate::store::sdlc_workspace::append_task_pipeline(
                 &mut tx,
                 pipeline.id,
                 project_id,
                 task.subject,
-                task.token.ok_or_else(ApiError::forbidden)?,
+                task.token.ok_or(PipelineTriggerError::Forbidden)?,
                 job,
                 &task.intent,
             )
-            .await
-            .map_err(ApiError::internal)?;
+            .await?;
         }
     }
     if let Some(idempotency_key) = idempotency_key {
@@ -395,16 +413,15 @@ pub(crate) async fn create_pipeline_bound(
             &fingerprint,
             pipeline.id,
         )
-        .await
-        .map_err(ApiError::internal)?;
+        .await?;
     }
     if let Some(deployment) = deployment {
         deployment.link(&mut tx, pipeline.id).await?;
     }
     if task_until.is_some_and(|until| std::time::Instant::now() >= until) {
-        return Err(ApiError::conflict("Допуск истёк до enqueue commit"));
+        return Err(PipelineTriggerError::Conflict("Допуск истёк до enqueue commit".into()));
     }
-    tx.commit().await.map_err(ApiError::internal)?;
+    tx.commit().await?;
     crate::dispatch_signal::notify_runner_work_available();
     Ok(PipelineTriggerOutcome {
         pipeline,
@@ -447,23 +464,24 @@ async fn read_local_forge_ci_config(
     storage_name: Option<&str>,
     commit: &str,
     git_root: &FsPath,
-) -> Result<String, ApiError> {
-    let name = storage_name
-        .ok_or_else(|| ApiError::conflict("Pipeline recipe requires a local repository"))?;
+) -> Result<String, PipelineTriggerError> {
+    let name = storage_name.ok_or_else(|| {
+        PipelineTriggerError::Conflict("Pipeline recipe requires a local repository".into())
+    })?;
     let bare_path = git_root.join(format!("{name}.git"));
     let output = tokio::process::Command::new("git")
         .arg(format!("--git-dir={}", bare_path.display()))
         .args(["show", &format!("{commit}:.forge-ci.yml")])
         .output()
         .await
-        .map_err(|_| ApiError::service_unavailable("Git recipe read unavailable"))?;
+        .map_err(|_| PipelineTriggerError::RecipeUnavailable)?;
     if !output.status.success() {
-        return Err(ApiError::conflict(
-            "Required .forge-ci.yml is unavailable at the selected commit",
+        return Err(PipelineTriggerError::Conflict(
+            "Required .forge-ci.yml is unavailable at the selected commit".into(),
         ));
     }
     String::from_utf8(output.stdout)
-        .map_err(|_| ApiError::bad_request(".forge-ci.yml must be UTF-8"))
+        .map_err(|_| PipelineTriggerError::Invalid(".forge-ci.yml must be UTF-8".into()))
 }
 
 /// Resolves a ref to a commit sha in the local bare repo (best-effort).
@@ -532,6 +550,7 @@ mod tests {
         );
         for source in ["deployment-approval", "deployment-rollback"] {
             let error = DeploymentTrigger::from_request(source, &variables).unwrap_err();
+            let error = crate::api::ApiError::from(error);
             assert_eq!(error.status, axum::http::StatusCode::CONFLICT);
             assert_eq!(error.message, "deployment operation identity missing");
         }

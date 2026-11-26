@@ -1,6 +1,6 @@
 //! Central child custody for the existing task pipeline, never a local SAT or human identity.
 use crate::{
-    api::ApiError,
+    central_auth,
     config::{SdlcWorkspaceConfig, SecretsConfig},
 };
 use cicd_domain::sdlc_workspace::TaskWorkspaceIntent;
@@ -13,6 +13,18 @@ use uuid::Uuid;
 pub(crate) const GRANT_PREFIX: &str = "ci-cd:sdlc:task:v1:";
 
 pub(crate) mod custody;
+
+#[derive(Debug, thiserror::Error)]
+pub enum CredentialError {
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error("Task credential denied")]
+    Forbidden,
+    #[error("task credential encryption unavailable")]
+    EncryptionUnavailable,
+    #[error(transparent)]
+    Central(#[from] central_auth::VerificationError),
+}
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -27,7 +39,7 @@ pub struct TaskCredentialContext {
     pub variables_sha256: String,
 }
 
-pub(crate) fn digest(value: &impl Serialize) -> Result<String, ApiError> {
+pub(crate) fn digest(value: &impl Serialize) -> Result<String, CredentialError> {
     fn canonical(value: Value) -> Value {
         match value {
             Value::Object(v) => Value::Object(
@@ -42,9 +54,9 @@ pub(crate) fn digest(value: &impl Serialize) -> Result<String, ApiError> {
         }
     }
     let value = serde_json::to_value(value)
-        .map_err(|_| ApiError::bad_request("invalid task credential context"))?;
+        .map_err(|_| CredentialError::Invalid("invalid task credential context"))?;
     let bytes = serde_json::to_vec(&canonical(value))
-        .map_err(|_| ApiError::bad_request("invalid task credential context"))?;
+        .map_err(|_| CredentialError::Invalid("invalid task credential context"))?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
@@ -54,18 +66,18 @@ impl TaskCredentialContext {
         trigger_id: &str,
         git_ref: Option<&str>,
         variables: &impl Serialize,
-    ) -> Result<(), ApiError> {
+    ) -> Result<(), CredentialError> {
         if trigger_id != self.trigger_id.to_string()
             || git_ref != Some(self.intent.source_commit.as_str())
             || digest(variables)? != self.variables_sha256
         {
-            return Err(ApiError::forbidden());
+            return Err(CredentialError::Forbidden);
         }
         Ok(())
     }
 
-    pub(crate) fn validate(&self) -> Result<(), ApiError> {
-        self.intent.validate().map_err(ApiError::bad_request)?;
+    pub(crate) fn validate(&self) -> Result<(), CredentialError> {
+        self.intent.validate().map_err(CredentialError::Invalid)?;
         if self.version != 1
             || [self.project_id, self.run_id, self.chat_id, self.trigger_id]
                 .iter()
@@ -76,12 +88,12 @@ impl TaskCredentialContext {
             || self.machine_subject.trim() != self.machine_subject
             || self.machine_subject.chars().any(char::is_control)
         {
-            return Err(ApiError::bad_request("invalid task credential context"));
+            return Err(CredentialError::Invalid("invalid task credential context"));
         }
         Ok(())
     }
 
-    pub(crate) fn grant(&self) -> Result<String, ApiError> {
+    pub(crate) fn grant(&self) -> Result<String, CredentialError> {
         self.validate()?;
         Ok(format!("{GRANT_PREFIX}{}", digest(self)?))
     }
@@ -126,8 +138,8 @@ impl Identity {
     pub(crate) fn verified(
         ctx: &AuthContext,
         config: &SdlcWorkspaceConfig,
-    ) -> Result<Self, ApiError> {
-        let subject = Uuid::parse_str(&ctx.user_id).map_err(|_| ApiError::forbidden())?;
+    ) -> Result<Self, CredentialError> {
+        let subject = Uuid::parse_str(&ctx.user_id).map_err(|_| CredentialError::Forbidden)?;
         if subject.is_nil()
             || subject.to_string() != ctx.user_id
             || config.delegated_subject != Some(subject)
@@ -139,7 +151,7 @@ impl Identity {
             || ctx.token.len() > 128
             || ctx.token.chars().any(char::is_whitespace)
         {
-            return Err(ApiError::forbidden());
+            return Err(CredentialError::Forbidden);
         }
         let grants: Vec<_> = ctx
             .scopes
@@ -150,8 +162,8 @@ impl Identity {
             [grant] => grant
                 .strip_prefix(GRANT_PREFIX)
                 .filter(|s| hex_digest(s))
-                .ok_or_else(ApiError::forbidden)?,
-            _ => return Err(ApiError::forbidden()),
+                .ok_or(CredentialError::Forbidden)?,
+            _ => return Err(CredentialError::Forbidden),
         };
         // No cross-service, admin, git or unrelated product scopes on this child.
         if !ctx.scopes.contains("ci-cd:read")
@@ -161,7 +173,7 @@ impl Identity {
                 .iter()
                 .any(|s| s != "ci-cd:read" && s != "ci-cd:write" && !s.starts_with(GRANT_PREFIX))
         {
-            return Err(ApiError::forbidden());
+            return Err(CredentialError::Forbidden);
         }
         Ok(Self {
             subject,
@@ -170,7 +182,7 @@ impl Identity {
         })
     }
 
-    pub(crate) fn route(&self, method: &str, path: &str) -> Result<(), ApiError> {
+    pub(crate) fn route(&self, method: &str, path: &str) -> Result<(), CredentialError> {
         let parts: Vec<_> = path.split('/').collect();
         let id = |s: &str| Uuid::parse_str(s).is_ok_and(|id| !id.is_nil() && id.to_string() == s);
         let key = |s: &str| {
@@ -264,7 +276,7 @@ impl Identity {
         if allowed {
             Ok(())
         } else {
-            Err(ApiError::forbidden())
+            Err(CredentialError::Forbidden)
         }
     }
 
@@ -273,13 +285,13 @@ impl Identity {
         context: &TaskCredentialContext,
         project: Uuid,
         intent: &TaskWorkspaceIntent,
-    ) -> Result<(), ApiError> {
+    ) -> Result<(), CredentialError> {
         context.validate()?;
         if context.project_id != project
             || context.intent != *intent
             || digest(context)? != self.grant_hash
         {
-            return Err(ApiError::forbidden());
+            return Err(CredentialError::Forbidden);
         }
         Ok(())
     }
@@ -288,15 +300,15 @@ impl Identity {
         &self,
         context: TaskCredentialContext,
         secrets: &SecretsConfig,
-    ) -> Result<StoredCredential, ApiError> {
+    ) -> Result<StoredCredential, CredentialError> {
         self.bind(&context, context.project_id, &context.intent)?;
         let fingerprint = cicd_app::auth::hash_token(&self.token);
         let plain = serde_json::to_string(
             &json!({"subject":self.subject,"context":context,"token":self.token}),
         )
-        .map_err(|_| ApiError::forbidden())?;
+        .map_err(|_| CredentialError::Forbidden)?;
         let encrypted_child = crate::platform::encrypt_secret(&plain, secrets)
-            .map_err(|_| ApiError::service_unavailable("task credential encryption unavailable"))?;
+            .map_err(|_| CredentialError::EncryptionUnavailable)?;
         Ok(StoredCredential {
             subject: self.subject,
             fingerprint,
@@ -321,7 +333,7 @@ pub(crate) struct StoredCredential {
 pub(crate) fn trigger_fingerprint(
     legacy: String,
     credential: Option<&StoredCredential>,
-) -> Result<String, ApiError> {
+) -> Result<String, CredentialError> {
     match credential {
         Some(stored) => digest(
             &json!({"trigger":legacy,"child":stored.fingerprint,"context":stored.context_hash}),
@@ -331,12 +343,12 @@ pub(crate) fn trigger_fingerprint(
 }
 
 impl StoredCredential {
-    pub(crate) fn from_value(value: &Value) -> Result<Self, ApiError> {
-        serde_json::from_value(value.clone()).map_err(|_| ApiError::forbidden())
+    pub(crate) fn from_value(value: &Value) -> Result<Self, CredentialError> {
+        serde_json::from_value(value.clone()).map_err(|_| CredentialError::Forbidden)
     }
 
-    pub(crate) fn value(&self) -> Result<Value, ApiError> {
-        serde_json::to_value(self).map_err(|_| ApiError::forbidden())
+    pub(crate) fn value(&self) -> Result<Value, CredentialError> {
+        serde_json::to_value(self).map_err(|_| CredentialError::Forbidden)
     }
 
     pub(crate) async fn verify(
@@ -345,9 +357,9 @@ impl StoredCredential {
         secrets: &SecretsConfig,
         project: Uuid,
         intent: &TaskWorkspaceIntent,
-    ) -> Result<std::time::Instant, ApiError> {
+    ) -> Result<std::time::Instant, CredentialError> {
         self.verify_with(config, secrets, project, intent, |token| async move {
-            crate::central_auth::delegated_central(&token).await
+            central_auth::delegated_central(&token).await
         })
         .await
     }
@@ -359,10 +371,10 @@ impl StoredCredential {
         project: Uuid,
         intent: &TaskWorkspaceIntent,
         introspect: F,
-    ) -> Result<std::time::Instant, ApiError>
+    ) -> Result<std::time::Instant, CredentialError>
     where
         F: FnOnce(String) -> Fut,
-        Fut: std::future::Future<Output = Result<(AuthContext, std::time::Instant), ApiError>>,
+        Fut: std::future::Future<Output = Result<(AuthContext, std::time::Instant), central_auth::VerificationError>>,
     {
         let token = self.open(secrets)?;
         let (central, until) = introspect(token).await?;
@@ -370,16 +382,16 @@ impl StoredCredential {
         if identity.subject != self.subject
             || cicd_app::auth::hash_token(&identity.token) != self.fingerprint
         {
-            return Err(ApiError::forbidden());
+            return Err(CredentialError::Forbidden);
         }
         identity.bind(&self.context, project, intent)?;
         if std::time::Instant::now() >= until {
-            return Err(ApiError::forbidden());
+            return Err(CredentialError::Forbidden);
         }
         Ok(until)
     }
 
-    fn open(&self, secrets: &SecretsConfig) -> Result<String, ApiError> {
+    fn open(&self, secrets: &SecretsConfig) -> Result<String, CredentialError> {
         use base64::Engine;
         let parts: Vec<_> = self.encrypted_child.split(':').collect();
         if self.encrypted_child.len() > 65536
@@ -389,10 +401,10 @@ impl StoredCredential {
                 .decode(parts[1])
                 .map_or(true, |b| b.len() != 12)
         {
-            return Err(ApiError::forbidden());
+            return Err(CredentialError::Forbidden);
         }
         let plain = crate::platform::decrypt_secret(&self.encrypted_child, secrets)
-            .map_err(|_| ApiError::forbidden())?;
+            .map_err(|_| CredentialError::Forbidden)?;
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Envelope {
@@ -400,13 +412,13 @@ impl StoredCredential {
             context: TaskCredentialContext,
             token: String,
         }
-        let envelope: Envelope = serde_json::from_str(&plain).map_err(|_| ApiError::forbidden())?;
+        let envelope: Envelope = serde_json::from_str(&plain).map_err(|_| CredentialError::Forbidden)?;
         if envelope.subject != self.subject
             || envelope.context != self.context
             || digest(&self.context)? != self.context_hash
             || cicd_app::auth::hash_token(&envelope.token) != self.fingerprint
         {
-            return Err(ApiError::forbidden());
+            return Err(CredentialError::Forbidden);
         }
         Ok(envelope.token)
     }
@@ -417,13 +429,13 @@ pub fn delegation_request(
     context: &TaskCredentialContext,
     key: &str,
     ttl: i64,
-) -> Result<Value, ApiError> {
+) -> Result<Value, CredentialError> {
     if !(1..=1800).contains(&ttl)
         || key.is_empty()
         || key.len() > 128
         || !key.bytes().all(|b| b.is_ascii_graphic())
     {
-        return Err(ApiError::bad_request(
+        return Err(CredentialError::Invalid(
             "invalid task credential delegation bounds",
         ));
     }

@@ -3,9 +3,13 @@
 use crate::{
     api::ApiError,
     config::{RuntimeConfig, SdlcWorkspaceConfig, SecretsConfig},
-    delegated_credentials::{Identity, StoredCredential, TaskCredentialContext},
+    delegated_credentials::{CredentialError, Identity, StoredCredential, TaskCredentialContext},
+    development_workspaces::tracker::TrackerReadError,
     runner_workspace::{OwnedWorkspace, preparation},
+    space_admission::CatalogError,
     store::sdlc_workspace as ledger,
+    task_delivery::tracker::LifecycleReadError,
+    task_owner::TaskOwnerError,
 };
 use chrono::Utc;
 use cicd_app::auth::AccessClaims;
@@ -48,22 +52,47 @@ pub(crate) async fn authorize_machine(
     Ok(())
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AdmissionError {
+    #[error("Task pipeline admission denied")]
+    Forbidden,
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error("{0}")]
+    Conflict(&'static str),
+    #[error("{0}")]
+    Unavailable(&'static str),
+    #[error(transparent)]
+    Catalog(#[from] CatalogError),
+    #[error(transparent)]
+    Tracker(#[from] TrackerReadError),
+    #[error(transparent)]
+    Lifecycle(#[from] LifecycleReadError),
+    #[error(transparent)]
+    Owner(#[from] TaskOwnerError),
+    #[error(transparent)]
+    Credential(#[from] CredentialError),
+    #[error(transparent)]
+    Operation(#[from] WorkspaceOperationError),
+    #[error(transparent)]
+    Storage(#[from] sqlx::Error),
+}
+
 pub(crate) async fn task_project_matches(
     conn: &mut sqlx::PgConnection,
     config: &SdlcWorkspaceConfig,
     project: Uuid,
     intent: &TaskWorkspaceIntent,
-) -> Result<bool, ApiError> {
+) -> Result<bool, AdmissionError> {
     let repository = ledger::matching_repository_on(conn, project, intent.repository_id)
-        .await
-        .map_err(ApiError::internal)?;
+        .await?;
     let Some(repository) = repository else {
         return Ok(false);
     };
     let space = crate::development_workspaces::workspace_space(conn, repository).await?;
     let binding = &intent.binding;
     let tracker =
-        Uuid::parse_str(&binding.tracker_instance_id).map_err(|_| ApiError::forbidden())?;
+        Uuid::parse_str(&binding.tracker_instance_id).map_err(|_| AdmissionError::Forbidden)?;
     let (task, _) = crate::development_workspaces::tracker::read_task(
         &config.tracker_owner,
         &space,
@@ -196,32 +225,25 @@ pub(crate) fn current(value: &Value, intent: &TaskWorkspaceIntent) -> anyhow::Re
     Ok(())
 }
 
-async fn tracker(
-    config: &SdlcWorkspaceConfig,
-    intent: &TaskWorkspaceIntent,
-) -> Result<Option<Instant>, ApiError> {
-    tracker_bound(config, intent, None).await
-}
-
 pub(crate) async fn tracker_bound(
     config: &SdlcWorkspaceConfig,
     intent: &TaskWorkspaceIntent,
     context: Option<&TaskCredentialContext>,
-) -> Result<Option<Instant>, ApiError> {
+) -> Result<Option<Instant>, AdmissionError> {
     let value = crate::task_delivery::tracker::read_lifecycle(config, intent.binding.task_id).await?;
     if context.is_some_and(|context| !context.native_matches(&value)) {
-        return Err(ApiError::conflict("Original native task run changed"));
+        return Err(AdmissionError::Conflict("Original native task run changed"));
     }
     current(&value, intent)
-        .map_err(|_| ApiError::conflict("Текущее назначение Tracker не совпадает"))?;
+        .map_err(|_| AdmissionError::Conflict("Текущее назначение Tracker не совпадает"))?;
     crate::task_owner::intersect(
         value["receipt"]["task"]["owner_subject"]
             .as_str()
-            .ok_or_else(ApiError::forbidden)?,
+            .ok_or(AdmissionError::Forbidden)?,
         None,
     )
     .await
-    .map_err(Into::into)
+    .map_err(AdmissionError::from)
 }
 
 pub(crate) async fn authorize_saved(
@@ -243,7 +265,8 @@ pub(crate) async fn authorize_saved(
             &record.intent,
             &stored,
         )
-        .await;
+        .await
+        .map_err(Into::into);
     }
     authorize_keys(
         conn,
@@ -254,7 +277,9 @@ pub(crate) async fn authorize_saved(
         &record.intent,
     )
     .await?;
-    tracker(config, &record.intent).await
+    tracker_bound(config, &record.intent, None)
+        .await
+        .map_err(Into::into)
 }
 
 async fn authorize_child(
@@ -264,10 +289,10 @@ async fn authorize_child(
     project: Uuid,
     intent: &TaskWorkspaceIntent,
     stored: &StoredCredential,
-) -> Result<Option<Instant>, ApiError> {
+) -> Result<Option<Instant>, AdmissionError> {
     let child_until = stored.verify(config, secrets, project, intent).await?;
     if !task_project_matches(conn, config, project, intent).await? {
-        return Err(ApiError::conflict(
+        return Err(AdmissionError::Conflict(
             "Task project/repository mapping changed",
         ));
     }
@@ -279,18 +304,18 @@ async fn authorize_child(
     .map(Some)
 }
 
-async fn bound_child_authority<F>(child_until: Instant, tracker: F) -> Result<Instant, ApiError>
+async fn bound_child_authority<F>(child_until: Instant, tracker: F) -> Result<Instant, AdmissionError>
 where
-    F: std::future::Future<Output = Result<Option<Instant>, ApiError>>,
+    F: std::future::Future<Output = Result<Option<Instant>, AdmissionError>>,
 {
     if Instant::now() >= child_until {
-        return Err(ApiError::forbidden());
+        return Err(AdmissionError::Forbidden);
     }
     let until = tracker
         .await?
         .map_or(child_until, |owner_until| child_until.min(owner_until));
     if Instant::now() >= until {
-        return Err(ApiError::forbidden());
+        return Err(AdmissionError::Forbidden);
     }
     Ok(until)
 }
@@ -302,15 +327,15 @@ pub(crate) async fn admit_delegated(
     project: Uuid,
     intent: TaskWorkspaceIntent,
     context: TaskCredentialContext,
-) -> Result<Submission, ApiError> {
+) -> Result<Submission, AdmissionError> {
     if !config.runner.embedded_enabled {
-        return Err(ApiError::service_unavailable(
+        return Err(AdmissionError::Unavailable(
             "Task preparation requires embedded runner",
         ));
     }
     identity.bind(&context, project, &intent)?;
     let stored = identity.store(context, &config.secrets)?;
-    let mut tx = db.begin().await.map_err(ApiError::internal)?;
+    let mut tx = db.begin().await?;
     authorize_child(
         &mut tx,
         &config.sdlc_workspace,
@@ -320,7 +345,7 @@ pub(crate) async fn admit_delegated(
         &stored,
     )
     .await?;
-    tx.commit().await.map_err(ApiError::internal)?;
+    tx.commit().await?;
     Ok(Submission {
         subject: identity.subject,
         token: None,
@@ -338,18 +363,17 @@ async fn authorize_keys(
     token: Uuid,
     project: Uuid,
     intent: &TaskWorkspaceIntent,
-) -> Result<(), ApiError> {
+) -> Result<(), AdmissionError> {
     if config.operation_subject != Some(subject) {
-        return Err(ApiError::forbidden());
+        return Err(AdmissionError::Forbidden);
     }
     let valid = ledger::lock_machine_token(conn, Some(token), subject, project, "api:write")
-        .await
-        .map_err(ApiError::internal)?;
+        .await?;
     if valid.is_none() {
-        return Err(ApiError::forbidden());
+        return Err(AdmissionError::Forbidden);
     }
     if !task_project_matches(conn, config, project, intent).await? {
-        return Err(ApiError::conflict(
+        return Err(AdmissionError::Conflict(
             "Task project/repository mapping изменён",
         ));
     }
@@ -362,14 +386,14 @@ pub(crate) async fn admit(
     claims: &AccessClaims,
     project: Uuid,
     intent: TaskWorkspaceIntent,
-) -> Result<Submission, ApiError> {
-    intent.validate().map_err(ApiError::bad_request)?;
+) -> Result<Submission, AdmissionError> {
+    intent.validate().map_err(AdmissionError::Invalid)?;
     if !config.runner.embedded_enabled {
-        return Err(ApiError::service_unavailable(
+        return Err(AdmissionError::Unavailable(
             "Task preparation требует embedded runner",
         ));
     }
-    let mut tx = db.begin().await.map_err(ApiError::internal)?;
+    let mut tx = db.begin().await?;
     authorize_machine(
         &mut tx,
         &config.sdlc_workspace,
@@ -379,14 +403,14 @@ pub(crate) async fn admit(
     )
     .await?;
     if !task_project_matches(&mut tx, &config.sdlc_workspace, project, &intent).await? {
-        return Err(ApiError::conflict(
+        return Err(AdmissionError::Conflict(
             "Task project/repository mapping не совпадает",
         ));
     }
-    tx.commit().await.map_err(ApiError::internal)?;
+    tx.commit().await?;
     Ok(Submission {
         subject: claims.sub,
-        token: Some(claims.token_id.ok_or_else(ApiError::forbidden)?),
+        token: Some(claims.token_id.ok_or(AdmissionError::Forbidden)?),
         delegated: None,
         intent,
         config: config.sdlc_workspace.clone(),
@@ -398,10 +422,10 @@ pub(crate) async fn verify_submission(
     conn: &mut sqlx::PgConnection,
     project: Uuid,
     submission: &Submission,
-) -> Result<Option<Instant>, ApiError> {
+) -> Result<Option<Instant>, AdmissionError> {
     if let Some(stored) = &submission.delegated {
         if submission.token.is_some() || stored.subject != submission.subject {
-            return Err(ApiError::forbidden());
+            return Err(AdmissionError::Forbidden);
         }
         return authorize_child(
             conn,
@@ -417,12 +441,12 @@ pub(crate) async fn verify_submission(
         conn,
         &submission.config,
         submission.subject,
-        submission.token.ok_or_else(ApiError::forbidden)?,
+        submission.token.ok_or(AdmissionError::Forbidden)?,
         project,
         &submission.intent,
     )
     .await?;
-    tracker(&submission.config, &submission.intent).await
+    tracker_bound(&submission.config, &submission.intent, None).await
 }
 
 /// Rechecked just before actual job spawn; never returns a permit for legacy input.

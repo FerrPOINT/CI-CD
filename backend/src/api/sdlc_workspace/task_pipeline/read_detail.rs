@@ -26,6 +26,7 @@ fn bind_read(
         return Err(ApiError::forbidden());
     }
     identity.bind(&stored.context, record.project_id, &record.intent)
+        .map_err(Into::into)
 }
 
 fn bound_detail(

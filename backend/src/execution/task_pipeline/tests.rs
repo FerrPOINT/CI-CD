@@ -349,6 +349,6 @@ async fn tracker_transport_is_readonly_bounded_and_has_no_task_expiry() {
         }),
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    assert!(tracker(&config, &intent).await.unwrap().is_none());
+    assert!(tracker_bound(&config, &intent, None).await.unwrap().is_none());
     server.abort();
 }

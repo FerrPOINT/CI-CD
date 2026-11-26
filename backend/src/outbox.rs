@@ -197,7 +197,7 @@ async fn deliver_merge_ci(
         ),
     )
     .await
-    .map_err(|error| error.message)?;
+    .map_err(|error| crate::api::ApiError::from(error).message)?;
     Ok(())
 }
 
@@ -1374,7 +1374,8 @@ async fn process_pending_schedule_fires(pool: &PgPool, git_root: &Path) -> usize
                 git_root,
             ),
         )
-        .await;
+        .await
+        .map_err(crate::api::ApiError::from);
         match pipeline {
             Ok(outcome) => {
                 let _ = sqlx::query(

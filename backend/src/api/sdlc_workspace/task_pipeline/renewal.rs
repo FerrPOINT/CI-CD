@@ -56,6 +56,7 @@ impl RenewalRequest {
         digest(&json!({"project":project,"pipeline":pipeline,"owner":owner,
             "key":self.renewal_key,"predecessor":self.predecessor_fingerprint,
             "context":self.credential_context,"replacement":cicd_app::auth::hash_token(&self.replacement_token)}))
+            .map_err(Into::into)
     }
 }
 
@@ -190,6 +191,7 @@ async fn live_context(
         Some(&stored.context),
     )
     .await
+    .map_err(Into::into)
 }
 
 /// Mount on exact System-classified routes: these handlers perform their own P authentication.

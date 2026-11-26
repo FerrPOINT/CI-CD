@@ -17,6 +17,12 @@ use uuid::Uuid;
 pub(crate) enum TrackerReadError {
     #[error("Tracker denied the requested context")]
     Denied,
+    #[error("workspace_task_not_in_project")]
+    TaskNotInProject,
+    #[error("{0}")]
+    ContextChanged(&'static str),
+    #[error("workspace_tracker_context_invalid")]
+    InvalidContext,
     #[error("workspace_tracker_reader_unavailable")]
     Unavailable,
     #[error(transparent)]
@@ -37,7 +43,7 @@ pub(crate) async fn read_task(
     tracker_instance: Uuid,
     project: Uuid,
     identifier: &str,
-) -> Result<(Uuid, String), ApiError> {
+) -> Result<(Uuid, String), TrackerReadError> {
     let (client, base, token) = reader(config, space.registry_instance_id, tracker_instance).await?;
     tokio::time::timeout(
         Duration::from_secs(3),
@@ -52,7 +58,7 @@ pub(crate) async fn read_task(
         ),
     )
     .await
-    .map_err(|_| unavailable())?
+    .map_err(|_| TrackerReadError::Unavailable)?
 }
 
 async fn reader(
@@ -115,7 +121,8 @@ pub(crate) async fn read_namespace_task(
         resolve(&client, &base, &token, &space, tracker, None, identifier),
     )
     .await
-    .map_err(|_| unavailable())?
+    .map_err(|_| TrackerReadError::Unavailable)?
+    .map_err(Into::into)
 }
 
 pub(super) async fn read_assignment(
@@ -172,12 +179,12 @@ pub(super) async fn read_assignment(
     Ok((assignment, preparation, tested_pull_requests))
 }
 
-async fn read_reply(request: reqwest::RequestBuilder, token: &str) -> Result<Value, ApiError> {
+async fn read_reply(request: reqwest::RequestBuilder, token: &str) -> Result<Value, TrackerReadError> {
     read_bounded_reply(request, token, 262144)
         .await
         .map_err(|error| match error {
-            TrackerReadError::Denied => ApiError::bad_request("workspace_task_not_in_project"),
-            error => error.into(),
+            TrackerReadError::Denied => TrackerReadError::TaskNotInProject,
+            error => error,
         })
 }
 
@@ -391,7 +398,7 @@ async fn resolve(
     tracker_instance: Uuid,
     project: Option<Uuid>,
     identifier: &str,
-) -> Result<(Uuid, String), ApiError> {
+) -> Result<(Uuid, String), TrackerReadError> {
     let selector = match identifier.parse::<Uuid>() {
         Ok(task_id) => ProjectSpaceOwnerSelector::Task {
             task: TaskRef { tracker_instance_id: tracker_instance, task_id },
@@ -407,11 +414,11 @@ async fn resolve(
     };
     let proof = owner_readback(client, base, token, &query).await?;
     if project.is_some_and(|expected| expected != proof.project.project_id) {
-        return Err(ApiError::conflict("workspace_task_context_changed"));
+        return Err(TrackerReadError::ContextChanged("workspace_task_context_changed"));
     }
     match (proof.task, proof.task_key) {
         (Some(task), Some(key)) => Ok((task.task_id, key)),
-        _ => Err(unavailable()),
+        _ => Err(TrackerReadError::Unavailable),
     }
 }
 
@@ -420,16 +427,19 @@ async fn owner_readback(
     base: &Url,
     token: &str,
     query: &ProjectSpaceOwnerQuery,
-) -> Result<ProjectSpaceOwnerReadback, ApiError> {
+) -> Result<ProjectSpaceOwnerReadback, TrackerReadError> {
     let tracker = query.selector.tracker_instance_id();
     if !query.valid_for(tracker) {
-        return Err(ApiError::bad_request("workspace_tracker_context_invalid"));
+        return Err(TrackerReadError::InvalidContext);
     }
-    let url = base.join("api/v2/project-contexts/readback").map_err(|_| unavailable())?;
+    let url = base
+        .join("api/v2/project-contexts/readback")
+        .map_err(|_| TrackerReadError::Unavailable)?;
     let value = read_reply(client.post(url).json(query), token).await?;
-    let proof: ProjectSpaceOwnerReadback = serde_json::from_value(value).map_err(|_| unavailable())?;
+    let proof: ProjectSpaceOwnerReadback =
+        serde_json::from_value(value).map_err(|_| TrackerReadError::Unavailable)?;
     if !proof.valid_for(query, tracker, chrono::Utc::now().timestamp()) {
-        return Err(ApiError::conflict("workspace_tracker_context_changed"));
+        return Err(TrackerReadError::ContextChanged("workspace_tracker_context_changed"));
     }
     Ok(proof)
 }
@@ -463,7 +473,7 @@ mod tests {
             assert!(matches!(denied, TrackerReadError::Denied));
             let catalog = ApiError::from(denied);
             assert_eq!(catalog.status, axum::http::StatusCode::FORBIDDEN);
-            let task = read_reply(request(), "fixture-reader").await.unwrap_err();
+            let task = ApiError::from(read_reply(request(), "fixture-reader").await.unwrap_err());
             assert_eq!(task.status, axum::http::StatusCode::BAD_REQUEST);
             assert_eq!(task.message, "workspace_task_not_in_project");
         }
@@ -546,7 +556,7 @@ mod tests {
             if changed == "none" {
                 assert_eq!(result.unwrap(), (task, key));
             } else {
-                let error = result.unwrap_err();
+                let error = ApiError::from(result.unwrap_err());
                 assert!(!error.message.contains("fixture-namespace-reader"));
             }
         }

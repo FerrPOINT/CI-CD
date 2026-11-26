@@ -460,7 +460,7 @@ pub(crate) async fn detail(
 pub(crate) async fn workspace_space<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     repository: Uuid,
-) -> Result<SpaceRef, ApiError> {
+) -> Result<SpaceRef, crate::space_admission::CatalogError> {
     Ok(catalog::project_source_group(executor, repository).await?.space)
 }
 
