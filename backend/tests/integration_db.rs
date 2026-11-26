@@ -15,6 +15,8 @@ mod pull_fixture;
 
 #[path = "support/pipeline_reports.rs"]
 mod pipeline_reports;
+#[path = "support/pipeline_recipe_fixture.rs"]
+mod pipeline_recipe_fixture;
 
 use axum::{
     body::{Body, to_bytes},
@@ -23,6 +25,7 @@ use axum::{
 use base64::Engine;
 use chrono::{Duration, Timelike, Utc};
 use pdlc_shared::space_lifecycle::DesiredSpaceState;
+use pipeline_recipe_fixture::{commit_pipeline_recipe, run_git};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgPoolOptions;
 use std::str::FromStr;
@@ -1541,6 +1544,23 @@ async fn scoped_api_tokens_limit_project_routes_and_soft_revoke() {
         .unwrap();
 }
 
+async fn seed_current_execution_plan(pool: &sqlx::PgPool, pipeline_id: Uuid, job_key: &str) {
+    let raw_plan = format!("version: 1\njobs:\n  {job_key}:\n    commands: [echo ok]\n");
+    let plan = serde_json::json!({"format": "v1-dag", "version": 1, "jobs": [{"key": job_key}]});
+    sqlx::query(
+        "INSERT INTO pipeline_plans (pipeline_id, config_source, parser_version, git_ref, config_sha256, plan_sha256, raw_config, plan)
+         VALUES ($1, 'repository', 'forge-dsl/1.0.0', 'main', $2, $3, $4, $5)",
+    )
+    .bind(pipeline_id)
+    .bind(format!("{:x}", Sha256::digest(&raw_plan)))
+    .bind(format!("{:x}", Sha256::digest(serde_json::to_vec(&plan).unwrap())))
+    .bind(raw_plan)
+    .bind(plan)
+    .execute(pool)
+    .await
+    .expect("insert the current execution plan for the job fixture");
+}
+
 #[tokio::test]
 async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job() {
     let pool = test_pool().await;
@@ -1728,20 +1748,7 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
     .execute(&pool)
     .await
     .expect("insert pipeline");
-    let raw_plan = "version: 1\njobs:\n  compile:\n    commands: [echo ok]\n";
-    let plan = serde_json::json!({"format": "v1-dag", "version": 1, "jobs": [{"key": "compile"}]});
-    sqlx::query(
-        "INSERT INTO pipeline_plans (pipeline_id, config_source, parser_version, git_ref, config_sha256, plan_sha256, raw_config, plan)
-         VALUES ($1, 'repository', 'forge-dsl/1.0.0', 'main', $2, $3, $4, $5)",
-    )
-    .bind(pipeline_id)
-    .bind(format!("{:x}", Sha256::digest(raw_plan)))
-    .bind(format!("{:x}", Sha256::digest(serde_json::to_vec(&plan).unwrap())))
-    .bind(raw_plan)
-    .bind(plan)
-    .execute(&pool)
-    .await
-    .expect("insert the execution plan required by runner claim");
+    seed_current_execution_plan(&pool, pipeline_id, "compile").await;
     sqlx::query(
         "INSERT INTO stages (id, pipeline_id, name, position, status) \
          VALUES ($1, $2, 'build', 0, 'queued')",
@@ -3433,49 +3440,13 @@ async fn git_smart_http_uses_project_membership_when_auth_enabled() {
     let _ = tokio::fs::remove_dir_all(&root).await;
 }
 
-async fn commit_pipeline_recipe(worktree: &std::path::Path, recipe: &str) {
-    tokio::fs::write(worktree.join(".forge-ci.yml"), recipe)
-        .await
-        .expect("write pipeline fixture recipe");
-    let worktree = worktree.to_str().unwrap();
-    run_git(&["-C", worktree, "add", ".forge-ci.yml"], None).await;
-    run_git(
-        &[
-            "-C", worktree, "-c", "user.name=Forge CI", "-c", "user.email=ci@example.invalid",
-            "commit", "--quiet", "-m", "fixture recipe",
-        ],
-        None,
-    )
-    .await;
-}
-
 async fn pipeline_recipe_project(
     pool: &sqlx::PgPool,
     recipe: &str,
 ) -> (tempfile::TempDir, Uuid, std::path::PathBuf, std::path::PathBuf) {
     let root = tempfile::tempdir().expect("owned Git fixture");
-    let worktree = root.path().join("worktree");
-    let repository_id = Uuid::new_v4();
-    let name = format!("it_recipe_{}", repository_id.simple());
-    let bare_repo = root.path().join(format!("{name}.git"));
-    run_git(&["init", "--quiet", "--initial-branch=main"], Some(&worktree)).await;
-    commit_pipeline_recipe(&worktree, recipe).await;
-    run_git(&["clone", "--bare", "--quiet", worktree.to_str().unwrap()], Some(&bare_repo)).await;
-    sqlx::query("INSERT INTO repositories (id, name) VALUES ($1, $2)")
-        .bind(repository_id)
-        .bind(&name)
-        .execute(pool)
-        .await
-        .expect("register bare fixture repository");
-    let project_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO projects (id, name, repository_url, repository_id) VALUES ($1, $2, $3, $4)")
-        .bind(project_id)
-        .bind(format!("it-recipe-{project_id}"))
-        .bind(format!("http://127.0.0.1/git/{name}.git"))
-        .bind(repository_id)
-        .execute(pool)
-        .await
-        .expect("insert project");
+    let (project_id, worktree, bare_repo) =
+        pipeline_recipe_fixture::project(pool, root.path(), recipe).await;
     (root, project_id, worktree, bare_repo)
 }
 
@@ -3933,22 +3904,6 @@ jobs:
 
     fixture_cleanup::projects(&pool).await;
     let _ = tokio::fs::remove_dir_all(&root).await;
-}
-
-async fn run_git(args: &[&str], path_arg: Option<&std::path::Path>) {
-    let mut command = tokio::process::Command::new("git");
-    command.args(args);
-    if let Some(path) = path_arg {
-        command.arg(path);
-    }
-    let output = command.output().await.expect("run git command");
-    assert!(
-        output.status.success(),
-        "git {:?} failed: {}{}",
-        args,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
 }
 
 #[tokio::test]
@@ -4474,6 +4429,7 @@ async fn job_retry_preserves_attempt_logs_and_appends_to_new_attempt() {
     .execute(&pool)
     .await
     .expect("insert pipeline");
+    seed_current_execution_plan(&pool, pipeline_id, "compile").await;
     sqlx::query(
         "INSERT INTO stages (id, pipeline_id, name, position, status) \
          VALUES ($1, $2, 'build', 0, 'failed')",
@@ -4629,6 +4585,7 @@ async fn retry_waits_for_embedded_execution_reservation_release() {
             .execute(&pool).await.expect("insert project");
         sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,status,finished_at) VALUES($1,$2,'main','failed',now())")
             .bind(pipeline).bind(project).execute(&pool).await.expect("insert pipeline");
+        seed_current_execution_plan(&pool, pipeline, &format!("job-{job}")).await;
         sqlx::query("INSERT INTO stages(id,pipeline_id,name,position,status) VALUES($1,$2,'build',0,'failed')")
             .bind(stage).bind(pipeline).execute(&pool).await.expect("insert stage");
         for (id, position, status) in [(job, 0, "canceled"), (sibling, 1, "running")] {
@@ -4761,6 +4718,7 @@ async fn manual_job_start_materializes_queue_row() {
     .execute(&pool)
     .await
     .expect("insert pipeline");
+    seed_current_execution_plan(&pool, pipeline_id, "deploy-prod").await;
     sqlx::query(
         "INSERT INTO stages (id, pipeline_id, name, position, status) \
          VALUES ($1, $2, 'deploy', 0, 'queued')",
@@ -5313,6 +5271,7 @@ async fn cancel_pipeline_signals_external_runner_until_confirmed() {
     .execute(&pool)
     .await
     .expect("insert pipeline");
+    seed_current_execution_plan(&pool, pipeline_id, "compile").await;
     sqlx::query(
         "INSERT INTO stages (id, pipeline_id, name, position, status) \
          VALUES ($1, $2, 'build', 0, 'running')",

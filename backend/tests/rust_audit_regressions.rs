@@ -10,6 +10,9 @@ use sqlx::{PgPool, postgres::PgPoolOptions};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+#[path = "support/pipeline_recipe_fixture.rs"]
+mod pipeline_recipe_fixture;
+
 struct Fixture {
     pool: PgPool,
     control: PgPool,
@@ -17,6 +20,7 @@ struct Fixture {
     tokens: Vec<String>,
     users: Vec<Uuid>,
     schema: String,
+    git_root: tempfile::TempDir,
 }
 impl Fixture {
     async fn new() -> Self {
@@ -60,11 +64,13 @@ impl Fixture {
         .await
         .unwrap();
         let mut config = cicd::config::RuntimeConfig::test_default();
+        let git_root = tempfile::tempdir().expect("owned Git fixture");
+        config.git.root = git_root.path().to_path_buf();
         config.auth.secret = Some("rust-audit-owned-fixture-secret-only".into());
         config.secrets.key = Some([7; 32]);
         let app = cicd::api::app_with_git_and_config(
             Some(pool.clone()),
-            cicd::git_host::GitConfig::default(),
+            config.git.to_git_config(),
             None,
             config,
         )
@@ -115,6 +121,7 @@ impl Fixture {
             tokens,
             users,
             schema,
+            git_root,
         }
     }
     async fn request(
@@ -143,15 +150,9 @@ impl Fixture {
             .unwrap()
     }
     async fn project(&self) -> Uuid {
-        let id = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO projects(id,name,repository_url,default_branch) VALUES($1,$2,'','main')",
-        )
-        .bind(id)
-        .bind(format!("audit-{id}"))
-        .execute(&self.pool)
-        .await
-        .unwrap();
+        let recipe = "version: 1\njobs:\n  build:\n    commands: [echo audit]\n";
+        let (id, _, _) =
+            pipeline_recipe_fixture::project(&self.pool, self.git_root.path(), recipe).await;
         id
     }
     async fn pipeline(&self, project: Uuid) -> (Uuid, Uuid, Uuid) {
@@ -163,8 +164,10 @@ impl Fixture {
                 json!({"git_ref":"main"}),
             )
             .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let pipeline: Uuid = body(response).await["pipeline"]["id"]
+        let status = response.status();
+        let result = body(response).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        let pipeline: Uuid = result["pipeline"]["id"]
             .as_str()
             .unwrap()
             .parse()
