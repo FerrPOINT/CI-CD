@@ -9,9 +9,8 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use cicd_infra::{
-    project_access::view_repository_predicate,
     read_snapshot,
-    workspace_spaces::{self as store, LISTED_SPACE_STATE, WorkspaceSummary},
+    workspace_spaces::{self as store, WorkspaceSpace, WorkspaceSpacePage, WorkspaceSummary},
 };
 use pdlc_auth_core::service_bridge::{SpaceAdmissionError, SpaceCatalogClient};
 use pdlc_shared::{
@@ -62,23 +61,6 @@ pub(crate) async fn view_spaces(
     Ok(response)
 }
 
-#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct WorkspaceSpace {
-    pub registry_instance_id: Uuid,
-    pub space_id: Uuid,
-    pub slug: String,
-    pub name: String,
-    pub state: String,
-    pub group_id: Option<Uuid>,
-    pub group_slug: Option<String>,
-    pub repositories: Option<i64>,
-    pub latest_status: Option<String>,
-}
-#[derive(Serialize, utoipa::ToSchema)]
-pub struct WorkspaceSpacePage {
-    pub items: Vec<WorkspaceSpace>,
-    pub total: i64,
-}
 #[derive(Default, Deserialize, utoipa::IntoParams)]
 pub struct WorkspaceQuery {
     pub view_spaces: Option<String>,
@@ -283,17 +265,6 @@ async fn space_group<'e>(db: impl sqlx::PgExecutor<'e>, catalog: &CatalogRead, s
         .map_err(ApiError::internal)?
         .ok_or_else(ApiError::not_found)
 }
-const SPACE_COLUMNS: &str = "c.registry_instance_id,c.space_id,c.group_id,c.state,
-    c.command#>>'{metadata,name}' AS name,c.command#>>'{metadata,slug}' AS slug,g.slug AS group_slug";
-const SPACE_ROWS: &str = "FROM forge_space_catalog c LEFT JOIN git_groups g ON g.id=c.group_id";
-
-fn space_metrics(scope: &str) -> String {
-    format!("(SELECT count(*) FROM repository_catalog r WHERE r.group_id=c.group_id {scope}) AS repositories,
-    (SELECT pl.status FROM pipelines pl JOIN projects p ON p.id=pl.project_id
-     JOIN repository_catalog r ON r.id=p.repository_id WHERE r.group_id=c.group_id {scope}
-     ORDER BY pl.created_at DESC,pl.id DESC LIMIT 1) AS latest_status")
-}
-
 #[derive(Deserialize, utoipa::IntoParams)]
 pub(crate) struct WorkspaceListQuery {
     view_spaces: Option<String>,
@@ -321,29 +292,22 @@ pub(crate) async fn list(
     ).await?;
     let mut catalog = catalog.select_view(&view, scope.as_ref())?;
     let spaces = local_space_ids(&catalog, registry);
-    let filter = format!(" WHERE c.registry_instance_id=$1 AND c.space_id=ANY($2::uuid[]) AND {LISTED_SPACE_STATE}
-        AND position($3 in lower((c.command#>>'{{metadata,name}}') || ' ' || (c.command#>>'{{metadata,slug}}')))>0");
-    let page_sql = format!(
-        "SELECT {SPACE_COLUMNS}, NULL::bigint AS repositories, NULL::text AS latest_status
-         {SPACE_ROWS}{filter} ORDER BY name,c.space_id LIMIT $4 OFFSET $5",
-    );
-    let limit = query.limit.unwrap_or(50).clamp(1, 100);
-    let offset = query.offset.unwrap_or(0).max(0);
-    let page = || sqlx::query_as::<_, WorkspaceSpace>(&page_sql)
-        .bind(registry).bind(&spaces).bind(&search).bind(limit).bind(offset);
-    let probe = |ids: Vec<Uuid>| sqlx::query_scalar(
-        "SELECT r.id FROM repository_catalog r JOIN forge_space_catalog c USING(group_id)
-         WHERE c.registry_instance_id=$1 AND c.space_id=ANY($2) LIMIT $3",
-    ).bind(registry).bind(ids).bind(REPOSITORY_CANDIDATE_PROBE);
-
+    let page = store::SpacePage {
+        registry,
+        spaces: &spaces,
+        search: &search,
+        limit: query.limit.unwrap_or(50).clamp(1, 100),
+        offset: query.offset.unwrap_or(0).max(0),
+    };
     let mut candidates = None;
     if let Some(scope) = scope.as_ref().filter(|_| include_metrics) {
-        let preview = page().fetch_all(pool).await.map_err(ApiError::internal)?;
+        let preview = page.items(pool).await.map_err(ApiError::internal)?;
         let ids: Vec<_> = preview.iter().map(|item| item.space_id).collect();
         candidates = if ids.is_empty() {
             Some(Vec::new())
         } else {
-            let repos = probe(ids).fetch_all(pool).await.map_err(ApiError::internal)?;
+            let repos = store::repository_candidates(pool, registry, &ids, REPOSITORY_CANDIDATE_PROBE)
+                .await.map_err(ApiError::internal)?;
             let candidates = bounded_repository_candidates(repos);
             catalog = crate::space_admission::with_view_metrics(
                 catalog, &view, scope, candidates.clone(),
@@ -352,33 +316,19 @@ pub(crate) async fn list(
         };
     }
     let mut tx = read_snapshot(pool).await.map_err(ApiError::internal)?;
-    let mut items = page().fetch_all(&mut *tx).await.map_err(ApiError::internal)?;
-    let total = sqlx::query_scalar(&format!("SELECT count(*) FROM forge_space_catalog c{filter}"))
-        .bind(registry).bind(&spaces).bind(search)
-        .fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
+    let mut items = page.items(&mut *tx).await.map_err(ApiError::internal)?;
+    let total = page.total(&mut *tx).await.map_err(ApiError::internal)?;
 
     if include_metrics && !items.is_empty() {
         let ids: Vec<_> = items.iter().map(|item| item.space_id).collect();
         if let Some(expected) = candidates.as_deref() {
-            check_repository_candidates(
-                expected, &probe(ids.clone()).fetch_all(&mut *tx).await.map_err(ApiError::internal)?,
-            )?;
+            let actual = store::repository_candidates(
+                &mut *tx, registry, &ids, REPOSITORY_CANDIDATE_PROBE,
+            ).await.map_err(ApiError::internal)?;
+            check_repository_candidates(expected, &actual)?;
         }
-        let (groups, repositories) = catalog.view_bindings();
-        let fields = space_metrics(&format!("AND {}", view_repository_predicate(3, 4)));
-        let metrics: Vec<(Uuid, i64, Option<String>)> = sqlx::query_as(&format!(
-            "SELECT c.space_id,{fields} FROM forge_space_catalog c
-             WHERE c.registry_instance_id=$1 AND c.space_id=ANY($2::uuid[])",
-        )).bind(registry).bind(&ids).bind(groups).bind(repositories)
-            .fetch_all(&mut *tx).await.map_err(ApiError::internal)?;
-        let mut metrics: std::collections::HashMap<_, _> = metrics.into_iter()
-            .map(|(id, repositories, status)| (id, (repositories, status))).collect();
-        for item in &mut items {
-            if let Some((repositories, status)) = metrics.remove(&item.space_id) {
-                item.repositories = Some(repositories);
-                item.latest_status = status;
-            }
-        }
+        store::fill_metrics(&mut *tx, registry, &ids, catalog.view_bindings(), &mut items)
+            .await.map_err(ApiError::internal)?;
     }
     tx.commit().await.map_err(ApiError::internal)?;
     catalog.response(Json(WorkspaceSpacePage { items, total }).into_response())
@@ -400,12 +350,9 @@ pub(crate) async fn get(
     if !catalog.spaces.contains(&reference) {
         return Err(ApiError::not_found());
     }
-    let fields = space_metrics("");
-    let item: WorkspaceSpace = sqlx::query_as(&format!(
-        "SELECT {SPACE_COLUMNS},{fields} {SPACE_ROWS} WHERE c.registry_instance_id=$1 AND c.space_id=$2"
-    ))
-    .bind(registry).bind(space).fetch_optional(pool).await.map_err(ApiError::internal)?
-    .ok_or_else(ApiError::not_found)?;
+    let item = store::get(pool, registry, space)
+        .await.map_err(ApiError::internal)?
+        .ok_or_else(ApiError::not_found)?;
     catalog.response(Json(item).into_response())
 }
 
@@ -426,15 +373,12 @@ pub(crate) async fn summary(
     let mut requested = view.spaces.clone().unwrap_or_default();
     requested.push(space.clone());
     let (registries, spaces) = crate::space_admission::space_ref_columns(view.spaces.as_deref());
-    let space_filter = cicd_infra::project_access::candidate_space_predicate("c", 3);
-    let probe_sql = format!(
-        "SELECT r.id FROM repository_catalog r JOIN forge_space_catalog c USING(group_id)
-         WHERE c.registry_instance_id=$1 AND c.space_id=$2 AND {space_filter} LIMIT $5"
-    );
-    let probe = || sqlx::query_scalar(&probe_sql).bind(registry).bind(namespace)
-        .bind(registries.as_deref()).bind(spaces.as_deref()).bind(REPOSITORY_CANDIDATE_PROBE);
+    let candidate_scope = (registries.as_deref(), spaces.as_deref());
     let repository_ids = if view.projects.as_ref().is_some_and(|projects| !projects.is_empty()) {
-        bounded_repository_candidates(probe().fetch_all(pool).await.map_err(ApiError::internal)?)
+        let ids = store::scoped_repository_candidates(
+            pool, registry, namespace, candidate_scope, REPOSITORY_CANDIDATE_PROBE,
+        ).await.map_err(ApiError::internal)?;
+        bounded_repository_candidates(ids)
     } else { None };
     let (catalog, scope) = crate::space_admission::read_view_scope(
         pool, &identity, configured, Some(requested), &view,
@@ -442,9 +386,10 @@ pub(crate) async fn summary(
     ).await?;
     let mut tx = read_snapshot(pool).await.map_err(ApiError::internal)?;
     if let Some(expected) = repository_ids.as_deref() {
-        check_repository_candidates(
-            expected, &probe().fetch_all(&mut *tx).await.map_err(ApiError::internal)?,
-        )?;
+        let actual = store::scoped_repository_candidates(
+            &mut *tx, registry, namespace, candidate_scope, REPOSITORY_CANDIDATE_PROBE,
+        ).await.map_err(ApiError::internal)?;
+        check_repository_candidates(expected, &actual)?;
     }
     let group = space_group(&mut *tx, &catalog, space.clone()).await?;
     let catalog = catalog.select_view(&view, scope.as_ref())?;
