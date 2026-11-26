@@ -1275,13 +1275,13 @@ async fn pr_action_owned(
                 &attempt.target_ref,
                 &attempt.merge_oid,
             );
-            crate::delivery_configs::push_decision_for_ref(
+            cicd_infra::delivery_configs::push_decision(
                 pool,
                 repository_id,
                 Some(&key),
                 Some(&attempt.target_ref),
             )
-            .await?;
+            .await.map_err(ApiError::internal)?;
             require_write(write.as_ref())?;
             transaction
                 .commit()

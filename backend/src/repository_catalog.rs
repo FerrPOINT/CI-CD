@@ -104,7 +104,7 @@ async fn read_page(
         crate::space_admission::catalog_read(pool, identity.clone()).await?
     };
     let (registries, spaces) = crate::space_admission::space_ref_columns(view.spaces.as_deref());
-    let space_filter = crate::space_admission::candidate_space_predicate("c", 5);
+    let space_filter = cicd_infra::project_access::candidate_space_predicate("c", 5);
     let probe_sql = format!("SELECT r.id {filters} AND {space_filter} LIMIT $7");
     let probe = || sqlx::query_scalar(&probe_sql)
         .bind(page.group_id).bind(search).bind(managed).bind(sync_available)
@@ -849,7 +849,7 @@ pub(crate) async fn connect_delivery(
     identity: Option<axum::Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    if !crate::delivery_configs::configuration_visible(pool, project, &claims).await? {
+    if !cicd_infra::delivery_configs::configuration_visible(pool, project, claims.role == "admin", claims.sub).await.map_err(ApiError::internal)? {
         return Err(ApiError::not_found());
     }
     let mut tx = catalog_write_lease(&state, id).await?;

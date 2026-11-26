@@ -594,7 +594,7 @@ async fn deliver_event(
         .await
         .map_err(|_| Error::Unavailable("Git storage недоступен"))?;
     let key = crate::git_host::git_push_idempotency_key(&storage, &reference.ref_name, sha);
-    let project = crate::delivery_configs::push_decision_for_ref(
+    let project = cicd_infra::delivery_configs::push_decision(
         &store.pool,
         repository,
         Some(&key),

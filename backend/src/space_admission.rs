@@ -277,14 +277,6 @@ pub(crate) fn space_ref_columns(
     }
 }
 
-pub(crate) fn candidate_space_predicate(alias: &str, registries: usize) -> String {
-    let spaces = registries + 1;
-    format!(
-        "(${registries}::uuid[] IS NULL OR ({alias}.registry_instance_id,{alias}.space_id) IN
-            (SELECT * FROM unnest(${registries}::uuid[],${spaces}::uuid[])))"
-    )
-}
-
 pub(crate) async fn read_catalog(
     pool: &PgPool,
     identity: &crate::api::authz_mw::VerifiedRequestIdentity,

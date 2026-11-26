@@ -1123,13 +1123,13 @@ async fn process_git_push(
         })));
     }
     let idempotency_key = git_push_idempotency_key(name, ref_name, new_rev);
-    let project_id = crate::delivery_configs::push_decision_for_ref(
+    let project_id = cicd_infra::delivery_configs::push_decision(
         pool,
         repository_id,
         Some(&idempotency_key),
         Some(ref_name),
     )
-    .await?;
+    .await.map_err(ApiError::internal)?;
     match project_id {
         Some(project_id) => {
             let outcome = crate::execution::pipeline_trigger::create_pipeline_at_commit(

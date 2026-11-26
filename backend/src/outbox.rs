@@ -69,22 +69,17 @@ pub(crate) async fn enqueue_merge_ci(
     let key = crate::git_host::git_push_idempotency_key(storage, reference, commit_sha);
     // Reuse the canonical, immutable push decision rather than re-evaluating
     // current policy on delivery. A rejected merge can leave only this intent.
-    let Some(configuration_id) = crate::delivery_configs::push_decision_for_ref(
+    let Some(configuration_id) = cicd_infra::delivery_configs::push_decision(
         pool,
         repository_id,
         Some(&key),
         Some(reference),
     )
-    .await?
+    .await.map_err(ApiError::internal)?
     else {
         return Ok(());
     };
-    let matches: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND repository_id=$2)",
-    )
-    .bind(configuration_id)
-    .bind(repository_id)
-    .fetch_one(&mut *connection)
+    let matches: bool = cicd_infra::projects::belongs_to_repository(&mut *connection, configuration_id, repository_id)
     .await
     .map_err(ApiError::internal)?;
     if !matches {
@@ -150,12 +145,7 @@ async fn deliver_merge_ci(
     {
         return Err("invalid merge CI version or commit".to_string());
     }
-    let matches: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND repository_id=$2)",
-    )
-    .bind(configuration_id)
-    .bind(trigger.repository_id)
-    .fetch_one(pool)
+    let matches: bool = cicd_infra::projects::belongs_to_repository(pool, configuration_id, trigger.repository_id)
     .await
     .map_err(|error| error.to_string())?;
     if !matches {

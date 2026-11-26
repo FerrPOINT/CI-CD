@@ -10735,7 +10735,7 @@ async fn workspace_push_decision_survives_policy_changes_and_disabled_replays() 
         sqlx::query("INSERT INTO projects(id,name,repository_id,repository_url) VALUES($1,$2,$3,'https://example.test/api.git')").bind(id).bind(name).bind(repository).execute(&pool).await.unwrap();
     }
     assert_eq!(
-        cicd::delivery_configs::push_decision(&pool, repository, Some("disabled-event"))
+        cicd_infra::delivery_configs::push_decision(&pool, repository, Some("disabled-event"), None)
             .await
             .unwrap(),
         None
@@ -10749,8 +10749,8 @@ async fn workspace_push_decision_survives_policy_changes_and_disabled_replays() 
     .await
     .unwrap();
     let (a, b) = tokio::join!(
-        cicd::delivery_configs::push_decision(&pool, repository, Some("first-event")),
-        cicd::delivery_configs::push_decision(&pool, repository, Some("first-event"))
+        cicd_infra::delivery_configs::push_decision(&pool, repository, Some("first-event"), None),
+        cicd_infra::delivery_configs::push_decision(&pool, repository, Some("first-event"), None)
     );
     assert_eq!(a.unwrap(), Some(first));
     assert_eq!(b.unwrap(), Some(first));
@@ -10761,19 +10761,19 @@ async fn workspace_push_decision_survives_policy_changes_and_disabled_replays() 
         .await
         .unwrap();
     assert_eq!(
-        cicd::delivery_configs::push_decision(&pool, repository, Some("first-event"))
+        cicd_infra::delivery_configs::push_decision(&pool, repository, Some("first-event"), None)
             .await
             .unwrap(),
         Some(first)
     );
     assert_eq!(
-        cicd::delivery_configs::push_decision(&pool, repository, Some("disabled-event"))
+        cicd_infra::delivery_configs::push_decision(&pool, repository, Some("disabled-event"), None)
             .await
             .unwrap(),
         None
     );
     assert_eq!(
-        cicd::delivery_configs::push_decision(&pool, repository, Some("second-event"))
+        cicd_infra::delivery_configs::push_decision(&pool, repository, Some("second-event"), None)
             .await
             .unwrap(),
         Some(second)

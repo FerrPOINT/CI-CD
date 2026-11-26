@@ -12,6 +12,7 @@ tokio::task_local! {
 pub(crate) mod audit_routes;
 pub(crate) mod auth_routes;
 pub(crate) mod authz_mw;
+pub(crate) mod delivery_config_routes;
 pub(crate) mod dto;
 pub(crate) mod identity_deletion;
 pub(crate) mod jobs_routes;
@@ -93,7 +94,7 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::workspace_spaces::all_summary,
         crate::repository_catalog::all,
         crate::space_admission::human_window,
-        crate::delivery_configs::readback,
+        delivery_config_routes::readback,
         crate::workspace_spaces::list,
         crate::workspace_spaces::view_projects,
         crate::workspace_spaces::view_spaces,
@@ -103,12 +104,12 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::workspace_spaces::deployments,
         crate::workspace_spaces::repository_pipelines,
         crate::workspace_spaces::repository_deployments,
-        crate::delivery_configs::unbound,
-        crate::delivery_configs::get,
-        crate::delivery_configs::list,
-        crate::delivery_configs::create,
-        crate::delivery_configs::push_get,
-        crate::delivery_configs::push_put,
+        delivery_config_routes::unbound,
+        delivery_config_routes::get,
+        delivery_config_routes::list,
+        delivery_config_routes::create,
+        delivery_config_routes::push_get,
+        delivery_config_routes::push_put,
         crate::space_owner::apply,
         crate::space_owner::readback,
         crate::space_owner::attach_group,

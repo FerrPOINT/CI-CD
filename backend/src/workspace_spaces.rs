@@ -482,7 +482,7 @@ pub(crate) async fn summary(
     let mut requested = view.spaces.clone().unwrap_or_default();
     requested.push(space.clone());
     let (registries, spaces) = crate::space_admission::space_ref_columns(view.spaces.as_deref());
-    let space_filter = crate::space_admission::candidate_space_predicate("c", 3);
+    let space_filter = cicd_infra::project_access::candidate_space_predicate("c", 3);
     let probe_sql = format!(
         "SELECT r.id FROM repository_catalog r JOIN forge_space_catalog c USING(group_id)
          WHERE c.registry_instance_id=$1 AND c.space_id=$2 AND {space_filter} LIMIT $5"
@@ -649,7 +649,7 @@ async fn executions(
         };
     }
     let (registries, spaces) = crate::space_admission::space_ref_columns(view.spaces.as_deref());
-    let space_filter = crate::space_admission::candidate_space_predicate("c", 12);
+    let space_filter = cicd_infra::project_access::candidate_space_predicate("c", 12);
     let probe_sql = format!("SELECT DISTINCT r.id FROM {from}{filter} AND {space_filter} LIMIT $14");
     let probe = || execution_filters!(sqlx::query_scalar(&probe_sql))
         .bind(registries.as_deref()).bind(spaces.as_deref()).bind(REPOSITORY_CANDIDATE_PROBE);

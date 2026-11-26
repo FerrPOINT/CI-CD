@@ -177,3 +177,11 @@ pub fn view_repository_predicate(groups: usize, repositories: usize) -> String {
         WHERE view_repo.group_id=r.group_id AND view_repo.id=r.id
     ))")
 }
+
+pub fn candidate_space_predicate(alias: &str, registries: usize) -> String {
+    let spaces = registries + 1;
+    format!(
+        "(${registries}::uuid[] IS NULL OR ({alias}.registry_instance_id,{alias}.space_id) IN
+            (SELECT * FROM unnest(${registries}::uuid[],${spaces}::uuid[])))"
+    )
+}

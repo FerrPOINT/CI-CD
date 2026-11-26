@@ -150,14 +150,9 @@ pub async fn prepare_workspace_operation(
             .ok_or_else(|| ApiError::conflict("unknown pinned repository"))?;
     let repository =
         crate::git_host::validate_repo_name(&repository).map_err(ApiError::bad_request)?;
-    let linked = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND repository_id=$2)",
-    )
-    .bind(project)
-    .bind(request.repository_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(ApiError::internal)?;
+    let linked = cicd_infra::projects::belongs_to_repository(&mut *tx, project, request.repository_id)
+        .await
+        .map_err(ApiError::internal)?;
     if !linked {
         return Err(ApiError::conflict(
             "repository is not linked to owner project",

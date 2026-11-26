@@ -92,3 +92,15 @@ pub async fn repository_id(pool: &PgPool, project_id: Uuid) -> Result<Option<Uui
         .await
         .map(Option::flatten)
 }
+
+pub async fn belongs_to_repository<'e>(
+    db: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+    configuration: Uuid,
+    repository: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND repository_id=$2)")
+        .bind(configuration)
+        .bind(repository)
+        .fetch_one(db)
+        .await
+}

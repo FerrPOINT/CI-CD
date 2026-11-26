@@ -186,19 +186,19 @@ pub(crate) fn build_router_with_cors(
         )
         .route(
             "/api/v1/delivery-configurations",
-            get(crate::delivery_configs::unbound),
+            get(super::delivery_config_routes::unbound),
         )
         .route(
             "/api/v1/delivery-configurations/{id}",
-            get(crate::delivery_configs::get),
+            get(super::delivery_config_routes::get),
         )
         .route(
             "/api/v1/catalog/repositories/{id}/delivery-configs",
-            get(crate::delivery_configs::list).post(crate::delivery_configs::create),
+            get(super::delivery_config_routes::list).post(super::delivery_config_routes::create),
         )
         .route(
             "/api/v1/catalog/repositories/{id}/push-config",
-            get(crate::delivery_configs::push_get).put(crate::delivery_configs::push_put),
+            get(super::delivery_config_routes::push_get).put(super::delivery_config_routes::push_put),
         )
         .route(
             "/api/v1/workspace-pipelines",
@@ -218,7 +218,7 @@ pub(crate) fn build_router_with_cors(
         )
         .route(
             "/api/v1/catalog/repositories/{id}/delivery-config-operations/{operation}",
-            get(crate::delivery_configs::readback),
+            get(super::delivery_config_routes::readback),
         )
         .route("/api/v1/projects", get(list_projects).post(create_project))
         .route(
