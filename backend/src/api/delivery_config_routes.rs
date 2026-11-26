@@ -1,5 +1,5 @@
 //! Delivery configuration HTTP entry points.
-use crate::execution::delivery_config::{self as operations, CreateConfig};
+use crate::execution::delivery_config::{self as operations, CreateConfig, ReadError};
 use crate::{
     api::{ApiError, AppState},
     request_identity::VerifiedRequestIdentity,
@@ -13,6 +13,16 @@ use cicd_infra::delivery_configs::{self as store, ConfigFilters, ConfigPage, Del
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
+
+impl From<ReadError> for ApiError {
+    fn from(error: ReadError) -> Self {
+        match error {
+            ReadError::NotFound => Self::not_found(),
+            ReadError::InvalidReadback => Self::service_unavailable("invalid_delivery_readback"),
+            ReadError::Storage(source) => Self::internal(source),
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -39,18 +49,8 @@ pub async fn get(
     Path(id): Path<Uuid>,
     Extension(claims): Extension<cicd_app::auth::AccessClaims>,
 ) -> Result<Json<DeliveryConfig>, ApiError> {
-    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    if !store::configuration_visible(pool, id, claims.role == "admin", claims.sub)
-        .await
-        .map_err(ApiError::internal)?
-    {
-        return Err(ApiError::not_found());
-    }
-    store::get(pool, id)
-        .await
-        .map_err(ApiError::internal)?
-        .map(Json)
-        .ok_or_else(ApiError::not_found)
+    let configuration = operations::get(super::pool(&state)?, id, &claims).await?;
+    Ok(Json(configuration))
 }
 #[utoipa::path(get,operation_id="forge_delivery_readback",path="/api/v1/catalog/repositories/{id}/delivery-config-operations/{operation}",tag="delivery-configurations",params(("id"=Uuid,Path),("operation"=Uuid,Path)),responses((status=200,body=DeliveryConfig),(status=404,description="Original operation not found")))]
 pub async fn readback(
@@ -58,14 +58,9 @@ pub async fn readback(
     Path((id, operation)): Path<(Uuid, Uuid)>,
     Extension(claims): Extension<cicd_app::auth::AccessClaims>,
 ) -> Result<Json<DeliveryConfig>, ApiError> {
-    operations::readback(
-        state.pool.as_ref().ok_or_else(ApiError::unavailable)?,
-        id,
-        operation,
-        claims.sub,
-    )
-    .await
-    .map(Json)
+    let configuration =
+        operations::readback(super::pool(&state)?, id, operation, claims.sub).await?;
+    Ok(Json(configuration))
 }
 async fn read_configs(
     state: &AppState,

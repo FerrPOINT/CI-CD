@@ -308,6 +308,11 @@ scope запроса. `backend/src/execution/delivery_config.rs` получае�
 Пагинацию и фильтр managed проверяет
 `repository_and_configuration_catalogs_paginate_managed_records` из `integration_db`.
 
+`GET /api/v1/delivery-configurations/{id}` читает карточку и проверяет её
+видимость в одном запросе хранилища. Тот же предикат применяется при привязке
+конфигурации к репозиторию. Ошибки чтения карточки и сохранённого результата
+преобразуются в HTTP-ответы в `backend/src/api/delivery_config_routes.rs`.
+
 `backend/src/execution/delivery_config.rs` владеет созданием, чтением
 сохранённого результата и изменением push policy. Создание сначала блокирует
 исходный идентификатор команды и проверяет сохранённый ответ. При новой

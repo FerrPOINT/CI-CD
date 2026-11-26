@@ -1,5 +1,6 @@
 //! Catalog reads, command replay and admission for delivery configurations.
 
+use cicd_app::auth::AccessClaims;
 use cicd_infra::delivery_configs::{
     self as store, ConfigFilters, ConfigPage, ConfigVisibility, DeliveryConfig,
 };
@@ -91,22 +92,40 @@ pub(crate) struct CreateConfig {
     pub default_branch: String,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ReadError {
+    #[error("delivery configuration or operation is unavailable to the actor")]
+    NotFound,
+    #[error("invalid stored delivery readback")]
+    InvalidReadback,
+    #[error(transparent)]
+    Storage(#[from] sqlx::Error),
+}
+
+pub(crate) async fn get(
+    pool: &PgPool,
+    configuration: Uuid,
+    claims: &AccessClaims,
+) -> Result<DeliveryConfig, ReadError> {
+    store::get_visible(pool, configuration, claims.role == "admin", claims.sub)
+        .await?
+        .ok_or(ReadError::NotFound)
+}
+
 pub(crate) async fn readback(
     pool: &PgPool,
     repository: Uuid,
     operation: Uuid,
     actor: Uuid,
-) -> Result<DeliveryConfig, ApiError> {
+) -> Result<DeliveryConfig, ReadError> {
     let value = store::readback(pool, operation, repository, actor)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(ApiError::not_found)?;
+        .await?
+        .ok_or(ReadError::NotFound)?;
     decode_readback(value)
 }
 
-fn decode_readback(value: Value) -> Result<DeliveryConfig, ApiError> {
-    serde_json::from_value(value)
-        .map_err(|_| ApiError::service_unavailable("invalid_delivery_readback"))
+fn decode_readback(value: Value) -> Result<DeliveryConfig, ReadError> {
+    serde_json::from_value(value).map_err(|_| ReadError::InvalidReadback)
 }
 
 pub(crate) async fn create(

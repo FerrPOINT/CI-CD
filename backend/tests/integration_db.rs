@@ -10936,6 +10936,25 @@ async fn delivery_configurations_replay_and_archive_preserve_identity_and_histor
     assert_eq!(a, response_json(b).await);
     let id = a["id"].as_str().unwrap();
     let get = |path: String| Request::get(path).body(Body::empty()).unwrap();
+    let details = app
+        .clone()
+        .oneshot(get(format!("/api/v1/delivery-configurations/{id}")))
+        .await
+        .unwrap();
+    assert_eq!(details.status(), StatusCode::OK);
+    let details = response_json(details).await;
+    assert_eq!(details["id"], a["id"]);
+    assert_eq!(details["repository_name"], "delivery-group/api");
+    let missing = app
+        .clone()
+        .oneshot(get(format!(
+            "/api/v1/delivery-configurations/{}",
+            Uuid::new_v4()
+        )))
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response_json(missing).await["error"]["code"], "not_found");
     let push = response_json(
         app.clone()
             .oneshot(get(format!(

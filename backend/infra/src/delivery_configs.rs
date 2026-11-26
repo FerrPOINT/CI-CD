@@ -47,17 +47,50 @@ pub async fn push_decision(
 
     .map(Option::flatten)
 }
+const CONFIGURATION_VISIBILITY: &str = "($2
+    OR EXISTS(SELECT 1 FROM project_memberships m WHERE m.project_id=p.id AND m.user_id=$3)
+    OR EXISTS(SELECT 1 FROM tenant_memberships tm JOIN tenants t ON t.id=tm.tenant_id
+              WHERE tm.tenant_id=p.tenant_id AND tm.user_id=$3 AND t.status='active')
+    OR EXISTS(SELECT 1 FROM repository_catalog r JOIN forge_space_catalog c ON c.group_id=r.group_id
+              WHERE r.id=p.repository_id))";
+
 pub async fn configuration_visible(
     pool: &sqlx::PgPool,
     id: Uuid,
     admin: bool,
     actor: Uuid,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects p WHERE p.id=$1 AND ($2 OR EXISTS(SELECT 1 FROM project_memberships m WHERE m.project_id=p.id AND m.user_id=$3) OR EXISTS(SELECT 1 FROM tenant_memberships tm JOIN tenants t ON t.id=tm.tenant_id WHERE tm.tenant_id=p.tenant_id AND tm.user_id=$3 AND t.status='active') OR EXISTS(SELECT 1 FROM repository_catalog r JOIN forge_space_catalog c ON c.group_id=r.group_id WHERE r.id=p.repository_id)))").bind(id).bind(admin).bind(actor).fetch_one(pool).await
+    let sql = format!(
+        "SELECT EXISTS(SELECT 1 FROM projects p WHERE p.id=$1 AND {CONFIGURATION_VISIBILITY})"
+    );
+    sqlx::query_scalar(&sql)
+        .bind(id)
+        .bind(admin)
+        .bind(actor)
+        .fetch_one(pool)
+        .await
 }
 
-pub async fn get(pool: &PgPool, id: Uuid) -> Result<Option<DeliveryConfig>, sqlx::Error> {
-    sqlx::query_as("SELECT p.id,p.name,p.repository_id,p.repository_url,p.default_branch,p.max_running_jobs,p.created_at,COALESCE(g.slug||'/'||r.slug,r.slug) AS repository_name FROM projects p LEFT JOIN repository_catalog r ON r.id=p.repository_id LEFT JOIN git_groups g ON g.id=r.group_id WHERE p.id=$1").bind(id).fetch_optional(pool).await
+pub async fn get_visible(
+    pool: &PgPool,
+    id: Uuid,
+    admin: bool,
+    actor: Uuid,
+) -> Result<Option<DeliveryConfig>, sqlx::Error> {
+    let sql = format!(
+        "SELECT p.id,p.name,p.repository_id,p.repository_url,p.default_branch,p.max_running_jobs,p.created_at,
+                COALESCE(g.slug||'/'||r.slug,r.slug) AS repository_name
+         FROM projects p
+         LEFT JOIN repository_catalog r ON r.id=p.repository_id
+         LEFT JOIN git_groups g ON g.id=r.group_id
+         WHERE p.id=$1 AND {CONFIGURATION_VISIBILITY}"
+    );
+    sqlx::query_as(&sql)
+        .bind(id)
+        .bind(admin)
+        .bind(actor)
+        .fetch_optional(pool)
+        .await
 }
 
 pub async fn readback(
