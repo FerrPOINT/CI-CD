@@ -1,3 +1,4 @@
+import { readConfiguration } from "@/api/delivery-configurations";
 import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router";
 import { useState } from "react";
@@ -137,10 +138,7 @@ export function ExecutionList({
     ),
     enabled: !!applied.configuration_id,
     queryFn: ({ signal }) =>
-      api<components["schemas"]["DeliveryConfig"]>(
-        `/delivery-configurations/${applied.configuration_id}`,
-        { signal },
-      ).then(
+      readConfiguration(applied.configuration_id!, signal).then(
         (item) =>
           `${item.name}${item.repository_name ? ` · ${item.repository_name}` : ""}`,
       ),

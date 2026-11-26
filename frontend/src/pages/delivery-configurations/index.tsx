@@ -12,7 +12,7 @@ import {
   TextLink,
 } from "@pdlc/ui/ui";
 import { useViewSearch } from "@pdlc/ui/lib";
-import { useConfigurations } from "@/api/workspaces";
+import { useConfigurations } from "@/api/delivery-configurations";
 export function DeliveryConfigurationsPage() {
   const view = useViewSearch();
   const [page, setPage] = useState({ view, offset: 0 });

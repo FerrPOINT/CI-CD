@@ -27,7 +27,12 @@ import {
 import { useSessionCommand } from "@pdlc/ui/lib";
 import { api, ApiError } from "@/api/client";
 import { catalogErrorMessage } from "@/api/catalog-errors";
-import { useConfigurations, type Configuration } from "@/api/workspaces";
+import {
+  configurationKeys,
+  readConfiguration,
+  useConfigurations,
+  type Configuration,
+} from "@/api/delivery-configurations";
 import type { components } from "@/api/schema";
 import { useAuth } from "@/shared/auth/auth-provider";
 type Command = components["schemas"]["CreateConfig"];
@@ -58,14 +63,7 @@ function AdministrativeRepositoryConfigurations({
   const [pushDraft, setPushDraft] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [choiceOffset, setChoiceOffset] = useState(0);
-  const choices = useQuery({
-    queryKey: ["push-config-choices", repositoryId, search, choiceOffset],
-    queryFn: ({ signal }) =>
-      api<components["schemas"]["ConfigPage"]>(
-        `/catalog/repositories/${repositoryId}/delivery-configs?limit=50&offset=${choiceOffset}&search=${encodeURIComponent(search)}`,
-        { signal },
-      ),
-  });
+  const choices = useConfigurations(repositoryId, choiceOffset, search);
   const push = useQuery({
     queryKey: ["push-config", repositoryId],
     queryFn: ({ signal }) =>
@@ -88,24 +86,17 @@ function AdministrativeRepositoryConfigurations({
     queryKey: ["delivery-config-label", selectedPush],
     enabled: !!selectedPush,
     queryFn: ({ signal }) =>
-      api<Configuration>(`/delivery-configurations/${selectedPush}`, {
-        signal,
-      }),
+      readConfiguration(selectedPush, signal),
   });
   const selectedAttach = useQuery({
     queryKey: ["delivery-config-label", attachConfiguration],
     enabled: !!attachConfiguration,
     queryFn: ({ signal }) =>
-      api<Configuration>(`/delivery-configurations/${attachConfiguration}`, {
-        signal,
-      }),
+      readConfiguration(attachConfiguration, signal),
   });
   async function refresh() {
     await Promise.all([
-      cache.invalidateQueries({ queryKey: ["delivery-configurations"] }),
-      cache.invalidateQueries({
-        queryKey: ["push-config-choices", repositoryId],
-      }),
+      cache.invalidateQueries({ queryKey: configurationKeys.lists }),
       cache.invalidateQueries({ queryKey: ["push-config", repositoryId] }),
       cache.invalidateQueries({ queryKey: ["workspace-summary"] }),
       cache.invalidateQueries({ queryKey: ["execution-empty-configurations"] }),

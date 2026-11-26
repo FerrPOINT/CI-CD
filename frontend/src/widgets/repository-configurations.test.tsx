@@ -92,6 +92,11 @@ afterEach(() => {
 it("keeps management forms closed until requested and omits a single-page pager", async () => {
   await mount();
   await screen.findByText("Build");
+  expect(
+    vi.mocked(api).mock.calls.filter(
+      ([path]) => path === "/catalog/repositories/repo/delivery-configs?limit=50&offset=0&search=",
+    ),
+  ).toHaveLength(1);
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(
     screen.queryByRole("button", { name: "Далее" }),

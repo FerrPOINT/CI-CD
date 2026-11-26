@@ -1,8 +1,7 @@
 import { useViewSearch } from '@pdlc/ui/lib';
 import { ContentSection } from "@pdlc/ui/ui";
-import { useQuery } from "@tanstack/react-query";
-import { api } from "@/api/client";
-import type { Configuration } from "@/api/workspaces";
+import { useConfiguration } from "@/api/delivery-configurations";
+import { useNamespaceRef } from "@/widgets/namespace-context";
 import { FormEvent, useState, type ComponentProps } from "react";
 import {
   Badge,
@@ -40,11 +39,8 @@ export function PipelinesPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { projectId } = useParams<{ projectId: string }>();
-  const configQuery = useQuery({
-    queryKey: ["delivery-config", projectId],
-    queryFn: ({ signal }) =>
-      api<Configuration>(`/delivery-configurations/${projectId}`, { signal }),
-  });
+  const { ref } = useNamespaceRef();
+  const configQuery = useConfiguration(projectId, ref);
   const project = configQuery.data;
   const view = useViewSearch();
   const [paging, setPaging] = useState({ projectId, view, page: 0 });
