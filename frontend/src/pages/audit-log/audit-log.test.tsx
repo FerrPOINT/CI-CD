@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { chooseValue } from "../../test/choice";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -105,7 +106,8 @@ describe("AuditLogPage", () => {
   it("restores server filters from the URL and resets the page when they change", async () => {
     renderPage("/audit-log?offset=20&action=auth.login_failed&q=qa");
 
-    expect(await screen.findByText("2 / 3")).toBeInTheDocument();
+    expect(await screen.findByText("Страница 2 из 3")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Страница 2" })).toHaveAttribute("aria-current", "page");
     expect(mocks.listAuditLog).toHaveBeenLastCalledWith(
       {
         action: "auth.login_failed",
@@ -116,7 +118,7 @@ describe("AuditLogPage", () => {
       expect.any(AbortSignal),
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "auditLog.next" }));
+    fireEvent.click(screen.getByRole("button", { name: "Страница 3" }));
     await waitFor(() =>
       expect(mocks.listAuditLog).toHaveBeenLastCalledWith(
         {
@@ -129,7 +131,7 @@ describe("AuditLogPage", () => {
       ),
     );
 
-    await screen.findByText("3 / 3");
+    await screen.findByText("Страница 3 из 3");
     await chooseValue(
       screen.getByRole("combobox", { name: "auditLog.actionFilter" }),
       "auth.login_success",
@@ -201,7 +203,24 @@ describe("AuditLogPage", () => {
         expect.any(AbortSignal),
       ),
     );
-    expect(await screen.findByText("2 / 2")).toBeInTheDocument();
+    expect(await screen.findByText("Страница 2 из 2")).toBeInTheDocument();
+  });
+
+  it("keeps a cleared search when a previously rendered page button is clicked", async () => {
+    renderPage("/audit-log?q=qa&offset=20");
+    const thirdPage = await screen.findByRole("button", { name: "Страница 3" });
+    const clear = screen.getByRole("button", { name: "auditLog.clearSearch" });
+
+    act(() => {
+      fireEvent.click(clear);
+      fireEvent.click(thirdPage);
+    });
+
+    expect(await screen.findByText("Страница 1 из 3")).toBeInTheDocument();
+    expect(mocks.listAuditLog).toHaveBeenLastCalledWith(
+      { action: "", q: "", limit: 20, offset: 0 },
+      expect.any(AbortSignal),
+    );
   });
 
   it("guards unsafe offsets and exposes terminal retry", async () => {

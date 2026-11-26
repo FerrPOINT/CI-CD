@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router";
 import { History, Search } from "lucide-react";
@@ -42,7 +42,12 @@ export function AuditLogPage() {
   const action = searchParams.get("action")?.trim() ?? "";
   const query = searchParams.get("q")?.trim() ?? "";
   const [searchDraft, setSearchDraft] = useState(query);
+  const changingFilters = useRef(false);
+  useLayoutEffect(() => {
+    changingFilters.current = false;
+  }, [searchParams]);
   const changeOffset = useCallback((offset: number, replace = false) => {
+    if (changingFilters.current) return;
     setSearchParams(
       (current) => {
         const next = new URLSearchParams(current);
@@ -57,6 +62,7 @@ export function AuditLogPage() {
     key: ["audit-log", action, query],
     anchor,
     rowHeight: 62,
+    measureTable: true,
     load: (limit, offset, signal) =>
       listAuditLog({ limit, offset, action, q: query }, signal),
     onOffsetChange: changeOffset,
@@ -87,45 +93,24 @@ export function AuditLogPage() {
 
 
 
-  function changeAction(nextAction: string) {
-    setSearchParams(
-      (current) => {
-        const next = new URLSearchParams(current);
-        if (nextAction) next.set("action", nextAction);
-        else next.delete("action");
-        next.delete("offset");
-        return next;
-      },
-      { replace: true },
-    );
+  function changeFilter(name: "action" | "q", value: string) {
+    const next = new URLSearchParams(searchParams);
+    if (value) next.set(name, value);
+    else next.delete(name);
+    next.delete("offset");
+    if (next.toString() === searchParams.toString()) return;
+    changingFilters.current = true;
+    setSearchParams(next, { replace: true });
   }
 
   function submitSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const nextQuery = searchDraft.trim();
-    setSearchParams(
-      (current) => {
-        const next = new URLSearchParams(current);
-        if (nextQuery) next.set("q", nextQuery);
-        else next.delete("q");
-        next.delete("offset");
-        return next;
-      },
-      { replace: true },
-    );
+    changeFilter("q", searchDraft.trim());
   }
 
   function clearSearch() {
     setSearchDraft("");
-    setSearchParams(
-      (current) => {
-        const next = new URLSearchParams(current);
-        next.delete("q");
-        next.delete("offset");
-        return next;
-      },
-      { replace: true },
-    );
+    changeFilter("q", "");
   }
 
   return (
@@ -179,7 +164,7 @@ export function AuditLogPage() {
           <Select
             id="audit-action"
             value={action}
-            onValueChange={(nextValue) => changeAction(nextValue)}
+            onValueChange={(nextValue) => changeFilter("action", nextValue)}
             className="w-full min-w-0"
             options={[
               { value: "", label: String(t("auditLog.allActions")) },
@@ -195,7 +180,7 @@ export function AuditLogPage() {
           />
         </div>
       </div>
-      <div ref={ref} className="flex flex-col" style={{ minHeight }}>
+      <div ref={ref} className="flex flex-col" style={{ height: minHeight }}>
         <QueryState
           data={audit.first}
           isLoading={audit.pending}
@@ -212,10 +197,10 @@ export function AuditLogPage() {
               <section
                 aria-label={t("auditLog.title")}
                 aria-busy={audit.navigation.pending}
-                className="flex grow flex-col gap-3"
+                className="flex min-h-0 grow flex-col gap-3"
               >
                 <p
-                  className="flex flex-wrap gap-2 text-xs text-text-muted"
+                  className="flex shrink-0 flex-wrap gap-2 text-xs text-text-muted"
                   aria-live="polite"
                 >
                   <span>
@@ -230,14 +215,19 @@ export function AuditLogPage() {
                   )}
                 </p>
 
-                {result.total === 0 ? (
-                  <div role="status">
-                    <EmptyState message={t("auditLog.noMatches")} />
-                  </div>
-                ) : (
-                  <>
+                <div
+                  data-page-viewport
+                  className={
+                    audit.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"
+                  }
+                >
+                  {result.total === 0 ? (
+                    <div role="status">
+                      <EmptyState message={t("auditLog.noMatches")} />
+                    </div>
+                  ) : audit.navigation.mobile ? (
                     <ResourceList asChild>
-                      <ul className="md:hidden">
+                      <ul>
                         {audit.items.map((event) => (
                           <ResourceListRow asChild key={event.id}>
                             <li className="min-w-0 space-y-2 text-sm">
@@ -291,7 +281,8 @@ export function AuditLogPage() {
                         ))}
                       </ul>
                     </ResourceList>
-                    <Card className="hidden overflow-hidden md:block">
+                  ) : (
+                    <Card className="overflow-hidden">
                       <Table>
                         <TableHeader>
                           <TableRow>
@@ -351,17 +342,20 @@ export function AuditLogPage() {
                         </TableBody>
                       </Table>
                     </Card>
-                  </>
-                )}
+                  )}
+                </div>
 
-                <AdaptivePageNavigation
-                  className="mt-auto pt-3"
-                  {...audit.navigation}
-                  label={t("auditLog.pages")}
-                  previousLabel={t("auditLog.previous")}
-                  nextLabel={t("auditLog.next")}
-                  hideSinglePage
-                />
+                {result.total > 0 && (
+                  <AdaptivePageNavigation
+                    className="shrink-0"
+                    {...audit.navigation}
+                    label={t("auditLog.pages")}
+                    previousLabel={t("auditLog.previous")}
+                    nextLabel={t("auditLog.next")}
+                    compact
+                    numbered
+                  />
+                )}
               </section>
             );
           }}
