@@ -1,6 +1,7 @@
 pub(crate) mod delivery_config;
 pub mod helm;
 pub(crate) mod job_control;
+pub(crate) mod job_logs;
 pub mod kubernetes;
 pub(crate) mod pipeline_status;
 pub(crate) mod pipeline_trigger;

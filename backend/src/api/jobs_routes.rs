@@ -1,23 +1,25 @@
-//! Jobs/attempts/logs pipeline-execution vertical (ADR-0012).
+//! HTTP entry points for job commands, attempts and logs.
 
 use super::{ApiError, ApiResult, AppState, pool};
-use crate::execution::job_control;
-use crate::store::{active_or_latest_attempt_id, append_job_log};
+use crate::execution::{job_control, job_logs};
 use axum::Json;
 use axum::extract::{Path, State};
+use axum::response::sse::{Event, Sse};
 use cicd_domain::JobStatus;
-use cicd_infra::job_logs::{self, Cursor, JobAttempt, JobLog, JobLogPage};
+use cicd_infra::job_logs::{JobAttempt, JobLog, JobLogPage};
 use cicd_infra::pipelines::Job;
+use futures_util::{Stream, TryStreamExt};
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
 use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
 
-fn attempt_lookup_error(error: sqlx::Error) -> ApiError {
-    match error {
-        sqlx::Error::RowNotFound => ApiError::not_found(),
-        other => ApiError::internal(other),
+impl From<job_logs::LogError> for ApiError {
+    fn from(error: job_logs::LogError) -> Self {
+        match error {
+            job_logs::LogError::AttemptNotFound => Self::not_found(),
+            job_logs::LogError::InvalidQuery(message) => Self::bad_request(message),
+            job_logs::LogError::Storage(source) => Self::internal(source),
+        }
     }
 }
 
@@ -84,96 +86,22 @@ pub(crate) async fn job_log_stream(
     State(state): State<Arc<AppState>>,
     Path(job_id): Path<Uuid>,
     axum::extract::Query(params): axum::extract::Query<StreamParams>,
-) -> Result<
-    axum::response::Sse<
-        impl futures_util::Stream<Item = Result<axum::response::sse::Event, std::io::Error>>,
-    >,
-    ApiError,
-> {
-    let pool = pool(&state)?;
-    let attempt_id = active_or_latest_attempt_id(pool, job_id)
-        .await
-        .map_err(attempt_lookup_error)?;
-    Ok(axum::response::Sse::new(job_log_events(
-        pool.clone(),
-        job_id,
-        attempt_id,
-        params.after.unwrap_or(-1),
-    )))
-}
-
-// The response owns this state: dropping a disconnected or canceled response
-// drops its query/sleep too. At most one bounded page is retained for slow readers.
-fn job_log_events(
-    pool: PgPool,
-    job_id: Uuid,
-    attempt_id: Uuid,
-    after: i32,
-) -> impl futures_util::Stream<Item = Result<axum::response::sse::Event, std::io::Error>> {
-    struct Cursor {
-        pool: PgPool,
-        job: Uuid,
-        attempt: Uuid,
-        after: i32,
-        rows: std::collections::VecDeque<(i32, String)>,
-        terminal: Option<String>,
-        finished: bool,
-    }
-    fn failure(error: sqlx::Error) -> std::io::Error {
-        tracing::warn!(%error, "job log stream query failed");
-        std::io::Error::other("job log stream unavailable")
-    }
-    let state = Cursor {
-        pool,
-        job: job_id,
-        attempt: attempt_id,
-        after,
-        rows: Default::default(),
-        terminal: None,
-        finished: false,
-    };
-    futures_util::stream::try_unfold(state, |mut cursor| async move {
-        loop {
-            if cursor.finished {
-                return Ok(None);
-            }
-            if let Some((sequence, message)) = cursor.rows.pop_front() {
-                cursor.after = sequence;
-                return Ok(Some((
-                    axum::response::sse::Event::default()
-                        .id(sequence.to_string())
-                        .data(message),
-                    cursor,
-                )));
-            }
-            cursor.rows = job_logs::tail(&cursor.pool, cursor.job, cursor.attempt, cursor.after)
-                .await
-                .map_err(failure)?
-                .into();
-            if !cursor.rows.is_empty() {
-                continue;
-            }
-            if let Some(status) = cursor.terminal.take() {
-                cursor.finished = true;
-                return Ok(Some((
-                    axum::response::sse::Event::default()
-                        .event("done")
-                        .data(status),
-                    cursor,
-                )));
-            }
-            let status = job_logs::attempt_status(&cursor.pool, cursor.job, cursor.attempt)
-                .await
-                .map_err(failure)?;
-            if matches!(status.as_str(), "success" | "failed" | "canceled") {
-                // Observe the terminal commit before a final read: the tail may
-                // have committed between the empty page and the status query.
-                cursor.terminal = Some(status);
-                continue;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-    })
+) -> Result<Sse<impl Stream<Item = Result<Event, std::io::Error>>>, ApiError> {
+    let stream =
+        job_logs::stream(pool(&state)?.clone(), job_id, params.after.unwrap_or(-1)).await?;
+    Ok(Sse::new(
+        stream
+            .map_ok(|event| match event {
+                job_logs::LogEvent::Line { sequence, message } => {
+                    Event::default().id(sequence.to_string()).data(message)
+                }
+                job_logs::LogEvent::Done(status) => Event::default().event("done").data(status),
+            })
+            .map_err(|error| {
+                tracing::warn!(%error, "job log stream query failed");
+                std::io::Error::other("job log stream unavailable")
+            }),
+    ))
 }
 
 #[utoipa::path(get, path="/api/v1/jobs/{job_id}/attempts", tag="jobs", params(("job_id"=Uuid, Path)), responses((status=200, body=[JobAttempt]), (status=404)))]
@@ -181,10 +109,7 @@ pub(crate) async fn list_job_attempts(
     State(state): State<Arc<AppState>>,
     Path(job_id): Path<Uuid>,
 ) -> ApiResult<Vec<JobAttempt>> {
-    job_logs::list_attempts(pool(&state)?, job_id)
-        .await
-        .map(Json)
-        .map_err(attempt_lookup_error)
+    Ok(Json(job_logs::list_attempts(pool(&state)?, job_id).await?))
 }
 
 #[utoipa::path(get, path="/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs", tag="jobs", params(("job_id"=Uuid, Path), ("attempt_id"=Uuid, Path)), responses((status=200, body=[JobLog]), (status=404)))]
@@ -192,12 +117,9 @@ pub(crate) async fn list_attempt_logs(
     State(state): State<Arc<AppState>>,
     Path((job_id, attempt_id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Vec<JobLog>> {
-    let db = pool(&state)?;
-    ensure_attempt_belongs_to_job(db, job_id, attempt_id).await?;
-    job_logs::list(db, job_id, attempt_id)
-        .await
-        .map(Json)
-        .map_err(ApiError::internal)
+    Ok(Json(
+        job_logs::list(pool(&state)?, job_id, Some(attempt_id)).await?,
+    ))
 }
 
 #[utoipa::path(get, path="/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page", tag="jobs", params(("job_id"=Uuid, Path), ("attempt_id"=Uuid, Path), LogPageParams), responses((status=200, body=JobLogPage), (status=400), (status=404)))]
@@ -207,9 +129,9 @@ pub(crate) async fn list_attempt_logs_page(
     Path((job_id, attempt_id)): Path<(Uuid, Uuid)>,
     axum::extract::Query(params): axum::extract::Query<LogPageParams>,
 ) -> ApiResult<JobLogPage> {
-    let db = pool(&state)?;
-    ensure_attempt_belongs_to_job(db, job_id, attempt_id).await?;
-    Ok(Json(log_page(db, job_id, attempt_id, params).await?))
+    Ok(Json(
+        job_logs::page(pool(&state)?, job_id, Some(attempt_id), params.into()).await?,
+    ))
 }
 
 #[utoipa::path(get, path="/api/v1/jobs/{job_id}/logs", tag="jobs", params(("job_id"=Uuid, Path)), responses((status=200, body=[JobLog])))]
@@ -217,14 +139,7 @@ pub(crate) async fn list_logs(
     State(state): State<Arc<AppState>>,
     Path(job_id): Path<Uuid>,
 ) -> ApiResult<Vec<JobLog>> {
-    let db = pool(&state)?;
-    let attempt_id = active_or_latest_attempt_id(db, job_id)
-        .await
-        .map_err(attempt_lookup_error)?;
-    job_logs::list(db, job_id, attempt_id)
-        .await
-        .map(Json)
-        .map_err(ApiError::internal)
+    Ok(Json(job_logs::list(pool(&state)?, job_id, None).await?))
 }
 
 #[utoipa::path(get, path="/api/v1/jobs/{job_id}/logs/page", tag="jobs", params(("job_id"=Uuid, Path), LogPageParams), responses((status=200, body=JobLogPage), (status=400), (status=404)))]
@@ -234,11 +149,9 @@ pub(crate) async fn list_logs_page(
     Path(job_id): Path<Uuid>,
     axum::extract::Query(params): axum::extract::Query<LogPageParams>,
 ) -> ApiResult<JobLogPage> {
-    let db = pool(&state)?;
-    let attempt_id = active_or_latest_attempt_id(db, job_id)
-        .await
-        .map_err(attempt_lookup_error)?;
-    Ok(Json(log_page(db, job_id, attempt_id, params).await?))
+    Ok(Json(
+        job_logs::page(pool(&state)?, job_id, None, params.into()).await?,
+    ))
 }
 
 #[utoipa::path(post, path="/api/v1/jobs/{job_id}/logs", tag="jobs", request_body=AppendLog, params(("job_id"=Uuid, Path)), responses((status=200, body=JobLog), (status=413, description="log append body exceeds 1 MiB")))]
@@ -247,45 +160,13 @@ pub(crate) async fn append_log(
     Path(job_id): Path<Uuid>,
     Json(input): Json<AppendLog>,
 ) -> ApiResult<JobLog> {
-    if input.message.trim().is_empty() {
+    let message = input.message.trim();
+    if message.is_empty() {
         return Err(ApiError::bad_request("message is required"));
     }
-    let pool = pool(&state)?;
-    let attempt_id = active_or_latest_attempt_id(pool, job_id)
-        .await
-        .map_err(attempt_lookup_error)?;
-    append_job_log(pool, job_id, attempt_id, input.message.trim())
-        .await
-        .map(Json)
-        .map_err(ApiError::internal)
-}
-
-async fn ensure_attempt_belongs_to_job(
-    pool: &PgPool,
-    job_id: Uuid,
-    attempt_id: Uuid,
-) -> Result<(), ApiError> {
-    job_logs::attempt_status(pool, job_id, attempt_id)
-        .await
-        .map(|_| ())
-        .map_err(attempt_lookup_error)
-}
-
-async fn log_page(
-    pool: &PgPool,
-    job_id: Uuid,
-    attempt_id: Uuid,
-    params: LogPageParams,
-) -> Result<JobLogPage, ApiError> {
-    let limit = params.bounded_limit()?;
-    let search = params.search_text()?;
-    let cursor = match params.before_sequence()? {
-        Some(before) => Cursor::Before(before),
-        None => Cursor::After(params.after_sequence()?),
-    };
-    job_logs::page(pool, job_id, attempt_id, cursor, limit, search)
-        .await
-        .map_err(ApiError::internal)
+    Ok(Json(
+        job_logs::append(pool(&state)?, job_id, message).await?,
+    ))
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -333,45 +214,14 @@ pub(crate) struct LogPageParams {
     pub(crate) q: Option<String>,
 }
 
-impl LogPageParams {
-    fn before_sequence(&self) -> Result<Option<i32>, ApiError> {
-        match self.before {
-            None => Ok(None),
-            Some(before) => {
-                if before <= 0 {
-                    return Err(ApiError::bad_request("before must be greater than 0"));
-                }
-                Ok(Some(before))
-            }
+impl From<LogPageParams> for job_logs::PageOptions {
+    fn from(params: LogPageParams) -> Self {
+        Self {
+            after: params.after,
+            before: params.before,
+            limit: params.limit,
+            q: params.q,
         }
-    }
-
-    fn after_sequence(&self) -> Result<i32, ApiError> {
-        let after = self.after.unwrap_or(0);
-        if after < 0 {
-            return Err(ApiError::bad_request(
-                "after must be greater than or equal to 0",
-            ));
-        }
-        Ok(after)
-    }
-
-    fn bounded_limit(&self) -> Result<i64, ApiError> {
-        let limit = self.limit.unwrap_or(200);
-        if !(1..=200).contains(&limit) {
-            return Err(ApiError::bad_request("limit must be between 1 and 200"));
-        }
-        Ok(limit)
-    }
-
-    fn search_text(&self) -> Result<Option<&str>, ApiError> {
-        let Some(raw) = self.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) else {
-            return Ok(None);
-        };
-        if raw.chars().count() > 128 {
-            return Err(ApiError::bad_request("q must be at most 128 characters"));
-        }
-        Ok(Some(raw))
     }
 }
 
@@ -384,8 +234,42 @@ mod tests {
         http::{Request, StatusCode},
         routing::post,
     };
+    use sqlx::PgPool;
     use std::collections::HashMap;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn append_log_checks_message_before_opening_storage() {
+        let config = crate::config::RuntimeConfig::test_default();
+        let app = Router::new()
+            .route("/api/v1/jobs/{job_id}/logs", post(append_log))
+            .with_state(Arc::new(AppState {
+                pool: None,
+                namespace_admission_pool: None,
+                auth_secret: None,
+                git: config.git.to_git_config(),
+                config,
+                running_jobs: None,
+                rate_limiter: Arc::new(crate::rate_limit::RateLimiter::default()),
+            }));
+        let path = format!("/api/v1/jobs/{}/logs", Uuid::new_v4());
+        for (body, status) in [
+            (r#"{"message":"  "}"#, StatusCode::BAD_REQUEST),
+            (r#"{"message":"started"}"#, StatusCode::SERVICE_UNAVAILABLE),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::post(path.as_str())
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status);
+        }
+    }
 
     #[tokio::test]
     async fn status_command_checks_embedded_reservation_before_storage() {
@@ -421,49 +305,5 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), status);
         }
-    }
-
-    #[test]
-    fn log_page_params_bound_input_before_storage() {
-        let params = LogPageParams {
-            after: Some(0),
-            before: None,
-            limit: Some(200),
-            q: Some("100%_ok\\done".to_string()),
-        };
-        assert_eq!(params.after_sequence().unwrap(), 0);
-        assert_eq!(params.bounded_limit().unwrap(), 200);
-        assert_eq!(params.search_text().unwrap(), Some("100%_ok\\done"));
-
-        assert!(
-            LogPageParams {
-                after: Some(-1),
-                before: None,
-                limit: Some(50),
-                q: None,
-            }
-            .after_sequence()
-            .is_err()
-        );
-        assert!(
-            LogPageParams {
-                after: None,
-                before: None,
-                limit: Some(201),
-                q: None,
-            }
-            .bounded_limit()
-            .is_err()
-        );
-        assert!(
-            LogPageParams {
-                after: None,
-                before: None,
-                limit: Some(50),
-                q: Some("x".repeat(129)),
-            }
-            .search_text()
-            .is_err()
-        );
     }
 }
