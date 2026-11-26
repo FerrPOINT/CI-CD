@@ -8316,16 +8316,30 @@ async fn protected_environment_deployment_requires_approval_before_pipeline() {
 #[tokio::test]
 async fn deployment_rollback_creates_separate_traceable_pipeline_record() {
     let pool = test_pool().await;
-    let namespace = Uuid::new_v4();
-    let project_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO projects (id, name, repository_url) VALUES ($1, $2, $3)")
-        .bind(project_id)
-        .bind(format!("it-env-rollback-{}", namespace.simple()))
-        .bind("https://example.invalid/env-rollback.git")
-        .execute(&pool)
-        .await
-        .expect("insert project");
-    let app = authenticated_app(pool.clone()).await;
+    let (root, project_id, _, bare) = pipeline_recipe_project(
+        &pool,
+        "version: 1\njobs:\n  rollback:\n    commands: [echo rollback]\n",
+    )
+    .await;
+    run_git(
+        &[
+            "--git-dir",
+            bare.to_str().unwrap(),
+            "update-ref",
+            "refs/heads/release-2026-07",
+            "refs/heads/main",
+        ],
+        None,
+    )
+    .await;
+    let app = authenticated_app_with_git(
+        pool.clone(),
+        cicd::git_host::GitConfig {
+            root: root.path().to_owned(),
+            ..Default::default()
+        },
+    )
+    .await;
 
     let environment_response = app
         .clone()
@@ -8369,8 +8383,9 @@ async fn deployment_rollback_creates_separate_traceable_pipeline_record() {
         )
         .await
         .unwrap();
-    assert_eq!(rollback_response.status(), StatusCode::OK);
+    let status = rollback_response.status();
     let rollback = response_json(rollback_response).await;
+    assert_eq!(status, StatusCode::OK, "{rollback}");
     assert_ne!(rollback["id"], source["id"]);
     assert_eq!(rollback["rollback_of_id"], source["id"]);
     assert_eq!(rollback["git_ref"], "release-2026-07");
@@ -10766,8 +10781,9 @@ async fn repository_and_configuration_catalogs_paginate_managed_records() {
         "/api/v1/delivery-configurations?managed=true&limit=1&offset=1",
     ] {
         let response = app.clone().oneshot(request(path.to_owned())).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        let status = response.status();
         let page = response_json(response).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {page}");
         assert_eq!(page["total"], 2);
         assert_eq!(page["items"].as_array().unwrap().len(), 1);
         if path.contains("delivery-configurations") {

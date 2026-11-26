@@ -207,6 +207,7 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     let reader_task = tokio::spawn(async move { axum::serve(listener, reader).await.unwrap() });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
+    unsafe { std::env::set_var("CICD_NAMESPACE__PUBLIC_GIT_ORIGIN", &origin) };
     let app = cicd::api::app_with_git_and_auth_secret(
         Some(pool.clone()),
         config,
@@ -1140,7 +1141,6 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     let status = response.status();
     let next: serde_json::Value = response.json().await.unwrap();
     assert_eq!(status, StatusCode::OK, "{next}");
-    next_task_reader.abort();
     let next_action = format!("{collection}/{}/action", next["number"].as_i64().unwrap());
     sqlx::raw_sql(
         "CREATE SEQUENCE qa_commit_seen;
@@ -1307,6 +1307,22 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     .await
     .unwrap();
     pull_fixture::scope(&pool, "hidden").await;
+    let public_path = |repository| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT g.slug || '/' || r.slug FROM repository_catalog r
+                 JOIN git_groups g ON g.id=r.group_id WHERE r.id=$1",
+            )
+            .bind(repository)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let visible_path = public_path(repo.id).await;
+    let hidden_path = public_path(hidden_repo.id).await;
+    let endpoint = format!("{origin}/git/{visible_path}.git/info/refs?service=git-upload-pack");
     sqlx::query("UPDATE forge_space_admission_state SET active=true WHERE singleton")
         .execute(&pool)
         .await
@@ -1315,12 +1331,12 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
         .bind(cicd_app::auth::hash_token(global_token)).execute(&pool).await.unwrap();
     for (path, credential, expected) in [
         (
-            "/git/fixture/info/refs?service=git-upload-pack".to_string(),
+            format!("/git/{visible_path}.git/info/refs?service=git-upload-pack"),
             token,
             StatusCode::OK,
         ),
         (
-            "/git/hidden/info/refs?service=git-upload-pack".to_string(),
+            format!("/git/{hidden_path}.git/info/refs?service=git-upload-pack"),
             global_token,
             StatusCode::FORBIDDEN,
         ),
@@ -1357,6 +1373,11 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     assert_eq!(page["items"][0]["id"], repo.id.to_string());
     git_ok(
         &work,
+        &["remote", "set-url", "origin", &format!("{origin}/git/{visible_path}.git")],
+    )
+    .await;
+    git_ok(
+        &work,
         &[
             "-c",
             &header,
@@ -1369,7 +1390,7 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     let response = http
         .post(&collection)
         .bearer_auth(token)
-        .json(&input)
+        .json(&next_input)
         .send()
         .await
         .unwrap();
@@ -1439,5 +1460,6 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     );
     app_task.abort();
     reader_task.abort();
+    next_task_reader.abort();
     pool.close().await;
 }

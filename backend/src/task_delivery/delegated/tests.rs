@@ -472,7 +472,7 @@ async fn delivery_pg_retained_variables_current_child_lock_and_http_denial_witho
         // Pool saturation must preserve that fail-closed policy result.
         let http = ApiError::from(denied);
         assert_eq!(http.status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(http.message, "namespace_owner_not_configured");
+        assert_eq!(http.message, "space_owner_not_configured");
         drop(occupied);
         let (_, _, actual) = current(&mut tx, &identity, pipeline).await.unwrap();
         assert_eq!(canonical_hash(&actual).unwrap(), canonical_hash(&variables.forge_task_delivery).unwrap());
