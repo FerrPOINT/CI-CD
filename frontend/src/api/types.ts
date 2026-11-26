@@ -86,17 +86,6 @@ export interface TagInfo {
   message: string
 }
 
-export interface Release {
-  id: string
-  repository_name: string
-  tag_name: string
-  name: string
-  description: string
-  prerelease: boolean
-  created_by: string | null
-  created_at: string
-}
-
 export interface Commit {
   sha: string
   short_sha: string
@@ -319,8 +308,6 @@ export interface AuditEvent {
   actor: string | null
   created_at: string
 }
-
-export type AuditLogPage = components['schemas']['AuditLogPage']
 
 export type UserRole = 'admin' | 'maintainer' | 'developer' | 'viewer'
 

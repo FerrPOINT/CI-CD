@@ -258,6 +258,12 @@ scope. Маршруты чтения и обновления credentials нах�
 
 ### Релизы и журнал аудита
 
+В React форма и список релизов находятся в
+`features/repository-browser/releases-panel.tsx`, запросы и обновление кеша
+в `releases-query.ts`. Вкладки браузера используют существующие компоненты
+Base и общую функцию форматирования дат. Запрос страницы аудита находится
+в `pages/audit-log/query.ts`. Оба модуля используют типы из OpenAPI.
+
 Реестр релизов репозитория принимает запросы через
 `backend/src/api/release_routes.rs`. Проверка доступа находится в маршрутизаторе
 и политике `backend/app/src/lib.rs`. `backend/infra/src/releases.rs` читает

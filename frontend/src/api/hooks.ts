@@ -6,11 +6,9 @@ import type {
   TreeEntry,
   BlobContent,
   TagInfo,
-  Release,
 
   ApiToken,
   Artifact,
-  AuditLogPage,
   Commit,
   Comparison,
   CreateApiTokenInput,
@@ -68,7 +66,6 @@ const KEYS = {
   repositoryBlob: (repo: string, gitRef: string, path: string) => ['repository-blob', repo, gitRef, path] as const,
   repositoryTags: (repo: string, limit: number | undefined, offset: number | undefined, search: string) =>
     ['repository-tags', repo, limit, offset, search] as const,
-  releases: (repo: string) => ['releases', repo] as const,
 }
 
 export function useProjects() {
@@ -381,32 +378,6 @@ export function useRepositoryTags(
   })
 }
 
-export function useReleases(repo: string | undefined) {
-  return useQuery({
-    queryKey: KEYS.releases(repo ?? ''),
-    queryFn: () => api<Release[]>(`/repos/${repositoryPath(repo ?? '')}/releases`),
-    enabled: !!repo,
-  })
-}
-
-export function useCreateRelease(repo: string | undefined) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (input: { tag_name: string; name: string; description?: string; prerelease?: boolean }) =>
-      api<Release>(`/repos/${repositoryPath(repo ?? '')}/releases`, { method: 'POST', body: JSON.stringify(input) }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: KEYS.releases(repo ?? '') }),
-  })
-}
-
-export function useDeleteRelease(repo: string | undefined) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (tag: string) =>
-      api<{ deleted: string }>(`/repos/${repositoryPath(repo ?? '')}/releases/${encodeURIComponent(tag)}`, { method: 'DELETE' }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: KEYS.releases(repo ?? '') }),
-  })
-}
-
 export function useCreatePullRequest(repo: string | undefined) {
   const qc = useQueryClient()
   return useMutation({
@@ -446,7 +417,6 @@ const PLATFORM_KEYS = {
   outboxDelivery: (deliveryId: string) => ['outbox-delivery', deliveryId] as const,
   notifications: (projectId: string) => ['notifications', projectId] as const,
   notificationEvents: (projectId: string) => ['notification-events', projectId] as const,
-  auditLog: ['audit-log'] as const,
   users: ['users'] as const,
   tokens: ['api-tokens'] as const,
 }
@@ -768,28 +738,6 @@ export function useSaveNotifications(projectId: string | undefined) {
     mutationFn: (inputs: NotificationInput[]) =>
       api<NotificationConfig[]>(`/projects/${projectId}/notifications`, { method: 'PUT', body: JSON.stringify(inputs) }),
     onSuccess: () => qc.invalidateQueries({ queryKey: PLATFORM_KEYS.notifications(projectId ?? '') }),
-  })
-}
-
-export function useAuditLog(filters?: { action?: string; q?: string; limit?: number; offset?: number }) {
-  return useQuery({
-    queryKey: [
-      ...PLATFORM_KEYS.auditLog,
-      filters?.action ?? 'all',
-      filters?.q ?? '',
-      filters?.limit ?? 20,
-      filters?.offset ?? 0,
-    ],
-    queryFn: () => {
-      const params = new URLSearchParams({
-        limit: String(filters?.limit ?? 20),
-        offset: String(filters?.offset ?? 0),
-      })
-      if (filters?.action) params.set('action', filters.action)
-      if (filters?.q) params.set('q', filters.q)
-      return api<AuditLogPage>(`/audit-log/page?${params.toString()}`)
-    },
-    placeholderData: keepPreviousData,
   })
 }
 

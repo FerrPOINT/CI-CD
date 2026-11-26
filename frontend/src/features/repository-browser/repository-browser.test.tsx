@@ -31,6 +31,8 @@ vi.mock('@/api/hooks', () => ({
   useRepositoryTree: mocks.tree,
   useRepositoryBlob: mocks.blob,
   useRepositoryTags: mocks.tags,
+}))
+vi.mock('./releases-query', () => ({
   useReleases: mocks.releases,
   useCreateRelease: mocks.createRelease,
   useDeleteRelease: mocks.deleteRelease,

@@ -17,7 +17,7 @@ vi.mock('react-i18next', () => ({
   }),
 }))
 
-vi.mock('@/api/hooks', () => ({
+vi.mock('./query', () => ({
   useAuditLog: mocks.useAuditLog,
 }))
 
