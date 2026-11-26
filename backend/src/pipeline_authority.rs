@@ -3,6 +3,7 @@ use crate::{
     api::{ApiError, authz_mw::VerifiedRequestIdentity},
     git_host::GitDeadline,
 };
+use cicd_infra::pipelines::authority as store;
 use sqlx::{PgConnection, Postgres, Transaction};
 use std::future::Future;
 use uuid::Uuid;
@@ -101,8 +102,9 @@ pub(crate) async fn record(
             return Err(ApiError::forbidden());
         }
         origin.clock.bind_commit_clock(tx).await?;
-        sqlx::query("INSERT INTO pipeline_human_owners(pipeline_id,owner_subject,requires_admin) VALUES($1,$2,$3)")
-            .bind(pipeline).bind(origin.subject).bind(requires_admin).execute(&mut **tx).await.map_err(ApiError::internal)?;
+        store::insert_pipeline_owner(tx, pipeline, origin.subject, requires_admin)
+            .await
+            .map_err(ApiError::internal)?;
         origin.clock.require()?;
     }
     Ok(())
@@ -116,13 +118,9 @@ pub(crate) async fn replay(
         return Ok(());
     }
     if let Some(origin) = origin {
-        let subject: Option<Uuid> = sqlx::query_scalar(
-            "SELECT owner_subject FROM pipeline_human_owners WHERE pipeline_id=$1",
-        )
-        .bind(pipeline)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(ApiError::internal)?;
+        let subject = store::pipeline_owner(tx, pipeline)
+            .await
+            .map_err(ApiError::internal)?;
         if subject != Some(origin.subject) {
             return Err(ApiError::conflict("Pipeline original owner differs"));
         }
@@ -146,26 +144,15 @@ pub(crate) async fn confirm(
     if !crate::central_auth::application_policy_required()? {
         return Ok(None);
     }
-    let task: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM task_pipeline_intents WHERE pipeline_id=$1)",
-    )
-    .bind(pipeline)
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(ApiError::internal)?;
-    if task {
+    if store::is_task_pipeline(connection, pipeline)
+        .await
+        .map_err(ApiError::internal)?
+    {
         return Ok(None);
     }
-    let row:Option<(Option<Uuid>,bool)>=sqlx::query_as(
-        "SELECT COALESCE(o.owner_subject,CASE WHEN a.attempt_no=1 THEN p.owner_subject END),COALESCE(o.requires_admin,p.requires_admin,false) FROM execution_attempts a JOIN jobs j ON j.id=a.job_id JOIN stages s ON s.id=j.stage_id LEFT JOIN execution_attempt_human_owners o ON o.attempt_id=a.id LEFT JOIN pipeline_human_owners p ON p.pipeline_id=s.pipeline_id WHERE s.pipeline_id=$1 AND a.id=$2",
-    )
-    .bind(pipeline).bind(attempt)
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(ApiError::internal)?
-    ;
-    let (subject, admin) = row
-        .and_then(|(subject, admin)| subject.map(|subject| (subject, admin)))
+    let (subject, admin) = store::attempt_owner(connection, pipeline, attempt)
+        .await
+        .map_err(ApiError::internal)?
         .ok_or_else(|| {
             ApiError::service_unavailable("Execution attempt central owner migration pending")
         })?;
@@ -213,20 +200,17 @@ pub(crate) async fn retry_origin(
     tx: &mut Transaction<'_, Postgres>,
     pipeline: Uuid,
 ) -> Result<Option<(Origin, bool)>, ApiError> {
-    let planned: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM pipeline_plans WHERE pipeline_id=$1)",
-    )
-    .bind(pipeline)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(ApiError::internal)?;
-    if !planned {
+    if !store::has_plan(tx, pipeline)
+        .await
+        .map_err(ApiError::internal)?
+    {
         return Err(ApiError::conflict("pipeline has no current execution plan"));
     }
     // Keep the deployment decision stable until retry publication commits.
-    let canceled: Vec<bool> = sqlx::query_scalar("SELECT cancel_requested_at IS NOT NULL FROM deployments WHERE pipeline_id=$1 ORDER BY id FOR SHARE")
-        .bind(pipeline).fetch_all(&mut **tx).await.map_err(ApiError::internal)?;
-    if canceled.into_iter().any(|value| value) {
+    if store::lock_deployment_cancellation(tx, pipeline)
+        .await
+        .map_err(ApiError::internal)?
+    {
         return Err(ApiError::conflict(
             "canceled deployment requires a new deployment operation",
         ));
@@ -235,17 +219,15 @@ pub(crate) async fn retry_origin(
     let Some(origin) = origin else {
         return Ok(None);
     };
-    let task: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM task_pipeline_intents WHERE pipeline_id=$1)",
-    )
-    .bind(pipeline)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(ApiError::internal)?;
+    let task = store::is_task_pipeline(tx, pipeline)
+        .await
+        .map_err(ApiError::internal)?;
     if task && crate::central_auth::application_policy_required()? {
         return Err(ApiError::forbidden());
     }
-    let admin:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pipeline_triggers WHERE pipeline_id=$1 AND source IN ('deployment-approval','deployment-rollback'))").bind(pipeline).fetch_one(&mut **tx).await.map_err(ApiError::internal)?;
+    let admin = store::triggered_by_deployment_decision(tx, pipeline)
+        .await
+        .map_err(ApiError::internal)?;
     if admin && !origin.admin {
         return Err(ApiError::forbidden());
     }
@@ -261,8 +243,10 @@ pub(crate) async fn record_retry(
         return Ok(());
     };
     origin.bind(tx).await?;
-    let inserted=sqlx::query("INSERT INTO execution_attempt_human_owners(attempt_id,owner_subject,requires_admin) SELECT a.id,$2,$3 FROM execution_attempts a JOIN jobs j ON j.id=a.job_id JOIN stages s ON s.id=j.stage_id WHERE a.id=$1 AND s.pipeline_id=$4").bind(attempt).bind(origin.subject).bind(admin).bind(pipeline).execute(&mut **tx).await.map_err(ApiError::internal)?;
-    if inserted.rows_affected() != 1 {
+    let inserted = store::insert_attempt_owner(tx, pipeline, attempt, origin.subject, admin)
+        .await
+        .map_err(ApiError::internal)?;
+    if inserted != 1 {
         return Err(ApiError::conflict("Execution attempt scope changed"));
     }
     origin.clock.require()
