@@ -7217,6 +7217,7 @@ async fn in_app_notification_events_are_fanned_out_and_delivered() {
 
     let app = authenticated_app(pool.clone()).await;
     let response = app
+        .clone()
         .oneshot(
             Request::get(format!(
                 "/api/v1/projects/{project_id}/notification-events?limit=10"
@@ -7239,6 +7240,20 @@ async fn in_app_notification_events_are_fanned_out_and_delivered() {
     assert!(events[0]["delivered_at"].is_string());
     assert!(events[0]["last_error"].is_null());
 
+    let next_pipeline = Uuid::new_v4();
+    sqlx::query("INSERT INTO pipelines (id, project_id, git_ref, status) VALUES ($1, $2, 'main', 'failed')")
+        .bind(next_pipeline).bind(project_id).execute(&pool).await.unwrap();
+    let newer = cicd::outbox::emit_pipeline_event(&pool, project_id, next_pipeline, "pipeline.failed", "failed")
+        .await.unwrap();
+    for (offset, expected) in [newer, event_id].into_iter().enumerate() {
+        let response = app.clone().oneshot(Request::get(format!(
+            "/api/v1/projects/{project_id}/notification-events?limit=1&offset={offset}"
+        )).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let events = response_json(response).await;
+        assert_eq!(events.as_array().unwrap().len(), 1);
+        assert_eq!(events[0]["event_id"], expected.to_string());
+    }
     fixture_cleanup::projects(&pool).await;
 }
 

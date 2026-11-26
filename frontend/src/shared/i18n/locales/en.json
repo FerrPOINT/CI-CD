@@ -570,6 +570,7 @@
     "pending": "Pending",
     "failed": "Failed",
     "noEvents": "No notification events yet.",
+    "eventsPages": "Notification event pages",
     "eventsFailed": "Could not load notification events."
   },
   "reports": {

@@ -58,6 +58,7 @@ function renderWebhooksPage(requests: string[], options: {
   writes?: string[]
   notificationGetError?: boolean
   deliveryCount?: number
+  notificationCount?: number
   initialSearch?: string
 } = {}) {
   let webhookReads = 0
@@ -151,26 +152,28 @@ function renderWebhooksPage(requests: string[], options: {
         aggregation_window_secs: 120, quiet_start_min: 1320, quiet_end_min: 420,
         quiet_action: 'drop', quiet_bypass_statuses: ['failed', 'canceled'] }])
     }
-    if (url === `/api/v1/projects/${projectId}/notification-events?limit=20`) {
+    if (url.startsWith(`/api/v1/projects/${projectId}/notification-events?`)) {
       eventsReads++
       if (options.failEventsLoadOnce && eventsReads === 1) return failure()
-      return json([
-        {
-          id: 'e1',
-          event_id: 'de1',
+      const { searchParams } = new URL(url, 'https://fixture.invalid')
+      const offset = Number(searchParams.get('offset'))
+      const limit = Number(searchParams.get('limit'))
+      const count = options.notificationCount ?? 1
+      return json(Array.from({ length: Math.max(0, Math.min(limit, count - offset)) }, (_, index) => ({
+          id: `e${offset + index + 1}`,
+          event_id: `de${offset + index + 1}`,
           subscription_id: 'notification:n1',
           channel: 'in_app',
           target: 'dashboard',
           event_type: 'pipeline.failed',
           pipeline_id: pipelineId,
           status: 'failed',
-          message: 'Pipeline failed',
+          message: count === 1 ? 'Pipeline failed' : `Event ${offset + index + 1}`,
           attempts: 0,
           delivered_at: '2026-08-31T12:00:00Z',
           last_error: null,
           created_at: '2026-08-31T12:00:00Z',
-        },
-      ])
+      })))
     }
     return Promise.resolve(new Response('not found', { status: 404 }))
   }))
@@ -215,16 +218,28 @@ describe('WebhooksPage', () => {
     renderWebhooksPage(requests)
 
     expect(await screen.findAllByText(webhookUrl)).toHaveLength(2)
-    expect(requests).not.toContain(`GET /api/v1/projects/${projectId}/notification-events?limit=20`)
+    expect(requests.some((request) => request.includes('/notification-events?'))).toBe(false)
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'notifications.title' }), { button: 0 })
 
     expect(await screen.findAllByText('Pipeline failed')).toHaveLength(2)
     expect(screen.getAllByText('in_app / dashboard')).toHaveLength(2)
     expect(screen.getAllByText('notifications.delivered')).toHaveLength(2)
-    expect(requests).toContain(`GET /api/v1/projects/${projectId}/notification-events?limit=20`)
+    expect(requests).toContain(`GET /api/v1/projects/${projectId}/notification-events?limit=21&offset=0`)
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'deliveries.title' }), { button: 0 })
     expect(await screen.findAllByRole('button', { name: 'deliveries.openDetails' })).toHaveLength(2)
     expect(requests).toContain(`GET /api/v1/projects/${projectId}/outbox-deliveries/page?limit=20&offset=0`)
+  })
+
+  it('requests the next notification event page at the measured offset', async () => {
+    const requests: string[] = []
+    renderWebhooksPage(requests, { initialView: 'notifications', notificationCount: 23 })
+    expect(await screen.findAllByText('Event 20')).toHaveLength(2)
+    expect(screen.queryByText('Event 21')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'common.next' }))
+    expect(await screen.findAllByText('Event 21')).toHaveLength(2)
+    expect(screen.queryByText('Event 20')).toBeNull()
+    expect(requests).toContain(`GET /api/v1/projects/${projectId}/notification-events?limit=21&offset=20`)
+    expect(screen.getByTestId('location')).toHaveTextContent('events_offset=20')
   })
 
   it('keeps delivery filters and pagination in the URL', async () => {
