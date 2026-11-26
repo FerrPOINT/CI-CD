@@ -44,13 +44,13 @@ export const repositorySync = {
       method: 'POST',
       headers: { 'Idempotency-Key': key },
     }),
-  runs: (id: string, offset: number, signal?: AbortSignal, connection?: string, view = '') =>
-    api<Page<SyncRun>>(transportViewSelection(selected(`${path(id)}/runs?limit=20&offset=${offset}`, connection), view), {
+  runs: (id: string, limit: number, offset: number, signal?: AbortSignal, connection?: string, view = '') =>
+    api<Page<SyncRun>>(transportViewSelection(selected(`${path(id)}/runs?limit=${limit}&offset=${offset}`, connection), view), {
       signal,
     }),
-  refs: (id: string, run: string, offset: number, signal?: AbortSignal, connection?: string) =>
+  refs: (id: string, run: string, limit: number, offset: number, signal?: AbortSignal, connection?: string) =>
     api<Page<SyncRef>>(
-      selected(`${path(id)}/runs/${encodeURIComponent(run)}/refs?limit=50&offset=${offset}`, connection),
+      selected(`${path(id)}/runs/${encodeURIComponent(run)}/refs?limit=${limit}&offset=${offset}`, connection),
       { signal },
     ),
 }

@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { chooseValue } from "../../test/choice";
 import {
   act,
@@ -49,7 +50,7 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 vi.mock("@/api/hooks", () => ({
-  usePullRequests: mocks.list,
+  listPullRequests: mocks.list,
   usePullRequest: mocks.detail,
   useRepositoryRefs: mocks.refs,
   useRepositoryComparison: mocks.comparison,
@@ -62,6 +63,7 @@ vi.mock("@/api/client", async (original) => ({
   api: vi.fn(async () => ({ task: { tracker_instance_id: "tracker-id", task_id: "task-id" } })),
 }));
 vi.mock("@/api/auth", () => ({
+  sessionRevision: () => 0,
   currentSession: () => ({ username: "reviewer" }),
 }));
 vi.mock("@pdlc/ui/ui", async (importOriginal) => ({
@@ -100,6 +102,7 @@ function setup(
     comparison?: unknown;
   } = {},
 ) {
+  vi.stubGlobal('innerHeight', 1640);
   mocks.list.mockImplementation(
     (
       _repo: string,
@@ -127,21 +130,13 @@ function setup(
         );
       const offset = query.offset ?? 0;
       const limit = query.limit ?? 20;
-      return {
-        data: options.list
-          ? undefined
-          : {
-              items: filtered.slice(offset, offset + limit),
-              total: filtered.length,
-              limit,
-              offset,
-            },
-        isLoading: false,
-        isFetching: false,
-        isPlaceholderData: false,
-        error: options.list ?? null,
-        refetch: mocks.refetchList,
-      };
+      if (options.list) return Promise.reject(options.list);
+      return Promise.resolve({
+        items: filtered.slice(offset, offset + limit),
+        total: filtered.length,
+        limit,
+        offset,
+      });
     },
   );
   mocks.detail.mockImplementation((_repo: string, number: number) => ({
@@ -170,6 +165,7 @@ function setup(
     refetch: mocks.refetchDiff,
   });
   render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
     <MemoryRouter initialEntries={[path]}>
       <LocationProbe />
       <Routes>
@@ -182,7 +178,8 @@ function setup(
           element={<PullRequestDetailPage />}
         />
       </Routes>
-    </MemoryRouter>,
+    </MemoryRouter>
+    </QueryClientProvider>,
   );
 }
 
@@ -193,35 +190,35 @@ function LocationProbe() {
 
 afterEach(() => {
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
 describe("pull request workflow", () => {
-  it("loads compact server pages and keeps search and page state in the URL", () => {
-    vi.useFakeTimers();
+  it("loads compact server pages and keeps search and page state in the URL", async () => {
     setup(Array.from({ length: 21 }, (_, index) => pullRequest(index + 1)));
-    expect(screen.getAllByRole("link", { name: /^#\d+ Change/ })).toHaveLength(
+    expect(await screen.findAllByRole("link", { name: /^#\d+ Change/ })).toHaveLength(
       20,
     );
     expect(screen.getByText("pulls.shown 20/21")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "pulls.next" }));
-    expect(screen.getAllByRole("link", { name: /^#\d+ Change/ })).toHaveLength(
+    expect(await screen.findAllByRole("link", { name: /^#\d+ Change/ })).toHaveLength(
       1,
     );
     expect(
       screen.getByRole("link", { name: "#1 Change 1" }),
     ).toBeInTheDocument();
-    expect(screen.getByTestId("location")).toHaveTextContent("?page=2");
+    expect(screen.getByTestId("location")).toHaveTextContent("?offset=20");
     expect(mocks.list).toHaveBeenLastCalledWith(
       "platform",
       expect.objectContaining({ limit: 20, offset: 20 }),
+      expect.any(AbortSignal),
     );
     fireEvent.change(screen.getByRole("searchbox", { name: "pulls.search" }), {
       target: { value: "feature/7" },
     });
-    act(() => vi.advanceTimersByTime(300));
     expect(
-      screen.getByRole("link", { name: "#7 Change 7" }),
+      await screen.findByRole("link", { name: "#7 Change 7" }),
     ).toBeInTheDocument();
     expect(screen.getByTestId("location")).toHaveTextContent("?q=feature%2F7");
     expect(
@@ -230,8 +227,7 @@ describe("pull request workflow", () => {
     fireEvent.change(screen.getByRole("searchbox", { name: "pulls.search" }), {
       target: { value: "missing" },
     });
-    act(() => vi.advanceTimersByTime(300));
-    expect(screen.getByRole("status")).toHaveTextContent("pulls.noMatches");
+    expect(await screen.findByText("pulls.noMatches")).toBeInTheDocument();
   });
 
   it("requests a server status filter and resets pagination", async () => {
@@ -240,16 +236,17 @@ describe("pull request workflow", () => {
         ...Array.from({ length: 20 }, (_, index) => pullRequest(index + 1)),
         pullRequest(21, "closed"),
       ],
-      "/repositories/platform/pulls?page=2",
+      "/repositories/platform/pulls?offset=20",
     );
     await chooseValue(screen.getByLabelText("pulls.statusFilter"), "closed");
     expect(
-      screen.getByRole("link", { name: "#21 Change 21" }),
+      await screen.findByRole("link", { name: "#21 Change 21" }),
     ).toBeInTheDocument();
     expect(screen.getByTestId("location")).toHaveTextContent("?status=closed");
     expect(mocks.list).toHaveBeenLastCalledWith(
       "platform",
       expect.objectContaining({ offset: 0, status: "closed" }),
+      expect.any(AbortSignal),
     );
     expect(
       screen.queryByRole("navigation", { name: "pulls.pages" }),
@@ -345,9 +342,9 @@ describe("pull request workflow", () => {
     }
   });
 
-  it("confirms merge with branch context and keeps confirmation open after failure", () => {
+  it("confirms merge with branch context and keeps confirmation open after failure", async () => {
     setup([pullRequest(1)]);
-    fireEvent.click(screen.getByRole("button", { name: "pulls.merge" }));
+    fireEvent.click(await screen.findByRole("button", { name: "pulls.merge" }));
     const dialog = screen.getByRole("alertdialog");
     expect(dialog).toHaveTextContent(
       "pulls.confirmDescription #1 feature/1 main",
@@ -450,6 +447,7 @@ describe("pull request workflow", () => {
       refetch: mocks.refetchRefs,
     });
     render(
+      <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter initialEntries={["/repositories/platform/pulls"]}>
         <Routes>
           <Route
@@ -457,7 +455,8 @@ describe("pull request workflow", () => {
             element={<PullRequestsPage />}
           />
         </Routes>
-      </MemoryRouter>,
+      </MemoryRouter>
+      </QueryClientProvider>,
     );
     fireEvent.click(screen.getByRole("button", { name: "pulls.create" }));
     expect(screen.getByRole("alert")).toHaveTextContent(

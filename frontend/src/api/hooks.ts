@@ -1,5 +1,5 @@
 import { transportViewSelection } from '@pdlc/ui/lib'
-import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import { api, apiRetry, authenticatedFetch } from './client'
 import { invalidateExecutionViews } from './execution-cache'
@@ -61,14 +61,8 @@ const KEYS = {
   repositories: ['repositories'] as const,
   refs: (repo: string, limit: number | undefined, offset: number | undefined, search: string, kind: string) =>
     ['repository-refs', repo, limit, offset, search, kind] as const,
-  commits: (repo: string, branch: string, page: number, pageSize: number) =>
-    ['repository-commits', repo, branch, page, pageSize] as const,
   comparison: (repo: string, from: string, to: string) => ['repository-comparison', repo, from, to] as const,
   pullRequests: (repo: string) => ['pull-requests', repo] as const,
-  repositoryTree: (repo: string, gitRef: string, path: string, limit: number | undefined, offset: number | undefined, search: string) =>
-    ['repository-tree', repo, gitRef, path, limit, offset, search] as const,
-  pullRequestList: (repo: string, limit: number, offset: number, status: string, search: string) =>
-    [...KEYS.pullRequests(repo), 'list', limit, offset, status, search] as const,
   pullRequest: (repo: string, number: number) => [...KEYS.pullRequests(repo), 'detail', number] as const,
   repositoryBlob: (repo: string, gitRef: string, path: string) => ['repository-blob', repo, gitRef, path] as const,
   repositoryTags: (repo: string, limit: number | undefined, offset: number | undefined, search: string) =>
@@ -107,16 +101,11 @@ export function useDeleteProject() {
   })
 }
 
-export function usePipelines(projectId: string | undefined, page = 0, pageSize = 20, view = '') {
-  return useQuery({
-    queryKey: [...KEYS.pipelines(projectId ?? ''), page, pageSize, view],
-    queryFn: ({ signal }) => api<Pipeline[]>(transportViewSelection(`/projects/${projectId}/pipelines?limit=${pageSize + 1}&offset=${page * pageSize}`, view), { signal }),
-    enabled: !!projectId,
-    refetchInterval: (query) =>
-      query.state.data?.some((pipeline) => pipeline.status === 'queued' || pipeline.status === 'running')
-        ? 3000
-        : false,
-  })
+export function listPipelines(projectId: string, limit: number, offset: number, view: string, signal: AbortSignal) {
+  const path = "/projects/" + encodeURIComponent(projectId) + "/pipelines?" + new URLSearchParams({
+    limit: String(limit), offset: String(offset),
+  });
+  return api<Pipeline[]>(transportViewSelection(path, view), { signal });
 }
 
 export function useCancelPipeline() {
@@ -279,10 +268,7 @@ function repositoryPath(repo: string): string {
   return encodeURIComponent(repo)
 }
 
-export function useRepositoryRefs(
-  repo: string | undefined,
-  options: { limit?: number; offset?: number; search?: string; kind?: 'branch' | 'tag' | 'other' } = {},
-) {
+export function listRepositoryRefs(repo: string, options: { limit?: number; offset?: number; search?: string; kind?: 'branch' | 'tag' | 'other' }, signal?: AbortSignal) {
   const search = options.search?.trim() ?? ''
   const kind = options.kind ?? ''
   const params = new URLSearchParams({
@@ -291,29 +277,21 @@ export function useRepositoryRefs(
     ...(search ? { search } : {}),
     ...(kind ? { kind } : {}),
   }).toString()
+  return api<RepositoryRef[]>(`/repos/${repositoryPath(repo)}/refs${params ? `?${params}` : '' }`, { signal })
+}
+
+export function useRepositoryRefs(repo: string | undefined, options: { limit?: number; offset?: number; search?: string; kind?: 'branch' | 'tag' | 'other' } = {}) {
   return useQuery({
-    queryKey: KEYS.refs(repo ?? '', options.limit, options.offset, search, kind),
-    queryFn: () => api<RepositoryRef[]>(`/repos/${repositoryPath(repo ?? '')}/refs${params ? `?${params}` : ''}`),
+    queryKey: KEYS.refs(repo ?? '', options.limit, options.offset, options.search?.trim() ?? '', options.kind ?? ''),
+    queryFn: ({ signal }) => listRepositoryRefs(repo!, options, signal),
     enabled: Boolean(repo),
     retry: apiRetry,
   })
 }
 
-export function useRepositoryCommits(repo: string | undefined, branch = 'HEAD', page = 1, pageSize = 50) {
-  const offset = (page - 1) * pageSize
-  return useQuery({
-    queryKey: KEYS.commits(repo ?? '', branch, page, pageSize),
-    queryFn: async () => {
-      const params = new URLSearchParams({ branch, limit: String(pageSize + 1), offset: String(offset) })
-      const commits = await api<Commit[]>(`/repos/${repositoryPath(repo ?? '')}/commits?${params}`)
-      return {
-        items: commits.slice(0, pageSize),
-        hasMore: commits.length > pageSize,
-      }
-    },
-    enabled: Boolean(repo && branch && page > 0 && pageSize > 0),
-    retry: apiRetry,
-  })
+export function listRepositoryCommits(repo: string, branch: string, limit: number, offset: number, signal: AbortSignal) {
+  const params = new URLSearchParams({ branch, limit: String(limit), offset: String(offset) })
+  return api<Commit[]>(`/repos/${repositoryPath(repo)}/commits?${params}`, { signal })
 }
 
 export function usePullReviewContext(repositoryId: string | null | undefined, number: number | undefined) {
@@ -340,26 +318,15 @@ export function useRepositoryComparison(repo: string | undefined, from: string, 
   })
 }
 
-export function usePullRequests(
-  repo: string | undefined,
-  options: { limit?: number; offset?: number; status?: PullRequestStatus; search?: string } = {},
+export function listPullRequests(
+  repo: string,
+  options: { limit: number; offset: number; status?: PullRequestStatus; search?: string },
+  signal: AbortSignal,
 ) {
-  const limit = options.limit ?? 20
-  const offset = options.offset ?? 0
-  const status = options.status ?? ''
-  const search = options.search?.trim() ?? ''
-  return useQuery({
-    queryKey: KEYS.pullRequestList(repo ?? '', limit, offset, status, search),
-    queryFn: () => {
-      const params = new URLSearchParams({ limit: String(limit), offset: String(offset) })
-      if (status) params.set('status', status)
-      if (search) params.set('search', search)
-      return api<PullRequestPage>(`/repos/${repositoryPath(repo ?? '')}/pulls/page?${params}`)
-    },
-    enabled: Boolean(repo),
-    retry: apiRetry,
-    placeholderData: keepPreviousData,
-  })
+  const params = new URLSearchParams({ limit: String(options.limit), offset: String(options.offset) })
+  if (options.status) params.set('status', options.status)
+  if (options.search?.trim()) params.set('search', options.search.trim())
+  return api<PullRequestPage>(`/repos/${repositoryPath(repo)}/pulls/page?${params}`, { signal })
 }
 
 export function usePullRequest(repo: string | undefined, number: number | undefined) {
@@ -371,25 +338,17 @@ export function usePullRequest(repo: string | undefined, number: number | undefi
   })
 }
 
-export function useRepositoryTree(
-  repo: string | undefined,
-  gitRef: string | undefined,
-  path: string | undefined,
-  options: { limit?: number; offset?: number; search?: string } = {},
+export function listRepositoryTree(
+  repo: string,
+  gitRef: string,
+  path: string,
+  { limit, offset, search }: { limit: number; offset: number; search: string },
+  signal: AbortSignal,
 ) {
-  const search = options.search?.trim() ?? ''
-  return useQuery({
-    queryKey: KEYS.repositoryTree(repo ?? '', gitRef ?? '', path ?? '', options.limit, options.offset, search),
-    queryFn: () =>
-      api<TreeEntry[]>(`/repos/${repositoryPath(repo ?? '')}/tree?${new URLSearchParams({
-        ...(gitRef ? { ref: gitRef } : {}),
-        ...(path ? { path } : {}),
-        ...(options.limit != null ? { limit: String(options.limit) } : {}),
-        ...(options.offset != null ? { offset: String(options.offset) } : {}),
-        ...(search ? { search } : {}),
-      })}`),
-    enabled: !!repo,
-  })
+  const params = new URLSearchParams({ ref: gitRef, limit: String(limit), offset: String(offset) })
+  if (path) params.set('path', path)
+  if (search.trim()) params.set('search', search.trim())
+  return api<TreeEntry[]>(`/repos/${repositoryPath(repo)}/tree?${params}`, { signal })
 }
 
 export function useRepositoryBlob(repo: string | undefined, gitRef: string | undefined, path: string) {
@@ -404,20 +363,22 @@ export function useRepositoryBlob(repo: string | undefined, gitRef: string | und
   })
 }
 
-export function useRepositoryTags(
-  repo: string | undefined,
-  options: { limit?: number; offset?: number; search?: string } = {},
-) {
+export function listRepositoryTags(repo: string, options: { limit?: number; offset?: number; search?: string }, signal?: AbortSignal) {
   const search = options.search?.trim() ?? ''
   const params = new URLSearchParams({
     ...(options.limit != null ? { limit: String(options.limit) } : {}),
     ...(options.offset != null ? { offset: String(options.offset) } : {}),
     ...(search ? { search } : {}),
   }).toString()
+  return api<TagInfo[]>(`/repos/${repositoryPath(repo)}/tags${params ? `?${params}` : '' }`, { signal })
+}
+
+export function useRepositoryTags(repo: string | undefined, options: { limit?: number; offset?: number; search?: string } = {}) {
   return useQuery({
-    queryKey: KEYS.repositoryTags(repo ?? '', options.limit, options.offset, search),
-    queryFn: () => api<TagInfo[]>(`/repos/${repositoryPath(repo ?? '')}/tags${params ? `?${params}` : ''}`),
-    enabled: !!repo,
+    queryKey: KEYS.repositoryTags(repo ?? '', options.limit, options.offset, options.search?.trim() ?? ''),
+    queryFn: ({ signal }) => listRepositoryTags(repo!, options, signal),
+    enabled: Boolean(repo),
+    retry: apiRetry,
   })
 }
 
@@ -490,7 +451,6 @@ const PLATFORM_KEYS = {
   deploymentApprovals: (deploymentId: string) => ['deployment-approvals', deploymentId] as const,
   schedules: (projectId: string) => ['schedules', projectId] as const,
   webhooks: (projectId: string) => ['webhooks', projectId] as const,
-  outboxDeliveries: (projectId: string) => ['outbox-deliveries', projectId] as const,
   outboxDelivery: (deliveryId: string) => ['outbox-delivery', deliveryId] as const,
   notifications: (projectId: string) => ['notifications', projectId] as const,
   notificationEvents: (projectId: string) => ['notification-events', projectId] as const,
@@ -500,7 +460,7 @@ const PLATFORM_KEYS = {
   tokens: ['api-tokens'] as const,
 }
 
-function browserNotificationStreamEnabled(): boolean {
+export function browserNotificationStreamEnabled(): boolean {
   return typeof window !== 'undefined' && !window.navigator.userAgent.toLowerCase().includes('jsdom')
 }
 
@@ -698,28 +658,11 @@ export function useDeleteWebhook() {
   })
 }
 
-export function useOutboxDeliveries(projectId: string | undefined, filters?: { status?: string; channel?: string; limit?: number; offset?: number }) {
-  return useQuery({
-    queryKey: [
-      ...PLATFORM_KEYS.outboxDeliveries(projectId ?? ''),
-      filters?.status ?? 'all',
-      filters?.channel ?? 'all',
-      filters?.limit ?? 20,
-      filters?.offset ?? 0,
-    ],
-    queryFn: () => {
-      const params = new URLSearchParams({
-        limit: String(filters?.limit ?? 20),
-        offset: String(filters?.offset ?? 0),
-      })
-      if (filters?.status) params.set('status', filters.status)
-      if (filters?.channel) params.set('channel', filters.channel)
-      return api<OutboxDeliveryPage>(`/projects/${projectId}/outbox-deliveries/page?${params.toString()}`)
-    },
-    enabled: Boolean(projectId),
-    placeholderData: keepPreviousData,
-    refetchInterval: browserNotificationStreamEnabled() ? 10_000 : false,
-  })
+export function listOutboxDeliveries(projectId: string, filters: { status?: string; channel?: string; limit: number; offset: number }, signal: AbortSignal) {
+  const params = new URLSearchParams({ limit: String(filters.limit), offset: String(filters.offset) })
+  if (filters.status) params.set('status', filters.status)
+  if (filters.channel) params.set('channel', filters.channel)
+  return api<OutboxDeliveryPage>('/projects/' + encodeURIComponent(projectId) + '/outbox-deliveries/page?' + params, { signal })
 }
 
 export function useOutboxDelivery(deliveryId: string | null | undefined) {
@@ -828,26 +771,14 @@ export function useProjectReport(projectId: string | undefined) {
   })
 }
 
-export function useAuditLog(filters?: { action?: string; q?: string; limit?: number; offset?: number }) {
-  return useQuery({
-    queryKey: [
-      ...PLATFORM_KEYS.auditLog,
-      filters?.action ?? 'all',
-      filters?.q ?? '',
-      filters?.limit ?? 20,
-      filters?.offset ?? 0,
-    ],
-    queryFn: () => {
-      const params = new URLSearchParams({
-        limit: String(filters?.limit ?? 20),
-        offset: String(filters?.offset ?? 0),
-      })
-      if (filters?.action) params.set('action', filters.action)
-      if (filters?.q) params.set('q', filters.q)
-      return api<AuditLogPage>(`/audit-log/page?${params.toString()}`)
-    },
-    placeholderData: keepPreviousData,
-  })
+export function listAuditLog(
+  filters: { limit: number; offset: number; action: string; q: string },
+  signal: AbortSignal,
+) {
+  const params = new URLSearchParams({ limit: String(filters.limit), offset: String(filters.offset) })
+  if (filters.action) params.set('action', filters.action)
+  if (filters.q) params.set('q', filters.q)
+  return api<AuditLogPage>(`/audit-log/page?${params}`, { signal })
 }
 
 export function useUsers() {

@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ActionGroup,
   DescriptionItem,
-  OffsetPageNavigation,
+  AdaptivePageNavigation,
   SectionHeader,
   TextLink,
   Button,
@@ -31,6 +31,7 @@ import {
   type RegisterWorkspace,
   type WorkspaceTrackerProject,
 } from "@/api/development-workspaces";
+import { useOffsetResults } from "@/shared/lib/offset-results";
 import { useNamespaceRef } from "@/widgets/namespace-context";
 
 const stateNames: Record<string, string> = {
@@ -89,11 +90,14 @@ export function DevelopmentWorkspacesPage() {
       : undefined;
   useEffect(() => {
     if (!project && onlyConfigurationId) {
-      setParams((current) => {
-        const next = new URLSearchParams(current);
-        next.set("workspace_configuration", onlyConfigurationId);
-        return next;
-      }, { replace: true });
+      setParams(
+        (current) => {
+          const next = new URLSearchParams(current);
+          next.set("workspace_configuration", onlyConfigurationId);
+          return next;
+        },
+        { replace: true },
+      );
     }
   }, [onlyConfigurationId, project, setParams]);
   const configuration = useQuery({
@@ -116,12 +120,19 @@ export function DevelopmentWorkspacesPage() {
     repository.data?.namespace?.namespace_id === ref.namespace_id &&
     repository.data?.namespace?.registry_instance_id ===
       ref.registry_instance_id;
-  const list = useQuery({
-    queryKey: keys.list(project, offset),
+  const {
+    ref: listRef,
+    minHeight,
+    ...list
+  } = useOffsetResults({
+    key: keys.list(project),
+    anchor: offset,
+    rowHeight: 171,
     enabled: !!project && correctProject,
-    queryFn: ({ signal }) => service.list(project, offset, signal),
-    retry: false,
+    load: (limit, at, signal) => service.list(project, limit, at, signal),
     refetchInterval: 10000,
+    onOffsetChange: (value) =>
+      select("development_workspace_offset", value ? String(value) : ""),
   });
   function select(key: string, value: string) {
     setParams((current) => {
@@ -171,7 +182,9 @@ export function DevelopmentWorkspacesPage() {
       />
       {correctProject && (
         <TextLink asChild>
-          <Link to={`/delivery-configs/${encodeURIComponent(project)}/environments`}>
+          <Link
+            to={`/delivery-configs/${encodeURIComponent(project)}/environments`}
+          >
             Стенды и адреса приложений
           </Link>
         </TextLink>
@@ -193,62 +206,69 @@ export function DevelopmentWorkspacesPage() {
           onRegistered={(id) => select("development_workspace", id)}
         />
       )}
-      {list.isPending && project && correctProject && (
-        <LoadingState message="Загружаем окружения…" />
-      )}
-      {correctProject && list.isError && (
-        <ErrorState message={message(list.error)} />
-      )}
-      {correctProject && !list.isError && list.data && (
-        <>
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {list.data.items.map((workspace) => (
-              <Card key={workspace.id}>
-                <CardContent className="space-y-3">
-                  <CardTitle>{workspace.name}</CardTitle>
-                  <p>
-                    {workspace.retired_at ? "Закрыт" : (
-                      <>{stateName(workspace.runtime)} · {stateName(workspace.preparation)}</>
-                    )}
-                  </p>
-                  <p className="text-sm text-text-muted">
-                    Профиль{" "}
-                    {String(
-                      object(workspace.profile).name ?? workspace.profile_id,
-                    )}
-                  </p>
-                  <Button
-                    variant="outline"
-                    onClick={() =>
-                      select("development_workspace", workspace.id)
-                    }
-                  >
-                    Открыть окружение
-                  </Button>
-                </CardContent>
-              </Card>
-            ))}
-          </div>
-          {!list.data.total && (
-            <Notice tone="neutral" appearance="inline">
-              Рабочих окружений пока нет. Подключите существующее или создайте
-              из опубликованного профиля.
-            </Notice>
+      {project && correctProject && (
+        <div
+          ref={listRef}
+          className="flex flex-col gap-3"
+          style={{ minHeight }}
+        >
+          {list.pending && <LoadingState message="Загружаем окружения…" />}
+          {list.unavailable && (
+            <ErrorState message={message(list.error)} onRetry={list.retry} />
           )}
-          {(list.data.total > 20 || offset > 0) && (
-            <OffsetPageNavigation
-              label="Страницы окружений"
-              offset={offset}
-              limit={20}
-              total={list.data.total}
-              onOffsetChange={(value) =>
-                select("development_workspace_offset", String(value))
-              }
-            />
+          {!list.pending && !list.unavailable && (
+            <>
+              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                {list.items.map((workspace) => (
+                  <Card key={workspace.id}>
+                    <CardContent className="space-y-3">
+                      <CardTitle>{workspace.name}</CardTitle>
+                      <p>
+                        {workspace.retired_at ? (
+                          "Закрыт"
+                        ) : (
+                          <>
+                            {stateName(workspace.runtime)} ·{" "}
+                            {stateName(workspace.preparation)}
+                          </>
+                        )}
+                      </p>
+                      <p className="text-sm text-text-muted">
+                        Профиль{" "}
+                        {String(
+                          object(workspace.profile).name ??
+                            workspace.profile_id,
+                        )}
+                      </p>
+                      <Button
+                        variant="outline"
+                        onClick={() =>
+                          select("development_workspace", workspace.id)
+                        }
+                      >
+                        Открыть окружение
+                      </Button>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+              {!list.total && (
+                <Notice tone="neutral" appearance="inline">
+                  Рабочих окружений пока нет. Подключите существующее или
+                  создайте из опубликованного профиля.
+                </Notice>
+              )}
+              <AdaptivePageNavigation
+                className="mt-auto"
+                label="Страницы окружений"
+                {...list.navigation}
+                hideSinglePage
+              />
+            </>
           )}
-        </>
+        </div>
       )}
-      {selected && correctProject && !list.isError && (
+      {selected && correctProject && !list.unavailable && (
         <WorkspaceCard key={selected} id={selected} configuration={project} />
       )}
     </section>
@@ -269,12 +289,14 @@ function Registration({
     retry: false,
   });
   const [target, setTarget] = useState("");
-  const [trackerProject, setTrackerProject] = useState<WorkspaceTrackerProject>();
+  const [trackerProject, setTrackerProject] =
+    useState<WorkspaceTrackerProject>();
   const [projectOffset, setProjectOffset] = useState(0);
   const projects = useQuery({
     queryKey: keys.trackerProjects(project, projectOffset),
     enabled: targets.data?.can_register === true,
-    queryFn: ({ signal }) => service.trackerProjects(project, projectOffset, signal),
+    queryFn: ({ signal }) =>
+      service.trackerProjects(project, projectOffset, signal),
     retry: false,
   });
   const [name, setName] = useState("");
@@ -284,8 +306,10 @@ function Registration({
   const [pendingRequest, setPendingRequest] =
     useState<RegisterWorkspace | null>(null);
   const choice = targets.data?.items.find((item) => item.id === target);
-  const canSubmit = targets.data?.can_register === true &&
-    (pendingRequest !== null || Boolean(choice && trackerProject && name.trim() && projects.isSuccess));
+  const canSubmit =
+    targets.data?.can_register === true &&
+    (pendingRequest !== null ||
+      Boolean(choice && trackerProject && name.trim() && projects.isSuccess));
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (busy || !canSubmit || !choice || !trackerProject) return;
@@ -348,7 +372,10 @@ function Registration({
               label="Проект Tracker"
               placeholder="Выберите проект"
               value={trackerProject?.project.project_id ?? ""}
-              selectedLabel={trackerProject && `${trackerProject.key} · ${trackerProject.name}`}
+              selectedLabel={
+                trackerProject &&
+                `${trackerProject.key} · ${trackerProject.name}`
+              }
               options={(projects.data?.items ?? []).map((item) => ({
                 value: item.project.project_id,
                 label: `${item.key} · ${item.name}${item.archived ? " · В архиве" : ""}`,
@@ -362,8 +389,14 @@ function Registration({
               error={projects.isError ? message(projects.error) : undefined}
               onRetry={() => void projects.refetch()}
               disabled={busy || !!pendingRequest}
-              onChange={(value) => setTrackerProject(projects.data?.items.find((item) =>
-                item.project.project_id === value && !item.archived))}
+              onChange={(value) =>
+                setTrackerProject(
+                  projects.data?.items.find(
+                    (item) =>
+                      item.project.project_id === value && !item.archived,
+                  ),
+                )
+              }
             />
           )}
           <Label htmlFor="workspace-name">Название окружения</Label>
@@ -497,7 +530,9 @@ function WorkspaceCard({
     await Promise.all([
       cache.invalidateQueries({ queryKey: keys.detail(id) }),
       cache.invalidateQueries({ queryKey: keys.operations(id) }),
-      cache.invalidateQueries({ queryKey: ["environments", workspace.project_id] }),
+      cache.invalidateQueries({
+        queryKey: ["environments", workspace.project_id],
+      }),
       cache.invalidateQueries({
         queryKey: ["development-workspaces", workspace.project_id],
       }),
@@ -552,7 +587,9 @@ function WorkspaceCard({
       <CardContent className="space-y-5">
         <CardTitle>{workspace.name}</CardTitle>
         {workspace.retired_at && (
-          <Notice tone="neutral" appearance="inline">Workspace закрыт. История операций доступна ниже.</Notice>
+          <Notice tone="neutral" appearance="inline">
+            Workspace закрыт. История операций доступна ниже.
+          </Notice>
         )}
         <p className="break-words text-sm text-text-muted">
           Владелец окружения: {workspace.owner_name ?? workspace.created_by}
@@ -617,13 +654,27 @@ function WorkspaceCard({
           </Notice>
         )}
         <ActionGroup>
-          {button("observe", "Обновить состояние", () => void submit({ action: "observe" }))}
+          {button(
+            "observe",
+            "Обновить состояние",
+            () => void submit({ action: "observe" }),
+          )}
           {button("start", "Включить", () => void submit({ action: "start" }))}
           {button("stop", "Выключить", () => void submit({ action: "stop" }))}
-          {!workspace.retired_at && capability("close")?.allowed &&
-            button("close", "Закрыть workspace", () => void submit({ action: "close" }))}
-          {!workspace.retired_at && capability("convert_to_stand")?.allowed &&
-            button("convert_to_stand", "Перевести в стенд", () => void submit({ action: "convert_to_stand" }))}
+          {!workspace.retired_at &&
+            capability("close")?.allowed &&
+            button(
+              "close",
+              "Закрыть workspace",
+              () => void submit({ action: "close" }),
+            )}
+          {!workspace.retired_at &&
+            capability("convert_to_stand")?.allowed &&
+            button(
+              "convert_to_stand",
+              "Перевести в стенд",
+              () => void submit({ action: "convert_to_stand" }),
+            )}
         </ActionGroup>
         <section className="space-y-3">
           <SectionHeader level={4} title="Рабочая сессия" />
@@ -646,14 +697,24 @@ function WorkspaceCard({
                 · с {new Date(session.started_at).toLocaleString("ru-RU")}
               </p>
               <ActionGroup>
-                {button("end_session", "Закончить работу", () => void submit({
-                  action: "end_session",
-                  session_id: session.id,
-                }))}
-                {button("recover_session", "Восстановить занятую сессию", () => void submit({
-                  action: "recover_session",
-                  session_id: session.id,
-                }))}
+                {button(
+                  "end_session",
+                  "Закончить работу",
+                  () =>
+                    void submit({
+                      action: "end_session",
+                      session_id: session.id,
+                    }),
+                )}
+                {button(
+                  "recover_session",
+                  "Восстановить занятую сессию",
+                  () =>
+                    void submit({
+                      action: "recover_session",
+                      session_id: session.id,
+                    }),
+                )}
               </ActionGroup>
             </>
           ) : (
@@ -698,17 +759,22 @@ function WorkspaceCard({
             незакоммиченные файлы остаются локально.
           </p>
           <ActionGroup>
-            {button("prepare", "Проверить подготовленность", () => void submit({
-              action: "prepare",
-              sources: workspace.sources as Extract<
-                WorkspaceCommand,
-                { action: "prepare" }
-              >["sources"],
-              local: workspace.local_preparation as Extract<
-                WorkspaceCommand,
-                { action: "prepare" }
-              >["local"],
-            }))}
+            {button(
+              "prepare",
+              "Проверить подготовленность",
+              () =>
+                void submit({
+                  action: "prepare",
+                  sources: workspace.sources as Extract<
+                    WorkspaceCommand,
+                    { action: "prepare" }
+                  >["sources"],
+                  local: workspace.local_preparation as Extract<
+                    WorkspaceCommand,
+                    { action: "prepare" }
+                  >["local"],
+                }),
+            )}
           </ActionGroup>
           <p>
             <TextLink
