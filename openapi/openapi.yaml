@@ -3888,6 +3888,15 @@ paths:
           - integer
           - 'null'
           format: int64
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
       responses:
         '200':
           description: ''
@@ -4914,15 +4923,31 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: limit
+        in: query
+        description: Max items (1..=200, default 50).
+        required: false
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int64
+      - name: offset
+        in: query
+        description: Offset (default 0).
+        required: false
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int64
       responses:
         '200':
           description: ''
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/Webhook'
+                $ref: '#/components/schemas/WebhookPage'
     post:
       tags:
       - webhooks
@@ -13060,6 +13085,18 @@ components:
           format: uuid
         url:
           type: string
+    WebhookPage:
+      type: object
+      required:
+      - items
+      - hasNext
+      properties:
+        hasNext:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Webhook'
     WorkspaceAccess:
       type: string
       enum:

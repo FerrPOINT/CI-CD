@@ -194,14 +194,8 @@ export interface Schedule {
   created_at: string
 }
 
-export interface Webhook {
-  id: string
-  project_id: string
-  url: string
-  events: string[]
-  enabled: boolean
-  created_at: string
-}
+export type Webhook = components['schemas']['Webhook']
+export type WebhookPage = components['schemas']['WebhookPage']
 
 export interface NotificationConfig {
   id: string

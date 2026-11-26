@@ -8,7 +8,10 @@ const clientMocks = vi.hoisted(() => ({
   authenticatedFetch: vi.fn(),
 }))
 
-vi.mock('./client', () => clientMocks)
+vi.mock('./client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./client')>()),
+  ...clientMocks,
+}))
 
 import {
   useNotificationEvents,
@@ -22,7 +25,7 @@ const projectId = '22222222-2222-4222-8222-222222222222'
 const originalUserAgent = window.navigator.userAgent
 
 function NotificationEventsProbe() {
-  useNotificationEvents(projectId)
+  useNotificationEvents(projectId, 0, () => {})
   return null
 }
 

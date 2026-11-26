@@ -301,7 +301,7 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::platform::DeploymentApproval, crate::platform::RecordDeploymentApproval,
         crate::platform::RollbackDeployment,
         crate::platform::Schedule, crate::platform::ScheduleInput,
-        crate::platform::Webhook, crate::platform::CreateWebhook,
+        crate::platform::Webhook, crate::platform::CreateWebhook, crate::platform::WebhookPage,
         crate::platform::OutboxDelivery, crate::platform::OutboxDeliveryPage,
         crate::platform::OutboxDeliveryAttempt,
         crate::platform::OutboxDeliveryDetail, crate::platform::RequeuedOutboxDelivery,

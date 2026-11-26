@@ -7621,6 +7621,64 @@ async fn invalid_notification_replacement_preserves_existing_configs() {
 }
 
 #[tokio::test]
+async fn webhook_pages_keep_project_scope_and_stable_order() {
+    let pool = test_pool().await;
+    let project = Uuid::new_v4();
+    let other_project = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO projects (id, name, repository_url)
+         VALUES ($1, 'webhook owner', 'https://example.invalid/one.git'),
+                ($2, 'other project', 'https://example.invalid/two.git')",
+    )
+    .bind(project)
+    .bind(other_project)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let ids: Vec<_> = (0..4).map(|_| Uuid::new_v4()).collect();
+    for (index, id) in ids.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO webhooks (id, project_id, url, created_at)
+             VALUES ($1, $2, 'https://example.invalid/hook', '2026-08-31T12:00:00Z')",
+        )
+        .bind(id)
+        .bind(if index < 3 { project } else { other_project })
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let mut expected = ids[..3].to_vec();
+    expected.sort_unstable_by(|a, b| b.cmp(a));
+
+    let app = authenticated_app(pool).await;
+    for (offset, expected_ids, has_next) in [
+        (0, &expected[..2], true),
+        (2, &expected[2..], false),
+        (4, &expected[..0], false),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/api/v1/projects/{project}/webhooks?limit=2&offset={offset}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = response_json(response).await;
+        assert_eq!(page["hasNext"], has_next);
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(items.len(), expected_ids.len());
+        for (item, id) in items.iter().zip(expected_ids) {
+            assert_eq!(item["id"], id.to_string());
+            assert_eq!(item["project_id"], project.to_string());
+        }
+    }
+}
+
+#[tokio::test]
 async fn in_app_notification_events_are_fanned_out_and_delivered() {
     let pool = test_pool().await;
     let project_id = Uuid::new_v4();
@@ -7685,6 +7743,7 @@ async fn in_app_notification_events_are_fanned_out_and_delivered() {
 
     let app = authenticated_app(pool.clone()).await;
     let response = app
+        .clone()
         .oneshot(
             Request::get(format!(
                 "/api/v1/projects/{project_id}/notification-events?limit=10"
@@ -7707,6 +7766,20 @@ async fn in_app_notification_events_are_fanned_out_and_delivered() {
     assert!(events[0]["delivered_at"].is_string());
     assert!(events[0]["last_error"].is_null());
 
+    let next_pipeline = Uuid::new_v4();
+    sqlx::query("INSERT INTO pipelines (id, project_id, git_ref, status) VALUES ($1, $2, 'main', 'failed')")
+        .bind(next_pipeline).bind(project_id).execute(&pool).await.unwrap();
+    let newer = cicd::outbox::emit_pipeline_event(&pool, project_id, next_pipeline, "pipeline.failed", "failed")
+        .await.unwrap();
+    for (offset, expected) in [newer, event_id].into_iter().enumerate() {
+        let response = app.clone().oneshot(Request::get(format!(
+            "/api/v1/projects/{project_id}/notification-events?limit=1&offset={offset}"
+        )).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let events = response_json(response).await;
+        assert_eq!(events.as_array().unwrap().len(), 1);
+        assert_eq!(events[0]["event_id"], expected.to_string());
+    }
     fixture_cleanup::projects(&pool).await;
 }
 

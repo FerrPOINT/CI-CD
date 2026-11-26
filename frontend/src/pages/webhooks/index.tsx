@@ -13,7 +13,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router";
 import {
-  useWebhooks,
+  listWebhooks,
   useCreateWebhook,
   useDeleteWebhook,
   listOutboxDeliveries,
@@ -75,7 +75,26 @@ export function WebhooksPage() {
     viewParam === "deliveries" || viewParam === "notifications"
       ? viewParam
       : "webhooks";
-  const webhooksQuery = useWebhooks(projectId);
+  const rawWebhookOffset = Number(searchParams.get("webhook_offset"));
+  const webhookOffset =
+    Number.isSafeInteger(rawWebhookOffset) && rawWebhookOffset >= 0 ? rawWebhookOffset : 0;
+  const setWebhookOffset = useCallback((offset: number) => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      if (offset) next.set("webhook_offset", String(offset));
+      else next.delete("webhook_offset");
+      return next;
+    });
+  }, [setSearchParams]);
+  const { ref: webhookListRef, minHeight: webhookListHeight, ...webhooksQuery } = useOffsetResults({
+    key: ["webhooks", projectId],
+    anchor: webhookOffset,
+    enabled: Boolean(projectId) && view === "webhooks",
+    rowHeight: 66,
+    retry: false,
+    load: (limit, offset, signal) => listWebhooks(projectId!, limit, offset, signal),
+    onOffsetChange: setWebhookOffset,
+  });
   const createWebhook = useCreateWebhook(projectId);
   const deleteWebhook = useDeleteWebhook();
   const [showForm, setShowForm] = useState(false);
@@ -105,6 +124,7 @@ export function WebhooksPage() {
       },
       {
         onSuccess: () => {
+          setWebhookOffset(0);
           setShowForm(false);
           setForm({ url: "", events: "pipeline.started, pipeline.finished" });
           toast.success(t("webhooks.created"));
@@ -205,12 +225,14 @@ export function WebhooksPage() {
             </Card>
           )}
 
+          <section ref={webhookListRef} className="flex flex-col gap-4"
+            style={{ minHeight: webhookListHeight }}>
           <QueryState
-            data={webhooksQuery.data}
-            isLoading={webhooksQuery.isLoading}
+            data={webhooksQuery.items}
+            isLoading={webhooksQuery.pending}
             error={webhooksQuery.error}
             errorMessage={t("webhooks.loadFailed")}
-            onRetry={() => void webhooksQuery.refetch()}
+            onRetry={webhooksQuery.retry}
             isEmpty={(list) => list.length === 0}
             empty={{ title: t("webhooks.empty") }}
           >
@@ -295,6 +317,10 @@ export function WebhooksPage() {
               </Card>
             )}
           </QueryState>
+          <AdaptivePageNavigation className="mt-auto" hideSinglePage
+            label={t("webhooks.title")} previousLabel={t("common.previous")}
+            nextLabel={t("common.next")} {...webhooksQuery.navigation} />
+          </section>
         </TabsContent>
         <TabsContent value="deliveries" className="mt-4">
           <DeliveryHistorySection />
@@ -319,6 +345,9 @@ export function WebhooksPage() {
           if (pendingDelete)
             deleteWebhook.mutate(pendingDelete.id, {
               onSuccess: () => {
+                if (!webhooksQuery.navigation.mobile && webhooksQuery.items.length === 1) {
+                  setWebhookOffset(Math.max(0, webhooksQuery.offset - webhooksQuery.size));
+                }
                 setPendingDelete(null);
                 toast.success(t("webhooks.deleted"));
               },
@@ -824,7 +853,18 @@ function NotificationsSection() {
   const { t } = useTranslation();
   const { projectId } = useParams();
   const notificationsQuery = useNotifications(projectId);
-  const eventsQuery = useNotificationEvents(projectId);
+  const [params, setParams] = useSearchParams();
+  const rawOffset = Number(params.get("events_offset"));
+  const anchor = Number.isSafeInteger(rawOffset) && rawOffset >= 0 && rawOffset <= 0xffffffff ? rawOffset : 0;
+  const changeOffset = useCallback((offset: number) => {
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      if (offset) next.set("events_offset", String(offset));
+      else next.delete("events_offset");
+      return next;
+    });
+  }, [setParams]);
+  const { ref: eventsRef, minHeight: eventsHeight, ...eventsQuery } = useNotificationEvents(projectId, anchor, changeOffset);
   const save = useSaveNotifications(projectId);
   const [items, setItems] = useState<NotificationInput[]>([]);
   const [loadedData, setLoadedData] = useState<
@@ -963,12 +1003,13 @@ function NotificationsSection() {
           </QueryState>
         </CardContent>
       </Card>
+      <div ref={eventsRef} className="flex flex-col" style={{ minHeight: eventsHeight }}>
       <QueryState
-        data={eventsQuery.data}
-        isLoading={eventsQuery.isLoading}
+        data={eventsQuery.items}
+        isLoading={eventsQuery.pending}
         error={eventsQuery.error}
         errorMessage={t("notifications.eventsFailed")}
-        onRetry={() => void eventsQuery.refetch()}
+        onRetry={eventsQuery.retry}
       >
         {(events) =>
           events.length === 0 ? (
@@ -1048,6 +1089,16 @@ function NotificationsSection() {
           )
         }
       </QueryState>
+        {eventsQuery.refreshError && (
+          <Notice role="alert" appearance="inline" tone="warning">
+            {t("notifications.eventsFailed")}
+            <Button variant="outline" size="sm" onClick={eventsQuery.retry}>{t("common.retry")}</Button>
+          </Notice>
+        )}
+        <AdaptivePageNavigation className="mt-auto pt-3" hideSinglePage
+          {...eventsQuery.navigation} label={t("notifications.eventsPages")}
+          previousLabel={t("common.previous")} nextLabel={t("common.next")} />
+      </div>
     </div>
   );
 }
