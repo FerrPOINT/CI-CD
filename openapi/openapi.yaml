@@ -3886,6 +3886,15 @@ paths:
           - integer
           - 'null'
           format: int64
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
       responses:
         '200':
           description: ''

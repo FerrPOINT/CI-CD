@@ -8631,6 +8631,7 @@ export interface operations {
             query?: {
                 /** @description Maximum number of recent notification events to return. */
                 limit?: number | null;
+                offset?: number | null;
             };
             header?: never;
             path: {
