@@ -796,6 +796,8 @@ impl From<crate::repository_catalog::RepositoryAccessError> for ApiError {
             RepositoryAccessError::ReadOnly => Self::conflict(error.to_string()),
             RepositoryAccessError::InitializationPending => Self::service_unavailable(error.to_string()),
             RepositoryAccessError::InvalidStorageName(message) => Self::bad_request(message),
+            RepositoryAccessError::InvalidMetadata => Self::service_unavailable(error.to_string()),
+            RepositoryAccessError::Origin(source) => source.into(),
             RepositoryAccessError::Projection(source) => source.into(),
             RepositoryAccessError::Storage(source) => {
                 crate::repository_catalog::catalog_database_error(source)
@@ -829,6 +831,19 @@ impl From<cicd_app::repository_sync::Error> for ApiError {
             Error::NotFound => Self::not_found(),
             Error::Forbidden => Self::forbidden(),
             Error::Unavailable(message) => Self::service_unavailable(message),
+        }
+    }
+}
+
+impl From<crate::execution::repository_sync::RepositorySyncError> for ApiError {
+    fn from(error: crate::execution::repository_sync::RepositorySyncError) -> Self {
+        use crate::execution::repository_sync::RepositorySyncError;
+
+        match error {
+            RepositorySyncError::Sync(source) => source.into(),
+            RepositorySyncError::Admission(source) => source.into(),
+            RepositorySyncError::Repository(source) => source.into(),
+            RepositorySyncError::Storage(source) => Self::internal(source),
         }
     }
 }

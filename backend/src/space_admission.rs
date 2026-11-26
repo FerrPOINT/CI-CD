@@ -11,11 +11,10 @@ use sqlx::PgPool;
 
 static CLIENT: tokio::sync::OnceCell<SpaceAdmissionClient> = tokio::sync::OnceCell::const_new();
 
-pub(crate) async fn active(pool: &PgPool) -> Result<bool, ApiError> {
-    sqlx::query_scalar("SELECT active FROM forge_space_admission_state WHERE singleton")
+pub(crate) async fn active(pool: &PgPool) -> Result<bool, CatalogError> {
+    Ok(sqlx::query_scalar("SELECT active FROM forge_space_admission_state WHERE singleton")
         .fetch_one(pool)
-        .await
-        .map_err(ApiError::internal)
+        .await?)
 }
 
 #[derive(Debug, thiserror::Error)]

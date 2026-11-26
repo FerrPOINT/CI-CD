@@ -1,5 +1,5 @@
 //! Thin HTTP/composition adapter over synchronization application and infra ports.
-use crate::api::{ApiError, AppState};
+use crate::{api::{ApiError, AppState}, execution::repository_sync as sync};
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
@@ -69,45 +69,6 @@ pub(crate) fn store(state: &AppState) -> Result<PgSyncStore, ApiError> {
         interval_seconds: state.config.git_sync.interval_seconds,
     })
 }
-fn access(claims: &cicd_app::auth::AccessClaims) -> Access {
-    let role = cicd_app::Role::parse(&claims.role).unwrap_or(cicd_app::Role::Viewer);
-    Access {
-        actor_id: claims.sub,
-        project_id: claims.token_project_id,
-        admin: role == cicd_app::Role::Admin,
-        machine: claims.role == "service_account",
-        writable: role >= cicd_app::Role::Developer,
-    }
-}
-async fn authorize(
-    state: &Arc<AppState>,
-    repository: Uuid,
-    claims: &cicd_app::auth::AccessClaims,
-    write: bool,
-    common_read: bool,
-) -> Result<Access, ApiError> {
-    let access = access(claims);
-    if write || !common_read {
-        store(state)?
-            .authorize(repository, access, write)
-            .await
-            ?;
-    }
-    let repo = crate::repository_catalog::get_core(state, repository, None)
-        .await?
-        .ok_or_else(ApiError::not_found)?;
-    if write
-        && (!repo.ready
-            || repo.availability.is_some()
-            || repo.state.as_deref().is_some_and(|s| s != "active"))
-    {
-        return Err(ApiError::conflict("repository_read_only"));
-    }
-    if write && !crate::request_identity::bearer_token_has_scope(claims, "git:write") {
-        return Err(ApiError::forbidden());
-    }
-    Ok(access)
-}
 fn operation(headers: &HeaderMap) -> Result<Uuid, ApiError> {
     headers
         .get("idempotency-key")
@@ -137,96 +98,23 @@ pub(crate) async fn list(
 ) -> Result<Response, ApiError> {
     let sync_store = store(&state)?;
     let view = crate::workspace_spaces::parse_view_selection(query.view_spaces, query.view_projects)?;
-    let provider = query.provider.as_deref().unwrap_or("");
-    let status = query.state.as_deref().unwrap_or("");
-    if !["", "gitlab", "github"].contains(&provider)
-        || ![
-            "",
-            "enabled",
-            "disabled",
-            "queued",
-            "running",
-            "stopping",
-            "reconciling",
-            "success",
-            "partial",
-            "conflict",
-            "failed",
-            "canceled",
-        ]
-        .contains(&status)
-    {
-        return Err(ApiError::bad_request("Некорректный фильтр синхронизаций"));
-    }
-    let pool = &sync_store.pool;
-    let scoped = view.spaces.is_some() || view.projects.is_some();
-    let enforced = claims.role != "service_account" && crate::space_admission::active(pool).await?;
-    if scoped && claims.role == "service_account" {
-        return Err(ApiError::forbidden());
-    }
     let filter = SyncListFilter {
         search: query.search.as_deref().unwrap_or(""),
-        provider,
-        state: status,
+        provider: query.provider.as_deref().unwrap_or(""),
+        state: query.state.as_deref().unwrap_or(""),
         group: query.group_id,
         repository: query.repository_id,
     };
-    let access = access(&claims);
-    let (registries, spaces) = crate::space_admission::space_ref_columns(view.spaces.as_deref());
-    let selected_spaces = (registries.as_deref(), spaces.as_deref());
-    let candidates = if filter.repository.is_none()
-        && view.projects.as_ref().is_some_and(|projects| !projects.is_empty())
-        && (!filter.search.is_empty() || !provider.is_empty() || !status.is_empty() || filter.group.is_some())
-    {
-        let ids = filter.repository_candidates(
-            pool, access.project_id, selected_spaces, crate::space_admission::REPOSITORY_CANDIDATE_PROBE,
-        ).await?;
-        crate::space_admission::bounded_repository_candidates(ids)
-    } else { None };
-    let admission = if scoped || enforced {
-        let Extension(identity) = identity.ok_or_else(ApiError::forbidden)?;
-        let repository_ids = query.repository_id.map(|id| vec![id]).or_else(|| candidates.clone());
-        Some(crate::space_admission::view_catalog(pool, &identity, view, repository_ids).await?)
-    } else {
-        None
-    };
-    let groups = admission.as_ref().map(|scope| scope.groups.as_slice());
-    let admitted_groups = if enforced { groups } else { None };
-    let view_groups = if scoped { groups } else { None };
-    let bindings = admission.as_ref().map_or((None, None), |scope| scope.view_bindings());
-    let mut tx = cicd_infra::read_snapshot(pool).await.map_err(ApiError::internal)?;
-    if let Some(expected) = candidates.as_deref() {
-        let actual = filter.repository_candidates(
-            &mut *tx, access.project_id, selected_spaces, crate::space_admission::REPOSITORY_CANDIDATE_PROBE,
-        ).await?;
-        crate::space_admission::check_repository_candidates(expected, &actual)?;
-    }
-    let (mut items, total) = sync_store
-        .list(&mut tx, access, &filter, query.limit.unwrap_or(20), query.offset.unwrap_or(0),
-            admitted_groups, view_groups, bindings)
-        .await?;
-    tx.commit().await.map_err(ApiError::internal)?;
-    // Apply the owner's signed namespace projection validation, not just display data.
-    for item in &mut items {
-        item.can_manage_protected_branch_updates = access.can_manage_protected_branch_updates();
-        let repo = crate::repository_catalog::get_core(
-            &state,
-            item.repository_id,
-            groups.map(|value| value.to_vec()),
-        )
-        .await?
-        .ok_or_else(ApiError::not_found)?;
-        item.writable = item.writable
-            && repo.availability.is_none()
-            && sync_store
-                .authorize(item.repository_id, access, true)
-                .await
-                .is_ok()
-            && crate::request_identity::bearer_token_has_scope(&claims, "git:write");
-        if repo.availability.is_some() {
-            item.paused_reason = Some("storage_unavailable".into());
-        }
-    }
+    let (items, total, admission) = sync::list(
+        &sync_store,
+        &state.git.root,
+        &claims,
+        filter,
+        view,
+        identity.as_ref().map(|Extension(identity)| identity),
+        (query.limit.unwrap_or(20), query.offset.unwrap_or(0)),
+    )
+    .await?;
     let response = Json(ConnectionPage { items, total }).into_response();
     if let Some(admission) = admission {
         admission.response(response)
@@ -242,51 +130,15 @@ pub(crate) async fn get_connection(
     Path(id): Path<Uuid>,
     Query(query): Query<SyncQuery>,
 ) -> Result<Json<Connection>, ApiError> {
-    let access = authorize(&state, id, &claims, false, common.is_some()).await?;
-    let repo = crate::repository_catalog::get_core(&state, id, None)
-        .await?
-        .ok_or_else(ApiError::not_found)?;
-    let sync_store = store(&state)?;
-    let mut connection = sync_store
-        .connection_at(id, query.connection_id.unwrap_or(id), access)
-        .await
-        ?
-        .unwrap_or(Connection {
-            id: query.connection_id.unwrap_or(id),
-            repository_id: id,
-            repository_name: repo.public_name,
-            namespace: repo.namespace.map(|reference| RepositoryNamespace {
-                registry_instance_id: reference.registry_instance_id,
-                namespace_id: reference.namespace_id,
-            }),
-            version: 0,
-            settings: Settings {
-                provider: Provider::Github,
-                instance_url: "https://github.com".into(),
-                repository_path: String::new(),
-                direction: Direction::Disabled,
-                automatic: false,
-                branch: None,
-                protected_branch_updates: Default::default(),
-            },
-            has_credential: false,
-            writable: false,
-            can_manage_protected_branch_updates: false,
-            paused_reason: None,
-            worker_enabled: state.config.git_sync.enabled,
-            next_check_at: None,
-            active_run: None,
-            last_run: None,
-        });
-    connection.can_manage_protected_branch_updates = access.can_manage_protected_branch_updates();
-    connection.writable = sync_store.authorize(id, access, true).await.is_ok()
-        && crate::request_identity::bearer_token_has_scope(&claims, "git:write")
-        && repo.ready
-        && repo.availability.is_none()
-        && repo.state.as_deref().is_none_or(|s| s == "active");
-    if repo.availability.is_some() {
-        connection.paused_reason = Some("storage_unavailable".into());
-    }
+    let connection = sync::connection(
+        &store(&state)?,
+        &state.git.root,
+        id,
+        query.connection_id.unwrap_or(id),
+        &claims,
+        common.is_some(),
+    )
+    .await?;
     Ok(Json(connection))
 }
 
@@ -300,9 +152,9 @@ pub(crate) async fn save_connection(
     headers: HeaderMap,
     Json(input): Json<SaveConnection>,
 ) -> Result<Json<Connection>, ApiError> {
-    let access = authorize(&state, id, &claims, true, false).await?;
-    let _lease = writable_lease(&state, id, permit.as_ref().map(|value| &value.0)).await?;
     let sync_store = store(&state)?;
+    let (access, _) = sync::authorize(&sync_store, &state.git.root, id, &claims, true, false).await?;
+    let _lease = writable_lease(&state, id, permit.as_ref().map(|value| &value.0)).await?;
     let mut result = app::save(
         &sync_store
             .scoped(query.connection_id.unwrap_or(id))
@@ -328,12 +180,12 @@ pub(crate) async fn check(
     Query(query): Query<SyncQuery>,
     Json(mut input): Json<CheckConnection>,
 ) -> Result<Json<CheckResult>, ApiError> {
-    authorize(&state, id, &claims, true, false).await?;
+    let sync_store = store(&state)?;
+    sync::authorize(&sync_store, &state.git.root, id, &claims, true, false).await?;
     input
         .settings
         .validate(&state.config.git_sync.allowed_gitlab_origins)
         .map_err(ApiError::bad_request)?;
-    let sync_store = store(&state)?;
     let token = app::credential(
         &sync_store.scoped(query.connection_id.unwrap_or(id)),
         &Secrets(state.config.secrets.key),
@@ -399,14 +251,15 @@ pub(crate) async fn start(
     Query(query): Query<SyncQuery>,
     headers: HeaderMap,
 ) -> Result<(StatusCode, Json<SyncRun>), ApiError> {
-    let access = authorize(&state, id, &claims, true, false).await?;
+    let sync_store = store(&state)?;
+    let (access, _) = sync::authorize(&sync_store, &state.git.root, id, &claims, true, false).await?;
     if !state.config.git_sync.enabled {
         return Err(ApiError::service_unavailable(
             "Исполнитель синхронизации отключён оператором",
         ));
     }
     let _lease = writable_lease(&state, id, permit.as_ref().map(|value| &value.0)).await?;
-    let run = store(&state)?
+    let run = sync_store
         .enqueue_at(
             id,
             query.connection_id.unwrap_or(id),
@@ -426,35 +279,18 @@ pub(crate) async fn runs(
     Query(query): Query<SyncRunsQuery>,
     identity: Option<Extension<crate::request_identity::VerifiedRequestIdentity>>,
 ) -> Result<Response, ApiError> {
-    authorize(&state, id, &claims, false, common.is_some()).await?;
     let sync_store = store(&state)?;
+    sync::authorize(&sync_store, &state.git.root, id, &claims, false, common.is_some()).await?;
     let view = crate::workspace_spaces::parse_view_selection(query.view_spaces, query.view_projects)?;
-    let catalog = if view.spaces.is_some() || view.projects.is_some() {
-        let Extension(identity) = identity.ok_or_else(ApiError::forbidden)?;
-        Some(crate::space_admission::view_catalog(
-            &sync_store.pool, &identity, view, Some(vec![id]),
-        ).await?)
-    } else { None };
-    let mut tx = cicd_infra::read_snapshot(&sync_store.pool).await.map_err(ApiError::internal)?;
-    let included = if let Some(catalog) = &catalog {
-        cicd_infra::project_access::repository_in_view(
-            &mut tx, id, &catalog.groups, catalog.view_bindings(),
-        ).await.map_err(ApiError::internal)?
-    } else {
-        true
-    };
-    let (items, total) = if included {
-        PgSyncStore::runs_at(
-            &mut *tx,
-            id,
-            query.connection_id.unwrap_or(id),
-            query.limit.unwrap_or(20),
-            query.offset.unwrap_or(0),
-        ).await?
-    } else {
-        (Vec::new(), 0)
-    };
-    tx.commit().await.map_err(ApiError::internal)?;
+    let (items, total, catalog) = sync::runs(
+        &sync_store,
+        id,
+        query.connection_id.unwrap_or(id),
+        view,
+        identity.as_ref().map(|Extension(identity)| identity),
+        (query.limit.unwrap_or(20), query.offset.unwrap_or(0)),
+    )
+    .await?;
     let response = Json(RunPage { items, total }).into_response();
     match catalog {
         Some(catalog) => catalog.response(response),
@@ -469,15 +305,9 @@ pub(crate) async fn run(
     Path((id, run_id)): Path<(Uuid, Uuid)>,
     Query(query): Query<SyncQuery>,
 ) -> Result<Json<SyncRun>, ApiError> {
-    authorize(&state, id, &claims, false, common.is_some()).await?;
-    let run = store(&state)?.run(id, run_id).await?;
-    if query
-        .connection_id
-        .is_some_and(|connection| connection != run.connection_id)
-    {
-        return Err(ApiError::not_found());
-    }
-    Ok(Json(run))
+    let sync_store = store(&state)?;
+    sync::authorize(&sync_store, &state.git.root, id, &claims, false, common.is_some()).await?;
+    Ok(Json(sync::run(&sync_store, id, run_id, query.connection_id).await?))
 }
 #[utoipa::path(get,operation_id="forge_repository_sync_refs",path="/api/v1/catalog/repositories/{id}/sync/runs/{run_id}/refs",tag="repository-sync",params(("id"=Uuid,Path),("run_id"=Uuid,Path),SyncQuery),responses((status=200,body=RefPage)))]
 pub(crate) async fn refs(
@@ -487,18 +317,16 @@ pub(crate) async fn refs(
     Path((id, run_id)): Path<(Uuid, Uuid)>,
     Query(query): Query<SyncQuery>,
 ) -> Result<Json<RefPage>, ApiError> {
-    authorize(&state, id, &claims, false, common.is_some()).await?;
-    let run = store(&state)?.run(id, run_id).await?;
-    if query
-        .connection_id
-        .is_some_and(|connection| connection != run.connection_id)
-    {
-        return Err(ApiError::not_found());
-    }
-    let (items, total) = store(&state)?
-        .refs(run_id, query.limit.unwrap_or(50), query.offset.unwrap_or(0))
-        .await
-        ?;
+    let sync_store = store(&state)?;
+    sync::authorize(&sync_store, &state.git.root, id, &claims, false, common.is_some()).await?;
+    let (items, total) = sync::refs(
+        &sync_store,
+        id,
+        run_id,
+        query.connection_id,
+        (query.limit.unwrap_or(50), query.offset.unwrap_or(0)),
+    )
+    .await?;
     Ok(Json(RefPage { items, total }))
 }
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]
@@ -524,7 +352,7 @@ fn schedule_status(state: &AppState, policy: ScheduleState) -> ScheduleStatus {
     }
 }
 fn schedule_administrator(claims: &cicd_app::auth::AccessClaims) -> Result<Access, ApiError> {
-    let access = access(claims);
+    let access = sync::access(claims);
     if !access.can_manage_schedule() || claims.token_id.is_some() {
         return Err(ApiError::forbidden());
     }

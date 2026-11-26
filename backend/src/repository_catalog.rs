@@ -164,7 +164,7 @@ async fn read_page(
         if let Some(group) = repo.group_id {
             crate::namespace::binding(pool, group).await?;
         }
-        check_availability(&state, &mut repo).await;
+        check_availability(&state.git.root, &mut repo).await;
         items.push(repo);
     }
     let response = Json(CatalogPage { items, total }).into_response();
@@ -457,6 +457,10 @@ pub(crate) enum RepositoryAccessError {
     InitializationPending,
     #[error("{0}")]
     InvalidStorageName(String),
+    #[error("invalid_repository_catalog")]
+    InvalidMetadata,
+    #[error(transparent)]
+    Origin(#[from] GitOriginError),
     #[error(transparent)]
     Projection(#[from] crate::namespace::ProjectionError),
     #[error(transparent)]
@@ -917,9 +921,9 @@ pub async fn get(
     } else {
         crate::space_admission::catalog_read(pool, identity).await?
     };
-    let groups = admission.as_ref().map(|scope| scope.groups.clone());
+    let groups = admission.as_ref().map(|scope| scope.groups.as_slice());
     use axum::response::IntoResponse;
-    let Some(repository) = get_core(&state, id, groups).await? else {
+    let Some(repository) = get_core(pool, &state.git.root, id, groups).await? else {
         return match admission {
             Some(scope) => scope.response(ApiError::not_found().into_response()),
             None => Err(ApiError::not_found()),
@@ -936,28 +940,28 @@ pub async fn get(
 /// admitted group filter; existing sync adapters retain their separate ACL.
 /// Their common admission remains a serving-cohort gate.
 pub(crate) async fn get_core(
-    state: &AppState,
+    pool: &PgPool,
+    git_root: &std::path::Path,
     id: Uuid,
-    groups: Option<Vec<Uuid>>,
-) -> Result<Option<CatalogRepository>, ApiError> {
-    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let value: Option<serde_json::Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',r.id,'group_id',r.group_id,'slug',r.slug,'kind',r.kind,'ready',r.ready,'external_url',r.external_url,'provider_refs',r.provider_refs,'public_name',COALESCE(g.slug||'/'||r.slug,r.slug),'storage_name',r.storage_name,'visibility',s.visibility,'namespace',CASE WHEN c.space_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',c.registry_instance_id,'namespace_id',c.space_id) ELSE NULL END,'state',c.state) FROM repository_catalog r JOIN repositories s ON s.id=r.id LEFT JOIN git_groups g ON g.id=r.group_id LEFT JOIN forge_space_catalog c ON c.group_id=r.group_id WHERE r.id=$1 AND ($2::uuid[] IS NULL OR r.group_id=ANY($2))").bind(id).bind(groups).fetch_optional(pool).await.map_err(catalog_database_error)?;
+    groups: Option<&[Uuid]>,
+) -> Result<Option<CatalogRepository>, RepositoryAccessError> {
+    let value: Option<serde_json::Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',r.id,'group_id',r.group_id,'slug',r.slug,'kind',r.kind,'ready',r.ready,'external_url',r.external_url,'provider_refs',r.provider_refs,'public_name',COALESCE(g.slug||'/'||r.slug,r.slug),'storage_name',r.storage_name,'visibility',s.visibility,'namespace',CASE WHEN c.space_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',c.registry_instance_id,'namespace_id',c.space_id) ELSE NULL END,'state',c.state) FROM repository_catalog r JOIN repositories s ON s.id=r.id LEFT JOIN git_groups g ON g.id=r.group_id LEFT JOIN forge_space_catalog c ON c.group_id=r.group_id WHERE r.id=$1 AND ($2::uuid[] IS NULL OR r.group_id=ANY($2))").bind(id).bind(groups).fetch_optional(pool).await?;
     let Some(value) = value else {
         return Ok(None);
     };
     let mut repository: CatalogRepository = serde_json::from_value(value)
-        .map_err(|_| ApiError::service_unavailable("invalid_repository_catalog"))?;
+        .map_err(|_| RepositoryAccessError::InvalidMetadata)?;
     if let Some(group) = repository.group_id {
         crate::namespace::binding(pool, group).await?;
     }
-    check_availability(state, &mut repository).await;
+    check_availability(git_root, &mut repository).await;
     repository.clone_url = if repository.kind == "external" {
         repository.external_url.clone()
     } else if repository.group_id.is_some() {
         let (group, slug) = repository
             .public_name
             .split_once('/')
-            .ok_or_else(|| ApiError::service_unavailable("invalid_repository_catalog"))?;
+            .ok_or(RepositoryAccessError::InvalidMetadata)?;
         Some(public_git_url(group, slug)?)
     } else {
         None
@@ -965,11 +969,11 @@ pub(crate) async fn get_core(
     Ok(Some(repository))
 }
 
-async fn check_availability(state: &AppState, repository: &mut CatalogRepository) {
+async fn check_availability(git_root: &std::path::Path, repository: &mut CatalogRepository) {
     if repository.kind == "hosted" && repository.ready {
         let available = match repository.storage_name.as_deref() {
             Some(storage) if crate::git_host::validate_repo_name(storage).is_ok() => {
-                tokio::fs::try_exists(state.git.root.join(format!("{storage}.git/HEAD")))
+                tokio::fs::try_exists(git_root.join(format!("{storage}.git/HEAD")))
                     .await
                     .unwrap_or(false)
             }
