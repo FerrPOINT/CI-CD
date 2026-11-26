@@ -215,6 +215,18 @@ pub struct VerifiedRepository {
 #[serde(deny_unknown_fields)]
 pub struct RegisteredReaderPage {
     pub offset: Option<u32>,
+    #[param(minimum = 1, maximum = 50)]
+    pub limit: Option<u32>,
+}
+
+impl RegisteredReaderPage {
+    pub(crate) fn limit(&self, default: u32) -> Result<i64, ApiError> {
+        let limit = self.limit.unwrap_or(default);
+        if !(1..=50).contains(&limit) {
+            return Err(ApiError::bad_request("invalid_limit"));
+        }
+        Ok(i64::from(limit))
+    }
 }
 
 #[utoipa::path(get,operation_id="forge_space_repository_catalog",path="/api/v2/spaces/{registry}/{space}/repositories",tag="spaces-v2",
@@ -235,13 +247,14 @@ pub async fn verified_repositories(
              SELECT r.id,r.kind,r.slug,g.slug||'/'||r.slug AS public_name
              FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id
              WHERE r.group_id=c.group_id AND r.ready
-             ORDER BY r.slug,r.id LIMIT 50 OFFSET $3
+             ORDER BY r.slug,r.id LIMIT $3 OFFSET $4
          ) r ON true
          WHERE c.registry_instance_id=$1 AND c.space_id=$2
          ORDER BY r.slug,r.id",
     )
     .bind(registry_instance_id)
     .bind(space_id)
+    .bind(query.limit(50)?)
     .bind(i64::from(query.offset.unwrap_or(0)))
     .fetch_all(pool)
     .await

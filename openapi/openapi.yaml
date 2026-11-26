@@ -7253,6 +7253,16 @@ paths:
           - 'null'
           format: int32
           minimum: 0
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          maximum: 50
+          minimum: 1
       responses:
         '200':
           description: ''
@@ -7301,6 +7311,16 @@ paths:
           - 'null'
           format: int32
           minimum: 0
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          maximum: 50
+          minimum: 1
       responses:
         '200':
           description: ''
