@@ -9371,6 +9371,76 @@ async fn tenants_crud_and_project_scoping() {
 }
 
 #[tokio::test]
+async fn repository_release_pages_preserve_tag_uniqueness() {
+    let pool = test_pool().await;
+    let repository = format!("releases-{}", Uuid::new_v4().simple());
+    let neighbor = format!("releases-{}", Uuid::new_v4().simple());
+    for name in [&repository, &neighbor] {
+        sqlx::query("INSERT INTO repositories (id, name) VALUES ($1, $2)")
+            .bind(Uuid::new_v4())
+            .bind(name)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    for (repo, n) in [(&repository, 1), (&repository, 2), (&repository, 3), (&neighbor, 1)] {
+        sqlx::query(
+            "INSERT INTO releases (id,repository_name,tag_name,name,created_at) \
+             VALUES ($1,$2,$3,$3,now()+$4::integer*interval '1 second')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(repo)
+        .bind(format!("v{n}"))
+        .bind(n)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let app = authenticated_app(pool).await;
+    let releases = format!("/api/v1/repos/{repository}/releases");
+    for (offset, expected) in [(0, Some("v3")), (2, Some("v1")), (3, None)] {
+        let response = app
+            .clone()
+            .oneshot(Request::get(format!("{releases}?limit=1&offset={offset}"))
+                .body(Body::empty()).unwrap())
+            .await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = response_json(response).await;
+        assert_eq!(page["total"], 3);
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(items.len(), usize::from(expected.is_some()));
+        assert_eq!(items.first().and_then(|item| item["tag_name"].as_str()), expected);
+    }
+
+    let duplicate = app.clone().oneshot(
+        Request::post(&releases)
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"tag_name":" v1 ","name":"Unexpected replacement"}"#))
+            .unwrap(),
+    ).await.unwrap();
+    assert_eq!(duplicate.status(), StatusCode::CONFLICT);
+    assert_eq!(response_json(duplicate).await["error"]["message"], "release_tag_already_exists");
+    let unchanged = app.clone().oneshot(Request::get(format!("{releases}/v1"))
+        .body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response_json(unchanged).await["name"], "v1");
+
+    for (tag, expected) in [("v1", StatusCode::OK), ("missing", StatusCode::NOT_FOUND)] {
+        let response = app.clone().oneshot(
+            Request::put(format!("{releases}/{tag}"))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"name":"Updated metadata"}"#))
+                .unwrap(),
+        ).await.unwrap();
+        assert_eq!(response.status(), expected);
+        if expected == StatusCode::OK {
+            let updated = response_json(response).await;
+            assert_eq!(updated["name"], "Updated metadata");
+            assert_eq!(updated["tag_name"], "v1");
+        }
+    }
+}
+
+#[tokio::test]
 async fn pull_requests_are_paged_filtered_and_readable_by_number() {
     let pool = test_pool().await;
     let repository_name = format!("pulls-{}", Uuid::new_v4().simple());

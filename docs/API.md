@@ -1177,8 +1177,12 @@ Git-клиент мог вызвать credential helper. Запрет по пр
 | GET | `/repos/{repo}/tree?ref=&path=&limit=&offset=&search=` | Содержимое каталога bare-репозитория; bounded page/search опциональны |
 | GET | `/repos/{repo}/blob?ref=&path=` | Текст файла, до 512 KiB с bounded чтением Git stdout; полный `size` сохраняется, binary возвращает флаг без content |
 | GET | `/repos/{repo}/tags?limit=&offset=&search=` | Git tags, отсортированные по дате; optional bounded page/search |
-| GET/POST | `/repos/{repo}/releases` | Список / создание или обновление release metadata |
-| GET/DELETE | `/repos/{repo}/releases/{tag}` | Один release / удаление metadata (Git tag сохраняется) |
+| GET/POST | `/repos/{repo}/releases` | Порция релизов / создание релиза |
+| GET/PUT/DELETE | `/repos/{repo}/releases/{tag}` | Один релиз / изменение метаданных / удаление метаданных |
+
+Список возвращает `items` и точный `total` релизов доступного репозитория. `limit` принимает 1–100, по умолчанию 50. `offset` по умолчанию 0. Пустая порция за пределами списка сохраняет итог.
+
+Создание релиза для занятого тега возвращает HTTP 409 с сообщением `release_tag_already_exists`. Для изменения существующего релиза передайте `name`, `description` и `prerelease` в PUT по адресу тега. PUT возвращает HTTP 404, если релиз удалён. Удаление релиза сохраняет Git-тег.
 
 Чтение файлов, дерева и истории передаёт в Git выбранный `ref`/`branch`.
 Tree/blob возвращают HTTP 404, если репозиторий, ref или объект не найден;

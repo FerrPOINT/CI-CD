@@ -376,6 +376,7 @@ pub(crate) fn build_router_with_cors(
         .route(
             "/api/v1/repos/{repo}/releases/{tag}",
             get(crate::api::pipelines_routes::get_release)
+                .put(crate::api::pipelines_routes::update_release)
                 .delete(crate::api::pipelines_routes::delete_release),
         )
         .route(

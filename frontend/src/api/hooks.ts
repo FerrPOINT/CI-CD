@@ -1,4 +1,5 @@
 import { sessionRevision } from "./auth";
+import type { components } from './schema'
 import { useOffsetResults } from "@/shared/lib/offset-results";
 import { transportViewSelection } from '@pdlc/ui/lib'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -385,20 +386,39 @@ export function useRepositoryTags(repo: string | undefined, options: { limit?: n
   })
 }
 
-export function useReleases(repo: string | undefined) {
-  return useQuery({
-    queryKey: KEYS.releases(repo ?? ''),
-    queryFn: () => api<Release[]>(`/repos/${repositoryPath(repo ?? '')}/releases`),
-    enabled: !!repo,
+export function useReleasePages(
+  repo: string,
+  anchor: number,
+  onOffsetChange: (offset: number) => void,
+) {
+  return useOffsetResults({
+    key: KEYS.releases(repo),
+    anchor,
+    onOffsetChange,
+    rowHeight: 84,
+    measureRows: true,
+    retry: false,
+    load: (limit, offset, signal) =>
+      api<components['schemas']['ReleasePage']>(
+        `/repos/${repositoryPath(repo)}/releases?limit=${limit}&offset=${offset}`,
+        { signal },
+      ),
   })
 }
 
-export function useCreateRelease(repo: string | undefined) {
+export function useSaveRelease(repo: string, editingTag: string | null) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (input: { tag_name: string; name: string; description?: string; prerelease?: boolean }) =>
-      api<Release>(`/repos/${repositoryPath(repo ?? '')}/releases`, { method: 'POST', body: JSON.stringify(input) }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: KEYS.releases(repo ?? '') }),
+    mutationFn: ({ tag_name, ...metadata }: components['schemas']['CreateRelease']) => {
+      const path = `/repos/${repositoryPath(repo)}/releases`
+      return editingTag === null
+        ? api<Release>(path, { method: 'POST', body: JSON.stringify({ tag_name, ...metadata }) })
+        : api<Release>(`${path}/${encodeURIComponent(editingTag)}`, {
+            method: 'PUT',
+            body: JSON.stringify(metadata),
+          })
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: KEYS.releases(repo) }),
   })
 }
 

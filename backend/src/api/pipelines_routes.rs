@@ -1905,6 +1905,12 @@ pub(crate) struct Release {
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub(crate) struct CreateRelease {
     pub(crate) tag_name: String,
+    #[serde(flatten)]
+    pub(crate) metadata: ReleaseMetadata,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub(crate) struct ReleaseMetadata {
     pub(crate) name: String,
     #[serde(default)]
     pub(crate) description: String,
@@ -1912,23 +1918,56 @@ pub(crate) struct CreateRelease {
     pub(crate) prerelease: bool,
 }
 
-#[utoipa::path(get, path="/api/v1/repos/{repo}/releases", tag="releases", params(("repo"=String, Path)), responses((status=200, body=[Release])))]
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct ReleaseQuery {
+    #[param(minimum = 1, maximum = 100, default = 50)]
+    limit: Option<u32>,
+    #[param(minimum = 0, default = 0)]
+    offset: Option<u32>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct ReleasePage {
+    items: Vec<Release>,
+    total: u64,
+}
+
+#[utoipa::path(get, path="/api/v1/repos/{repo}/releases", tag="releases", params(("repo"=String, Path), ReleaseQuery), responses((status=200, body=ReleasePage), (status=400)))]
 pub(crate) async fn list_releases(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(repo): axum::extract::Path<String>,
-) -> ApiResult<Vec<Release>> {
-    let rows = sqlx::query_as::<_, Release>(
+    axum::extract::Query(query): axum::extract::Query<ReleaseQuery>,
+) -> ApiResult<ReleasePage> {
+    let limit = query.limit.unwrap_or(50);
+    if !(1..=100).contains(&limit) {
+        return Err(ApiError::bad_request("limit must be between 1 and 100"));
+    }
+    let mut tx = pool(&state)?.begin().await.map_err(ApiError::internal)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM releases WHERE repository_name = $1")
+        .bind(&repo)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+    let items = sqlx::query_as::<_, Release>(
         "SELECT id, repository_name, tag_name, name, description, prerelease, created_by, created_at \
-         FROM releases WHERE repository_name = $1 ORDER BY created_at DESC",
+         FROM releases WHERE repository_name = $1 ORDER BY created_at DESC, id LIMIT $2 OFFSET $3",
     )
-    .bind(repo)
-    .fetch_all(pool(&state)?)
+    .bind(&repo)
+    .bind(i64::from(limit))
+    .bind(i64::from(query.offset.unwrap_or(0)))
+    .fetch_all(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
-    Ok(Json(rows))
+    tx.commit().await.map_err(ApiError::internal)?;
+    Ok(Json(ReleasePage { items, total: total as u64 }))
 }
 
-#[utoipa::path(post, path="/api/v1/repos/{repo}/releases", tag="releases", params(("repo"=String, Path)), request_body=CreateRelease, responses((status=200, body=Release)))]
+#[utoipa::path(post, path="/api/v1/repos/{repo}/releases", tag="releases", params(("repo"=String, Path)), request_body=CreateRelease, responses((status=200, body=Release), (status=409, description="A release for this tag already exists")))]
 pub(crate) async fn create_release(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(repo): axum::extract::Path<String>,
@@ -1940,27 +1979,53 @@ pub(crate) async fn create_release(
         .map(|c| serde_json::json!([{"kind":"local_principal_id","alias":c.0.sub}]))
         .unwrap_or_else(|| serde_json::json!([]));
     let created_by = claims.map(|c| c.0.sub.to_string());
-    if input.tag_name.trim().is_empty() || input.name.trim().is_empty() {
+    if input.tag_name.trim().is_empty() || input.metadata.name.trim().is_empty() {
         return Err(ApiError::bad_request("tag_name and name are required"));
     }
     let row = sqlx::query_as::<_, Release>(
         "INSERT INTO releases (id, repository_name, tag_name, name, description, prerelease, created_by,identity_refs) \
          VALUES ($1, $2, $3, $4, $5, $6, $7,$8) \
-         ON CONFLICT (repository_name, tag_name) DO UPDATE SET \
-           name = EXCLUDED.name, description = EXCLUDED.description, prerelease = EXCLUDED.prerelease \
+         ON CONFLICT (repository_name, tag_name) DO NOTHING \
          RETURNING id, repository_name, tag_name, name, description, prerelease, created_by, created_at",
     )
     .bind(Uuid::new_v4())
     .bind(repo.trim())
     .bind(input.tag_name.trim())
+    .bind(input.metadata.name.trim())
+    .bind(input.metadata.description)
+    .bind(input.metadata.prerelease)
+    .bind(created_by)
+    .bind(refs)
+    .fetch_optional(pool(&state)?)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(|| ApiError::conflict("release_tag_already_exists"))?;
+    Ok(Json(row))
+}
+
+#[utoipa::path(put, path="/api/v1/repos/{repo}/releases/{tag}", tag="releases", params(("repo"=String, Path), ("tag"=String, Path)), request_body=ReleaseMetadata, responses((status=200, body=Release), (status=404)))]
+pub(crate) async fn update_release(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path((repo, tag)): axum::extract::Path<(String, String)>,
+    Json(input): Json<ReleaseMetadata>,
+) -> ApiResult<Release> {
+    if input.name.trim().is_empty() {
+        return Err(ApiError::bad_request("name is required"));
+    }
+    let row = sqlx::query_as::<_, Release>(
+        "UPDATE releases SET name = $3, description = $4, prerelease = $5 \
+         WHERE repository_name = $1 AND tag_name = $2 \
+         RETURNING id, repository_name, tag_name, name, description, prerelease, created_by, created_at",
+    )
+    .bind(repo)
+    .bind(tag)
     .bind(input.name.trim())
     .bind(input.description)
     .bind(input.prerelease)
-    .bind(created_by)
-    .bind(refs)
-    .fetch_one(pool(&state)?)
+    .fetch_optional(pool(&state)?)
     .await
-    .map_err(ApiError::internal)?;
+    .map_err(ApiError::internal)?
+    .ok_or_else(ApiError::not_found)?;
     Ok(Json(row))
 }
 

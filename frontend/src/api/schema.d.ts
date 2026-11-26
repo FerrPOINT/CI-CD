@@ -1959,7 +1959,7 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_release"];
-        put?: never;
+        put: operations["update_release"];
         post?: never;
         delete: operations["delete_release"];
         options?: never;
@@ -3042,10 +3042,7 @@ export interface components {
             target_branch: string;
             title: string;
         };
-        CreateRelease: {
-            description?: string;
-            name: string;
-            prerelease?: boolean;
+        CreateRelease: components["schemas"]["ReleaseMetadata"] & {
             tag_name: string;
         };
         CreateRepository: {
@@ -4175,24 +4172,14 @@ export interface components {
             tag_name: string;
         };
         ReleaseMetadata: {
-            /** Format: uuid */
-            attemptId: string;
-            /** Format: uuid */
-            deploymentId: string;
-            /** Format: uuid */
-            environmentId: string;
+            description?: string;
+            name: string;
+            prerelease?: boolean;
+        };
+        ReleasePage: {
+            items: components["schemas"]["Release"][];
             /** Format: int64 */
-            generation: number;
-            images: {
-                [key: string]: string;
-            };
-            /** Format: uuid */
-            leaseId: string;
-            /** Format: uuid */
-            pipelineId: string;
-            /** Format: int64 */
-            pipelineOrder: number;
-            sourceCommit: string;
+            total: number;
         };
         RenewalReadback: {
             contextHash: string;
@@ -10075,7 +10062,10 @@ export interface operations {
     };
     list_releases: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
             header?: never;
             path: {
                 repo: string;
@@ -10089,8 +10079,14 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Release"][];
+                    "application/json": components["schemas"]["ReleasePage"];
                 };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -10117,6 +10113,13 @@ export interface operations {
                     "application/json": components["schemas"]["Release"];
                 };
             };
+            /** @description A release for this tag already exists */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     get_release: {
@@ -10130,6 +10133,38 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Release"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_release: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repo: string;
+                tag: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReleaseMetadata"];
+            };
+        };
         responses: {
             200: {
                 headers: {

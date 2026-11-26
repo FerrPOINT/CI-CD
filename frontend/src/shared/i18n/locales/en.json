@@ -794,7 +794,7 @@
     "deleteConfirm": "The release will be deleted. The git tag stays.",
     "tagRequired": "Enter a release tag",
     "alreadyExists": "A release already exists for this tag. Edit it from the list.",
-    "listUnavailable": "Could not check existing releases. Retry loading the list."
+    "pages": "Release pages"
   },
   "errors": {
     "forbidden": {

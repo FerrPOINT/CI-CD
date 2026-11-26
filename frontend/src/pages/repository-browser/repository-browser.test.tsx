@@ -1,3 +1,4 @@
+import { ApiError } from "@/api/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -33,19 +34,35 @@ const mocks = vi.hoisted(() => ({
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
 }));
-vi.mock("@/api/hooks", () => ({
-  useRepositoryRefs: mocks.refs,
-  listRepositoryCommits: (...args: unknown[]) => readMock(mocks.commits, args),
-  listRepositoryTree: (...args: unknown[]) => readMock(mocks.tree, args),
-  listRepositoryRefs: (...args: unknown[]) =>
-    readMock(mocks.refs, args, "branch"),
-  listRepositoryTags: (...args: unknown[]) => readMock(mocks.tags, args),
-  useRepositoryBlob: mocks.blob,
-  useRepositoryTags: mocks.tags,
-  useReleases: mocks.releases,
-  useCreateRelease: mocks.createRelease,
-  useDeleteRelease: mocks.deleteRelease,
-}));
+vi.mock("@/api/hooks", async () => {
+  const { useOffsetResults } = await import("@/shared/lib/offset-results");
+  return {
+    useRepositoryRefs: mocks.refs,
+    listRepositoryCommits: (...args: unknown[]) => readMock(mocks.commits, args),
+    listRepositoryTree: (...args: unknown[]) => readMock(mocks.tree, args),
+    listRepositoryRefs: (...args: unknown[]) =>
+      readMock(mocks.refs, args, "branch"),
+    listRepositoryTags: (...args: unknown[]) => readMock(mocks.tags, args),
+    useRepositoryBlob: mocks.blob,
+    useRepositoryTags: mocks.tags,
+    useReleasePages: (repo: string, anchor: number, onOffsetChange: (offset: number) => void) =>
+      useOffsetResults({
+        key: ["releases", repo],
+        anchor,
+        onOffsetChange,
+        rowHeight: 84,
+        measureRows: true,
+        retry: false,
+        load: async (limit, offset, signal) => {
+          const page = mocks.releases(repo, limit, offset, signal);
+          if (page.error) throw page.error;
+          return { items: page.data.slice(offset, offset + limit), total: page.data.length };
+        },
+      }),
+    useSaveRelease: mocks.createRelease,
+    useDeleteRelease: mocks.deleteRelease,
+  };
+});
 vi.mock("@/api/client", async (original) => ({
   ...(await original<typeof import("@/api/client")>()),
   apiRetry: () => false,
@@ -774,8 +791,25 @@ describe("RepositoryBrowserPage", () => {
     );
   });
 
-  it("prevents blank or duplicate release tags and keeps the form open on API failure", () => {
-    mocks.releases.mockReturnValue(result([release()]));
+  it("opens the last release page by its number", async () => {
+    vi.stubGlobal("innerHeight", 720);
+    mocks.releases.mockReturnValue(result(Array.from({ length: 17 }, (_, index) => ({
+      ...release(),
+      id: "release-" + index,
+      tag_name: "v" + index,
+      name: "Release " + index,
+    }))));
+    setup("/repositories/demo?tab=releases");
+    expect(await screen.findByText("Release 0")).toBeInTheDocument();
+    const navigation = screen.getByRole("navigation", { name: "releases.pages" });
+    fireEvent.click(within(navigation).getByRole("button", { name: "baseUi.page 3" }));
+    expect(await screen.findByText("Release 16")).toBeInTheDocument();
+    expect(screen.queryByText("Release 0")).not.toBeInTheDocument();
+    expect(mocks.releases).toHaveBeenLastCalledWith("demo", 7, 14, expect.anything());
+  });
+
+  it("preserves the form when the server detects a duplicate outside the loaded list", async () => {
+    mocks.releases.mockReturnValue(result([{ ...release(), tag_name: "v3.0.0" }]));
     mocks.tags.mockReturnValue(
       result([{ name: "v1.0.0", sha: "abc123456", message: "" }]),
     );
@@ -784,7 +818,9 @@ describe("RepositoryBrowserPage", () => {
       limit: 51,
       search: "",
     });
-    fireEvent.click(screen.getByRole("button", { name: "releases.create" }));
+    const action = screen.getByRole("button", { name: "releases.create" });
+    await waitFor(() => expect(action).toBeEnabled());
+    fireEvent.click(action);
     const form = screen.getByRole("form", { name: "releases.create" });
     const tag = screen.getByLabelText("releases.tag");
 
@@ -793,8 +829,11 @@ describe("RepositoryBrowserPage", () => {
     expect(screen.getByText("releases.tagRequired")).toBeInTheDocument();
     fireEvent.change(tag, { target: { value: " v1.0.0 " } });
     fireEvent.submit(form);
+    expect(mocks.create.mock.calls[0][0].tag_name).toBe("v1.0.0");
+    act(() => mocks.create.mock.calls[0][1].onError(
+      new ApiError({ kind: "api", status: 409, message: "release_tag_already_exists" }),
+    ));
     expect(screen.getByText("releases.alreadyExists")).toBeInTheDocument();
-    expect(mocks.create).not.toHaveBeenCalled();
 
     fireEvent.change(tag, { target: { value: " v2.0.0 " } });
     fireEvent.submit(form);
@@ -807,24 +846,25 @@ describe("RepositoryBrowserPage", () => {
       },
       { onSuccess: expect.any(Function), onError: expect.any(Function) },
     );
-    act(() => mocks.create.mock.calls[0][1].onError(new Error("Unavailable")));
+    act(() => mocks.create.mock.calls[1][1].onError(new Error("Unavailable")));
     expect(form).toBeInTheDocument();
     expect(toast.error).toHaveBeenCalledWith("Unavailable");
-    act(() => mocks.create.mock.calls[0][1].onSuccess());
+    act(() => mocks.create.mock.calls[1][1].onSuccess());
     expect(
       screen.queryByRole("form", { name: "releases.create" }),
     ).not.toBeInTheDocument();
     expect(toast.success).toHaveBeenCalledWith("releases.created");
   });
 
-  it("edits existing release metadata without changing its tag", () => {
+  it("edits existing release metadata without changing its tag", async () => {
     mocks.releases.mockReturnValue(result([release()]));
     setup("/repositories/demo?tab=releases");
     fireEvent.click(
-      screen.getByRole("button", { name: "releases.edit v1.0.0" }),
+      await screen.findByRole("button", { name: "releases.edit v1.0.0" }),
     );
     const form = screen.getByRole("form", { name: "releases.edit" });
     expect(screen.getByLabelText("releases.tag")).toHaveAttribute("readonly");
+    expect(mocks.createRelease).toHaveBeenLastCalledWith("demo", "v1.0.0");
     expect(screen.getByLabelText("releases.name")).toHaveValue("Version 1");
     fireEvent.change(screen.getByLabelText("releases.name"), {
       target: { value: "Version 1 updated" },
@@ -843,11 +883,11 @@ describe("RepositoryBrowserPage", () => {
     expect(toast.success).toHaveBeenCalledWith("releases.updated");
   });
 
-  it("keeps delete confirmation open on failure and closes it after success", () => {
+  it("keeps delete confirmation open on failure and closes it after success", async () => {
     mocks.releases.mockReturnValue(result([release()]));
     setup("/repositories/demo?tab=releases");
     fireEvent.click(
-      screen.getByRole("button", { name: "releases.deleteAction v1.0.0" }),
+      await screen.findByRole("button", { name: "releases.deleteAction v1.0.0" }),
     );
     expect(screen.getByRole("alertdialog")).toHaveTextContent("v1.0.0");
     fireEvent.click(screen.getByRole("button", { name: "common.delete" }));
@@ -863,23 +903,21 @@ describe("RepositoryBrowserPage", () => {
     expect(toast.success).toHaveBeenCalledWith("releases.deleted");
   });
 
-  it("blocks creation until the current release list can be checked", () => {
-    const refetch = vi.fn();
+  it("blocks creation while the release list is unavailable", async () => {
     mocks.releases.mockReturnValue({
       data: undefined,
       isLoading: false,
       error: new Error("offline"),
-      refetch,
     });
     setup("/repositories/demo?tab=releases");
     expect(
       screen.getByRole("button", { name: "releases.create" }),
     ).toBeDisabled();
     expect(
-      screen.getByText("repositoryBrowser.releasesLoadError"),
+      await screen.findByText("repositoryBrowser.releasesLoadError"),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
-    expect(refetch).toHaveBeenCalledOnce();
+    await waitFor(() => expect(mocks.releases).toHaveBeenCalledTimes(2));
     expect(mocks.create).not.toHaveBeenCalled();
   });
 });

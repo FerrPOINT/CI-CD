@@ -86,16 +86,7 @@ export interface TagInfo {
   message: string
 }
 
-export interface Release {
-  id: string
-  repository_name: string
-  tag_name: string
-  name: string
-  description: string
-  prerelease: boolean
-  created_by: string | null
-  created_at: string
-}
+export type Release = components['schemas']['Release']
 
 export interface TestReport {
   id: string

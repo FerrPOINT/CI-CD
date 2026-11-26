@@ -518,7 +518,7 @@ function mockFetch(
     ]);
   }
   if (path === `/repos/${repoName}/releases`) {
-    return json([
+    return json({ items: [
       {
         id: "release-1",
         repository_name: repoName,
@@ -529,7 +529,7 @@ function mockFetch(
         created_by: userId,
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === "/runners") {
     return json([

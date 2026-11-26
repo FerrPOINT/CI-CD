@@ -5324,15 +5324,32 @@ paths:
         required: true
         schema:
           type: string
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 50
+          maximum: 100
+          minimum: 1
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 0
+          minimum: 0
       responses:
         '200':
           description: ''
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/Release'
+                $ref: '#/components/schemas/ReleasePage'
+        '400':
+          description: ''
     post:
       tags:
       - releases
@@ -5356,6 +5373,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Release'
+        '409':
+          description: A release for this tag already exists
   /api/v1/repos/{repo}/releases/{tag}:
     get:
       tags:
@@ -5372,6 +5391,36 @@ paths:
         required: true
         schema:
           type: string
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Release'
+        '404':
+          description: ''
+    put:
+      tags:
+      - releases
+      operationId: update_release
+      parameters:
+      - name: repo
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: tag
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReleaseMetadata'
+        required: true
       responses:
         '200':
           description: ''
@@ -8224,19 +8273,14 @@ components:
         title:
           type: string
     CreateRelease:
-      type: object
-      required:
-      - tag_name
-      - name
-      properties:
-        description:
-          type: string
-        name:
-          type: string
-        prerelease:
-          type: boolean
-        tag_name:
-          type: string
+      allOf:
+      - $ref: '#/components/schemas/ReleaseMetadata'
+      - type: object
+        required:
+        - tag_name
+        properties:
+          tag_name:
+            type: string
     CreateRepository:
       type: object
       required:
@@ -11041,46 +11085,28 @@ components:
     ReleaseMetadata:
       type: object
       required:
-      - environmentId
-      - deploymentId
-      - pipelineId
-      - attemptId
-      - leaseId
-      - generation
-      - sourceCommit
-      - pipelineOrder
-      - images
+      - name
       properties:
-        attemptId:
+        description:
           type: string
-          format: uuid
-        deploymentId:
+        name:
           type: string
-          format: uuid
-        environmentId:
-          type: string
-          format: uuid
-        generation:
+        prerelease:
+          type: boolean
+    ReleasePage:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Release'
+        total:
           type: integer
           format: int64
-        images:
-          type: object
-          additionalProperties:
-            type: string
-          propertyNames:
-            type: string
-        leaseId:
-          type: string
-          format: uuid
-        pipelineId:
-          type: string
-          format: uuid
-        pipelineOrder:
-          type: integer
-          format: int64
-        sourceCommit:
-          type: string
-      additionalProperties: false
+          minimum: 0
     RenewalReadback:
       type: object
       required:

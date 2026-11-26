@@ -1102,6 +1102,12 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
         Role::Viewer,
     ),
     work(
+        PUT,
+        "/api/v1/repos/{repo}/releases/{tag}",
+        Action::Write,
+        Role::Developer,
+    ),
+    work(
         DELETE,
         "/api/v1/repos/{repo}/releases/{tag}",
         Action::Write,
