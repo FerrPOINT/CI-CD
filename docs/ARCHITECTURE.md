@@ -236,6 +236,12 @@ scope. Маршруты чтения и обновления credentials нах�
 
 ### Список запусков и отчёты
 
+В React `pages/pipelines/queries.ts` связывает фильтры, пагинацию, чтение и
+запуск pipeline. При отмене или повторе применяется тот же ключ списка из
+`api/execution-cache.ts`. Проектная сводка загружается из
+`pages/reports/query.ts`, отчёт задания из
+`pages/pipeline-detail/test-report-query.ts`. Типы ответов берутся из OpenAPI.
+
 `backend/src/api/pipelines_routes.rs` принимает параметры списка и передаёт
 проверенный контекст пространства. `backend/infra/src/pipelines.rs` применяет
 группы и пары группа–репозиторий до сортировки и пагинации. SQL-предикат

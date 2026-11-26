@@ -1,14 +1,12 @@
-import { transportViewSelection } from '@pdlc/ui/lib'
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 import { api, apiRetry, authenticatedFetch } from './client'
-import { invalidateExecutionViews } from './execution-cache'
+import { invalidateExecutionViews, pipelineListKey } from './execution-cache'
 import type {
   TreeEntry,
   BlobContent,
   TagInfo,
   Release,
-  TestReport,
 
   ApiToken,
   Artifact,
@@ -30,10 +28,8 @@ import type {
   NotificationEvent,
   OutboxDeliveryPage,
   OutboxDeliveryDetail,
-  Pipeline,
   PipelineDetail,
   Project,
-  ProjectReport,
   PullRequest,
   PullRequestAction,
   PullRequestPage,
@@ -52,7 +48,6 @@ import type {
 
 const KEYS = {
   projects: ['projects'] as const,
-  pipelines: (projectId: string) => ['pipelines', projectId] as const,
   pipeline: (id: string) => ['pipeline', id] as const,
   logs: (jobId: string) => ['logs', jobId] as const,
   attempts: (jobId: string) => ['attempts', jobId] as const,
@@ -74,7 +69,6 @@ const KEYS = {
   repositoryTags: (repo: string, limit: number | undefined, offset: number | undefined, search: string) =>
     ['repository-tags', repo, limit, offset, search] as const,
   releases: (repo: string) => ['releases', repo] as const,
-  testReport: (jobId: string) => ['test-report', jobId] as const,
 }
 
 export function useProjects() {
@@ -107,18 +101,6 @@ export function useDeleteProject() {
   })
 }
 
-export function usePipelines(projectId: string | undefined, page = 0, pageSize = 20, view = '') {
-  return useQuery({
-    queryKey: [...KEYS.pipelines(projectId ?? ''), page, pageSize, view],
-    queryFn: ({ signal }) => api<Pipeline[]>(transportViewSelection(`/projects/${projectId}/pipelines?limit=${pageSize + 1}&offset=${page * pageSize}`, view), { signal }),
-    enabled: !!projectId,
-    refetchInterval: (query) =>
-      query.state.data?.some((pipeline) => pipeline.status === 'queued' || pipeline.status === 'running')
-        ? 3000
-        : false,
-  })
-}
-
 export function useCancelPipeline() {
   const qc = useQueryClient()
   return useMutation({
@@ -126,7 +108,7 @@ export function useCancelPipeline() {
       api<{ canceled: string }>(`/pipelines/${pipelineId}/cancel`, { method: 'POST' }),
     onSuccess: (_result, pipelineId) => {
       invalidateExecutionViews(qc)
-      qc.invalidateQueries({ queryKey: ['pipelines'] })
+      qc.invalidateQueries({ queryKey: pipelineListKey })
       qc.invalidateQueries({ queryKey: KEYS.pipeline(pipelineId) })
     },
   })
@@ -139,30 +121,8 @@ export function useRetryPipeline() {
       api<{ retried: string }>(`/pipelines/${pipelineId}/retry`, { method: 'POST' }),
     onSuccess: (_result, pipelineId) => {
       invalidateExecutionViews(qc)
-      qc.invalidateQueries({ queryKey: ['pipelines'] })
+      qc.invalidateQueries({ queryKey: pipelineListKey })
       qc.invalidateQueries({ queryKey: KEYS.pipeline(pipelineId) })
-    },
-  })
-}
-
-export function useTriggerPipeline(projectId: string | undefined) {
-  const qc = useQueryClient()
-  const idempotencyKeyRef = useRef<string | null>(null)
-  return useMutation({
-    mutationFn: (gitRef: string) => {
-      idempotencyKeyRef.current ??= crypto.randomUUID()
-      return api<PipelineDetail>(`/projects/${projectId}/pipelines`, {
-        method: 'POST',
-        headers: { 'Idempotency-Key': idempotencyKeyRef.current },
-        body: JSON.stringify({ git_ref: gitRef }),
-      })
-    },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: KEYS.pipelines(projectId ?? '') })
-      invalidateExecutionViews(qc)
-    },
-    onSettled: () => {
-      idempotencyKeyRef.current = null
     },
   })
 }
@@ -447,14 +407,6 @@ export function useDeleteRelease(repo: string | undefined) {
   })
 }
 
-export function useTestReport(jobId: string | undefined) {
-  return useQuery({
-    queryKey: KEYS.testReport(jobId ?? ''),
-    queryFn: () => api<TestReport[]>(`/jobs/${jobId}/test-report`),
-    enabled: !!jobId,
-  })
-}
-
 export function useCreatePullRequest(repo: string | undefined) {
   const qc = useQueryClient()
   return useMutation({
@@ -494,7 +446,6 @@ const PLATFORM_KEYS = {
   outboxDelivery: (deliveryId: string) => ['outbox-delivery', deliveryId] as const,
   notifications: (projectId: string) => ['notifications', projectId] as const,
   notificationEvents: (projectId: string) => ['notification-events', projectId] as const,
-  report: (projectId: string) => ['report', projectId] as const,
   auditLog: ['audit-log'] as const,
   users: ['users'] as const,
   tokens: ['api-tokens'] as const,
@@ -817,14 +768,6 @@ export function useSaveNotifications(projectId: string | undefined) {
     mutationFn: (inputs: NotificationInput[]) =>
       api<NotificationConfig[]>(`/projects/${projectId}/notifications`, { method: 'PUT', body: JSON.stringify(inputs) }),
     onSuccess: () => qc.invalidateQueries({ queryKey: PLATFORM_KEYS.notifications(projectId ?? '') }),
-  })
-}
-
-export function useProjectReport(projectId: string | undefined) {
-  return useQuery({
-    queryKey: PLATFORM_KEYS.report(projectId ?? ''),
-    queryFn: () => api<ProjectReport>(`/projects/${projectId}/reports/summary`),
-    enabled: Boolean(projectId),
   })
 }
 

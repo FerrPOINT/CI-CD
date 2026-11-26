@@ -97,18 +97,6 @@ export interface Release {
   created_at: string
 }
 
-export interface TestReport {
-  id: string
-  job_id: string
-  suite_name: string
-  tests_total: number
-  tests_passed: number
-  tests_failed: number
-  tests_skipped: number
-  duration_ms: number | null
-  created_at: string
-}
-
 export interface Commit {
   sha: string
   short_sha: string
@@ -322,14 +310,6 @@ export type OutboxDeliveryPage = components['schemas']['OutboxDeliveryPage']
 export type OutboxDeliveryAttempt = components['schemas']['OutboxDeliveryAttempt']
 export type OutboxDeliveryDetail = components['schemas']['OutboxDeliveryDetail']
 export type RequeuedOutboxDelivery = components['schemas']['RequeuedOutboxDelivery']
-
-export interface ProjectReport {
-  total_pipelines: number
-  successful_pipelines: number
-  failed_pipelines: number
-  success_rate: number
-  average_duration_seconds: number
-}
 
 export interface AuditEvent {
   id: number

@@ -24,7 +24,7 @@ import { useParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, Clock, Play } from "lucide-react";
 
-import { usePipelines, useTriggerPipeline } from "@/api/hooks";
+import { usePipelines, useTriggerPipeline } from "./queries";
 import { QueryState } from "@/shared/ui/query-state";
 
 const pageSize = 20;

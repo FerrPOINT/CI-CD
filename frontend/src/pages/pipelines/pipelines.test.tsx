@@ -21,10 +21,7 @@ vi.mock('react-i18next', () => ({
       options?.page ? `${key} ${options.page}` : key,
   }),
 }))
-vi.mock('@/api/hooks', () => ({
-  useProjects: () => ({
-    data: [{ id: 'project-1', name: 'Project 01', default_branch: 'main' }],
-  }),
+vi.mock('./queries', () => ({
   usePipelines: mocks.usePipelines,
   useTriggerPipeline: () => ({ mutate: mocks.trigger, isPending: false }),
 }))

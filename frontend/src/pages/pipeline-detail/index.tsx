@@ -53,11 +53,11 @@ import {
   useAppendLog,
   useCancelPipeline,
   useRetryPipeline,
-  useTestReport,
   useJobAttempts,
 } from "@/api/hooks";
 
-import type { Job, TestReport } from "@/api/types";
+import type { Job } from "@/api/types";
+import { useTestReport } from "./test-report-query";
 
 import {
   ChevronRight,
@@ -995,7 +995,7 @@ function JobTestReportPanel({ jobId }: { jobId: string }) {
         />
         <ResourceList asChild>
           <div className="mt-3 md:hidden">
-            {reports.map((r: TestReport) => (
+            {reports.map((r) => (
               <ResourceListRow asChild key={r.id}>
                 <div className="text-sm">
                   <ResourceListTitle asChild>
@@ -1026,7 +1026,7 @@ function JobTestReportPanel({ jobId }: { jobId: string }) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {reports.map((r: TestReport) => (
+              {reports.map((r) => (
                 <TableRow key={r.id}>
                   <TableCell className="font-medium">{r.suite_name}</TableCell>
                   <TableCell className="text-success">
