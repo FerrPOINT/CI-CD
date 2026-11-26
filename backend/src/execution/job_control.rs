@@ -190,32 +190,62 @@ pub(crate) async fn cancel_pipeline(
     running_jobs: Option<&RunningJobs>,
     pipeline: Uuid,
 ) -> Result<(), ApiError> {
-    let status = store::pipeline_status(pool, pipeline)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(ApiError::not_found)?;
-    if !matches!(status.as_str(), "queued" | "running") {
-        return Err(ApiError::conflict("pipeline is not active"));
+    for attempt in 1..=3 {
+        match cancel(pool, running_jobs, pipeline, store::Cancellation::Command).await {
+            Ok(store::CancellationResult::Applied(_)) => return Ok(()),
+            Ok(store::CancellationResult::Missing) => return Err(ApiError::not_found()),
+            Ok(store::CancellationResult::Inactive) => {
+                return Err(ApiError::conflict("pipeline is not active"));
+            }
+            Err(error) if cancellation_lock_busy(&error) => {
+                if attempt < 3 {
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+            }
+            Err(error) => return Err(ApiError::internal(error)),
+        }
     }
-    let jobs = store::pipeline_jobs(pool, pipeline)
-        .await
-        .map_err(ApiError::internal)?;
+    Err(ApiError::conflict("pipeline execution is busy"))
+}
+
+pub(crate) async fn reconcile_cancellations(
+    pool: &PgPool,
+    running_jobs: Option<&RunningJobs>,
+) -> Result<(), sqlx::Error> {
+    for pipeline in store::cancellation_candidates(pool).await? {
+        match cancel(pool, running_jobs, pipeline, store::Cancellation::Reconcile).await {
+            Ok(_) => {}
+            Err(error) if cancellation_lock_busy(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn cancellation_lock_busy(error: &sqlx::Error) -> bool {
+    error.as_database_error().and_then(|e| e.code()).as_deref() == Some("55P03")
+}
+
+async fn cancel(
+    pool: &PgPool,
+    running_jobs: Option<&RunningJobs>,
+    pipeline: Uuid,
+    cancellation: store::Cancellation,
+) -> Result<store::CancellationResult, sqlx::Error> {
     // Keep embedded reservations until the workers finish cleanup.
     let running = match running_jobs {
         Some(jobs) => Some(jobs.lock().await),
         None => None,
     };
-    store::cancel_pipeline(pool, pipeline)
-        .await
-        .map_err(ApiError::internal)?;
-    if let Some(running) = running.as_ref() {
+    let result = store::cancel_pipeline(pool, pipeline, cancellation).await?;
+    if let (Some(running), store::CancellationResult::Applied(jobs)) = (&running, &result) {
         for job in jobs {
-            if let Some(pid) = running.get(&job).copied().filter(|pid| *pid != 0) {
-                crate::runner::stop_embedded_job(job, pid).await;
+            if let Some(pid) = running.get(job).copied().filter(|pid| *pid != 0) {
+                crate::runner::stop_embedded_job(*job, pid).await;
             }
         }
     }
-    Ok(())
+    Ok(result)
 }
 
 pub(crate) async fn retry_pipeline(

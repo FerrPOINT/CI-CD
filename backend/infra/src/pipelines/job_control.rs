@@ -6,34 +6,146 @@ use uuid::Uuid;
 
 use super::Job;
 
-pub async fn pipeline_status(pool: &PgPool, pipeline: Uuid) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar("SELECT status FROM pipelines WHERE id = $1")
-        .bind(pipeline)
-        .fetch_optional(pool)
-        .await
+#[derive(Clone, Copy)]
+pub enum Cancellation {
+    Command,
+    Reconcile,
 }
 
-pub async fn pipeline_jobs(pool: &PgPool, pipeline: Uuid) -> Result<Vec<Uuid>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT j.id FROM jobs j JOIN stages s ON s.id = j.stage_id WHERE s.pipeline_id = $1",
+pub enum CancellationResult {
+    Missing,
+    Inactive,
+    Applied(Vec<Uuid>),
+}
+
+pub async fn cancel_pipeline(
+    pool: &PgPool,
+    pipeline: Uuid,
+    cancellation: Cancellation,
+) -> Result<CancellationResult, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM pipelines WHERE id=$1 FOR NO KEY UPDATE NOWAIT")
+            .bind(pipeline)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(status) = status else {
+        return Ok(CancellationResult::Missing);
+    };
+    let active = matches!(status.as_str(), "queued" | "running");
+    let allowed = match cancellation {
+        Cancellation::Command => active,
+        Cancellation::Reconcile if active => {
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM deployments WHERE pipeline_id=$1
+                 AND cancel_requested_at IS NOT NULL AND status IN ('pending','running'))",
+            )
+            .bind(pipeline)
+            .fetch_one(&mut *tx)
+            .await?
+        }
+        Cancellation::Reconcile => status == "canceled",
+    };
+    if !allowed {
+        return Ok(CancellationResult::Inactive);
+    }
+
+    let jobs = lock_cancellation_rows(&mut tx, pipeline).await?;
+    if active {
+        sqlx::query("UPDATE pipelines SET status='canceled', finished_at=COALESCE(finished_at, now()) WHERE id=$1")
+            .bind(pipeline)
+            .execute(&mut *tx)
+            .await?;
+    }
+    cancel_pipeline_execution(&mut tx, pipeline).await?;
+    tx.commit().await?;
+    Ok(CancellationResult::Applied(jobs))
+}
+
+async fn lock_cancellation_rows(
+    connection: &mut PgConnection,
+    pipeline: Uuid,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    // A claim takes the queue first. Completion and recovery can already own
+    // leases or attempts. Abort the whole command on a conflicting row lock.
+    sqlx::query(
+        "SELECT id FROM job_queue WHERE pipeline_id=$1 AND state IN ('queued','leased')
+         FOR NO KEY UPDATE NOWAIT",
     )
     .bind(pipeline)
+    .execute(&mut *connection)
+    .await?;
+    let jobs = sqlx::query_scalar(
+        "SELECT j.id FROM jobs j JOIN stages s ON s.id=j.stage_id
+         WHERE s.pipeline_id=$1 FOR NO KEY UPDATE OF j NOWAIT",
+    )
+    .bind(pipeline)
+    .fetch_all(&mut *connection)
+    .await?;
+    sqlx::query(
+        "SELECT a.id FROM execution_attempts a JOIN jobs j ON j.id=a.job_id
+         JOIN stages s ON s.id=j.stage_id
+         WHERE s.pipeline_id=$1 AND a.status IN ('queued','running')
+         FOR NO KEY UPDATE OF a NOWAIT",
+    )
+    .bind(pipeline)
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query(
+        "SELECT l.id FROM job_leases l JOIN jobs j ON j.id=l.job_id
+         JOIN stages s ON s.id=j.stage_id
+         WHERE s.pipeline_id=$1 AND l.lease_status='active'
+           AND (l.cancel_requested_at IS NULL OR l.runner_id IS NULL OR l.lease_token_hash IS NULL)
+         FOR NO KEY UPDATE OF l NOWAIT",
+    )
+    .bind(pipeline)
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query(
+        "SELECT id FROM stages WHERE pipeline_id=$1 AND status IN ('queued','running')
+         FOR NO KEY UPDATE NOWAIT",
+    )
+    .bind(pipeline)
+    .execute(connection)
+    .await?;
+    Ok(jobs)
+}
+
+pub async fn cancellation_candidates(pool: &PgPool) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT p.id FROM pipelines p
+         WHERE (p.status IN ('queued','running') AND EXISTS(
+             SELECT 1 FROM deployments d WHERE d.pipeline_id=p.id
+               AND d.cancel_requested_at IS NOT NULL AND d.status IN ('pending','running')
+         )) OR (p.status='canceled' AND (
+             EXISTS(SELECT 1 FROM job_queue q WHERE q.pipeline_id=p.id AND q.state IN ('queued','leased'))
+             OR EXISTS(SELECT 1 FROM stages s WHERE s.pipeline_id=p.id AND (
+                 s.status IN ('queued','running') OR EXISTS(
+                     SELECT 1 FROM jobs j WHERE j.stage_id=s.id AND (
+                         j.status IN ('queued','running')
+                         OR EXISTS(SELECT 1 FROM execution_attempts a WHERE a.job_id=j.id AND a.status IN ('queued','running'))
+                         OR EXISTS(SELECT 1 FROM job_leases l WHERE l.job_id=j.id AND l.lease_status='active'
+                             AND (l.cancel_requested_at IS NULL OR l.runner_id IS NULL OR l.lease_token_hash IS NULL))
+                     )
+                 )
+             ))
+         )) ORDER BY p.id",
+    )
     .fetch_all(pool)
     .await
 }
 
-pub async fn cancel_pipeline(pool: &PgPool, pipeline: Uuid) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE pipelines SET status = 'canceled', finished_at = now() WHERE id = $1")
-        .bind(pipeline)
-        .execute(pool)
-        .await?;
+async fn cancel_pipeline_execution(
+    connection: &mut PgConnection,
+    pipeline: Uuid,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE jobs SET status = 'canceled', finished_at = now() \
          WHERE status IN ('queued','running') AND stage_id IN \
          (SELECT id FROM stages WHERE pipeline_id = $1)",
     )
     .bind(pipeline)
-    .execute(pool)
+    .execute(&mut *connection)
     .await?;
     sqlx::query(
         "UPDATE execution_attempts \
@@ -48,7 +160,7 @@ pub async fn cancel_pipeline(pool: &PgPool, pipeline: Uuid) -> Result<(), sqlx::
            )",
     )
     .bind(pipeline)
-    .execute(pool)
+    .execute(&mut *connection)
     .await?;
 
     let reason = "pipeline canceled";
@@ -70,7 +182,7 @@ pub async fn cancel_pipeline(pool: &PgPool, pipeline: Uuid) -> Result<(), sqlx::
     )
     .bind(pipeline)
     .bind(reason)
-    .execute(pool)
+    .execute(&mut *connection)
     .await?;
     sqlx::query(
         "UPDATE job_leases \
@@ -89,7 +201,7 @@ pub async fn cancel_pipeline(pool: &PgPool, pipeline: Uuid) -> Result<(), sqlx::
     )
     .bind(pipeline)
     .bind(reason)
-    .execute(pool)
+    .execute(&mut *connection)
     .await?;
     sqlx::query(
         "UPDATE job_queue \
@@ -97,7 +209,7 @@ pub async fn cancel_pipeline(pool: &PgPool, pipeline: Uuid) -> Result<(), sqlx::
          WHERE pipeline_id = $1 AND state IN ('queued','leased')",
     )
     .bind(pipeline)
-    .execute(pool)
+    .execute(&mut *connection)
     .await?;
 
     sqlx::query(
@@ -105,7 +217,7 @@ pub async fn cancel_pipeline(pool: &PgPool, pipeline: Uuid) -> Result<(), sqlx::
          WHERE status IN ('queued','running') AND pipeline_id = $1",
     )
     .bind(pipeline)
-    .execute(pool)
+    .execute(connection)
     .await?;
     Ok(())
 }

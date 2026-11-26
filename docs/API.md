@@ -2010,7 +2010,7 @@ Machine principals для автоматизации (AUTHORIZATION target-step;
 
 | Метод | Путь | Body | Результат |
 |---|---|---|---|
-| POST | `/pipelines/{pipeline_id}/cancel` | — | Каскадно отменяет нетерминальные stages/jobs, закрывает открытые execution attempts как `canceled` и возвращает `{"canceled":"<uuid>"}` |
+| POST | `/pipelines/{pipeline_id}/cancel` | — | Одной транзакцией отменяет пайплайн, его нетерминальные стадии, задания, попытки и очередь. После commit возвращает `{"canceled":"<uuid>"}`. Если конкурентная операция удерживает нужную строку после коротких повторов, возвращает `409`. |
 | POST | `/pipelines/{pipeline_id}/retry` | — | Сбрасывает failed/canceled pipeline в queued, создаёт новые attempts для affected jobs и возвращает `{"retried":"<uuid>"}` |
 | POST | `/jobs/{job_id}/retry` | — | Сбрасывает terminal job в queued и создаёт новую `execution_attempt` без удаления старых логов |
 | POST | `/jobs/{job_id}/start` | — | Стартует manual job и возвращает `{"started":true}` |

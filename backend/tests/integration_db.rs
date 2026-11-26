@@ -5076,15 +5076,85 @@ async fn cancel_pipeline_marks_open_attempts_canceled() {
     queued_tx.commit().await.expect("commit queued queue setup");
 
     let app = authenticated_app(pool.clone()).await;
-    let response = app
-        .oneshot(
-            Request::post(format!("/api/v1/pipelines/{pipeline_id}/cancel"))
-                .body(Body::empty())
-                .unwrap(),
+    let cancel = || {
+        Request::post(format!("/api/v1/pipelines/{pipeline_id}/cancel"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let state = || async {
+        sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT jsonb_build_array(
+                (SELECT to_jsonb(p) FROM pipelines p WHERE p.id=$1),
+                (SELECT to_jsonb(s) FROM stages s WHERE s.id=$2),
+                (SELECT jsonb_agg(j ORDER BY j.id) FROM jobs j WHERE j.stage_id=$2),
+                (SELECT jsonb_agg(a ORDER BY a.id) FROM execution_attempts a WHERE a.id IN ($3,$4)),
+                (SELECT to_jsonb(l) FROM job_leases l WHERE l.id=$5),
+                (SELECT jsonb_agg(q ORDER BY q.id) FROM job_queue q WHERE q.pipeline_id=$1)
+            )",
         )
+        .bind(pipeline_id)
+        .bind(stage_id)
+        .bind(running_attempt_id)
+        .bind(queued_attempt_id)
+        .bind(running_lease_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let before = state().await;
+
+    let mut claiming = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM job_queue WHERE attempt_id=$1 FOR UPDATE")
+        .bind(queued_attempt_id)
+        .execute(&mut *claiming)
         .await
         .unwrap();
+    let busy = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        app.clone().oneshot(cancel()),
+    )
+    .await
+    .expect("cancel finishes while another transaction owns the queue row")
+    .unwrap();
+    assert_eq!(busy.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        response_json(busy).await["error"]["message"],
+        "pipeline execution is busy"
+    );
+    assert_eq!(state().await, before);
+    claiming.rollback().await.unwrap();
+
+    sqlx::query(
+        "CREATE FUNCTION fail_test_stage_cancel() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             RAISE EXCEPTION 'injected stage cancellation failure';
+         END;
+         $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_test_stage_cancel BEFORE UPDATE ON stages
+         FOR EACH ROW WHEN (NEW.status='canceled') EXECUTE FUNCTION fail_test_stage_cancel()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let failed = app.clone().oneshot(cancel()).await.unwrap();
+    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(state().await, before);
+    sqlx::query("DROP TRIGGER fail_test_stage_cancel ON stages")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let response = app.clone().oneshot(cancel()).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        app.oneshot(cancel()).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
 
     let open_attempts: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM execution_attempts \

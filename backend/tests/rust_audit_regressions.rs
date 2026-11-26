@@ -839,16 +839,25 @@ async fn deployment_cancel_is_idempotent_and_waits_for_confirmed_execution() {
     ));
     tokio::time::timeout(std::time::Duration::from_secs(4), async {
         loop {
-            let requested: bool = sqlx::query_scalar(
-                "SELECT cancel_requested_at IS NOT NULL FROM job_leases WHERE id=$1",
+            let state: (String, String, String, String, bool) = sqlx::query_as(
+                "SELECT p.status,j.status,a.status,q.state,l.cancel_requested_at IS NOT NULL
+                 FROM job_leases l JOIN execution_attempts a ON a.id=l.attempt_id
+                 JOIN jobs j ON j.id=l.job_id JOIN stages s ON s.id=j.stage_id
+                 JOIN pipelines p ON p.id=s.pipeline_id JOIN job_queue q ON q.attempt_id=a.id
+                 WHERE l.id=$1",
             )
             .bind(lease)
             .fetch_one(&f.pool)
             .await
             .unwrap();
-            if requested {
+            if state.0 == "canceled" {
+                assert_eq!(state.1, "canceled");
+                assert_eq!(state.2, "canceled");
+                assert_eq!(state.3, "canceled");
+                assert!(state.4);
                 break;
             }
+            assert!(!state.4);
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })

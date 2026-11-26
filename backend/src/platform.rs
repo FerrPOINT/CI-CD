@@ -1757,11 +1757,6 @@ pub(crate) async fn reconcile_deployment_results(
     db: &PgPool,
     running: Option<&crate::runner::RunningJobs>,
 ) -> Result<u64, sqlx::Error> {
-    // Use the existing pipeline/runner cancellation path. The durable request
-    // is retried by this reconciler, including after a lost HTTP response.
-    sqlx::query("UPDATE pipelines p SET status='canceled',finished_at=COALESCE(finished_at,now()) FROM deployments d WHERE d.pipeline_id=p.id AND d.cancel_requested_at IS NOT NULL AND d.status IN ('pending','running') AND p.status IN ('queued','running')")
-        .execute(db).await?;
-
     sqlx::query(
         "UPDATE deployments d SET runtime_phase='held'
         WHERE d.runtime_phase IN ('prepared','running') AND NOT EXISTS(

@@ -463,54 +463,6 @@ pub(crate) async fn stop_embedded_job(job_id: Uuid, pid: u32) {
         .await;
 }
 
-async fn cancel_active_leases_for_canceled_pipelines(pool: &PgPool) -> Result<u64, sqlx::Error> {
-    let signaled_external = sqlx::query(
-        "UPDATE job_leases \
-         SET cancel_requested_at = COALESCE(cancel_requested_at, now()), \
-             error_tail = COALESCE(error_tail, 'pipeline canceled') \
-         WHERE lease_status = 'active' \
-           AND cancel_requested_at IS NULL \
-           AND runner_id IS NOT NULL \
-           AND lease_token_hash IS NOT NULL \
-           AND job_id IN ( \
-             SELECT j.id \
-             FROM jobs j \
-             JOIN stages s ON s.id = j.stage_id \
-             JOIN pipelines p ON p.id = s.pipeline_id \
-             WHERE p.status = 'canceled' \
-           )",
-    )
-    .execute(pool)
-    .await?;
-    let closed_embedded = sqlx::query(
-        "UPDATE job_leases \
-         SET lease_status = 'canceled', \
-             completed_at = COALESCE(completed_at, now()), \
-             terminal_status = 'canceled', \
-             error_tail = COALESCE(error_tail, 'pipeline canceled') \
-         WHERE lease_status = 'active' \
-           AND NOT (runner_id IS NOT NULL AND lease_token_hash IS NOT NULL) \
-           AND job_id IN ( \
-             SELECT j.id \
-             FROM jobs j \
-             JOIN stages s ON s.id = j.stage_id \
-             JOIN pipelines p ON p.id = s.pipeline_id \
-             WHERE p.status = 'canceled' \
-           )",
-    )
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        "UPDATE job_queue \
-         SET state = 'canceled', completed_at = COALESCE(completed_at, now()), updated_at = now() \
-         WHERE state IN ('queued','leased') \
-           AND pipeline_id IN (SELECT id FROM pipelines WHERE status = 'canceled')",
-    )
-    .execute(pool)
-    .await?;
-    Ok(signaled_external.rows_affected() + closed_embedded.rows_affected())
-}
-
 pub async fn reconcile_expired_leases(pool: &PgPool) -> Result<u64, sqlx::Error> {
     let expired_jobs = sqlx::query_as::<_, (Uuid, Uuid)>(
         "WITH expired AS ( \
@@ -574,6 +526,7 @@ pub async fn reconcile_unacknowledged_leases(pool: &PgPool) -> Result<u64, sqlx:
              JOIN pipelines p ON p.id = s.pipeline_id \
              WHERE l.lease_status = 'active' \
                AND l.acknowledged_at IS NULL \
+               AND l.cancel_requested_at IS NULL \
                AND l.ack_deadline IS NOT NULL \
                AND l.ack_deadline <= now() \
                AND q.state = 'leased' \
@@ -642,9 +595,8 @@ pub async fn reconcile_stale_runners(pool: &PgPool) -> Result<u64, sqlx::Error> 
     Ok(result.rows_affected())
 }
 
-/// Cancels queue entries that can no longer run because their pipeline already
-/// reached a terminal state. Terminal pipeline transitions can leave later DAG
-/// stages queued; they must not remain visible as runnable work forever.
+/// Closes unstarted work when a pipeline has succeeded or failed.
+/// Pipeline cancellation, including recovery, belongs to execution::job_control.
 pub async fn reconcile_terminal_pipeline_queues(pool: &PgPool) -> Result<u64, sqlx::Error> {
     let reconciled: i64 = sqlx::query_scalar(
         "WITH terminal_queues AS ( \
@@ -652,7 +604,7 @@ pub async fn reconcile_terminal_pipeline_queues(pool: &PgPool) -> Result<u64, sq
              FROM job_queue q \
              JOIN pipelines p ON p.id = q.pipeline_id \
              WHERE q.state = 'queued' \
-               AND p.status IN ('success', 'failed', 'canceled') \
+               AND p.status IN ('success', 'failed') \
          ), updated_attempts AS ( \
              UPDATE execution_attempts a \
              SET status = 'canceled', \
@@ -2464,58 +2416,8 @@ async fn reconcile_runtime_state_with_config(
         );
     }
 
-    let canceled_leases = cancel_active_leases_for_canceled_pipelines(pool).await?;
-    if canceled_leases > 0 {
-        tracing::info!(
-            canceled_leases,
-            "runner signaled or closed active leases for canceled pipelines"
-        );
-    }
-
-    cancel_jobs_for_canceled_pipelines(pool).await?;
+    crate::execution::job_control::reconcile_cancellations(pool, running).await?;
     crate::platform::reconcile_deployment_results(pool, running).await?;
-    Ok(())
-}
-
-async fn cancel_jobs_for_canceled_pipelines(pool: &PgPool) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE jobs SET status = 'canceled', finished_at = now() \
-         WHERE status IN ('queued','running') AND stage_id IN \
-         (SELECT id FROM stages WHERE pipeline_id IN \
-          (SELECT id FROM pipelines WHERE status = 'canceled'))",
-    )
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        "UPDATE execution_attempts \
-         SET status = 'canceled', \
-             finished_at = COALESCE(finished_at, now()), \
-             error_tail = COALESCE(error_tail, 'pipeline canceled') \
-         WHERE status IN ('queued','running') \
-           AND job_id IN ( \
-             SELECT j.id FROM jobs j \
-             JOIN stages s ON s.id = j.stage_id \
-             JOIN pipelines p ON p.id = s.pipeline_id \
-             WHERE p.status = 'canceled' \
-           )",
-    )
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        "UPDATE stages SET status = 'canceled' \
-         WHERE status IN ('queued','running') \
-           AND pipeline_id IN (SELECT id FROM pipelines WHERE status = 'canceled')",
-    )
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        "UPDATE job_queue \
-         SET state = 'canceled', completed_at = COALESCE(completed_at, now()), updated_at = now() \
-         WHERE state IN ('queued','leased') \
-           AND pipeline_id IN (SELECT id FROM pipelines WHERE status = 'canceled')",
-    )
-    .execute(pool)
-    .await?;
     Ok(())
 }
 
