@@ -11948,6 +11948,7 @@ export interface operations {
         parameters: {
             query?: {
                 offset?: number | null;
+                limit?: number | null;
             };
             header?: never;
             path: {
@@ -11979,6 +11980,7 @@ export interface operations {
         parameters: {
             query?: {
                 offset?: number | null;
+                limit?: number | null;
             };
             header?: never;
             path: {

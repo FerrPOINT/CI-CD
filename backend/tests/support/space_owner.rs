@@ -101,12 +101,15 @@ async fn catalog_projection(
         assert_eq!(page.space, space);
         assert_eq!(page.repositories.len(), 1);
         assert_eq!(page.repositories[0].repository_id, repository);
-        let response = http.get(format!("{protected_catalog}?offset=50"))
+        let response = http.get(format!("{protected_catalog}?limit=1&offset=1"))
             .bearer_auth(TOKEN).send().await.unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);
         let empty: pdlc_shared::resource_context::SpaceRepositoryPage = response.json().await.unwrap();
         assert_eq!(empty.space, space);
         assert!(empty.repositories.is_empty());
+        let invalid = http.get(format!("{protected_catalog}?limit=0"))
+            .bearer_auth(TOKEN).send().await.unwrap();
+        assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
         let response = http.get(format!(
             "{origin}/api/v2/spaces/{}/{}/repositories",
             space.registry_instance_id, Uuid::new_v4()
@@ -427,7 +430,7 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
     .await;
     profile.write().unwrap().scopes = vec!["ci-cd:read"];
     let response = http.get(format!(
-        "{origin}/api/v2/spaces/{registry}/{}/task-evidence/{tracker}/{task}",
+        "{origin}/api/v2/spaces/{registry}/{}/task-evidence/{tracker}/{task}?limit=1",
         restored_space.space.space_id
     )).bearer_auth(TOKEN).send().await.unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
