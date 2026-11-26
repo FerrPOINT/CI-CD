@@ -20,6 +20,49 @@ pub(crate) struct PipelineTriggerOutcome {
     pub(crate) replayed: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct DeploymentTrigger {
+    id: Uuid,
+    approval: bool,
+    rollback: bool,
+}
+
+impl DeploymentTrigger {
+    fn from_request(source: &str, variables: &Value) -> Result<Option<Self>, ApiError> {
+        if !matches!(source, "deployment-approval" | "deployment-rollback") {
+            return Ok(None);
+        }
+        let id = variables
+            .get("deployment_id")
+            .and_then(Value::as_str)
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .ok_or_else(|| ApiError::conflict("deployment operation identity missing"))?;
+        Ok(Some(Self {
+            id,
+            approval: source == "deployment-approval",
+            rollback: variables
+                .get("rollback_of_deployment_id")
+                .is_some_and(|value| !value.is_null()),
+        }))
+    }
+
+    async fn link(
+        self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        pipeline: Uuid,
+    ) -> Result<(), ApiError> {
+        if !store::link_deployment(tx, self.id, pipeline)
+            .await
+            .map_err(ApiError::internal)?
+        {
+            return Err(ApiError::conflict(
+                "deployment pipeline publication conflict",
+            ));
+        }
+        Ok(())
+    }
+}
+
 pub(crate) async fn create_pipeline_with_vars_idempotent(
     pool: &PgPool,
     project_id: Uuid,
@@ -138,13 +181,9 @@ pub(crate) async fn create_pipeline_bound(
     // Git push keys already include the exact event SHA. Preserve the historical
     // fingerprint so recovery also replays receipts created before this release.
     let mut tx = pool.begin().await.map_err(ApiError::internal)?;
-    let deployment = if matches!(source, "deployment-approval" | "deployment-rollback") {
-        let id = variables
-            .get("deployment_id")
-            .and_then(|v| v.as_str())
-            .and_then(|v| Uuid::parse_str(v).ok())
-            .ok_or_else(|| ApiError::conflict("deployment operation identity missing"))?;
-        let canceled = store::lock_deployment_cancellation(&mut tx, id, project_id)
+    let deployment = DeploymentTrigger::from_request(source, &variables)?;
+    if let Some(deployment) = deployment {
+        let canceled = store::lock_deployment_cancellation(&mut tx, deployment.id, project_id)
             .await
             .map_err(ApiError::internal)?
             .ok_or_else(ApiError::not_found)?;
@@ -153,10 +192,7 @@ pub(crate) async fn create_pipeline_bound(
                 "deployment cancellation already accepted",
             ));
         }
-        Some(id)
-    } else {
-        None
-    };
+    }
 
     if let Some(idempotency_key) = idempotency_key {
         store::lock_trigger(&mut tx, project_id, source, idempotency_key)
@@ -185,14 +221,7 @@ pub(crate) async fn create_pipeline_bound(
                 .await
                 .map_err(ApiError::internal)?;
             if let Some(deployment) = deployment {
-                if !store::link_deployment(&mut tx, deployment, pipeline.id)
-                    .await
-                    .map_err(ApiError::internal)?
-                {
-                    return Err(ApiError::conflict(
-                        "deployment pipeline publication conflict",
-                    ));
-                }
+                deployment.link(&mut tx, pipeline.id).await?;
             }
             tx.commit().await.map_err(ApiError::internal)?;
             return Ok(PipelineTriggerOutcome {
@@ -202,32 +231,22 @@ pub(crate) async fn create_pipeline_bound(
         }
     }
 
-    let publication = if source == "deployment-approval" {
-        let operation = variables
-            .get("deployment_id")
-            .and_then(Value::as_str)
-            .and_then(|value| Uuid::parse_str(value).ok());
-        store::stand_publication(&mut tx, operation, project_id)
+    let publication = if let Some(deployment) = deployment.filter(|trigger| trigger.approval) {
+        store::stand_publication(&mut tx, deployment.id, project_id)
             .await
             .map_err(ApiError::internal)?
     } else {
         None
     };
-    let rollback_config = if matches!(source, "deployment-rollback" | "deployment-approval")
-        && variables
-            .get("rollback_of_deployment_id")
-            .is_some_and(|value| !value.is_null())
-    {
-        let operation = variables
-            .get("deployment_id")
-            .and_then(Value::as_str)
-            .and_then(|value| Uuid::parse_str(value).ok());
-        store::rollback_recipe(&mut tx, operation, project_id)
+    let rollback = if let Some(deployment) = deployment.filter(|trigger| trigger.rollback) {
+        store::rollback_source(&mut tx, deployment.id, project_id)
             .await
             .map_err(ApiError::internal)?
     } else {
         None
     };
+    let rollback_environment = rollback.as_ref().map(|source| source.environment_id);
+    let rollback_config = rollback.and_then(|source| source.raw_config);
     let (config_source, raw_config) = if let Some((environment, publication_id, sha, target)) =
         publication
     {
@@ -257,24 +276,10 @@ pub(crate) async fn create_pipeline_bound(
     };
     let mut parsed_config =
         parse_pipeline_config(Some(&raw_config)).map_err(ApiError::bad_request)?;
-    if matches!(source, "deployment-rollback" | "deployment-approval")
-        && variables
-            .get("rollback_of_deployment_id")
-            .is_some_and(|v| !v.is_null())
-    {
-        let operation = variables
-            .get("deployment_id")
-            .and_then(|v| v.as_str())
-            .and_then(|v| Uuid::parse_str(v).ok())
-            .ok_or_else(|| ApiError::conflict("Rollback operation identity missing"))?;
-        let target = store::rollback_environment(&mut tx, operation, project_id)
-            .await
-            .map_err(ApiError::internal)?;
-        if let Some(environment) = target {
-            parsed_config
-                .helm_rollback_only(environment)
-                .map_err(ApiError::conflict)?;
-        }
+    if let Some(environment) = rollback_environment {
+        parsed_config
+            .helm_rollback_only(environment)
+            .map_err(ApiError::conflict)?;
     }
     if (parsed_config.has_image_build() || parsed_config.has_workspace_deploy()) && task.is_none() {
         return Err(ApiError::bad_request(
@@ -393,14 +398,7 @@ pub(crate) async fn create_pipeline_bound(
         .map_err(ApiError::internal)?;
     }
     if let Some(deployment) = deployment {
-        if !store::link_deployment(&mut tx, deployment, pipeline.id)
-            .await
-            .map_err(ApiError::internal)?
-        {
-            return Err(ApiError::conflict(
-                "deployment pipeline publication conflict",
-            ));
-        }
+        deployment.link(&mut tx, pipeline.id).await?;
     }
     if task_until.is_some_and(|until| std::time::Instant::now() >= until) {
         return Err(ApiError::conflict("Допуск истёк до enqueue commit"));
@@ -496,4 +494,46 @@ async fn resolve_commit_sha(
     let sha = std::str::from_utf8(&output.stdout).ok()?.trim();
     (matches!(sha.len(), 40 | 64) && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .then(|| sha.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deployment_trigger_uses_the_operation_identity_for_approval_and_rollback() {
+        let id = Uuid::new_v4();
+        let previous = Uuid::new_v4();
+        for (source, rollback, approval, expected_rollback) in [
+            ("deployment-approval", Value::Null, true, false),
+            ("deployment-approval", json!(previous), true, true),
+            ("deployment-rollback", json!(previous), false, true),
+        ] {
+            let variables = json!({
+                "deployment_id": id,
+                "rollback_of_deployment_id": rollback
+            });
+            let trigger = DeploymentTrigger::from_request(source, &variables)
+                .unwrap()
+                .unwrap();
+            assert_eq!(trigger.id, id);
+            assert_eq!(trigger.approval, approval);
+            assert_eq!(trigger.rollback, expected_rollback);
+        }
+    }
+
+    #[test]
+    fn only_deployment_sources_require_a_valid_operation_identity() {
+        let variables = json!({"deployment_id": "invalid"});
+        assert!(
+            DeploymentTrigger::from_request(PIPELINE_TRIGGER_SOURCE_API, &variables)
+                .unwrap()
+                .is_none()
+        );
+        for source in ["deployment-approval", "deployment-rollback"] {
+            let error = DeploymentTrigger::from_request(source, &variables).unwrap_err();
+            assert_eq!(error.status, axum::http::StatusCode::CONFLICT);
+            assert_eq!(error.message, "deployment operation identity missing");
+        }
+    }
 }

@@ -64,7 +64,7 @@ pub async fn link_deployment(
 
 pub async fn stand_publication(
     tx: &mut Transaction<'_, Postgres>,
-    operation: Option<Uuid>,
+    operation: Uuid,
     project: Uuid,
 ) -> Result<Option<(Uuid, Uuid, String, Value)>, sqlx::Error> {
     sqlx::query_as(
@@ -79,32 +79,22 @@ pub async fn stand_publication(
     .await
 }
 
-pub async fn rollback_recipe(
-    tx: &mut Transaction<'_, Postgres>,
-    operation: Option<Uuid>,
-    project: Uuid,
-) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT pp.raw_config FROM deployments d JOIN environments e ON e.id=d.environment_id
-             JOIN deployments previous ON previous.id=d.rollback_of_id AND previous.environment_id=e.id
-             JOIN pipeline_plans pp ON pp.pipeline_id=previous.pipeline_id
-             WHERE d.id=$1 AND e.project_id=$2 AND previous.runtime_input IS NOT NULL
-             AND previous.runtime_phase='finished' AND previous.status='success'",
-    )
-    .bind(operation)
-    .bind(project)
-    .fetch_optional(&mut **tx)
-    .await
+#[derive(sqlx::FromRow)]
+pub struct RollbackSource {
+    pub environment_id: Uuid,
+    pub raw_config: Option<String>,
 }
 
-pub async fn rollback_environment(
+pub async fn rollback_source(
     tx: &mut Transaction<'_, Postgres>,
     operation: Uuid,
     project: Uuid,
-) -> Result<Option<Uuid>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT d.environment_id FROM deployments d JOIN environments e ON e.id=d.environment_id
+) -> Result<Option<RollbackSource>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT d.environment_id,pp.raw_config
+             FROM deployments d JOIN environments e ON e.id=d.environment_id
              JOIN deployments previous ON previous.id=d.rollback_of_id AND previous.environment_id=e.id
+             LEFT JOIN pipeline_plans pp ON pp.pipeline_id=previous.pipeline_id
              WHERE d.id=$1 AND e.project_id=$2 AND previous.runtime_input IS NOT NULL
              AND previous.runtime_phase='finished' AND previous.status='success'",
     )
