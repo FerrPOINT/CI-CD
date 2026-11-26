@@ -8,8 +8,7 @@ use crate::execution::pipeline_trigger::{PIPELINE_TRIGGER_SOURCE_API, create_pip
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue};
 use axum::{Extension, Json};
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -279,117 +278,6 @@ mod task_trigger_tests {
             task_trigger_fingerprint(&intent.source_commit, &vars, Some((subject, &changed)))
         );
     }
-}
-
-// ---- Releases (P1 git-server parity) ----
-
-#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub(crate) struct Release {
-    pub(crate) id: Uuid,
-    pub(crate) repository_name: String,
-    pub(crate) tag_name: String,
-    pub(crate) name: String,
-    pub(crate) description: String,
-    pub(crate) prerelease: bool,
-    pub(crate) created_by: Option<String>,
-    pub(crate) created_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-pub(crate) struct CreateRelease {
-    pub(crate) tag_name: String,
-    pub(crate) name: String,
-    #[serde(default)]
-    pub(crate) description: String,
-    #[serde(default)]
-    pub(crate) prerelease: bool,
-}
-
-#[utoipa::path(get, path="/api/v1/repos/{repo}/releases", tag="releases", params(("repo"=String, Path)), responses((status=200, body=[Release])))]
-pub(crate) async fn list_releases(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Path(repo): axum::extract::Path<String>,
-) -> ApiResult<Vec<Release>> {
-    let rows = sqlx::query_as::<_, Release>(
-        "SELECT id, repository_name, tag_name, name, description, prerelease, created_by, created_at \
-         FROM releases WHERE repository_name = $1 ORDER BY created_at DESC",
-    )
-    .bind(repo)
-    .fetch_all(pool(&state)?)
-    .await
-    .map_err(ApiError::internal)?;
-    Ok(Json(rows))
-}
-
-#[utoipa::path(post, path="/api/v1/repos/{repo}/releases", tag="releases", params(("repo"=String, Path)), request_body=CreateRelease, responses((status=200, body=Release)))]
-pub(crate) async fn create_release(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Path(repo): axum::extract::Path<String>,
-    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
-    Json(input): Json<CreateRelease>,
-) -> ApiResult<Release> {
-    let refs = claims
-        .as_ref()
-        .map(|c| serde_json::json!([{"kind":"local_principal_id","alias":c.0.sub}]))
-        .unwrap_or_else(|| serde_json::json!([]));
-    let created_by = claims.map(|c| c.0.sub.to_string());
-    if input.tag_name.trim().is_empty() || input.name.trim().is_empty() {
-        return Err(ApiError::bad_request("tag_name and name are required"));
-    }
-    let row = sqlx::query_as::<_, Release>(
-        "INSERT INTO releases (id, repository_name, tag_name, name, description, prerelease, created_by,identity_refs) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7,$8) \
-         ON CONFLICT (repository_name, tag_name) DO UPDATE SET \
-           name = EXCLUDED.name, description = EXCLUDED.description, prerelease = EXCLUDED.prerelease \
-         RETURNING id, repository_name, tag_name, name, description, prerelease, created_by, created_at",
-    )
-    .bind(Uuid::new_v4())
-    .bind(repo.trim())
-    .bind(input.tag_name.trim())
-    .bind(input.name.trim())
-    .bind(input.description)
-    .bind(input.prerelease)
-    .bind(created_by)
-    .bind(refs)
-    .fetch_one(pool(&state)?)
-    .await
-    .map_err(ApiError::internal)?;
-    Ok(Json(row))
-}
-
-#[utoipa::path(get, path="/api/v1/repos/{repo}/releases/{tag}", tag="releases", params(("repo"=String, Path), ("tag"=String, Path)), responses((status=200, body=Release), (status=404)))]
-pub(crate) async fn get_release(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Path((repo, tag)): axum::extract::Path<(String, String)>,
-) -> ApiResult<Release> {
-    let row = sqlx::query_as::<_, Release>(
-        "SELECT id, repository_name, tag_name, name, description, prerelease, created_by, created_at \
-         FROM releases WHERE repository_name = $1 AND tag_name = $2",
-    )
-    .bind(repo)
-    .bind(tag)
-    .fetch_optional(pool(&state)?)
-    .await
-    .map_err(ApiError::internal)?
-    .ok_or_else(ApiError::not_found)?;
-    Ok(Json(row))
-}
-
-#[utoipa::path(delete, path="/api/v1/repos/{repo}/releases/{tag}", tag="releases", params(("repo"=String, Path), ("tag"=String, Path)), responses((status=200), (status=404)))]
-pub(crate) async fn delete_release(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Path((repo, tag)): axum::extract::Path<(String, String)>,
-) -> ApiResult<serde_json::Value> {
-    let deleted = sqlx::query_scalar::<_, Uuid>(
-        "DELETE FROM releases WHERE repository_name = $1 AND tag_name = $2 RETURNING id",
-    )
-    .bind(repo)
-    .bind(tag)
-    .fetch_optional(pool(&state)?)
-    .await
-    .map_err(ApiError::internal)?
-    .ok_or_else(ApiError::not_found)?;
-    Ok(Json(serde_json::json!({ "deleted": deleted.to_string() })))
 }
 
 // ---- Pipeline badge (P1, public read-only) ----

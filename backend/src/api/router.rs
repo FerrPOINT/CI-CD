@@ -370,13 +370,13 @@ pub(crate) fn build_router_with_cors(
         .route("/api/v1/repos/{repo}/tags", get(crate::pulls::list_tags))
         .route(
             "/api/v1/repos/{repo}/releases",
-            get(crate::api::pipelines_routes::list_releases)
-                .post(crate::api::pipelines_routes::create_release),
+            get(crate::api::release_routes::list_releases)
+                .post(crate::api::release_routes::create_release),
         )
         .route(
             "/api/v1/repos/{repo}/releases/{tag}",
-            get(crate::api::pipelines_routes::get_release)
-                .delete(crate::api::pipelines_routes::delete_release),
+            get(crate::api::release_routes::get_release)
+                .delete(crate::api::release_routes::delete_release),
         )
         .route(
             "/api/v1/pipelines/{pipeline_id}/badge.svg",

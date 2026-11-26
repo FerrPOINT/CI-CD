@@ -5,6 +5,12 @@ use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use uuid::Uuid;
 
+pub(crate) fn trim_optional(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub(crate) struct CreateProject {
     pub(crate) name: String,

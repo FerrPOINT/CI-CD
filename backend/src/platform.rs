@@ -19,7 +19,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::{
-    api::{ApiError, AppState, pool},
+    api::{ApiError, AppState, dto::trim_optional, pool},
     body_limits,
     config::{ArtifactsConfig, SecretsConfig},
 };
@@ -155,8 +155,8 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/api/v1/projects/{project_id}/reports/summary",
             get(crate::api::report_routes::project_report),
         )
-        .route("/api/v1/audit-log", get(list_audit_log))
-        .route("/api/v1/audit-log/page", get(list_audit_log_page))
+        .route("/api/v1/audit-log", get(crate::api::audit_routes::list_audit_log))
+        .route("/api/v1/audit-log/page", get(crate::api::audit_routes::list_audit_log_page))
         .route("/api/v1/users", get(list_users).post(create_user))
         .route("/api/v1/users/{user_id}", patch(update_user))
         .route("/api/v1/api-tokens", get(list_tokens).post(create_token))
@@ -225,8 +225,8 @@ async fn register_runner(
     }
     let runner = sqlx::query_as::<_, Runner>("INSERT INTO runners (id, name, tags) VALUES ($1, $2, $3) RETURNING id, name, tags, status, last_seen_at, created_at")
         .bind(Uuid::new_v4()).bind(input.name.trim()).bind(input.tags).fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
-    audit_with_refs_tx(
-        &mut tx,
+    audit_with_refs(
+        &mut *tx,
         "runner.registered",
         "runner",
         runner.id,
@@ -252,8 +252,8 @@ async fn delete_runner(
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(ApiError::not_found)?;
-    audit_with_refs_tx(
-        &mut tx,
+    audit_with_refs(
+        &mut *tx,
         "runner.deleted",
         "runner",
         id,
@@ -303,8 +303,8 @@ async fn create_secret(
         encrypt_secret(&input.value, &state.config.secrets).map_err(ApiError::bad_request)?;
     let secret = sqlx::query_as::<_, SecretMetadata>("INSERT INTO project_secrets (id, project_id, key, encrypted_value) VALUES ($1, $2, $3, $4) ON CONFLICT (project_id, key) DO UPDATE SET encrypted_value = EXCLUDED.encrypted_value, updated_at = now() RETURNING id, project_id, key, created_at, updated_at")
         .bind(Uuid::new_v4()).bind(project_id).bind(input.key.trim()).bind(encrypted_value).fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
-    audit_with_refs_tx(
-        &mut tx,
+    audit_with_refs(
+        &mut *tx,
         "secret.upserted",
         "project_secret",
         secret.id,
@@ -330,8 +330,8 @@ async fn delete_secret(
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(ApiError::not_found)?;
-    audit_with_refs_tx(
-        &mut tx,
+    audit_with_refs(
+        &mut *tx,
         "secret.deleted",
         "project_secret",
         id,
@@ -516,7 +516,7 @@ pub(crate) async fn store_job_artifact_with_config(
     }
     let artifact = sqlx::query_as("INSERT INTO artifacts (id, job_id, attempt_id, name, storage_path, content_type, sha256, size_bytes, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id, job_id, attempt_id, name, content_type, sha256, size_bytes, created_at, expires_at, purged_at")
         .bind(id).bind(job_id).bind(attempt_id).bind(name).bind(path.to_string_lossy().as_ref()).bind(content_type).bind(&artifact_sha256).bind(size_bytes).bind(expires_at).fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
-    sqlx::query("INSERT INTO audit_log(action,resource_type,resource_id) VALUES('artifact.uploaded','artifact',$1)").bind(id).execute(&mut *tx).await.map_err(ApiError::internal)?;
+    audit_with_refs(&mut *tx, "artifact.uploaded", "artifact", id, None, None).await?;
     if let Some(session) = publication.session {
         let changed=sqlx::query("UPDATE artifact_upload_sessions SET status='completed',artifact_id=$2,updated_at=clock_timestamp() WHERE id=$1 AND status='open' AND attempt_id=$3").bind(session).bind(id).bind(attempt_id).execute(&mut *tx).await.map_err(ApiError::internal)?;
         if changed.rows_affected() != 1 {
@@ -720,14 +720,7 @@ pub async fn purge_expired_artifacts_with_config(
         .await
         .map_err(ApiError::internal)?;
         if result.rows_affected() > 0 {
-            sqlx::query(
-                "INSERT INTO audit_log (action, resource_type, resource_id, actor) \
-                 VALUES ('artifact.purged', 'artifact', $1, NULL)",
-            )
-            .bind(candidate.id)
-            .execute(&mut *tx)
-            .await
-            .map_err(ApiError::internal)?;
+            audit_with_refs(&mut *tx, "artifact.purged", "artifact", candidate.id, None, None).await?;
             purged += 1;
         }
     }
@@ -1036,8 +1029,8 @@ async fn cancel_deployment(
         sqlx::query("UPDATE deployments SET cancel_requested_at=clock_timestamp(),status=CASE WHEN pipeline_id IS NULL THEN 'failed' ELSE status END WHERE id=$1")
             .bind(id).execute(&mut *tx).await.map_err(ApiError::internal)?;
         let actor = claims.sub.to_string();
-        audit_with_refs_tx(
-            &mut tx,
+        audit_with_refs(
+            &mut *tx,
             "deployment.cancel.requested",
             "deployment",
             id,
@@ -1153,8 +1146,8 @@ async fn create_deployment(
             .bind(input.source_pipeline_id).bind(target.filter(|_| input.source_pipeline_id.is_some()))
             .execute(&mut *tx).await.map_err(ApiError::internal)?;
         let actor = claims.sub.to_string();
-        audit_with_refs_tx(
-            &mut tx,
+        audit_with_refs(
+            &mut *tx,
             "deployment.created",
             "deployment",
             id,
@@ -1391,8 +1384,8 @@ async fn rollback_deployment(
         .await
         .map_err(ApiError::internal)?;
     let actor = claims.sub.to_string();
-    audit_with_refs_tx(
-        &mut tx,
+    audit_with_refs(
+        &mut *tx,
         "deployment.rollback.created",
         "deployment",
         new_id,
@@ -1888,12 +1881,6 @@ fn approval_actor(raw: Option<&str>, claims_user_id: Option<Uuid>) -> Result<Str
         return Err(ApiError::bad_request("approval actor is too long"));
     }
     Ok(actor)
-}
-
-fn trim_optional(value: Option<String>) -> Option<String> {
-    value
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
 }
 
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
@@ -2950,189 +2937,6 @@ async fn notification_events_after(
     .await
 }
 
-#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
-pub(crate) struct AuditEvent {
-    id: i64,
-    action: String,
-    resource_type: String,
-    resource_id: Option<Uuid>,
-    actor: Option<String>,
-    created_at: DateTime<Utc>,
-}
-#[utoipa::path(get, path = "/api/v1/audit-log", tag = "audit", responses((status = 200, body = [AuditEvent])))]
-async fn list_audit_log(State(state): State<Arc<AppState>>) -> ApiResult<Vec<AuditEvent>> {
-    Ok(Json(sqlx::query_as("SELECT id, action, resource_type, resource_id, actor, created_at FROM audit_log ORDER BY created_at DESC LIMIT 200").fetch_all(pool(&state)?).await.map_err(ApiError::internal)?))
-}
-
-#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
-pub(crate) struct AuditLogParams {
-    /// Maximum number of events to return.
-    #[param(nullable = true, default = 20, minimum = 1, maximum = 200)]
-    limit: Option<i64>,
-    /// Number of matching events to skip.
-    #[param(default = 0, minimum = 0, maximum = 2147483647)]
-    offset: Option<i64>,
-    /// Optional exact action filter.
-    #[param(nullable = true, max_length = 128)]
-    action: Option<String>,
-    /// Optional case-insensitive literal search across raw event fields.
-    #[param(nullable = true, max_length = 128)]
-    q: Option<String>,
-}
-
-struct NormalizedAuditLogParams {
-    limit: u32,
-    offset: u32,
-    action: Option<String>,
-    search_pattern: Option<String>,
-}
-
-impl AuditLogParams {
-    fn normalize(self) -> Result<NormalizedAuditLogParams, ApiError> {
-        let limit = self.limit.unwrap_or(20);
-        if !(1..=200).contains(&limit) {
-            return Err(ApiError::bad_request("limit must be between 1 and 200"));
-        }
-        let offset = self.offset.unwrap_or(0);
-        if !(0..=i64::from(i32::MAX)).contains(&offset) {
-            return Err(ApiError::bad_request(
-                "offset must be between 0 and 2147483647",
-            ));
-        }
-        let action = trim_optional(self.action);
-        if action
-            .as_ref()
-            .is_some_and(|value| value.chars().count() > 128)
-        {
-            return Err(ApiError::bad_request(
-                "action must not exceed 128 characters",
-            ));
-        }
-        let query = trim_optional(self.q);
-        if query
-            .as_ref()
-            .is_some_and(|value| value.chars().count() > 128)
-        {
-            return Err(ApiError::bad_request("q must not exceed 128 characters"));
-        }
-        let search_pattern = query.map(|value| format!("%{}%", escape_audit_like(&value)));
-
-        Ok(NormalizedAuditLogParams {
-            limit: limit as u32,
-            offset: offset as u32,
-            action,
-            search_pattern,
-        })
-    }
-}
-
-fn escape_audit_like(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for ch in value.chars() {
-        if matches!(ch, '%' | '_' | '\\') {
-            escaped.push('\\');
-        }
-        escaped.push(ch);
-    }
-    escaped
-}
-
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct AuditLogPage {
-    items: Vec<AuditEvent>,
-    total: i64,
-    #[schema(minimum = 1, maximum = 200)]
-    limit: u32,
-    #[schema(minimum = 0, maximum = 2147483647)]
-    offset: i64,
-    actions: Vec<String>,
-}
-
-#[utoipa::path(
-    get,
-    path = "/api/v1/audit-log/page",
-    tag = "audit",
-    params(AuditLogParams),
-    responses((status = 200, body = AuditLogPage), (status = 400)),
-)]
-pub(crate) async fn list_audit_log_page(
-    State(state): State<Arc<AppState>>,
-    Query(params): Query<AuditLogParams>,
-) -> ApiResult<AuditLogPage> {
-    let db = pool(&state)?;
-    let params = params.normalize()?;
-    let action = params.action.as_deref();
-    let search_pattern = params.search_pattern.as_deref();
-    let (items, total, actions) = tokio::try_join!(
-        audit_log_items(db, params.limit, params.offset, action, search_pattern,),
-        audit_log_count(db, action, search_pattern),
-        audit_log_actions(db),
-    )
-    .map_err(ApiError::internal)?;
-
-    Ok(Json(AuditLogPage {
-        items,
-        total,
-        limit: params.limit,
-        offset: i64::from(params.offset),
-        actions,
-    }))
-}
-
-async fn audit_log_items(
-    db: &PgPool,
-    limit: u32,
-    offset: u32,
-    action: Option<&str>,
-    search_pattern: Option<&str>,
-) -> Result<Vec<AuditEvent>, sqlx::Error> {
-    sqlx::query_as::<_, AuditEvent>(
-        "SELECT id, action, resource_type, resource_id, actor, created_at \
-         FROM audit_log \
-         WHERE ($1::text IS NULL OR action = $1) \
-           AND ($2::text IS NULL \
-             OR action ILIKE $2 ESCAPE '\\' \
-             OR resource_type ILIKE $2 ESCAPE '\\' \
-             OR COALESCE(actor, '') ILIKE $2 ESCAPE '\\' \
-             OR COALESCE(resource_id::text, '') ILIKE $2 ESCAPE '\\') \
-         ORDER BY created_at DESC, id DESC \
-         LIMIT $3 OFFSET $4",
-    )
-    .bind(action)
-    .bind(search_pattern)
-    .bind(i64::from(limit))
-    .bind(i64::from(offset))
-    .fetch_all(db)
-    .await
-}
-
-async fn audit_log_count(
-    db: &PgPool,
-    action: Option<&str>,
-    search_pattern: Option<&str>,
-) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT count(*)::bigint FROM audit_log \
-         WHERE ($1::text IS NULL OR action = $1) \
-           AND ($2::text IS NULL \
-             OR action ILIKE $2 ESCAPE '\\' \
-             OR resource_type ILIKE $2 ESCAPE '\\' \
-             OR COALESCE(actor, '') ILIKE $2 ESCAPE '\\' \
-             OR COALESCE(resource_id::text, '') ILIKE $2 ESCAPE '\\')",
-    )
-    .bind(action)
-    .bind(search_pattern)
-    .fetch_one(db)
-    .await
-}
-
-async fn audit_log_actions(db: &PgPool) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar("SELECT DISTINCT action FROM audit_log ORDER BY action")
-        .fetch_all(db)
-        .await
-}
-
 pub(crate) async fn audit(
     db: &PgPool,
     action: &str,
@@ -3193,29 +2997,9 @@ pub(crate) async fn audit_with_refs<'e, E>(
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
-    sqlx::query(
-        "INSERT INTO audit_log (action, resource_type, resource_id, actor,identity_refs) VALUES ($1, $2, $3, $4,$5)",
-    )
-    .bind(action)
-    .bind(resource_type)
-    .bind(resource_id)
-    .bind(actor)
-    .bind(refs)
-    .execute(db)
-    .await
-    .map_err(ApiError::internal)?;
-    Ok(())
-}
-
-async fn audit_with_refs_tx(
-    connection: &mut sqlx::PgConnection,
-    action: &str,
-    resource_type: &str,
-    resource_id: Uuid,
-    actor: Option<&str>,
-    refs: Option<serde_json::Value>,
-) -> Result<(), ApiError> {
-    audit_with_refs(connection, action, resource_type, resource_id, actor, refs).await
+    cicd_infra::audit_log::append(db, action, resource_type, resource_id, actor, refs)
+        .await
+        .map_err(ApiError::internal)
 }
 
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
@@ -3810,65 +3594,6 @@ mod tests {
         assert!(artifact_retention_days_from_env(Some("0".to_string())).is_err());
         assert!(artifact_retention_days_from_env(Some("3651".to_string())).is_err());
         assert!(artifact_retention_days_from_env(Some("soon".to_string())).is_err());
-    }
-    #[test]
-    fn audit_log_params_are_normalized_and_escape_literal_search() {
-        let params = AuditLogParams {
-            limit: Some(25),
-            offset: Some(50),
-            action: Some(" auth.login_failed ".to_string()),
-            q: Some(r" actor_%\name ".to_string()),
-        }
-        .normalize()
-        .unwrap();
-
-        assert_eq!(params.limit, 25);
-        assert_eq!(params.offset, 50);
-        assert_eq!(params.action.as_deref(), Some("auth.login_failed"));
-        assert_eq!(params.search_pattern.as_deref(), Some(r"%actor\_\%\\name%"));
-    }
-    #[test]
-    fn audit_log_params_reject_invalid_bounds() {
-        assert!(
-            AuditLogParams {
-                limit: Some(0),
-                ..Default::default()
-            }
-            .normalize()
-            .is_err()
-        );
-        assert!(
-            AuditLogParams {
-                offset: Some(-1),
-                ..Default::default()
-            }
-            .normalize()
-            .is_err()
-        );
-        assert!(
-            AuditLogParams {
-                offset: Some(i64::from(i32::MAX) + 1),
-                ..Default::default()
-            }
-            .normalize()
-            .is_err()
-        );
-        assert!(
-            AuditLogParams {
-                action: Some("a".repeat(129)),
-                ..Default::default()
-            }
-            .normalize()
-            .is_err()
-        );
-        assert!(
-            AuditLogParams {
-                q: Some("СЏ".repeat(129)),
-                ..Default::default()
-            }
-            .normalize()
-            .is_err()
-        );
     }
     #[test]
     fn outbox_delivery_params_are_normalized() {

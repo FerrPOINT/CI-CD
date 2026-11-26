@@ -1,4 +1,4 @@
-use super::{response_json, test_pool};
+use super::{login_access_token, response_json, test_pool};
 use axum::{
     Router,
     body::Body,
@@ -21,21 +21,48 @@ async fn seed_project(pool: &PgPool, name: &str) -> Uuid {
     id
 }
 
-async fn read(app: &Router, uri: &str) -> Value {
+async fn report_client(pool: PgPool) -> (Router, String) {
+    let admin = Uuid::new_v4();
+    let username = format!("reports-admin-{}", admin.simple());
+    let password = "ReportsFixture!2026";
+    sqlx::query("INSERT INTO users (id, username, role) VALUES ($1, $2, 'admin')")
+        .bind(admin)
+        .bind(&username)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)")
+        .bind(admin)
+        .bind(cicd_app::auth::hash_password(password).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = cicd::api::app_with_auth_secret(Some(pool), Some(format!("reports-fixture-{admin}")));
+    let token = login_access_token(app.clone(), &username, password).await;
+    (app, token)
+}
+
+async fn read(app: &Router, token: &str, uri: &str) -> Value {
     let response = app
         .clone()
-        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .oneshot(
+            Request::get(uri)
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK, "{uri}");
     response_json(response).await
 }
 
-async fn upload(app: &Router, uri: &str, xml: &str, expected: StatusCode) -> Value {
+async fn upload(app: &Router, token: &str, uri: &str, xml: &str, expected: StatusCode) -> Value {
     let response = app
         .clone()
         .oneshot(
             Request::post(uri)
+                .header("authorization", format!("Bearer {token}"))
                 .header("content-type", "application/json")
                 .body(Body::from(json!(xml).to_string()))
                 .unwrap(),
@@ -76,17 +103,23 @@ async fn pipeline_page_and_report_share_project_scope_and_stable_results() {
         .unwrap();
     }
 
-    let app = cicd::api::app_with_auth_secret(Some(pool), None);
+    let (app, token) = report_client(pool).await;
     ids.sort_unstable_by(|a, b| b.cmp(a));
     let list = read(
         &app,
+        &token,
         &format!("/api/v1/projects/{project}/pipelines?limit=2&offset=1"),
     )
     .await;
     assert_eq!(list.as_array().unwrap().len(), 2);
     assert_eq!(list[0]["id"], ids[1].to_string());
     assert_eq!(list[1]["id"], ids[2].to_string());
-    let report = read(&app, &format!("/api/v1/projects/{project}/reports/summary")).await;
+    let report = read(
+        &app,
+        &token,
+        &format!("/api/v1/projects/{project}/reports/summary"),
+    )
+    .await;
     assert_eq!(report["total_pipelines"], 4);
     assert_eq!(report["successful_pipelines"], 1);
     assert_eq!(report["failed_pipelines"], 1);
@@ -94,10 +127,15 @@ async fn pipeline_page_and_report_share_project_scope_and_stable_results() {
     assert_eq!(report["average_duration_seconds"].as_f64(), Some(20.0));
 
     assert_eq!(
-        read(&app, &format!("/api/v1/projects/{empty}/pipelines")).await,
+        read(&app, &token, &format!("/api/v1/projects/{empty}/pipelines")).await,
         json!([])
     );
-    let report = read(&app, &format!("/api/v1/projects/{empty}/reports/summary")).await;
+    let report = read(
+        &app,
+        &token,
+        &format!("/api/v1/projects/{empty}/reports/summary"),
+    )
+    .await;
     assert_eq!(report["total_pipelines"], 0);
     assert_eq!(report["success_rate"].as_f64(), Some(0.0));
     assert_eq!(report["average_duration_seconds"].as_f64(), Some(0.0));
@@ -128,36 +166,43 @@ async fn junit_reupload_replaces_all_suites_and_rolls_back_on_write_failure() {
         .await
         .unwrap();
 
-    let app = cicd::api::app_with_auth_secret(Some(pool), None);
+    let (app, token) = report_client(pool).await;
     let uri = format!("/api/v1/jobs/{job}/test-report");
-    assert_eq!(read(&app, &uri).await, json!([]));
+    assert_eq!(read(&app, &token, &uri).await, json!([]));
     let alpha = r#"<testsuite name="alpha"><testcase/></testsuite><testsuite name="beta"><testcase/></testsuite>"#;
     let delta = r#"<testsuite name="delta"><testcase/></testsuite><testsuite name="gamma"><testcase/></testsuite>"#;
     for _ in 0..2 {
         assert_eq!(
-            upload(&app, &uri, alpha, StatusCode::OK)
+            upload(&app, &token, &uri, alpha, StatusCode::OK)
                 .await
                 .as_array()
                 .unwrap()
                 .len(),
             2
         );
-        let saved = read(&app, &uri).await;
+        let saved = read(&app, &token, &uri).await;
         assert_eq!(saved.as_array().unwrap().len(), 2);
         assert_eq!(saved[0]["suite_name"], "alpha");
         assert_eq!(saved[0]["tests_passed"], 1);
         assert_eq!(saved[1]["suite_name"], "beta");
     }
-    let saved = read(&app, &uri).await;
+    let saved = read(&app, &token, &uri).await;
     let invalid = r#"<testsuite name="updated"><testcase/></testsuite><testsuite name="rejected"><testcase/></testsuite>"#;
-    upload(&app, &uri, invalid, StatusCode::INTERNAL_SERVER_ERROR).await;
-    assert_eq!(read(&app, &uri).await, saved);
+    upload(
+        &app,
+        &token,
+        &uri,
+        invalid,
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
+    .await;
+    assert_eq!(read(&app, &token, &uri).await, saved);
 
     tokio::join!(
-        upload(&app, &uri, alpha, StatusCode::OK),
-        upload(&app, &uri, delta, StatusCode::OK)
+        upload(&app, &token, &uri, alpha, StatusCode::OK),
+        upload(&app, &token, &uri, delta, StatusCode::OK)
     );
-    let saved = read(&app, &uri).await;
+    let saved = read(&app, &token, &uri).await;
     let suites: Vec<_> = saved
         .as_array()
         .unwrap()

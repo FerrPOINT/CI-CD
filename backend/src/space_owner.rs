@@ -386,12 +386,15 @@ pub async fn attach_group(
             .execute(&mut *tx).await.map_err(database)?;
         sqlx::query("UPDATE forge_space_catalog SET group_id=$3 WHERE registry_instance_id=$1 AND space_id=$2")
             .bind(registry).bind(space_id).bind(input.group_id).execute(&mut *tx).await.map_err(database)?;
-        sqlx::query("INSERT INTO audit_log(action,resource_type,resource_id,actor,evidence)
-                     VALUES('space.group_attached','git_group',$1,$2,$3)")
-            .bind(input.group_id).bind(&authority.identity().subject)
-            .bind(serde_json::json!({"space": space, "space_revision": revision,
-                "slug": input.slug, "owner_issuer": authority.identity().issuer}))
-            .execute(&mut *tx).await.map_err(database)?;
+        cicd_infra::audit_log::record_group_attachment(
+            &mut tx,
+            input.group_id,
+            &authority.identity().subject,
+            serde_json::json!({"space": space, "space_revision": revision,
+                "slug": input.slug, "owner_issuer": authority.identity().issuer}),
+        )
+        .await
+        .map_err(database)?;
     }
     current(&authority)?;
     tx.commit().await.map_err(database)?;

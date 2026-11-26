@@ -1299,6 +1299,73 @@ async fn scoped_api_tokens_limit_project_routes_and_soft_revoke() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
+    let releases = format!("/api/v1/repos/{repo_a}/releases");
+    let tag = format!("{releases}/v1");
+    let release_request = |method, uri: &str, token: &str, body| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(body)
+            .unwrap()
+    };
+    for (method, uri, status) in [
+        ("GET", releases.as_str(), StatusCode::OK),
+        ("GET", tag.as_str(), StatusCode::NOT_FOUND),
+        ("POST", releases.as_str(), StatusCode::FORBIDDEN),
+        ("DELETE", tag.as_str(), StatusCode::FORBIDDEN),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(release_request(method, uri, &pat, Body::from(r#"{"tag_name":"v1","name":"Release"}"#)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{method} {uri}");
+    }
+    let response = app
+        .clone()
+        .oneshot(release_request("GET", &format!("/api/v1/repos/{repo_b}/releases"), &pat, Body::empty()))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    for (tag_name, name) in [(" ", "Release"), ("v1", " ")] {
+        let input = serde_json::json!({"tag_name":tag_name,"name":name});
+        let response = app
+            .clone()
+            .oneshot(release_request("POST", &releases, &admin_access, Body::from(input.to_string())))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    let mut versions = Vec::new();
+    for (name, prerelease) in [("Initial", true), ("Updated", false)] {
+        let input = serde_json::json!({"tag_name":" v1 ","name":format!(" {name} "),"prerelease":prerelease});
+        let response = app
+            .clone()
+            .oneshot(release_request("POST", &releases, &admin_access, Body::from(input.to_string())))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let saved = response_json(response).await;
+        assert_eq!(saved["tag_name"], "v1");
+        assert_eq!(saved["name"], name);
+        assert_eq!(saved["prerelease"], prerelease);
+        assert_eq!(saved["created_by"], admin_id.to_string());
+        versions.push(saved);
+    }
+    assert_eq!(versions[0]["id"], versions[1]["id"]);
+    assert_eq!(versions[0]["created_at"], versions[1]["created_at"]);
+    let response = app.clone().oneshot(release_request("GET", &releases, &pat, Body::empty())).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response_json(response).await, serde_json::json!([versions[1]]));
+    let response = app.clone().oneshot(release_request("DELETE", &tag, &admin_access, Body::empty())).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response_json(response).await["deleted"], versions[1]["id"]);
+    let response = app.clone().oneshot(release_request("GET", &tag, &pat, Body::empty())).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
     let response = app
         .clone()
         .oneshot(

@@ -1,5 +1,6 @@
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
+pub mod audit_log;
 pub mod central_directory;
 pub mod development_workspace;
 pub mod job_logs;
@@ -7,6 +8,7 @@ pub mod pipelines;
 pub mod project_access;
 pub mod projects;
 pub mod pull_merge;
+pub mod releases;
 pub mod reports;
 pub mod repository_sync;
 mod repository_sync_schedule;

@@ -9,6 +9,7 @@ tokio::task_local! {
     static REQUEST_ID: uuid::Uuid;
 }
 
+pub(crate) mod audit_routes;
 pub(crate) mod auth_routes;
 pub(crate) mod authz_mw;
 pub(crate) mod dto;
@@ -17,6 +18,7 @@ pub(crate) mod jobs_routes;
 pub(crate) mod pipelines_routes;
 pub(crate) mod projects_routes;
 pub(crate) mod readiness;
+pub(crate) mod release_routes;
 pub(crate) mod report_routes;
 pub mod repository_sync_routes;
 pub(crate) mod router;
@@ -198,8 +200,8 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::platform::list_notification_templates,
         crate::platform::replace_notification_templates,
         crate::platform::list_notification_events, crate::platform::notification_stream,
-        crate::api::report_routes::project_report, crate::platform::list_audit_log,
-        crate::platform::list_audit_log_page,
+        crate::api::report_routes::project_report, crate::api::audit_routes::list_audit_log,
+        crate::api::audit_routes::list_audit_log_page,
         crate::platform::list_users, crate::platform::create_user, crate::platform::update_user,
         crate::platform::list_tokens, crate::platform::create_token, crate::platform::delete_token,
         crate::platform::list_tenants,
@@ -220,8 +222,8 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::pulls::list_pull_requests, crate::pulls::list_pull_request_page,
         crate::pulls::get_pull_request,
         crate::pulls::create_pull_request, crate::pulls::pr_action,
-        crate::api::pipelines_routes::list_releases, crate::api::pipelines_routes::create_release,
-        crate::api::pipelines_routes::get_release, crate::api::pipelines_routes::delete_release,
+        crate::api::release_routes::list_releases, crate::api::release_routes::create_release,
+        crate::api::release_routes::get_release, crate::api::release_routes::delete_release,
         crate::api::pipelines_routes::pipeline_badge, crate::api::pipelines_routes::pipeline_variables,
         crate::api::report_routes::get_test_report, crate::api::report_routes::upload_test_report,
     ),
@@ -280,7 +282,7 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         cicd_infra::pipelines::PipelineDetail, cicd_infra::pipelines::PipelinePlan, cicd_infra::pipelines::StageDetail,
         cicd_infra::job_logs::JobAttempt, cicd_infra::job_logs::JobLog, cicd_infra::job_logs::JobLogPage, jobs_routes::ChangeStatus, jobs_routes::AppendLog,
         jobs_routes::CanceledPipelineResult, jobs_routes::RetriedPipelineResult, jobs_routes::ManualJobStartResult,
-        pipelines_routes::Release, pipelines_routes::CreateRelease, cicd_infra::reports::TestReport,
+        cicd_infra::releases::Release, release_routes::CreateRelease, cicd_infra::reports::TestReport,
         crate::runner_protocol::RunnerRegisterRequest, crate::runner_protocol::RunnerRegisterResponse,
         crate::runner_protocol::RunnerHeartbeatRequest, crate::runner_protocol::RunnerCapacity,
         crate::runner_protocol::RunnerPollRequest, crate::runner_protocol::RunnerPollCapacity,
@@ -313,7 +315,7 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::platform::NotificationTemplate,
         crate::platform::NotificationTemplateInput,
         crate::platform::NotificationEvent,
-        cicd_infra::reports::Report, crate::platform::AuditEvent, crate::platform::AuditLogPage,
+        cicd_infra::reports::Report, cicd_infra::audit_log::AuditEvent, cicd_infra::audit_log::AuditLogPage,
         crate::platform::User, crate::platform::UserInput,
         crate::platform::ApiToken, crate::platform::CreatedToken, crate::platform::CreateToken,
         crate::git_host::Repository, crate::git_host::CreateRepositoryBody,
@@ -676,6 +678,21 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
         }
+    }
+
+    #[tokio::test]
+    async fn release_routes_require_database() {
+        let app = app_with_auth_secret(None, Some("release-fixture-signing-key".into()));
+        let response = app
+            .oneshot(
+                axum::http::Request::post("/api/v1/repos/example/releases")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"tag_name":"v1","name":"Release"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[test]
