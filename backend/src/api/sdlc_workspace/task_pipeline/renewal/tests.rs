@@ -400,7 +400,7 @@ async fn renewal_pg_successors_are_cas_immutable_and_do_not_change_business_cust
             next.fingerprint
         );
         assert_eq!(
-            custody::find(&mut tx, pipeline, &request.renewal_key)
+            find_renewal(&mut tx, pipeline, &request.renewal_key)
                 .await
                 .unwrap()
                 .unwrap()
@@ -432,7 +432,7 @@ async fn renewal_pg_successors_are_cas_immutable_and_do_not_change_business_cust
         assert!(receipt2.current);
         assert_eq!(receipt2.generation, 2);
         assert!(
-            !custody::find(&mut tx, pipeline, &request.renewal_key)
+            !find_renewal(&mut tx, pipeline, &request.renewal_key)
                 .await
                 .unwrap()
                 .unwrap()
@@ -445,20 +445,17 @@ async fn renewal_pg_successors_are_cas_immutable_and_do_not_change_business_cust
                 .fingerprint,
             second.fingerprint
         );
-        assert_eq!(
-            custody::append(
-                &mut tx,
-                pipeline,
-                "resurrection",
-                &"e".repeat(64),
-                &second.fingerprint,
-                &next
-            )
-            .await
-            .unwrap_err()
-            .status,
-            StatusCode::CONFLICT
-        );
+        let resurrection = custody::append(
+            &mut tx,
+            pipeline,
+            "resurrection",
+            &"e".repeat(64),
+            &second.fingerprint,
+            &next,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(ApiError::from(resurrection).status, StatusCode::CONFLICT);
         for statement in [
             "UPDATE task_credential_successors SET request_hash=repeat('f',64) WHERE pipeline_id=$1",
             "DELETE FROM task_credential_successors WHERE pipeline_id=$1",

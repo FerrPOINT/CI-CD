@@ -45,7 +45,7 @@ pub(crate) enum PipelineTriggerError {
     #[error(transparent)]
     Credential(#[from] CredentialError),
     #[error(transparent)]
-    Task(#[from] task_pipeline::AdmissionError),
+    Task(#[from] task_pipeline::TaskPipelineError),
     #[error(transparent)]
     Workspace(#[from] PipelineBindingError),
     #[error(transparent)]

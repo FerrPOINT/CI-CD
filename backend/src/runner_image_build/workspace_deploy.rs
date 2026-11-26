@@ -407,7 +407,7 @@ impl PreparedDeployment {
         pool: &PgPool,
         config: &crate::runner::RuntimeRunnerConfig,
     ) -> anyhow::Result<std::time::Instant> {
-        let until = crate::execution::task_pipeline::verify_submitted_attempt(
+        let until = crate::execution::task_pipeline::attempt::verify_submitted_attempt(
             pool,
             self.scope.pipeline_id,
             self.scope.attempt_id,
@@ -415,6 +415,7 @@ impl PreparedDeployment {
             &config.secrets,
         )
         .await
+        .map_err(crate::api::ApiError::from)
         .map_err(|_| anyhow::anyhow!("original task authority unavailable"))?;
         let (plan, _) = current_plan(pool, &self.source, &self.scope).await?;
         let mut connection = pool.acquire().await?;

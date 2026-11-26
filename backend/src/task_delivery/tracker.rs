@@ -47,6 +47,14 @@ fn canonical(value: Value) -> Value {
     }
 }
 
+pub(crate) fn assignment_hash(assignment: &Value) -> anyhow::Result<String> {
+    let mut body = assignment.clone();
+    body.as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("assignment absent"))?
+        .remove("assignment_hash");
+    Ok(sha(&serde_json::to_vec(&canonical(body))?))
+}
+
 fn validate(
     value: &Value,
     policy: &TaskExecutionPolicy,
@@ -111,13 +119,8 @@ fn validate(
             && assignment["cycle"] == task["cycle"],
         "current assignment differs from delivery fence"
     );
-    let mut hashed = assignment.clone();
-    hashed
-        .as_object_mut()
-        .ok_or_else(|| anyhow::anyhow!("assignment absent"))?
-        .remove("assignment_hash");
     ensure!(
-        sha(&serde_json::to_vec(&canonical(hashed))?) == fence.assignment_hash,
+        assignment_hash(assignment)? == fence.assignment_hash,
         "assignment hash differs from accepted input"
     );
     ensure!(

@@ -234,7 +234,7 @@ pub async fn readback(
     {
         return Err(ApiError::forbidden());
     }
-    let receipt = crate::execution::task_pipeline::find_owned_receipt(&mut tx, &record)
+    let receipt = crate::execution::task_pipeline::receipt::find_owned(&mut tx, &record)
         .await
         .map_err(|_| unavailable())?
         .ok_or_else(ApiError::not_found)?;

@@ -1,6 +1,11 @@
 use super::*;
 use axum::Json;
-use cicd_domain::sdlc_workspace::{WorkspaceAccess, WorkspaceTaskBinding};
+use chrono::Utc;
+use cicd_app::workspace_receipt::{matches_original_request, request_hash};
+use cicd_domain::sdlc_workspace::{
+    WorkspaceAccess, WorkspaceOperationReceipt, WorkspaceOperationStatus, WorkspaceTaskBinding,
+};
+use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 #[test]
@@ -183,10 +188,8 @@ pub(crate) fn fixture(role: WorkspaceRole, stage: &str) -> (TaskWorkspaceIntent,
         "agent_id":intent.agent_id,"lease_id":intent.tracker_lease_id,"role":role,
         "stage":stage,"cycle":0,"attempt":1,"owner_subject":"owner",
         "fencing_token":3,"routing":routing});
-    intent.binding.assignment_hash = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&canonical(assignment.clone())).unwrap())
-    );
+    intent.binding.assignment_hash =
+        crate::task_delivery::tracker::assignment_hash(&assignment).unwrap();
     assignment["assignment_hash"] = json!(intent.binding.assignment_hash);
     let value = json!({"observed_at":now,"runtime_state":"running","receipt":{
         "task":{"task_id":task,"stage":stage,"status":"InProgress","runtime":"running",

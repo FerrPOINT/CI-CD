@@ -474,7 +474,7 @@ async fn delivery_pg_retained_variables_current_child_lock_and_http_denial_witho
         assert_eq!(http.status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(http.message, "namespace_owner_not_configured");
         drop(occupied);
-        let (_, actual) = current(&mut tx, &identity, pipeline).await.unwrap();
+        let (_, _, actual) = current(&mut tx, &identity, pipeline).await.unwrap();
         assert_eq!(canonical_hash(&actual).unwrap(), canonical_hash(&variables.forge_task_delivery).unwrap());
         let mut competing = pool.begin().await.unwrap();
         sqlx::query("SET LOCAL lock_timeout='50ms'").execute(&mut *competing).await.unwrap();

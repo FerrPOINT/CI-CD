@@ -1,7 +1,9 @@
 //! Delivery authority committed by existing v1 variables_sha256, never by role alone.
 use super::*;
 use crate::api::ApiError;
-use crate::delegated_credentials::{Identity, TaskCredentialContext, digest as canonical_hash};
+use crate::delegated_credentials::{
+    Identity, StoredCredential, TaskCredentialContext, custody, digest as canonical_hash,
+};
 use cicd_app::workspace_receipt::matches_original_request;
 use serde_json::Value;
 
@@ -233,7 +235,7 @@ impl Session {
         let [pipeline] = ids.as_slice() else {
             return Err(ApiError::forbidden());
         };
-        let (record, binding) = current(conn, identity, *pipeline).await?;
+        let (_, stored, binding) = current(conn, identity, *pipeline).await?;
         if binding.command.workspace_operation_key != key {
             return Err(ApiError::forbidden());
         }
@@ -244,7 +246,7 @@ impl Session {
         if source.project_id != project || source.intent.role != WorkspaceRole::Developer {
             return Err(ApiError::forbidden());
         }
-        let original = crate::execution::task_pipeline::find_owned_receipt(conn, &source)
+        let original = crate::execution::task_pipeline::receipt::find_owned(conn, &source)
             .await?
             .ok_or_else(ApiError::forbidden)?;
         if !matches_original_request(&original, source.preparation_request.as_ref().map(|v| &v.0))
@@ -252,7 +254,6 @@ impl Session {
         {
             return Err(ApiError::forbidden());
         }
-        let stored = crate::delegated_credentials::custody::current(conn, &record).await?;
         binding.bind_source(&stored.context, &original)?;
         let session = Self {
             pipeline: *pipeline,
@@ -269,17 +270,18 @@ impl Session {
         state: &AppState,
         conn: &mut sqlx::PgConnection,
     ) -> Result<tracker::Permit, ApiError> {
-        let (record, binding) = current(conn, &self.identity, self.pipeline).await?;
+        let (record, stored, binding) = current(conn, &self.identity, self.pipeline).await?;
         if canonical_hash(&binding)? != canonical_hash(&self.binding)? {
             return Err(ApiError::forbidden());
         }
-        let stored = crate::delegated_credentials::custody::current(conn, &record).await?;
         binding.bind_source(&stored.context, &self.original)?;
-        let until = crate::execution::task_pipeline::authorize_saved(
+        let until = crate::execution::task_pipeline::authorize_child(
             conn,
             &state.config.sdlc_workspace,
-            &record,
             &state.config.secrets,
+            record.project_id,
+            &record.intent,
+            &stored,
         )
         .await?
         .ok_or_else(ApiError::forbidden)?;
@@ -366,7 +368,7 @@ async fn current(
     conn: &mut sqlx::PgConnection,
     identity: &Identity,
     pipeline: Uuid,
-) -> Result<(ledger::TaskPipelineJournal, Binding), ApiError> {
+) -> Result<(ledger::TaskPipelineJournal, StoredCredential, Binding), ApiError> {
     let record = ledger::find_task_pipeline(conn, pipeline, false)
         .await
         .map_err(ApiError::internal)?
@@ -377,11 +379,8 @@ async fn current(
     {
         return Err(ApiError::forbidden());
     }
-    let stored = crate::delegated_credentials::custody::current(conn, &record).await?;
-    if stored.subject != identity.subject || stored.fingerprint != identity.fingerprint() {
-        return Err(ApiError::forbidden());
-    }
-    identity.bind(&stored.context, record.project_id, &record.intent)?;
+    let stored = custody::current(conn, &record).await?;
+    stored.bind_identity(identity, record.project_id, &record.intent)?;
     let variables: Option<Value> = sqlx::query_scalar(
         "SELECT variables FROM pipelines WHERE id=$1 AND project_id=$2 AND commit_sha=$3 FOR SHARE",
     )
@@ -392,7 +391,7 @@ async fn current(
     .await
     .map_err(ApiError::internal)?;
     let binding = retained(variables.unwrap_or(Value::Null), &stored.context)?;
-    Ok((record, binding))
+    Ok((record, stored, binding))
 }
 
 pub(super) fn policy(

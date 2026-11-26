@@ -2,7 +2,7 @@
 use crate::{
     api::{ApiError, ApiResult, AppState, pool},
     delegated_credentials::{Identity, StoredCredential},
-    execution::task_pipeline::authorize_saved,
+    execution::task_pipeline::authorize_child,
     store::sdlc_workspace as ledger,
 };
 use axum::Json;
@@ -20,12 +20,10 @@ fn bind_read(
         || record.delegated_credential.is_none()
         || record.service_account_id.is_some()
         || record.api_token_id.is_some()
-        || stored.subject != identity.subject
-        || stored.fingerprint != identity.fingerprint()
     {
         return Err(ApiError::forbidden());
     }
-    identity.bind(&stored.context, record.project_id, &record.intent)
+    stored.bind_identity(identity, record.project_id, &record.intent)
         .map_err(Into::into)
 }
 
@@ -64,11 +62,13 @@ pub(crate) async fn read(
     // Keep the existing intent SHARE lock through the read; renewal owns UPDATE.
     let stored = crate::delegated_credentials::custody::current(&mut tx, &record).await?;
     bind_read(identity, pipeline, &record, &stored)?;
-    let until = authorize_saved(
+    let until = authorize_child(
         &mut tx,
         &state.config.sdlc_workspace,
-        &record,
         &state.config.secrets,
+        record.project_id,
+        &record.intent,
+        &stored,
     )
     .await?;
     let exact_source = pipelines::has_exact_source_on(

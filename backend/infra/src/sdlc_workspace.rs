@@ -103,6 +103,8 @@ pub async fn acknowledge_embedded_preparation(
     Ok(())
 }
 
+pub mod credentials;
+
 #[derive(sqlx::FromRow)]
 pub struct TaskPipelineJournal {
     pub pipeline_id: Uuid,

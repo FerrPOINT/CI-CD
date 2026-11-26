@@ -17,6 +17,8 @@ use uuid::Uuid;
 use crate::{
     api::ApiError,
     config::{ArtifactsConfig, RunnerMode, RuntimeConfig, SecretsConfig},
+    execution::task_pipeline::attempt as task_attempt,
+    git_host::GitDeadline,
 };
 
 #[cfg(test)]
@@ -1142,12 +1144,13 @@ async fn run_job_inner(
     }
 
     if !matches!(
-        crate::execution::task_pipeline::already_submitted(
+        task_attempt::already_submitted(
             &pool,
             job.pipeline_id,
             attempt_id,
         )
-        .await,
+        .await
+        .map_err(ApiError::from),
         Ok(false)
     ) {
         return Ok(ExecutionOutcome::Held);
@@ -1284,7 +1287,7 @@ async fn run_job_inner(
     )
     .await?;
     let deployment_until = if deployment.is_some() {
-        match crate::execution::task_pipeline::before_spawn(
+        match task_attempt::before_spawn(
             &pool,
             job.pipeline_id,
             attempt_id,
@@ -1292,8 +1295,9 @@ async fn run_job_inner(
             &config.secrets,
         )
         .await
+        .map_err(ApiError::from)
         {
-            Ok(crate::execution::task_pipeline::Spawn::Permit(until)) => Some(until),
+            Ok(task_attempt::Spawn::Permit(until)) => Some(until),
             _ => return Ok(ExecutionOutcome::Held),
         }
     } else {
@@ -1388,11 +1392,11 @@ async fn run_job_inner(
     };
 
     let task_until = if let Some(until) = deployment_until {
-        Ok(crate::execution::task_pipeline::Spawn::Permit(
+        Ok(task_attempt::Spawn::Permit(
             until,
         ))
     } else {
-        crate::execution::task_pipeline::before_spawn(
+        task_attempt::before_spawn(
             &pool,
             job.pipeline_id,
             attempt_id,
@@ -1400,13 +1404,14 @@ async fn run_job_inner(
             &config.secrets,
         )
         .await
+        .map_err(ApiError::from)
     };
     let task_until = match task_until {
-        Err(_) | Ok(crate::execution::task_pipeline::Spawn::Held) => {
+        Err(_) | Ok(task_attempt::Spawn::Held) => {
             return Ok(ExecutionOutcome::Held);
         }
-        Ok(crate::execution::task_pipeline::Spawn::Legacy) => None,
-        Ok(crate::execution::task_pipeline::Spawn::Permit(until)) => until,
+        Ok(task_attempt::Spawn::NotTaskPipeline) => None,
+        Ok(task_attempt::Spawn::Permit(until)) => until,
     };
     if let Some(clock) = owner_clock {
         clock.require()?;
@@ -1630,7 +1635,7 @@ async fn run_job_inner(
     let mut exit_code = exit_code;
     let mut error_tail = error_tail;
     if image_build.is_none()
-        && crate::execution::task_pipeline::before_delegated_effect(
+        && confirm_publication_authority(
             &pool,
             job.pipeline_id,
             attempt_id,
@@ -1698,7 +1703,7 @@ async fn run_job_inner(
         }
     }
     if completed_build.is_some() {
-        let until = match crate::execution::task_pipeline::verify_submitted_attempt(
+        let until = match task_attempt::verify_submitted_attempt(
             &pool,
             job.pipeline_id,
             attempt_id,
@@ -1706,6 +1711,7 @@ async fn run_job_inner(
             &config.secrets,
         )
         .await
+        .map_err(ApiError::from)
         {
             Ok(until) => until,
             Err(_) => return Ok(ExecutionOutcome::Held),
@@ -1733,7 +1739,7 @@ async fn run_job_inner(
     let artifact_clock = if let Some(until) = publication_until {
         Some(crate::git_host::GitDeadline::native(until)?)
     } else {
-        match crate::execution::task_pipeline::before_delegated_effect(
+        match confirm_publication_authority(
             &pool,
             job.pipeline_id,
             attempt_id,
@@ -1797,7 +1803,7 @@ async fn run_job_inner(
         return Ok(outcome);
     }
     if image_build.is_none()
-        && crate::execution::task_pipeline::before_delegated_effect(
+        && confirm_publication_authority(
             &pool,
             job.pipeline_id,
             attempt_id,
@@ -2144,13 +2150,30 @@ struct JobRow {
 }
 
 /// Creates a fresh lease-owned checkout and verifies a supplied commit pin.
+async fn confirm_publication_authority(
+    pool: &PgPool,
+    pipeline: Uuid,
+    attempt: Uuid,
+    config: &RuntimeRunnerConfig,
+) -> Result<Option<GitDeadline>, ApiError> {
+    let owner_clock = crate::pipeline_authority::confirm(
+        &mut *pool.acquire().await.map_err(ApiError::internal)?,
+        pipeline,
+        attempt,
+    )
+    .await?;
+    task_attempt::publication_clock(pool, pipeline, attempt, config, owner_clock)
+        .await
+        .map_err(Into::into)
+}
+
 async fn prepare_workspace(
     pool: &PgPool,
     job: &JobRow,
     lease: &EmbeddedJobLease,
     config: &RuntimeRunnerConfig,
 ) -> Result<crate::runner_workspace::OwnedWorkspace, ApiError> {
-    if let Some(workspace) = crate::execution::task_pipeline::prepare(
+    if let Some(workspace) = task_attempt::prepare(
         pool,
         job.pipeline_id,
         job.id,

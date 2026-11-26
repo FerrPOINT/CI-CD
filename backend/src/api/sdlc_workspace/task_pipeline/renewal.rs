@@ -4,7 +4,7 @@ use crate::{
     config::{SdlcWorkspaceConfig, SecretsConfig},
     delegated_credentials::{Identity, StoredCredential, TaskCredentialContext},
     execution::task_pipeline::{task_project_matches, tracker_bound},
-    store::sdlc_workspace as ledger,
+    store::sdlc_workspace::{self as ledger, credentials::{RenewalReadback, find_renewal}},
 };
 use axum::{Json, Router, extract::{DefaultBodyLimit, Path, State}};
 use serde_json::json;
@@ -125,13 +125,7 @@ fn original(
     {
         return Err(ApiError::forbidden());
     }
-    let stored = StoredCredential::from_value(
-        &record
-            .delegated_credential
-            .as_ref()
-            .ok_or_else(ApiError::forbidden)?
-            .0,
-    )?;
+    let stored = custody::original(record)?;
     if stored.subject != owner
         || stored.context.project_id != project
         || stored.context.intent != *record.intent
@@ -209,13 +203,13 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
 
 #[utoipa::path(post,operation_id="renew_task_pipeline_credential",path="/api/v1/projects/{project_id}/pipelines/{pipeline_id}/credential-renewals",
     tag="SDLC workspace",params(("project_id"=Uuid,Path),("pipeline_id"=Uuid,Path)),
-    request_body=RenewalRequest,responses((status=200,body=custody::RenewalReadback),(status=401),(status=403),(status=409)))]
+    request_body=RenewalRequest,responses((status=200,body=RenewalReadback),(status=401),(status=403),(status=409)))]
 pub(crate) async fn renew(
     State(state): State<Arc<AppState>>,
     Path((project, pipeline)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
     Json(request): Json<RenewalRequest>,
-) -> ApiResult<custody::RenewalReadback> {
+) -> ApiResult<RenewalReadback> {
     request.validate()?;
     let subject = owner(&state, &headers).await?;
     let request_hash = request.fingerprint(project, pipeline, subject)?;
@@ -225,7 +219,10 @@ pub(crate) async fn renew(
         .map_err(ApiError::internal)?
         .ok_or_else(ApiError::not_found)?;
     let original = original(&record, project, subject)?;
-    if let Some(saved) = custody::find(&mut tx, pipeline, &request.renewal_key).await? {
+    if let Some(saved) = find_renewal(&mut tx, pipeline, &request.renewal_key)
+        .await
+        .map_err(ApiError::internal)?
+    {
         if saved.request_hash != request_hash {
             return Err(ApiError::conflict(
                 "Renewal key already has different input",
@@ -281,12 +278,12 @@ pub(crate) async fn renew(
 
 #[utoipa::path(get,operation_id="read_task_pipeline_credential_renewal",path="/api/v1/projects/{project_id}/pipelines/{pipeline_id}/credential-renewals/{renewal_key}",
     tag="SDLC workspace",params(("project_id"=Uuid,Path),("pipeline_id"=Uuid,Path),("renewal_key"=String,Path)),
-    responses((status=200,body=custody::RenewalReadback),(status=401),(status=403),(status=404)))]
+    responses((status=200,body=RenewalReadback),(status=401),(status=403),(status=404)))]
 pub(crate) async fn readback(
     State(state): State<Arc<AppState>>,
     Path((project, pipeline, key)): Path<(Uuid, Uuid, String)>,
     headers: HeaderMap,
-) -> ApiResult<custody::RenewalReadback> {
+) -> ApiResult<RenewalReadback> {
     validate_key(&key)?;
     let subject = owner(&state, &headers).await?;
     let mut tx = pool(&state)?.begin().await.map_err(ApiError::internal)?;
@@ -297,8 +294,9 @@ pub(crate) async fn readback(
     let original = original(&record, project, subject)?;
     // Share the intent lock so current=true remains a coherent read, not an old ACK.
     custody::current(&mut tx, &record).await?;
-    let receipt = custody::find(&mut tx, pipeline, &key)
-        .await?
+    let receipt = find_renewal(&mut tx, pipeline, &key)
+        .await
+        .map_err(ApiError::internal)?
         .ok_or_else(ApiError::not_found)?;
     let until = live_context(&mut tx, &state, &record, &original).await?;
     if owner(&state, &headers).await? != subject

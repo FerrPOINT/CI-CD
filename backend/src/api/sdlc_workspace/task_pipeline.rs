@@ -24,7 +24,7 @@ pub(crate) async fn read_receipt(
     child: Option<Extension<Identity>>,
     Path((project, pipeline)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Option<WorkspaceOperationReceipt>> {
-    task_pipeline::read_receipt(
+    let receipt = task_pipeline::receipt::read(
         pool(&state)?,
         &state.config,
         claims.as_ref().map(|Extension(claims)| claims),
@@ -32,6 +32,6 @@ pub(crate) async fn read_receipt(
         project,
         pipeline,
     )
-    .await
-    .map(Json)
+    .await?;
+    Ok(Json(receipt))
 }

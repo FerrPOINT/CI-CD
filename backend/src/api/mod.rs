@@ -251,7 +251,7 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         cicd_domain::sdlc_workspace::TaskWorkspaceIntent,
         crate::delegated_credentials::TaskCredentialContext,
         sdlc_workspace::task_pipeline::renewal::RenewalRequest,
-        crate::delegated_credentials::custody::RenewalReadback,
+        cicd_infra::sdlc_workspace::credentials::RenewalReadback,
         crate::development_workspaces::machine_git::CandidateCheckReadback,
         cicd_domain::sdlc_workspace::WorkspaceOperationReceipt,
         cicd_domain::sdlc_workspace::WorkspaceOperationReadback,
@@ -586,7 +586,10 @@ impl From<crate::delegated_credentials::CredentialError> for ApiError {
             CredentialError::Invalid(message) => Self::bad_request(message),
             CredentialError::Forbidden => Self::forbidden(),
             CredentialError::EncryptionUnavailable => Self::service_unavailable(error.to_string()),
+            CredentialError::Superseded => Self::conflict(error.to_string()),
+            CredentialError::RenewalUnavailable => Self::unavailable(),
             CredentialError::Central(source) => source.into(),
+            CredentialError::Storage(source) => Self::internal(source),
         }
     }
 }
@@ -680,22 +683,26 @@ impl From<crate::task_delivery::tracker::LifecycleReadError> for ApiError {
     }
 }
 
-impl From<crate::execution::task_pipeline::AdmissionError> for ApiError {
-    fn from(error: crate::execution::task_pipeline::AdmissionError) -> Self {
-        use crate::execution::task_pipeline::AdmissionError;
+impl From<crate::execution::task_pipeline::TaskPipelineError> for ApiError {
+    fn from(error: crate::execution::task_pipeline::TaskPipelineError) -> Self {
+        use crate::execution::task_pipeline::TaskPipelineError;
 
         match error {
-            AdmissionError::Forbidden => Self::forbidden(),
-            AdmissionError::Invalid(message) => Self::bad_request(message),
-            AdmissionError::Conflict(message) => Self::conflict(message),
-            AdmissionError::Unavailable(message) => Self::service_unavailable(message),
-            AdmissionError::Catalog(source) => source.into(),
-            AdmissionError::Tracker(source) => source.into(),
-            AdmissionError::Lifecycle(source) => source.into(),
-            AdmissionError::Owner(source) => source.into(),
-            AdmissionError::Credential(source) => source.into(),
-            AdmissionError::Operation(source) => source.into(),
-            AdmissionError::Storage(source) => Self::internal(source),
+            TaskPipelineError::Forbidden => Self::forbidden(),
+            TaskPipelineError::NotFound => Self::not_found(),
+            TaskPipelineError::Invalid(message) => Self::bad_request(message),
+            TaskPipelineError::Conflict(message) => Self::conflict(message),
+            TaskPipelineError::Unavailable(message) => Self::service_unavailable(message),
+            TaskPipelineError::Catalog(source) => source.into(),
+            TaskPipelineError::Tracker(source) => source.into(),
+            TaskPipelineError::Lifecycle(source) => source.into(),
+            TaskPipelineError::Owner(source) => source.into(),
+            TaskPipelineError::Credential(source) => source.into(),
+            TaskPipelineError::Operation(source) => source.into(),
+            TaskPipelineError::Storage(source) => Self::internal(source),
+            TaskPipelineError::Repository(source) => source.into(),
+            TaskPipelineError::Deadline(source) => source.into(),
+            TaskPipelineError::Policy(source) => source.into(),
         }
     }
 }

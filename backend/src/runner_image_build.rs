@@ -318,7 +318,7 @@ impl PreparedImageBuild {
         })?)
     }
 
-    /// Call AFTER `task_pipeline::before_spawn` and live lease checks, immediately BEFORE spawn.
+    /// Call after the task attempt claims submission and the live lease check, just before spawn.
     /// A spawn error/crash after this fsync is Unknown/Held, not permission to retry.
     pub(crate) fn mark_started(&mut self) -> anyhow::Result<()> {
         self.verify_intent()?;

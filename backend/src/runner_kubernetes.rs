@@ -262,14 +262,14 @@ async fn run_inner(
             .map_err(|_| ApiError::conflict("Original Pod secret masks unavailable"))?;
     }
     let submitted = retained
-        && crate::execution::task_pipeline::already_submitted(
+        && task_attempt::already_submitted(
             pool,
             job.pipeline_id,
             lease.attempt_id,
         )
         .await?;
     let (task_owned, until) = if submitted {
-        match crate::execution::task_pipeline::verify_submitted_attempt(
+        match task_attempt::verify_submitted_attempt(
             pool,
             job.pipeline_id,
             lease.attempt_id,
@@ -277,12 +277,13 @@ async fn run_inner(
             &config.secrets,
         )
         .await
+        .map_err(ApiError::from)
         {
             Ok(until) => (true, until),
             Err(_) => return Ok(ExecutionOutcome::Held),
         }
     } else {
-        match crate::execution::task_pipeline::before_spawn(
+        match task_attempt::before_spawn(
             pool,
             job.pipeline_id,
             lease.attempt_id,
@@ -291,11 +292,11 @@ async fn run_inner(
         )
         .await?
         {
-            crate::execution::task_pipeline::Spawn::Held => {
+            task_attempt::Spawn::Held => {
                 return Ok(ExecutionOutcome::Held);
             }
-            crate::execution::task_pipeline::Spawn::Legacy => (false, None),
-            crate::execution::task_pipeline::Spawn::Permit(until) => (true, until),
+            task_attempt::Spawn::NotTaskPipeline => (false, None),
+            task_attempt::Spawn::Permit(until) => (true, until),
         }
     };
     let mut guard = running.lock().await;
@@ -449,7 +450,7 @@ async fn run_inner(
     let publish_allowed =
         until.is_none_or(|v| std::time::Instant::now() < v) && status != "canceled";
     if publish_allowed {
-        let artifact_clock = crate::execution::task_pipeline::before_delegated_effect(
+        let artifact_clock = confirm_publication_authority(
             pool,
             job.pipeline_id,
             lease.attempt_id,
@@ -487,7 +488,7 @@ async fn run_inner(
         status = "failed";
     }
     if status == "success" && task_owned {
-        let until = crate::execution::task_pipeline::verify_submitted_attempt(
+        let until = task_attempt::verify_submitted_attempt(
             pool,
             job.pipeline_id,
             lease.attempt_id,

@@ -22,8 +22,14 @@ pub enum CredentialError {
     Forbidden,
     #[error("task credential encryption unavailable")]
     EncryptionUnavailable,
+    #[error("A superseded credential cannot be reinstalled")]
+    Superseded,
+    #[error("database is unavailable")]
+    RenewalUnavailable,
     #[error(transparent)]
     Central(#[from] central_auth::VerificationError),
+    #[error(transparent)]
+    Storage(#[from] sqlx::Error),
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -343,6 +349,18 @@ pub(crate) fn trigger_fingerprint(
 }
 
 impl StoredCredential {
+    pub(crate) fn bind_identity(
+        &self,
+        identity: &Identity,
+        project: Uuid,
+        intent: &TaskWorkspaceIntent,
+    ) -> Result<(), CredentialError> {
+        if self.subject != identity.subject || self.fingerprint != identity.fingerprint() {
+            return Err(CredentialError::Forbidden);
+        }
+        identity.bind(&self.context, project, intent)
+    }
+
     pub(crate) fn from_value(value: &Value) -> Result<Self, CredentialError> {
         serde_json::from_value(value.clone()).map_err(|_| CredentialError::Forbidden)
     }
