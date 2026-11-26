@@ -23,6 +23,7 @@ pub(crate) mod release_routes;
 pub(crate) mod report_routes;
 pub mod repository_sync_routes;
 pub(crate) mod router;
+pub(crate) mod runner_inventory_routes;
 pub(crate) mod sdlc_workspace;
 #[cfg(test)]
 use authz_mw::{
@@ -158,8 +159,8 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::api::jobs_routes::list_attempt_logs_page, crate::api::jobs_routes::job_log_stream,
         crate::api::jobs_routes::list_logs, crate::api::jobs_routes::list_logs_page,
         crate::api::jobs_routes::append_log,
-        crate::platform::list_runners, crate::platform::register_runner,
-        crate::platform::delete_runner,
+        crate::api::runner_inventory_routes::list_runners, crate::api::runner_inventory_routes::register_runner,
+        crate::api::runner_inventory_routes::delete_runner,
         crate::runner_protocol::register_runner_protocol,
         crate::runner_protocol::runner_protocol_heartbeat,
         crate::runner_protocol::poll_runner_work, crate::runner_protocol::ack_runner_lease,
@@ -292,7 +293,7 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::runner_protocol::RunnerCompleteResponse, crate::runner_protocol::RunnerLeaseReceipt,
         crate::runner_protocol::RunnerLogAppendRequest,
         crate::runner_protocol::RunnerLogLine, crate::runner_protocol::RunnerLogAppendResponse,
-        crate::platform::Runner, crate::platform::RegisterRunner,
+        cicd_infra::runner_inventory::Runner, crate::api::runner_inventory_routes::RegisterRunner,
         crate::platform::SecretMetadata, crate::platform::CreateSecret,
         crate::platform::Artifact,
         crate::platform::Environment, crate::platform::CreateEnvironment, crate::platform::UpdateEnvironment,

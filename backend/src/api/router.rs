@@ -16,6 +16,7 @@ use super::projects_routes::{
     create_project, delete_project, delete_project_membership, get_project,
     list_project_memberships, list_projects, update_project, upsert_project_membership,
 };
+use super::runner_inventory_routes::{delete_runner, list_runners, register_runner};
 use super::{
     AppState, IDEMPOTENCY_KEY_HEADER, metrics, rate_limit_mw, request_id_mw, serve_openapi_json,
 };
@@ -29,7 +30,7 @@ use crate::pulls::{
 };
 use axum::Router;
 use axum::http::{HeaderName, HeaderValue, Method, Uri, header};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use sqlx::PgPool;
 use std::sync::Arc;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -147,6 +148,8 @@ pub(crate) fn build_router_with_cors(
             get(crate::platform::auth_principal),
         )
         .merge(crate::platform::routes())
+        .route("/api/v1/runners", get(list_runners).post(register_runner))
+        .route("/api/v1/runners/{runner_id}", delete(delete_runner))
         .merge(super::repository_sync_routes::routes())
         .merge(crate::development_workspaces::routes())
         .merge(crate::runner_protocol::routes())

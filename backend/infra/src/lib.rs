@@ -14,6 +14,7 @@ pub mod pull_merge;
 pub mod releases;
 pub mod reports;
 pub mod repository_sync;
+pub mod runner_inventory;
 mod repository_sync_schedule;
 pub mod sdlc_workspace;
 pub mod secrets;

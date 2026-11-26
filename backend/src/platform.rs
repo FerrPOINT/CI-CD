@@ -20,7 +20,11 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::{
-    api::{ApiError, AppState, dto::trim_optional, pool},
+    api::{
+        ApiError, AppState,
+        dto::{ResourceListParams, ResourceStatusParam, trim_optional},
+        pool,
+    },
     body_limits,
     config::{ArtifactsConfig, SecretsConfig},
 };
@@ -36,11 +40,6 @@ type ApiResult<T> = Result<Json<T>, ApiError>;
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/v1/runners", get(list_runners).post(register_runner))
-        .route(
-            "/api/v1/runners/{runner_id}",
-            axum::routing::delete(delete_runner),
-        )
         .route(
             "/api/v1/projects/{project_id}/secrets",
             get(list_secrets).post(create_secret),
@@ -190,132 +189,6 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/api/v1/admin/service-accounts/{account_id}/tokens",
             post(issue_service_account_token),
         )
-}
-
-#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
-pub(crate) struct Runner {
-    id: Uuid,
-    name: String,
-    tags: Vec<String>,
-    status: String,
-    last_seen_at: Option<DateTime<Utc>>,
-    created_at: DateTime<Utc>,
-}
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-pub(crate) struct RegisterRunner {
-    name: String,
-    #[serde(default)]
-    tags: Vec<String>,
-}
-#[derive(Debug, Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
-pub(crate) struct ResourceListParams {
-    #[param(minimum = 1, maximum = 101)]
-    limit: Option<i64>,
-    #[param(minimum = 0)]
-    offset: Option<i64>,
-    #[param(max_length = 200)]
-    q: Option<String>,
-}
-
-impl ResourceListParams {
-    fn bounds(&self) -> Result<(i64, i64, &str), ApiError> {
-        let limit = self.limit.unwrap_or(100);
-        let offset = self.offset.unwrap_or(0);
-        let search = self.q.as_deref().unwrap_or("").trim();
-        if !(1..=101).contains(&limit) || offset < 0 || search.chars().count() > 200 {
-            return Err(ApiError::bad_request("invalid list query"));
-        }
-        Ok((limit, offset, search))
-    }
-}
-
-#[derive(Debug, Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
-pub(crate) struct ResourceStatusParam {
-    status: Option<String>,
-}
-
-#[utoipa::path(get, path = "/api/v1/runners", tag = "runners", params(ResourceListParams, ResourceStatusParam), responses((status = 200, body = [Runner]), (status = 400)))]
-async fn list_runners(
-    State(state): State<Arc<AppState>>,
-    Query(params): Query<ResourceListParams>,
-    Query(filter): Query<ResourceStatusParam>,
-) -> ApiResult<Vec<Runner>> {
-    let (limit, offset, search) = params.bounds()?;
-    let status = filter.status.as_deref();
-    if status.is_some_and(|value| !matches!(value, "online" | "offline" | "paused")) {
-        return Err(ApiError::bad_request("invalid list status"));
-    }
-    let items = sqlx::query_as(
-        "SELECT id, name, tags, status, last_seen_at, created_at
-         FROM runners
-         WHERE strpos(lower(name || ' ' || array_to_string(tags, ' ')), lower($1)) > 0
-         AND ($2::text IS NULL OR status = $2)
-         ORDER BY lower(name), id
-         LIMIT $3 OFFSET $4",
-    )
-        .bind(search)
-        .bind(status)
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(pool(&state)?)
-        .await
-        .map_err(ApiError::internal)?;
-    Ok(Json(items))
-}
-#[utoipa::path(post, path = "/api/v1/runners", tag = "runners", request_body = RegisterRunner, responses((status = 200, body = Runner), (status = 400)))]
-async fn register_runner(
-    State(state): State<Arc<AppState>>,
-    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
-    Json(input): Json<RegisterRunner>,
-) -> ApiResult<Runner> {
-    let claims = claims.ok_or_else(ApiError::unauthorized)?.0;
-    let actor = claims.sub.to_string();
-    let mut tx = pool(&state)?.begin().await.map_err(ApiError::internal)?;
-    if input.name.trim().is_empty() {
-        return Err(ApiError::bad_request("runner name is required"));
-    }
-    let runner = sqlx::query_as::<_, Runner>("INSERT INTO runners (id, name, tags) VALUES ($1, $2, $3) RETURNING id, name, tags, status, last_seen_at, created_at")
-        .bind(Uuid::new_v4()).bind(input.name.trim()).bind(input.tags).fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
-    audit_with_refs(
-        &mut *tx,
-        "runner.registered",
-        "runner",
-        runner.id,
-        Some(&actor),
-        Some(serde_json::json!([{"kind":"local_user_id","alias":claims.sub}])),
-    )
-    .await?;
-    tx.commit().await.map_err(ApiError::internal)?;
-    Ok(Json(runner))
-}
-#[utoipa::path(delete, path = "/api/v1/runners/{runner_id}", tag = "runners", params(("runner_id" = Uuid, Path)), responses((status = 200), (status = 404)))]
-async fn delete_runner(
-    State(state): State<Arc<AppState>>,
-    Path(runner_id): Path<Uuid>,
-    claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
-) -> ApiResult<serde_json::Value> {
-    let claims = claims.ok_or_else(ApiError::unauthorized)?.0;
-    let actor = claims.sub.to_string();
-    let mut tx = pool(&state)?.begin().await.map_err(ApiError::internal)?;
-    let id: Uuid = sqlx::query_scalar("DELETE FROM runners WHERE id = $1 RETURNING id")
-        .bind(runner_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(ApiError::not_found)?;
-    audit_with_refs(
-        &mut *tx,
-        "runner.deleted",
-        "runner",
-        id,
-        Some(&actor),
-        Some(serde_json::json!([{"kind":"local_user_id","alias":claims.sub}])),
-    )
-    .await?;
-    tx.commit().await.map_err(ApiError::internal)?;
-    Ok(Json(serde_json::json!({"deleted": id})))
 }
 
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]

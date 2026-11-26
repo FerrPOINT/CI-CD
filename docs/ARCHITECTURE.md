@@ -569,6 +569,20 @@ DevOps вызывают этот модуль после проверки исх
 делегированная доставка и DevOps используют этот контракт. Проверки манифестов
 публикации используют тот же хеш.
 
+### Реестр runner-ов
+
+Ручной реестр проходит от страницы `frontend/src/pages/runners` через
+`/api/v1/runners` к `backend/src/api/runner_inventory_routes.rs`.
+Применимость статуса и транзакции регистрации и удаления принадлежат
+`backend/src/execution/runner_inventory.rs`. Запросы к PostgreSQL находятся
+в `backend/infra/src/runner_inventory.rs`. Изменение реестра и запись аудита
+фиксируются одной транзакцией. Выдача учётных данных и heartbeat агента
+принадлежат протоколу в `backend/src/runner_protocol.rs`.
+
+`backend/tests/integration_db.rs` проверяет регистрацию, поиск и фильтрацию,
+отказ heartbeat для ручной записи, удаление, повторное удаление и аудит.
+`backend/tests/rust_audit_regressions.rs` проверяет откат удаления при ошибке аудита.
+
 ### Учётные данные Forge
 
 `backend/src/api/auth_routes.rs` извлекает данные входа и выставляет cookies.

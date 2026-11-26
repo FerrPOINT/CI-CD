@@ -283,21 +283,22 @@ async fn readiness_reports_database_and_migrations() {
 }
 
 #[tokio::test]
-async fn manual_runner_inventory_cannot_publish_a_heartbeat() {
+async fn manual_runner_inventory_registers_lists_and_deletes_without_heartbeat_access() {
     let pool = test_pool().await;
-    let app = authenticated_app(pool).await;
+    let app = authenticated_app(pool.clone()).await;
     let response = app
         .clone()
         .oneshot(
             Request::post("/api/v1/runners")
                 .header("content-type", "application/json")
-                .body(Body::from(r#"{"name":"inventory-qa","tags":["linux"]}"#))
+                .body(Body::from(r#"{"name":" inventory-qa ","tags":["linux"]}"#))
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let created = response_json(response).await;
+    assert_eq!(created["name"], "inventory-qa");
     assert_eq!(created["status"], "offline");
     assert!(created["last_seen_at"].is_null());
 
@@ -315,6 +316,7 @@ async fn manual_runner_inventory_cannot_publish_a_heartbeat() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
     let response = app
+        .clone()
         .oneshot(Request::get("/api/v1/runners").body(Body::empty()).unwrap())
         .await
         .unwrap();
@@ -328,6 +330,36 @@ async fn manual_runner_inventory_cannot_publish_a_heartbeat() {
         .expect("registered runner remains in inventory");
     assert_eq!(unchanged["status"], "offline");
     assert!(unchanged["last_seen_at"].is_null());
+
+    let path = format!("/api/v1/runners/{runner_id}");
+    let response = app
+        .clone()
+        .oneshot(Request::delete(path.as_str()).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response_json(response).await["deleted"], runner_id);
+    let response = app
+        .oneshot(Request::delete(path.as_str()).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let audit: Vec<(String, String, serde_json::Value)> = sqlx::query_as(
+        "SELECT action, actor, identity_refs FROM audit_log
+         WHERE resource_type = 'runner' AND resource_id = $1 ORDER BY action",
+    )
+    .bind(Uuid::parse_str(runner_id).unwrap())
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audit.len(), 2);
+    assert_eq!(audit[0].0, "runner.deleted");
+    assert_eq!(audit[1].0, "runner.registered");
+    assert_eq!(audit[0].1, audit[1].1);
+    for (_, actor, refs) in audit {
+        assert_eq!(refs, serde_json::json!([{"kind":"local_user_id","alias":actor}]));
+    }
 }
 
 #[tokio::test]
