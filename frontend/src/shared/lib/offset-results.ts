@@ -1,0 +1,117 @@
+import {
+  useInfiniteQuery,
+  type InfiniteData,
+  type QueryKey,
+} from "@tanstack/react-query";
+import { alignPageOffset, usePageCapacity } from "@pdlc/ui/ui";
+import { ApiError, apiRetry } from "@/api/client";
+import { sessionRevision } from "@/api/auth";
+
+interface OffsetPage<T> {
+  items: T[];
+  total?: number;
+  hasNext?: boolean;
+}
+
+export function useOffsetResults<
+  Page extends OffsetPage<{ id: string | number }>,
+>({
+  key,
+  anchor,
+  rowHeight,
+  load,
+  enabled = true,
+  refetchInterval,
+  rowLimit = 100,
+  isActive,
+  retainOnRefreshFailure = false,
+  retry = apiRetry,
+  onOffsetChange,
+}: {
+  key: QueryKey;
+  anchor: number;
+  rowHeight: number;
+  load: (limit: number, offset: number, signal: AbortSignal) => Promise<Page>;
+  enabled?: boolean;
+  refetchInterval?: number;
+  rowLimit?: number;
+  isActive?: (row: Page["items"][number]) => boolean;
+  retainOnRefreshFailure?: boolean;
+  retry?: false | typeof apiRetry;
+  onOffsetChange: (offset: number) => void;
+}) {
+  const { ref, size, height, ready, mobile } = usePageCapacity(
+    rowHeight,
+    rowLimit,
+  );
+  const offset = alignPageOffset(anchor, size);
+  const query = useInfiniteQuery<
+    Page,
+    Error,
+    InfiniteData<Page, number>,
+    QueryKey,
+    number
+  >({
+    queryKey: [
+      ...key,
+      sessionRevision(),
+      mobile,
+      mobile ? 0 : offset,
+      mobile ? 0 : size,
+    ],
+    enabled: ready && enabled,
+    retry,
+    refetchInterval: isActive
+      ? (query) =>
+          query.state.data?.pages.some((page) => page.items.some(isActive))
+            ? 3000
+            : false
+      : refetchInterval,
+    initialPageParam: mobile ? 0 : offset,
+    queryFn: ({ pageParam, signal }) => load(size, pageParam, signal),
+    getNextPageParam: ({ items, total, hasNext }, _pages, at) =>
+      items.length > 0 &&
+      (hasNext ?? (total !== undefined && at + items.length < total))
+        ? at + items.length
+        : undefined,
+  });
+  const transient =
+    query.error instanceof ApiError &&
+    (query.error.kind === "network" || query.error.status >= 500);
+  const loadMoreError = query.isFetchNextPageError && transient;
+  const refreshError = retainOnRefreshFailure && query.isRefetchError && transient && !loadMoreError;
+  const pending = enabled && (query.isPending || (!mobile && query.isFetching && !query.data));
+  const unavailable = query.isError && !loadMoreError && !refreshError;
+  const pages =
+    !enabled || unavailable || pending ? [] : (query.data?.pages ?? []);
+  const items: Page["items"] = Array.from(
+    new Map(
+      pages.flatMap((page) => page.items).map((item) => [item.id, item]),
+    ).values(),
+  ) as Page["items"];
+  return {
+    ref,
+    minHeight: mobile ? undefined : height,
+    items,
+    total: pages[0]?.total ?? 0,
+    first: pages[0],
+    error: unavailable ? query.error : null,
+    size,
+    offset,
+    pending,
+    unavailable,
+    refreshError,
+    retry: () => void query.refetch(),
+    navigation: {
+      mobile,
+      page: mobile ? Math.max(1, pages.length) : offset / size + 1,
+      ...(mobile || pages[0]?.total === undefined
+        ? { hasNext: !unavailable && query.hasNextPage }
+        : { pageCount: Math.max(1, Math.ceil(pages[0].total / size)) }),
+      pending: query.isFetching,
+      loadMore: () => void query.fetchNextPage(),
+      loadMoreError,
+      onPageChange: (page: number) => onOffsetChange((page - 1) * size),
+    },
+  };
+}

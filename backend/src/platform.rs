@@ -207,10 +207,62 @@ pub(crate) struct RegisterRunner {
     #[serde(default)]
     tags: Vec<String>,
 }
-#[utoipa::path(get, path = "/api/v1/runners", tag = "runners", responses((status = 200, body = [Runner])))]
-async fn list_runners(State(state): State<Arc<AppState>>) -> ApiResult<Vec<Runner>> {
-    Ok(Json(sqlx::query_as("SELECT id, name, tags, status, last_seen_at, created_at FROM runners ORDER BY created_at DESC")
-        .fetch_all(pool(&state)?).await.map_err(ApiError::internal)?))
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct ResourceListParams {
+    #[param(minimum = 1, maximum = 101)]
+    limit: Option<i64>,
+    #[param(minimum = 0)]
+    offset: Option<i64>,
+    #[param(max_length = 200)]
+    q: Option<String>,
+}
+
+impl ResourceListParams {
+    fn bounds(&self) -> Result<(i64, i64, &str), ApiError> {
+        let limit = self.limit.unwrap_or(100);
+        let offset = self.offset.unwrap_or(0);
+        let search = self.q.as_deref().unwrap_or("").trim();
+        if !(1..=101).contains(&limit) || offset < 0 || search.chars().count() > 200 {
+            return Err(ApiError::bad_request("invalid list query"));
+        }
+        Ok((limit, offset, search))
+    }
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct ResourceStatusParam {
+    status: Option<String>,
+}
+
+#[utoipa::path(get, path = "/api/v1/runners", tag = "runners", params(ResourceListParams, ResourceStatusParam), responses((status = 200, body = [Runner]), (status = 400)))]
+async fn list_runners(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<ResourceListParams>,
+    Query(filter): Query<ResourceStatusParam>,
+) -> ApiResult<Vec<Runner>> {
+    let (limit, offset, search) = params.bounds()?;
+    let status = filter.status.as_deref();
+    if status.is_some_and(|value| !matches!(value, "online" | "offline" | "paused")) {
+        return Err(ApiError::bad_request("invalid list status"));
+    }
+    let items = sqlx::query_as(
+        "SELECT id, name, tags, status, last_seen_at, created_at
+         FROM runners
+         WHERE strpos(lower(name || ' ' || array_to_string(tags, ' ')), lower($1)) > 0
+         AND ($2::text IS NULL OR status = $2)
+         ORDER BY lower(name), id
+         LIMIT $3 OFFSET $4",
+    )
+        .bind(search)
+        .bind(status)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(pool(&state)?)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(items))
 }
 #[utoipa::path(post, path = "/api/v1/runners", tag = "runners", request_body = RegisterRunner, responses((status = 200, body = Runner), (status = 400)))]
 async fn register_runner(
@@ -279,13 +331,36 @@ pub(crate) struct CreateSecret {
     key: String,
     value: String,
 }
-#[utoipa::path(get, path = "/api/v1/projects/{project_id}/secrets", tag = "secrets", params(("project_id" = Uuid, Path)), responses((status = 200, body = [SecretMetadata])))]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct SecretListParams {
+    exact_key: Option<String>,
+}
+
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/secrets", tag = "secrets", params(("project_id" = Uuid, Path), ResourceListParams, SecretListParams), responses((status = 200, body = [SecretMetadata]), (status = 400)))]
 async fn list_secrets(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
+    Query(params): Query<ResourceListParams>,
+    Query(filter): Query<SecretListParams>,
 ) -> ApiResult<Vec<SecretMetadata>> {
-    Ok(Json(sqlx::query_as("SELECT id, project_id, key, created_at, updated_at FROM project_secrets WHERE project_id = $1 ORDER BY key")
-        .bind(project_id).fetch_all(pool(&state)?).await.map_err(ApiError::internal)?))
+    let (limit, offset, search) = params.bounds()?;
+    Ok(Json(
+        sqlx::query_as(
+            "SELECT id, project_id, key, created_at, updated_at FROM project_secrets
+             WHERE project_id = $1 AND strpos(lower(key), lower($2)) > 0
+             AND ($3::text IS NULL OR key = $3)
+             ORDER BY key, id LIMIT $4 OFFSET $5",
+        )
+        .bind(project_id)
+        .bind(search)
+        .bind(filter.exact_key)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(pool(&state)?)
+        .await
+        .map_err(ApiError::internal)?,
+    ))
 }
 #[utoipa::path(post, path = "/api/v1/projects/{project_id}/secrets", tag = "secrets", request_body = CreateSecret, params(("project_id" = Uuid, Path)), responses((status = 200, body = SecretMetadata), (status = 400)))]
 async fn create_secret(
@@ -358,13 +433,36 @@ pub(crate) struct Artifact {
     purged_at: Option<DateTime<Utc>>,
 }
 
-#[utoipa::path(get, path = "/api/v1/jobs/{job_id}/artifacts", tag = "artifacts", params(("job_id" = Uuid, Path)), responses((status = 200, body = [Artifact])))]
+#[utoipa::path(get, path = "/api/v1/jobs/{job_id}/artifacts", tag = "artifacts", params(("job_id" = Uuid, Path), ResourceListParams, ResourceStatusParam), responses((status = 200, body = [Artifact]), (status = 400)))]
 async fn list_artifacts(
     State(state): State<Arc<AppState>>,
     Path(job_id): Path<Uuid>,
+    Query(params): Query<ResourceListParams>,
+    Query(filter): Query<ResourceStatusParam>,
 ) -> ApiResult<Vec<Artifact>> {
-    Ok(Json(sqlx::query_as("SELECT id, job_id, attempt_id, name, content_type, sha256, size_bytes, created_at, expires_at, purged_at FROM artifacts WHERE job_id = $1 ORDER BY created_at DESC")
-        .bind(job_id).fetch_all(pool(&state)?).await.map_err(ApiError::internal)?))
+    let (limit, offset, search) = params.bounds()?;
+    let status = filter.status.as_deref();
+    if status.is_some_and(|value| !matches!(value, "available" | "expired" | "purged")) {
+        return Err(ApiError::bad_request("invalid list status"));
+    }
+    let items = sqlx::query_as(
+        "SELECT id, job_id, attempt_id, name, content_type, sha256, size_bytes, created_at, expires_at, purged_at
+         FROM artifacts
+         WHERE job_id = $1
+         AND (strpos(lower(name), lower($2)) > 0 OR strpos(lower(content_type), lower($2)) > 0)
+         AND ($3::text IS NULL OR $3 = CASE WHEN purged_at IS NOT NULL THEN 'purged' WHEN expires_at <= now() THEN 'expired' ELSE 'available' END)
+         ORDER BY created_at DESC, id DESC
+         LIMIT $4 OFFSET $5",
+    )
+        .bind(job_id)
+        .bind(search)
+        .bind(status)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(pool(&state)?)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(items))
 }
 #[utoipa::path(post, path = "/api/v1/jobs/{job_id}/artifacts", tag = "artifacts", params(("job_id" = Uuid, Path), ("X-Artifact-Name" = String, Header)), request_body = Vec<u8>, responses((status = 200, body = Artifact), (status = 400), (status = 413, description = "artifact body exceeds 50 MiB")))]
 #[allow(clippy::too_many_arguments)]
@@ -800,12 +898,47 @@ where
     .map(Some)
 }
 
-#[utoipa::path(get, path = "/api/v1/projects/{project_id}/environments", tag = "environments", params(("project_id" = Uuid, Path)), responses((status = 200, body = [Environment])))]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct EnvironmentListParams {
+    status: Option<String>,
+    id: Option<Uuid>,
+    exclude_workspace_targets: Option<bool>,
+}
+
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/environments", tag = "environments", params(("project_id" = Uuid, Path), ResourceListParams, EnvironmentListParams), responses((status = 200, body = [Environment]),(status = 400)))]
 async fn list_environments(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
+    Query(params): Query<ResourceListParams>,
+    Query(filter): Query<EnvironmentListParams>,
 ) -> ApiResult<Vec<Environment>> {
-    Ok(Json(sqlx::query_as("SELECT id, project_id, name, url, status, purpose, protected, required_approvals, created_at, kubernetes_target FROM environments WHERE project_id = $1 ORDER BY name").bind(project_id).fetch_all(pool(&state)?).await.map_err(ApiError::internal)?))
+    let (limit, offset, search) = params.bounds()?;
+    let status = filter.status.as_deref();
+    if status.is_some_and(|value| !matches!(value, "available" | "stopped" | "degraded")) {
+        return Err(ApiError::bad_request("invalid environment status"));
+    }
+    Ok(Json(
+        sqlx::query_as(
+            "SELECT id, project_id, name, url, status, purpose, protected, required_approvals, created_at, kubernetes_target
+             FROM environments WHERE project_id = $1
+             AND (strpos(lower(name), lower($2)) > 0 OR strpos(lower(COALESCE(url,'')), lower($2)) > 0)
+             AND ($3::text IS NULL OR status = $3)
+             AND ($4::uuid IS NULL OR id = $4)
+             AND (NOT $5 OR purpose <> 'workspace_target')
+             ORDER BY name, id LIMIT $6 OFFSET $7",
+        )
+        .bind(project_id)
+        .bind(search)
+        .bind(status)
+        .bind(filter.id)
+        .bind(filter.exclude_workspace_targets.unwrap_or(false))
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(pool(&state)?)
+        .await
+        .map_err(ApiError::internal)?,
+    ))
 }
 #[utoipa::path(post, path = "/api/v1/projects/{project_id}/environments", tag = "environments", request_body = CreateEnvironment, params(("project_id" = Uuid, Path)), responses((status = 200, body = Environment), (status = 400)))]
 async fn create_environment(
@@ -954,18 +1087,33 @@ async fn lock_delivery_target(
     }
     Ok((target, purpose))
 }
-#[utoipa::path(get, path = "/api/v1/environments/{environment_id}/deployments", tag = "environments", params(("environment_id" = Uuid, Path)), responses((status = 200, body = [Deployment])))]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct DeploymentListParams {
+    confirmed: Option<bool>,
+}
+
+#[utoipa::path(get, path = "/api/v1/environments/{environment_id}/deployments", tag = "environments", params(("environment_id" = Uuid, Path), ResourceListParams, DeploymentListParams), responses((status = 200, body = [Deployment]),(status = 400)))]
 async fn list_deployments(
     State(state): State<Arc<AppState>>,
     Path(environment_id): Path<Uuid>,
+    Query(params): Query<ResourceListParams>,
+    Query(filter): Query<DeploymentListParams>,
 ) -> ApiResult<Vec<Deployment>> {
+    let (limit, offset, search) = params.bounds()?;
     let sql = deployment_select(
-        "d.environment_id = $1",
-        "ORDER BY d.created_at DESC, d.id DESC LIMIT 50",
+        "d.environment_id = $1
+         AND strpos(lower(d.git_ref), lower($2)) > 0
+         AND (NOT $3 OR (d.status='success' AND d.runtime_receipt->>'phase'='deployed' AND d.runtime_receipt->'receipt' <> 'null'::jsonb))",
+        "ORDER BY d.created_at DESC, d.id DESC LIMIT $4 OFFSET $5",
     );
     Ok(Json(
         sqlx::query_as(sql.as_str())
             .bind(environment_id)
+            .bind(search)
+            .bind(filter.confirmed.unwrap_or(false))
+            .bind(limit)
+            .bind(offset)
             .fetch_all(pool(&state)?)
             .await
             .map_err(ApiError::internal)?,
@@ -1875,12 +2023,29 @@ pub(crate) struct ScheduleInput {
     git_ref: String,
     enabled: Option<bool>,
 }
-#[utoipa::path(get, path = "/api/v1/projects/{project_id}/schedules", tag = "schedules", params(("project_id" = Uuid, Path)), responses((status = 200, body = [Schedule])))]
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/schedules", tag = "schedules", params(("project_id" = Uuid, Path), ResourceListParams), responses((status = 200, body = [Schedule]), (status = 400)))]
 async fn list_schedules(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
+    Query(params): Query<ResourceListParams>,
 ) -> ApiResult<Vec<Schedule>> {
-    Ok(Json(sqlx::query_as("SELECT id, project_id, cron, git_ref, enabled, next_fire_at, last_fired_at, last_fire_error, created_at FROM schedules WHERE project_id = $1 ORDER BY created_at DESC").bind(project_id).fetch_all(pool(&state)?).await.map_err(ApiError::internal)?))
+    let (limit, offset, search) = params.bounds()?;
+    let items = sqlx::query_as(
+        "SELECT id, project_id, cron, git_ref, enabled, next_fire_at, last_fired_at, last_fire_error, created_at
+         FROM schedules
+         WHERE project_id = $1
+         AND strpos(lower(cron || ' ' || git_ref), lower($2)) > 0
+         ORDER BY created_at DESC, id DESC
+         LIMIT $3 OFFSET $4",
+    )
+        .bind(project_id)
+        .bind(search)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(pool(&state)?)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(items))
 }
 #[utoipa::path(post, path = "/api/v1/projects/{project_id}/schedules", tag = "schedules", request_body = ScheduleInput, params(("project_id" = Uuid, Path)), responses((status = 200, body = Schedule), (status = 400), (status = 409, description = "Namespace resource is read-only")))]
 async fn create_schedule(

@@ -13,7 +13,7 @@ import {
   Card,
   PageHeader,
   CodeBlock,
-  PageNavigation,
+  AdaptivePageNavigation,
   Button,
   NamespaceLink as Link,
   ResourceList,
@@ -46,13 +46,15 @@ import {
 } from "lucide-react";
 
 import {
-  useRepositoryCommits,
+  listRepositoryCommits,
   useRepositoryRefs,
-  useRepositoryTree,
+  listRepositoryRefs,
+  listRepositoryTree,
   useRepositoryBlob,
-  useRepositoryTags,
+  listRepositoryTags,
 } from "@/api/hooks";
 
+import { useOffsetResults } from "@/shared/lib/offset-results";
 import { QueryState } from "@/shared/ui/query-state";
 import { formatBytes, useDebouncedValue } from "@pdlc/ui/lib";
 import type { RepositoryRef } from "@/api/types";
@@ -66,19 +68,24 @@ const browserTabs = [
   "tags",
   "releases",
 ] as const;
-const refPageSize = 100;
 const refSuggestionLimit = 51;
-const treePageSize = 100;
-const commitPageSize = 25;
-const maxCommitPage = Math.floor(0xffffffff / commitPageSize) + 1;
 
 function parentPath(path: string): string {
   return path.slice(0, path.lastIndexOf("/"));
 }
 
-function parsePage(value: string | null): number {
-  const page = Number(value);
-  return Number.isSafeInteger(page) && page > 0 ? page : 1;
+function parseOffset(value: string | null) {
+  const offset = Number(value);
+  return Number.isSafeInteger(offset) && offset >= 0 && offset <= 0xffffffff
+    ? offset
+    : 0;
+}
+
+function pageItems<T>(rows: T[], limit: number, keyOf: (row: T) => string) {
+  return {
+    items: rows.slice(0, limit).map((row) => ({ ...row, id: keyOf(row) })),
+    hasNext: rows.length > limit,
+  };
 }
 
 export function RepositoryBrowserPage({
@@ -92,19 +99,13 @@ export function RepositoryBrowserPage({
   const tabParam = searchParams.get(embedded ? "git_tab" : "tab");
   const tab = browserTabs.find((value) => value === tabParam) ?? "code";
   const gitRef = searchParams.get("ref") || "HEAD";
-  const rawCommitPage = Number(searchParams.get("commitPage"));
-  const commitPage =
-    Number.isSafeInteger(rawCommitPage) &&
-    rawCommitPage > 0 &&
-    rawCommitPage <= maxCommitPage
-      ? rawCommitPage
-      : 1;
+  const commitPage = parseOffset(searchParams.get("commitOffset"));
   const filePath = searchParams.get("file") || null;
   const dirPath =
     searchParams.get("dir") ?? (filePath ? parentPath(filePath) : "");
-  const refPage = parsePage(searchParams.get("refPage"));
+  const refPage = parseOffset(searchParams.get("refOffset"));
   const refSearch = searchParams.get("refSearch")?.trim() ?? "";
-  const treePage = parsePage(searchParams.get("treePage"));
+  const treePage = parseOffset(searchParams.get("treeOffset"));
   const treeSearch = searchParams.get("treeSearch")?.trim() ?? "";
 
   if (!repo)
@@ -186,7 +187,7 @@ export function RepositoryBrowserPage({
         onValueChange={(value) =>
           updateParams({
             tab: value === "code" ? null : value,
-            refPage: null,
+            refOffset: null,
             refSearch: null,
           })
         }
@@ -228,7 +229,7 @@ export function RepositoryBrowserPage({
             page={commitPage}
             onPageChange={(page, replace) =>
               updateParams(
-                { commitPage: page === 1 ? null : String(page) },
+                { commitOffset: page === 0 ? null : String(page) },
                 { replace },
               )
             }
@@ -246,9 +247,9 @@ export function RepositoryBrowserPage({
                 ref: `refs/heads/${ref.name}`,
                 dir: null,
                 file: null,
-                refPage: null,
+                refOffset: null,
                 refSearch: null,
-                treePage: null,
+                treeOffset: null,
                 treeSearch: null,
               })
             }
@@ -266,9 +267,9 @@ export function RepositoryBrowserPage({
                 ref: `refs/tags/${tag.name}`,
                 dir: null,
                 file: null,
-                refPage: null,
+                refOffset: null,
                 refSearch: null,
-                treePage: null,
+                treeOffset: null,
                 treeSearch: null,
               })
             }
@@ -296,13 +297,36 @@ function CommitsList({
   onPageChange: (page: number, replace?: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const query = useRepositoryCommits(repo, gitRef, page, commitPageSize);
+  const { ref, minHeight, ...results } = useOffsetResults({
+    key: ["repository-commits", repo, gitRef],
+    anchor: page,
+    rowHeight: 64,
+    load: async (limit, offset, signal) =>
+      pageItems(
+        await listRepositoryCommits(repo, gitRef, limit + 1, offset, signal),
+        limit,
+        (row) => row.sha,
+      ),
+    onOffsetChange: onPageChange,
+  });
 
   useEffect(() => {
-    if (page > 1 && query.data?.items.length === 0) onPageChange(1, true);
-  }, [onPageChange, page, query.data]);
+    if (
+      results.offset > 0 &&
+      !results.pending &&
+      !results.error &&
+      !results.items.length
+    )
+      onPageChange(0, true);
+  }, [
+    onPageChange,
+    results.error,
+    results.items.length,
+    results.offset,
+    results.pending,
+  ]);
 
-  if (query.error && page > 1) {
+  if (results.error && results.offset > 0) {
     return (
       <Notice
         role="alert"
@@ -315,7 +339,7 @@ function CommitsList({
               size="sm"
               variant="outline"
 
-              onClick={() => void query.refetch()}
+              onClick={() => results.retry()}
             >
               {t("common.retry")}
             </Button>
@@ -324,7 +348,9 @@ function CommitsList({
               size="sm"
               variant="ghost"
 
-              onClick={() => onPageChange(page - 1)}
+              onClick={() =>
+                onPageChange(Math.max(0, results.offset - results.size))
+              }
             >
               {t("repositoryBrowser.previousCommits")}
             </Button>
@@ -337,63 +363,70 @@ function CommitsList({
   }
 
   return (
-    <QueryState
-      data={query.data}
-      isLoading={query.isLoading}
-      error={query.error}
-      errorMessage={t("repositoryBrowser.commitsLoadError")}
-      onRetry={() => void query.refetch()}
-      isEmpty={(result) => result.items.length === 0}
-      empty={{ title: t("repositoryBrowser.noCommits") }}
-    >
-      {(result) => (
-        <section className="space-y-3" aria-busy={query.isFetching}>
-          <ResourceList asChild variant="bordered">
-            <ul>
-              {result.items.map((commit) => (
-                <ResourceListRow asChild key={commit.sha}>
-                  <li className="flex min-w-0 flex-col gap-1 text-sm sm:flex-row sm:items-center sm:gap-4">
-                    <ResourceListDescription asChild technical tone="accent">
-                      <code className="shrink-0">{commit.short_sha}</code>
-                    </ResourceListDescription>
-                    <ResourceListTitle
-                      asChild
-                      className="min-w-0 flex-1 break-words"
-                    >
-                      <span>{commit.message}</span>
-                    </ResourceListTitle>
-                    <ResourceListDescription
-                      asChild
-                      className="min-w-0 break-words"
-                    >
-                      <span>{commit.author}</span>
-                    </ResourceListDescription>
-                    <time
-                      className="shrink-0 text-xs text-text-muted"
-                      dateTime={commit.date}
-                    >
-                      {formatDate(commit.date, locale)}
-                    </time>
-                  </li>
-                </ResourceListRow>
-              ))}
-            </ul>
-          </ResourceList>
-          {(page > 1 || result.hasMore) && (
-            <PageNavigation
-              page={page}
-              hasNext={result.hasMore && !query.isFetching}
-              onPageChange={onPageChange}
-              label={t("repositoryBrowser.commitPages")}
-              previousLabel={t("repositoryBrowser.previousCommits")}
-              nextLabel={t("repositoryBrowser.nextCommits")}
-              pending={query.isFetching}
-              summary={t("repositoryBrowser.commitPage", { page })}
-            />
-          )}
-        </section>
-      )}
-    </QueryState>
+    <div ref={ref} className="flex flex-col gap-3" style={{ minHeight }}>
+      <QueryState
+        data={results.pending ? undefined : results.items}
+        isLoading={results.pending}
+        error={results.error}
+        errorMessage={t("repositoryBrowser.commitsLoadError")}
+        onRetry={results.retry}
+        isEmpty={(items) => items.length === 0}
+        empty={{ title: t("repositoryBrowser.noCommits") }}
+      >
+        {(items) => (
+          <section
+            className="flex grow flex-col gap-3"
+            aria-busy={results.navigation.pending}
+          >
+            <ResourceList asChild variant="bordered">
+              <ul>
+                {items.map((commit) => (
+                  <ResourceListRow asChild key={commit.sha}>
+                    <li className="flex min-w-0 flex-col gap-1 text-sm sm:flex-row sm:items-center sm:gap-4">
+                      <ResourceListDescription asChild technical tone="accent">
+                        <code className="shrink-0">{commit.short_sha}</code>
+                      </ResourceListDescription>
+                      <ResourceListTitle
+                        asChild
+                        className="min-w-0 flex-1 break-words"
+                      >
+                        <span>{commit.message}</span>
+                      </ResourceListTitle>
+                      <ResourceListDescription
+                        asChild
+                        className="min-w-0 break-words"
+                      >
+                        <span>{commit.author}</span>
+                      </ResourceListDescription>
+                      <time
+                        className="shrink-0 text-xs text-text-muted"
+                        dateTime={commit.date}
+                      >
+                        {formatDate(commit.date, locale)}
+                      </time>
+                    </li>
+                  </ResourceListRow>
+                ))}
+              </ul>
+            </ResourceList>
+            {!results.error && (
+              <AdaptivePageNavigation
+                className="mt-auto pt-3"
+                {...results.navigation}
+                hideSinglePage
+                label={t("repositoryBrowser.commitPages")}
+                previousLabel={t("repositoryBrowser.previousCommits")}
+                nextLabel={t("repositoryBrowser.nextCommits")}
+
+                summary={t("repositoryBrowser.commitPage", {
+                  page: results.navigation.page,
+                })}
+              />
+            )}
+          </section>
+        )}
+      </QueryState>
+    </div>
   );
 }
 
@@ -472,86 +505,92 @@ function BranchesList({
   onSelect: (ref: RepositoryRef) => void;
 }) {
   const { t } = useTranslation();
-  const query = useRepositoryRefs(repo, {
-    kind: "branch",
-    limit: refPageSize + 1,
-    offset: (page - 1) * refPageSize,
-    search,
+  const { ref, minHeight, ...results } = useOffsetResults({
+    key: ["repository-refs", repo, "branch", search],
+    anchor: page,
+    rowHeight: 52,
+    load: async (limit, offset, signal) =>
+      pageItems(
+        await listRepositoryRefs(
+          repo,
+          { kind: "branch", limit: limit + 1, offset, search },
+          signal,
+        ),
+        limit,
+        (row) => row.name,
+      ),
+    onOffsetChange: (offset) =>
+      onNavigate({ refOffset: offset ? String(offset) : null }),
   });
-  const allBranches = query.data?.filter((ref) => ref.kind === "branch");
-  const branches = allBranches?.slice(0, refPageSize);
-  const hasNext = (allBranches?.length ?? 0) > refPageSize;
+
   return (
     <div className="space-y-2">
       <RefListSearch
         search={search}
         onSearch={(value) =>
-          onNavigate({ refSearch: value || null, refPage: null })
+          onNavigate({ refSearch: value || null, refOffset: null })
         }
       />
-      <QueryState
-        data={branches}
-        isLoading={query.isLoading}
-        error={query.error}
-        errorMessage={t("repositoryBrowser.branchesLoadError")}
-        onRetry={() => void query.refetch()}
-        isEmpty={(items) => items.length === 0}
-        empty={{
-          title: search
-            ? t("repositoryBrowser.noBranchMatches")
-            : t("repositoryBrowser.noBranches"),
-        }}
-      >
-        {(items) => (
-          <ResourceList asChild variant="bordered">
-            <ul>
-              {items.map((ref) => (
-                <ResourceListRow asChild key={ref.name}>
-                  <li className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-                    <Button
-                      variant="ghost"
-                      type="button"
-                      className="min-w-0 flex-1 text-left"
-                      onClick={() => onSelect(ref)}
-                    >
-                      <GitBranch
-                        className="h-4 w-4 shrink-0 text-accent"
-                        aria-hidden
-                      />
-                      <span className="break-all">{ref.name}</span>
-                    </Button>
-                    <ResourceListDescription asChild technical>
-                      <code>{ref.sha.slice(0, 7)}</code>
-                    </ResourceListDescription>
-                    {ref.target && (
-                      <ResourceListDescription
-                        asChild
-                        className="w-full break-words sm:w-auto sm:max-w-[40%] sm:truncate"
+      <div ref={ref} className="flex flex-col gap-3" style={{ minHeight }}>
+        <QueryState
+          data={results.pending ? undefined : results.items}
+          isLoading={results.pending}
+          error={results.error}
+          errorMessage={t("repositoryBrowser.branchesLoadError")}
+          onRetry={results.retry}
+          isEmpty={(items) => items.length === 0}
+          empty={{
+            title: search
+              ? t("repositoryBrowser.noBranchMatches")
+              : t("repositoryBrowser.noBranches"),
+          }}
+        >
+          {(items) => (
+            <ResourceList asChild variant="bordered">
+              <ul>
+                {items.map((ref) => (
+                  <ResourceListRow asChild key={ref.name}>
+                    <li className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+                      <Button
+                        variant="ghost"
+                        type="button"
+                        className="min-w-0 flex-1 text-left"
+                        onClick={() => onSelect(ref)}
                       >
-                        <span>{ref.target}</span>
+                        <GitBranch
+                          className="h-4 w-4 shrink-0 text-accent"
+                          aria-hidden
+                        />
+                        <span className="break-all">{ref.name}</span>
+                      </Button>
+                      <ResourceListDescription asChild technical>
+                        <code>{ref.sha.slice(0, 7)}</code>
                       </ResourceListDescription>
-                    )}
-                  </li>
-                </ResourceListRow>
-              ))}
-            </ul>
-          </ResourceList>
-        )}
-      </QueryState>
-      <PageNavigation
-        page={page}
-        hasNext={hasNext}
-        onPageChange={(nextPage) =>
-          onNavigate({ refPage: nextPage > 1 ? String(nextPage) : null })
-        }
-        compact
-        hideSinglePage
-        label={t("repositoryBrowser.refPagination")}
-        previousLabel={t("repositoryBrowser.previousRefPage")}
-        nextLabel={t("repositoryBrowser.nextRefPage")}
-        separated
-        className="justify-center"
-      />
+                      {ref.target && (
+                        <ResourceListDescription
+                          asChild
+                          className="w-full break-words sm:w-auto sm:max-w-[40%] sm:truncate"
+                        >
+                          <span>{ref.target}</span>
+                        </ResourceListDescription>
+                      )}
+                    </li>
+                  </ResourceListRow>
+                ))}
+              </ul>
+            </ResourceList>
+          )}
+        </QueryState>
+        <AdaptivePageNavigation
+          className="mt-auto pt-3"
+          {...results.navigation}
+          compact
+          hideSinglePage
+          label={t("repositoryBrowser.refPagination")}
+          previousLabel={t("repositoryBrowser.previousRefPage")}
+          nextLabel={t("repositoryBrowser.nextRefPage")}
+        />
+      </div>
     </div>
   );
 }
@@ -600,7 +639,7 @@ function CodeBrowser({
       ref: value && value !== "HEAD" ? value : null,
       dir: null,
       file: null,
-      treePage: null,
+      treeOffset: null,
       treeSearch: null,
     });
   }
@@ -800,26 +839,38 @@ function TreeView({
 }) {
   const { t } = useTranslation();
   const [draftSearch, setDraftSearch] = useState(search);
-  const query = useRepositoryTree(repo, gitRef, dirPath || undefined, {
-    limit: treePageSize + 1,
-    offset: (page - 1) * treePageSize,
-    search,
+  const { ref, minHeight, ...results } = useOffsetResults({
+    key: ["repository-tree", repo, gitRef, dirPath, search],
+    anchor: page,
+    rowHeight: 52,
+    load: async (limit, offset, signal) =>
+      pageItems(
+        await listRepositoryTree(
+          repo,
+          gitRef,
+          dirPath,
+          { limit: limit + 1, offset, search },
+          signal,
+        ),
+        limit,
+        (row) => row.path,
+      ),
+    onOffsetChange: (offset) =>
+      onNavigate({ treeOffset: offset ? String(offset) : null }),
   });
   const crumbs = dirPath ? dirPath.split("/") : [];
-  const entries = query.data?.slice(0, treePageSize);
-  const hasNext = (query.data?.length ?? 0) > treePageSize;
 
   useEffect(() => setDraftSearch(search), [search]);
 
   function submitSearch(event: React.FormEvent) {
     event.preventDefault();
     const value = draftSearch.trim();
-    onNavigate({ treeSearch: value || null, treePage: null });
+    onNavigate({ treeSearch: value || null, treeOffset: null });
   }
 
   function clearSearch() {
     setDraftSearch("");
-    onNavigate({ treeSearch: null, treePage: null });
+    onNavigate({ treeSearch: null, treeOffset: null });
   }
 
   return (
@@ -832,7 +883,7 @@ function TreeView({
               onNavigate({
                 dir: null,
                 file: null,
-                treePage: null,
+                treeOffset: null,
                 treeSearch: null,
               })
             }
@@ -848,7 +899,7 @@ function TreeView({
                 onNavigate({
                   dir: crumbs.slice(0, index + 1).join("/"),
                   file: null,
-                  treePage: null,
+                  treeOffset: null,
                   treeSearch: null,
                 })
               }
@@ -896,90 +947,93 @@ function TreeView({
             </Button>
           )}
         </form>
-        <QueryState
-          data={entries}
-          isLoading={query.isLoading}
-          error={query.error}
-          errorMessage={t("repositoryBrowser.codeLoadError")}
-          onRetry={() => void query.refetch()}
-          isEmpty={(items) => items.length === 0}
-          empty={{
-            title: search
-              ? t("repositoryBrowser.noTreeMatches")
-              : t("repositoryBrowser.emptyTree"),
-          }}
-        >
-          {(items) => (
-            <ResourceList asChild>
-              <ul>
-                {items.map((entry) => (
-                  <li
-                    key={entry.path}
-                    className="flex min-w-0 items-center gap-2"
-                  >
-                    <ResourceListButton
-                      className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                      onClick={() =>
-                        onNavigate(
-                          entry.kind === "tree"
-                            ? {
-                                dir: entry.path,
-                                file: null,
-                                treePage: null,
-                                treeSearch: null,
-                              }
-                            : { file: entry.path },
-                        )
-                      }
+        <div ref={ref} className="flex flex-col gap-3" style={{ minHeight }}>
+          <QueryState
+            data={results.pending ? undefined : results.items}
+            isLoading={results.pending}
+            error={results.error}
+            errorMessage={t("repositoryBrowser.codeLoadError")}
+            onRetry={results.retry}
+            isEmpty={(items) => items.length === 0}
+            empty={{
+              title: search
+                ? t("repositoryBrowser.noTreeMatches")
+                : t("repositoryBrowser.emptyTree"),
+            }}
+          >
+            {(items) => (
+              <ResourceList asChild>
+                <ul>
+                  {items.map((entry) => (
+                    <li
+                      key={entry.path}
+                      className="flex min-w-0 items-center gap-2"
                     >
-                      {entry.kind === "tree" ? (
-                        <Folder
-                          className="h-4 w-4 shrink-0 text-accent"
-                          aria-hidden
-                        />
-                      ) : (
-                        <FileText
-                          className="h-4 w-4 shrink-0 text-text-muted"
-                          aria-hidden
-                        />
-                      )}
-                      <ResourceListTitle asChild>
-                        <span className="min-w-0 break-all">{entry.name}</span>
-                      </ResourceListTitle>
-                    </ResourceListButton>
-                    <ResourceListDescription asChild technical>
-                      <code className="hidden shrink-0 pr-2 sm:inline">
-                        {entry.sha.slice(0, 7)}
-                      </code>
-                    </ResourceListDescription>
-                    {entry.size != null && (
-                      <ResourceListDescription asChild>
-                        <span className="hidden w-20 shrink-0 pr-2 text-right md:inline">
-                          {entry.size} B
-                        </span>
+                      <ResourceListButton
+                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                        onClick={() =>
+                          onNavigate(
+                            entry.kind === "tree"
+                              ? {
+                                  dir: entry.path,
+                                  file: null,
+                                  treeOffset: null,
+                                  treeSearch: null,
+                                }
+                              : { file: entry.path },
+                          )
+                        }
+                      >
+                        {entry.kind === "tree" ? (
+                          <Folder
+                            className="h-4 w-4 shrink-0 text-accent"
+                            aria-hidden
+                          />
+                        ) : (
+                          <FileText
+                            className="h-4 w-4 shrink-0 text-text-muted"
+                            aria-hidden
+                          />
+                        )}
+                        <ResourceListTitle asChild>
+                          <span className="min-w-0 break-all">
+                            {entry.name}
+                          </span>
+                        </ResourceListTitle>
+                      </ResourceListButton>
+                      <ResourceListDescription asChild technical>
+                        <code className="hidden shrink-0 pr-2 sm:inline">
+                          {entry.sha.slice(0, 7)}
+                        </code>
                       </ResourceListDescription>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </ResourceList>
+                      {entry.size != null && (
+                        <ResourceListDescription asChild>
+                          <span className="hidden w-20 shrink-0 pr-2 text-right md:inline">
+                            {entry.size} B
+                          </span>
+                        </ResourceListDescription>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </ResourceList>
+            )}
+          </QueryState>
+          {!results.error && (
+            <AdaptivePageNavigation
+              className="mt-auto pt-3"
+              {...results.navigation}
+              hideSinglePage
+              label={t("repositoryBrowser.treePagination")}
+              previousLabel={t("repositoryBrowser.previousTreePage")}
+              nextLabel={t("repositoryBrowser.nextTreePage")}
+              compact
+              summary={t("repositoryBrowser.treePage", {
+                page: results.navigation.page,
+              })}
+            />
           )}
-        </QueryState>
-        {(page > 1 || hasNext) && (
-          <PageNavigation
-            page={page}
-            hasNext={hasNext}
-            onPageChange={(nextPage) =>
-              onNavigate({ treePage: nextPage === 1 ? null : String(nextPage) })
-            }
-            label={t("repositoryBrowser.treePagination")}
-            previousLabel={t("repositoryBrowser.previousTreePage")}
-            nextLabel={t("repositoryBrowser.nextTreePage")}
-            compact
-            summary={t("repositoryBrowser.treePage", { page })}
-            separated
-          />
-        )}
+        </div>
       </CardContent>
     </Card>
   );
@@ -999,84 +1053,92 @@ function TagsList({
   onSelect: (tag: { name: string }) => void;
 }) {
   const { t } = useTranslation();
-  const query = useRepositoryTags(repo, {
-    limit: refPageSize + 1,
-    offset: (page - 1) * refPageSize,
-    search,
+  const { ref, minHeight, ...results } = useOffsetResults({
+    key: ["repository-tags", repo, search],
+    anchor: page,
+    rowHeight: 52,
+    load: async (limit, offset, signal) =>
+      pageItems(
+        await listRepositoryTags(
+          repo,
+          { limit: limit + 1, offset, search },
+          signal,
+        ),
+        limit,
+        (row) => row.name,
+      ),
+    onOffsetChange: (offset) =>
+      onNavigate({ refOffset: offset ? String(offset) : null }),
   });
-  const tags = query.data?.slice(0, refPageSize);
-  const hasNext = (query.data?.length ?? 0) > refPageSize;
+
   return (
     <div className="space-y-2">
       <RefListSearch
         search={search}
         onSearch={(value) =>
-          onNavigate({ refSearch: value || null, refPage: null })
+          onNavigate({ refSearch: value || null, refOffset: null })
         }
       />
-      <QueryState
-        data={tags}
-        isLoading={query.isLoading}
-        error={query.error}
-        errorMessage={t("repositoryBrowser.tagsLoadError")}
-        onRetry={() => void query.refetch()}
-        isEmpty={(items) => items.length === 0}
-        empty={{
-          title: search
-            ? t("repositoryBrowser.noTagMatches")
-            : t("repositoryBrowser.noTags"),
-        }}
-      >
-        {(items) => (
-          <ResourceList asChild variant="bordered">
-            <ul>
-              {items.map((tag) => (
-                <ResourceListRow asChild key={tag.name}>
-                  <li className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                    <Button
-                      variant="ghost"
-                      type="button"
-                      className="min-w-0 flex-1 text-left"
-                      onClick={() => onSelect(tag)}
-                    >
-                      <Tag
-                        className="h-4 w-4 shrink-0 text-accent"
-                        aria-hidden
-                      />
-                      <span className="break-all">{tag.name}</span>
-                    </Button>
-                    <ResourceListDescription asChild technical>
-                      <code>{tag.sha.slice(0, 7)}</code>
-                    </ResourceListDescription>
-                    {tag.message && (
-                      <ResourceListDescription
-                        asChild
-                        className="w-full min-w-0 break-words sm:w-auto sm:max-w-[40%] sm:truncate"
+      <div ref={ref} className="flex flex-col gap-3" style={{ minHeight }}>
+        <QueryState
+          data={results.pending ? undefined : results.items}
+          isLoading={results.pending}
+          error={results.error}
+          errorMessage={t("repositoryBrowser.tagsLoadError")}
+          onRetry={results.retry}
+          isEmpty={(items) => items.length === 0}
+          empty={{
+            title: search
+              ? t("repositoryBrowser.noTagMatches")
+              : t("repositoryBrowser.noTags"),
+          }}
+        >
+          {(items) => (
+            <ResourceList asChild variant="bordered">
+              <ul>
+                {items.map((tag) => (
+                  <ResourceListRow asChild key={tag.name}>
+                    <li className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                      <Button
+                        variant="ghost"
+                        type="button"
+                        className="min-w-0 flex-1 text-left"
+                        onClick={() => onSelect(tag)}
                       >
-                        <span>{tag.message}</span>
+                        <Tag
+                          className="h-4 w-4 shrink-0 text-accent"
+                          aria-hidden
+                        />
+                        <span className="break-all">{tag.name}</span>
+                      </Button>
+                      <ResourceListDescription asChild technical>
+                        <code>{tag.sha.slice(0, 7)}</code>
                       </ResourceListDescription>
-                    )}
-                  </li>
-                </ResourceListRow>
-              ))}
-            </ul>
-          </ResourceList>
-        )}
-      </QueryState>
-      <PageNavigation
-        page={page}
-        hasNext={hasNext}
-        onPageChange={(nextPage) =>
-          onNavigate({ refPage: nextPage > 1 ? String(nextPage) : null })
-        }
-        compact
-        hideSinglePage
-        label={t("repositoryBrowser.refPagination")}
-        previousLabel={t("repositoryBrowser.previousRefPage")}
-        nextLabel={t("repositoryBrowser.nextRefPage")}
-        separated
-        className="justify-center"
-      />
+                      {tag.message && (
+                        <ResourceListDescription
+                          asChild
+                          className="w-full min-w-0 break-words sm:w-auto sm:max-w-[40%] sm:truncate"
+                        >
+                          <span>{tag.message}</span>
+                        </ResourceListDescription>
+                      )}
+                    </li>
+                  </ResourceListRow>
+                ))}
+              </ul>
+            </ResourceList>
+          )}
+        </QueryState>
+        <AdaptivePageNavigation
+          className="mt-auto pt-3"
+          {...results.navigation}
+          compact
+          hideSinglePage
+          label={t("repositoryBrowser.refPagination")}
+          previousLabel={t("repositoryBrowser.previousRefPage")}
+          nextLabel={t("repositoryBrowser.nextRefPage")}
+        />
+      </div>
     </div>
   );
 }

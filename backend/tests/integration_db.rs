@@ -331,6 +331,38 @@ async fn manual_runner_inventory_cannot_publish_a_heartbeat() {
 }
 
 #[tokio::test]
+async fn runner_list_applies_search_and_status_before_limit_and_offset() {
+    let pool = test_pool().await;
+    sqlx::query(
+        "INSERT INTO runners(id,name,tags,status) VALUES
+         ($1,'Alpha',ARRAY['linux'],'offline'),
+         ($2,'Beta',ARRAY['linux'],'online'),
+         ($3,'Delta',ARRAY['linux'],'offline'),
+         ($4,'Gamma',ARRAY['windows'],'offline')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = authenticated_app(pool).await;
+    for (offset, expected) in [(0, Some("Alpha")), (1, Some("Delta")), (2, None)] {
+        let response = app.clone().oneshot(
+            Request::get(format!("/api/v1/runners?q=LINUX&status=offline&limit=1&offset={offset}"))
+                .body(Body::empty())
+                .unwrap(),
+        ).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        let items = body.as_array().unwrap();
+        assert_eq!(items.len(), usize::from(expected.is_some()));
+        assert_eq!(items.first().and_then(|row| row["name"].as_str()), expected);
+    }
+}
+
+#[tokio::test]
 async fn authenticated_requests_reach_body_and_header_validation() {
     let pool = test_pool().await;
     let user_id = Uuid::new_v4();

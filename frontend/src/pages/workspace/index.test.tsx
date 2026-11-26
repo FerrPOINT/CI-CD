@@ -24,7 +24,7 @@ it.each([
   const space = '22222222-2222-4222-8222-222222222222'
   const group = '33333333-3333-4333-8333-333333333333'
   const detail = `/workspace-spaces/${registry}/${space}`
-  const repositories = `/git-groups/${group}/repositories?limit=50&offset=0&search=`
+  const repositories = `/git-groups/${group}/repositories?limit=8&offset=0&search=`
   vi.mocked(api).mockImplementation(async (path) => {
     if (path === detail) return {
       registry_instance_id: registry,
@@ -48,7 +48,7 @@ it.each([
     </QueryClientProvider>,
   )
 
-  expect(await screen.findByText('0 репозиториев')).toBeVisible()
+  expect(await screen.findByText('Репозиториев пока нет.')).toBeVisible()
   expect(vi.mocked(api).mock.calls.map(([path]) => path).sort()).toEqual(
     [detail, repositories].sort(),
   )

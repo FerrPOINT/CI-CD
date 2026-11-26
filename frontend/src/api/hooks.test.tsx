@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -12,10 +12,10 @@ vi.mock('./client', () => clientMocks)
 
 import {
   useNotificationEvents,
-  useRepositoryCommits,
+  listRepositoryCommits,
   useRepositoryRefs,
   useRepositoryTags,
-  useRepositoryTree,
+  listRepositoryTree,
 } from './hooks'
 
 const projectId = '22222222-2222-4222-8222-222222222222'
@@ -33,12 +33,12 @@ function RepositoryRefsProbe() {
 }
 
 function RepositoryTreeProbe() {
-  useRepositoryTree('demo', 'refs/heads/main', 'src', { limit: 101, offset: 200, search: ' release ' })
+  useQuery({queryKey: ['tree-test'], queryFn: ({signal}) => listRepositoryTree('demo', 'refs/heads/main', 'src', { limit: 101, offset: 200, search: ' release ' }, signal)})
   return null
 }
 
 function RepositoryCommitsProbe() {
-  useRepositoryCommits('platform core', 'refs/heads/release/v1', 2, 50)
+  useQuery({queryKey: ['commits-test'], queryFn: ({signal}) => listRepositoryCommits('platform core', 'refs/heads/release/v1', 51, 50, signal)})
   return null
 }
 
@@ -89,8 +89,8 @@ describe('repository ref queries', () => {
     )
 
     await waitFor(() => {
-      expect(clientMocks.api).toHaveBeenCalledWith('/repos/demo/refs?limit=101&offset=200&search=release&kind=branch')
-      expect(clientMocks.api).toHaveBeenCalledWith('/repos/demo/tags?limit=51&offset=100&search=v1')
+      expect(clientMocks.api).toHaveBeenCalledWith('/repos/demo/refs?limit=101&offset=200&search=release&kind=branch', {signal: expect.any(AbortSignal)})
+      expect(clientMocks.api).toHaveBeenCalledWith('/repos/demo/tags?limit=51&offset=100&search=v1', {signal: expect.any(AbortSignal)})
     })
   })
 })
@@ -110,7 +110,8 @@ describe('repository tree query', () => {
     )
 
     await waitFor(() => expect(clientMocks.api).toHaveBeenCalledWith(
-      '/repos/demo/tree?ref=refs%2Fheads%2Fmain&path=src&limit=101&offset=200&search=release',
+      '/repos/demo/tree?ref=refs%2Fheads%2Fmain&limit=101&offset=200&path=src&search=release',
+      { signal: expect.any(AbortSignal) },
     ))
   })
 })
@@ -131,6 +132,7 @@ describe('repository commit queries', () => {
 
     await waitFor(() => expect(clientMocks.api).toHaveBeenCalledWith(
       '/repos/platform%20core/commits?branch=refs%2Fheads%2Frelease%2Fv1&limit=51&offset=50',
+      { signal: expect.any(AbortSignal) },
     ))
   })
 })

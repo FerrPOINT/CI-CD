@@ -1255,9 +1255,24 @@ async fn set_job_status(api: &ApiClient, id: &str, status: &str) -> anyhow::Resu
     .await
 }
 
+async fn list_resource_rows(api: &ApiClient, path: &str) -> anyhow::Result<Value> {
+    let mut rows = Vec::new();
+    let limit = 100;
+    loop {
+        let page = api
+            .json(api.get(path)?.query(&[("limit", limit), ("offset", rows.len())]))
+            .await?;
+        let page = page.as_array().ok_or_else(|| anyhow::anyhow!("Expected a resource list"))?;
+        rows.extend_from_slice(page);
+        if page.len() < limit {
+            return Ok(Value::Array(rows));
+        }
+    }
+}
+
 async fn runner(api: &ApiClient, command: RunnerCommand) -> anyhow::Result<Value> {
     match command {
-        RunnerCommand::List => api.json(api.get("/runners")?).await,
+        RunnerCommand::List => list_resource_rows(api, "/runners").await,
         RunnerCommand::Register { name, tags } => {
             api.json(api.post("/runners")?.json(&json!({
                 "name": name,
@@ -1272,8 +1287,7 @@ async fn runner(api: &ApiClient, command: RunnerCommand) -> anyhow::Result<Value
 async fn secret(api: &ApiClient, command: SecretCommand) -> anyhow::Result<Value> {
     match command {
         SecretCommand::List { project } => {
-            api.json(api.get(&format!("/projects/{project}/secrets"))?)
-                .await
+            list_resource_rows(api, &format!("/projects/{project}/secrets")).await
         }
         SecretCommand::Set {
             project,
@@ -1294,7 +1308,7 @@ async fn secret(api: &ApiClient, command: SecretCommand) -> anyhow::Result<Value
 async fn artifact(api: &ApiClient, command: ArtifactCommand) -> anyhow::Result<Value> {
     match command {
         ArtifactCommand::List { job } => {
-            api.json(api.get(&format!("/jobs/{job}/artifacts"))?).await
+            list_resource_rows(api, &format!("/jobs/{job}/artifacts")).await
         }
         ArtifactCommand::Upload {
             job,
@@ -1335,8 +1349,7 @@ async fn artifact(api: &ApiClient, command: ArtifactCommand) -> anyhow::Result<V
 async fn environment(api: &ApiClient, command: EnvironmentCommand) -> anyhow::Result<Value> {
     match command {
         EnvironmentCommand::List { project } => {
-            api.json(api.get(&format!("/projects/{project}/environments"))?)
-                .await
+            list_resource_rows(api, &format!("/projects/{project}/environments")).await
         }
         EnvironmentCommand::Create {
             project,
@@ -1385,8 +1398,7 @@ async fn environment(api: &ApiClient, command: EnvironmentCommand) -> anyhow::Re
 async fn deployment(api: &ApiClient, command: DeploymentCommand) -> anyhow::Result<Value> {
     match command {
         DeploymentCommand::List { environment } => {
-            api.json(api.get(&format!("/environments/{environment}/deployments"))?)
-                .await
+            list_resource_rows(api, &format!("/environments/{environment}/deployments")).await
         }
         DeploymentCommand::Create {
             environment,
@@ -1449,8 +1461,7 @@ async fn deployment_approval(
 async fn schedule(api: &ApiClient, command: ScheduleCommand) -> anyhow::Result<Value> {
     match command {
         ScheduleCommand::List { project } => {
-            api.json(api.get(&format!("/projects/{project}/schedules"))?)
-                .await
+            list_resource_rows(api, &format!("/projects/{project}/schedules")).await
         }
         ScheduleCommand::Create {
             project,

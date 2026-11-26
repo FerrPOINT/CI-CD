@@ -25,7 +25,8 @@ function mount(section: 'secrets' | 'schedules') {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = new URL(String(input), 'http://localhost').pathname
+      const url = new URL(String(input), 'http://localhost')
+      const path = url.pathname
       const method = init?.method ?? 'GET'
       if (method !== 'GET')
         writes.push({
@@ -34,6 +35,8 @@ function mount(section: 'secrets' | 'schedules') {
           body: init?.body ? JSON.parse(String(init.body)) : null,
         })
       const id = path.includes(first) ? first : second
+      if (section === 'secrets' && url.searchParams.has('exact_key'))
+        return Response.json([])
       const body =
         section === 'secrets'
           ? [
@@ -174,6 +177,10 @@ describe('configuration-owned page state', () => {
     fireEvent.change(screen.getByLabelText('secrets.value'), {
       target: { value: 'synthetic-b-value' },
     })
+    await waitFor(() =>
+      expect(within(screen.getByRole('form', { name: 'secrets.add' }))
+        .getByRole('button', { name: 'secrets.save' })).toBeEnabled(),
+    )
     fireEvent.submit(screen.getByRole('form', { name: 'secrets.add' }))
     await waitFor(() =>
       expect(writes).toEqual([

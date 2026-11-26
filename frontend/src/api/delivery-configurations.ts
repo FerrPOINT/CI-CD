@@ -25,20 +25,22 @@ export function useConfiguration(id: string | undefined, ref: NamespaceLocation 
   });
 }
 
-export function useConfigurations(
-  repositoryId?: string,
-  offset = 0,
-  search = "",
-  view = "",
+export function listConfigurations(
+  repositoryId: string | undefined,
+  limit: number,
+  offset: number,
+  search: string,
+  view: string,
+  signal: AbortSignal,
 ) {
   const collection = repositoryId
     ? `/catalog/repositories/${encodeURIComponent(repositoryId)}/delivery-configs`
     : "/delivery-configurations";
-  const unbound = repositoryId ? "" : "unbound=true&";
-  const path = `${collection}?${unbound}limit=50&offset=${offset}&search=${encodeURIComponent(search)}`;
-  return useQuery({
-    queryKey: [...configurationKeys.lists, repositoryId, offset, search, view],
-    queryFn: ({ signal }) =>
-      api<ConfigurationPage>(transportViewSelection(path, view), { signal }),
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+    search,
   });
+  if (!repositoryId) params.set("unbound", "true");
+  return api<ConfigurationPage>(transportViewSelection(`${collection}?${params}`, view), { signal });
 }

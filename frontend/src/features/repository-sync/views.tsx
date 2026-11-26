@@ -1,3 +1,4 @@
+import { useOffsetResults } from "@/shared/lib/offset-results";
 import { ContentSection } from "@pdlc/ui/ui";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useParams, useSearchParams, type BlockerFunction } from "react-router";
@@ -23,6 +24,7 @@ import {
   Input,
   Label,
   NamespaceLink as Link,
+  AdaptivePageNavigation,
   OffsetPageNavigation,
   Table,
   TableBody,
@@ -132,6 +134,10 @@ const offsetOf = (value: string | null) => {
   return Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
 };
 
+function syncRange({ offset, size, total }: { offset: number; size: number; total: number }) {
+  return offset < total ? (offset + 1) + "–" + Math.min(offset + size, total) + " из " + total : "Нет записей";
+}
+
 export function RepositorySyncsPage({
   groupId,
   repositoryId,
@@ -148,17 +154,24 @@ export function RepositorySyncsPage({
   const query = new URLSearchParams(view);
   for (const key of ["search", "provider", "state"])
     if (params.get(key)) query.set(key, params.get(key)!);
-  if (params.has("offset"))
-    query.set("offset", String(offsetOf(params.get("offset"))));
-  query.set("limit", "20");
   if (repositoryId) query.set("repository_id", repositoryId);
   if (groupId) query.set("group_id", groupId);
   const enabled = !malformed;
-  const list = useQuery({
-    queryKey: ["repository-syncs", query.toString()],
+  const { ref: listRef, minHeight: listHeight, ...list } = useOffsetResults({
+    key: ["repository-syncs", query.toString()],
+    anchor: offsetOf(params.get("offset")),
     enabled,
-    queryFn: ({ signal }) => repositorySync.list(query, signal),
+    rowHeight: 84,
+    load: (limit, offset, signal) => {
+      const page = new URLSearchParams(query);
+      page.set("limit", String(limit));
+      page.set("offset", String(offset));
+      return repositorySync.list(page, signal);
+    },
     refetchInterval: 5000,
+    retry: false,
+    retainOnRefreshFailure: true,
+    onOffsetChange: (next) => update("offset", next ? String(next) : ""),
   });
   const availableQuery = new URLSearchParams({
     sync_available: "true",
@@ -209,7 +222,7 @@ export function RepositorySyncsPage({
         context={
           <>
             {repositoryId
-              ? list.data?.items[0]?.repository_name
+              ? list.items[0]?.repository_name
               : "Подключения репозиториев Forge к GitLab и GitHub.com."}
           </>
         }
@@ -368,23 +381,24 @@ export function RepositorySyncsPage({
           />
         </div>
       </div>
-      {list.isError && (
+      <div ref={listRef} className="flex flex-col gap-3" style={{ minHeight: listHeight }}>
+      {(list.unavailable || list.refreshError) && (
         <Notice
           role="alert"
           tone="warning"
           appearance="panel"
           actions={
-            <Button variant="outline" onClick={() => void list.refetch()}>
+            <Button variant="outline" onClick={list.retry}>
               Повторить
             </Button>
           }
         >
           Список не удалось обновить.{" "}
-          {list.data && "Показаны последние загруженные данные."}{" "}
+          {list.refreshError && "Показаны последние загруженные данные."}
         </Notice>
       )}
-      {list.isPending && <LoadingState message="Загружаем синхронизации…" />}
-      {list.data && (
+      {list.pending && <LoadingState message="Загружаем синхронизации…" />}
+      {list.first && (
         <>
           <Table
             className="min-w-[64rem]"
@@ -408,7 +422,7 @@ export function RepositorySyncsPage({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {list.data.items.map((connection) => (
+              {list.items.map((connection) => (
                 <TableRow key={connection.id}>
                   <TableCell>
                     <TextLink asChild>
@@ -486,22 +500,23 @@ export function RepositorySyncsPage({
               ))}
             </TableBody>
           </Table>
-          {!list.data.total && (
+          {!list.total && (
             <EmptyState
               message={
                 "Синхронизации не найдены. Измените фильтры или добавьте подключение."
               }
             />
           )}
-          <OffsetPageNavigation
+          <AdaptivePageNavigation
             label="Синхронизации репозиториев"
-            offset={offsetOf(params.get("offset"))}
-            total={list.data.total}
-            limit={20}
-            onOffsetChange={(next) => update("offset", String(next))}
+            className="mt-auto"
+            {...list.navigation}
+            summary={syncRange(list)}
+
           />
         </>
       )}
+      </div>
     </div>
   );
 }
@@ -1176,18 +1191,29 @@ function SyncHistory({
   const offset = offsetOf(params.get("runs_offset"));
   const runId = params.get("run_id") ?? "";
   const refsOffset = offsetOf(params.get("refs_offset"));
-  const runs = useQuery({
-    queryKey: ["sync-runs", repository, connectionId, offset, view],
-    queryFn: ({ signal }) =>
-      repositorySync.runs(repository, offset, signal, connectionId, view),
-    refetchInterval: active ? 3000 : false,
+  const { ref: runsRef, minHeight: runsHeight, ...runs } = useOffsetResults({
+    key: ["sync-runs", repository, connectionId, view],
+    anchor: offset,
+    rowHeight: 66,
+    load: (limit, at, signal) => repositorySync.runs(repository, limit, at, signal, connectionId, view),
+    refetchInterval: active ? 3000 : undefined,
+    retry: false,
+    retainOnRefreshFailure: !view,
+    onOffsetChange: (value) => update("runs_offset", String(value)),
   });
-  const refs = useQuery({
-    queryKey: ["sync-refs", repository, connectionId, runId, refsOffset],
+  const { ref: refsRef, minHeight: refsHeight, ...refs } = useOffsetResults({
+    key: ["sync-refs", repository, connectionId, runId],
+    anchor: refsOffset,
     enabled: !!runId,
-    queryFn: ({ signal }) =>
-      repositorySync.refs(repository, runId, refsOffset, signal, connectionId),
-    refetchInterval: active ? 3000 : false,
+    rowHeight: 64,
+    load: async (limit, at, signal) => {
+      const page = await repositorySync.refs(repository, runId, limit, at, signal, connectionId);
+      return { ...page, items: page.items.map((item) => ({ ...item, id: item.ref_name })) };
+    },
+    refetchInterval: active ? 3000 : undefined,
+    retry: false,
+    retainOnRefreshFailure: true,
+    onOffsetChange: (value) => update("refs_offset", String(value)),
   });
   useEffect(() => {
     if (wasActive.current && !active) {
@@ -1202,17 +1228,16 @@ function SyncHistory({
     if (key === "run_id") next.delete("refs_offset");
     setParams(next);
   }
-  const denied = runs.error instanceof ApiError && [401, 403].includes(runs.error.status);
-  const history = denied || (view && runs.isError) ? undefined : runs.data;
   return (
     <div className="space-y-4">
-      {runs.isError && (
+      <div ref={runsRef} className="flex flex-col gap-3" style={{ minHeight: runsHeight }}>
+      {(runs.unavailable || runs.refreshError) && (
         <Notice
           role="alert"
           tone="danger"
           appearance="panel"
           actions={
-            <Button variant="outline" onClick={() => void runs.refetch()}>
+            <Button variant="outline" onClick={runs.retry}>
               Повторить
             </Button>
           }
@@ -1220,8 +1245,8 @@ function SyncHistory({
           История недоступна.{" "}
         </Notice>
       )}
-      {runs.isPending && <LoadingState message="Загружаем историю…" />}
-      {history && (
+      {runs.pending && <LoadingState message="Загружаем историю…" />}
+      {runs.first && (
         <>
           <Table>
             <TableHeader>
@@ -1233,7 +1258,7 @@ function SyncHistory({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {history.items.map((run: SyncRun) => (
+              {runs.items.map((run: SyncRun) => (
                 <TableRow key={run.id}>
                   <TableCell>
                     <Button
@@ -1263,25 +1288,21 @@ function SyncHistory({
               ))}
             </TableBody>
           </Table>
-          <OffsetPageNavigation
-            label="История синхронизации"
-            offset={offset}
-            total={history.total}
-            limit={20}
-            onOffsetChange={(value) => update("runs_offset", String(value))}
-          />
+          <AdaptivePageNavigation label="История синхронизации" className="mt-auto" {...runs.navigation} summary={syncRange(runs)} />
         </>
       )}
+      </div>
       {runId && (
         <section className="space-y-3">
           <SectionHeader title={<>Результаты веток и тегов</>} />
-          {refs.isError && (
+          <div ref={refsRef} className="flex flex-col gap-3" style={{ minHeight: refsHeight }}>
+          {(refs.unavailable || refs.refreshError) && (
             <Notice
               role="alert"
               tone="danger"
               appearance="panel"
               actions={
-                <Button variant="outline" onClick={() => void refs.refetch()}>
+                <Button variant="outline" onClick={refs.retry}>
                   Повторить
                 </Button>
               }
@@ -1289,8 +1310,8 @@ function SyncHistory({
               Результаты недоступны.{" "}
             </Notice>
           )}
-          {refs.isPending && <LoadingState message="Загружаем результаты…" />}
-          {refs.data && (
+          {refs.pending && <LoadingState message="Загружаем результаты…" />}
+          {refs.first && (
             <>
               <Table
                 className="min-w-[45rem]"
@@ -1306,7 +1327,7 @@ function SyncHistory({
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {refs.data.items.map((reference) => (
+                  {refs.items.map((reference) => (
                     <TableRow key={reference.ref_name}>
                       <TableCell className="min-w-60 break-all">
                         {reference.ref_name}
@@ -1343,15 +1364,10 @@ function SyncHistory({
                   ))}
                 </TableBody>
               </Table>
-              <OffsetPageNavigation
-                label="Результаты веток и тегов"
-                offset={refsOffset}
-                total={refs.data.total}
-                limit={50}
-                onOffsetChange={(value) => update("refs_offset", String(value))}
-              />
+              <AdaptivePageNavigation label="Результаты веток и тегов" className="mt-auto" {...refs.navigation} summary={syncRange(refs)} />
             </>
           )}
+          </div>
         </section>
       )}
     </div>

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import {
   ResourceListDescription,
-  PageNavigation,
+  AdaptivePageNavigation,
   PageHeader,
   Input,
   NamespaceLink as Link,
@@ -12,14 +12,22 @@ import {
   TextLink,
 } from "@pdlc/ui/ui";
 import { useViewSearch } from "@pdlc/ui/lib";
-import { useConfigurations } from "@/api/delivery-configurations";
+import { configurationKeys, listConfigurations } from "@/api/delivery-configurations";
+import { useOffsetResults } from "@/shared/lib/offset-results";
 export function DeliveryConfigurationsPage() {
   const view = useViewSearch();
   const [page, setPage] = useState({ view, offset: 0 });
   const offset = page.view === view ? page.offset : 0;
   const setOffset = (offset: number) => setPage({ view, offset });
   const [search, setSearch] = useState("");
-  const configs = useConfigurations(undefined, offset, search, view);
+  const { ref: listRef, minHeight, ...configs } = useOffsetResults({
+    key: [...configurationKeys.lists, undefined, search, view],
+    anchor: offset,
+    rowHeight: 72,
+    onOffsetChange: setOffset,
+    load: (limit, offset, signal) =>
+      listConfigurations(undefined, limit, offset, search, view, signal),
+  });
   return (
     <div className="space-y-5">
       <PageHeader title="Непривязанные CI-конфигурации" />
@@ -37,53 +45,54 @@ export function DeliveryConfigurationsPage() {
           setOffset(0);
         }}
       />
-      {configs.isPending ? (
-        <LoadingState message="Загружаем конфигурации…" />
-      ) : configs.isError ? (
-        <ErrorState message="Конфигурации недоступны." />
-      ) : (
-        <ResourceList asChild variant="bordered" density="comfortable">
-          <ul>
-            {configs.data.items.map((config) => (
-              <ResourceListRow asChild key={config.id}>
-                <li>
-                  <TextLink asChild>
-                    <Link to={`/delivery-configs/${config.id}/pipelines`}>
-                      {config.name}
-                    </Link>
-                  </TextLink>
-                  <ResourceListDescription asChild technical>
-                    <p className="break-all">
-                    {config.repository_url}
-                  </p>
-                  </ResourceListDescription>
-                </li>
-              </ResourceListRow>
-            ))}
-            {!configs.data.total && (
-              <ResourceListRow asChild>
-                <li className="text-text-muted">
-                  Все конфигурации подключены.
-                </li>
-              </ResourceListRow>
-            )}
-          </ul>
-        </ResourceList>
-      )}
-      <PageNavigation
-        page={Math.ceil(offset / 50) + 1}
-        hasNext={!!configs.data && offset + 50 < configs.data.total}
-        onPageChange={(nextPage) =>
-          setOffset(
-            nextPage < Math.ceil(offset / 50) + 1
-              ? Math.max(0, offset - 50)
-              : offset + 50,
-          )
-        }
-        label="Страницы конфигураций поставки"
-        previousLabel="Назад"
-        nextLabel="Далее"
-      />
+      <div
+        ref={listRef}
+        className="flex flex-col"
+        style={{ minHeight }}
+      >
+        {configs.pending ? (
+          <LoadingState message="Загружаем конфигурации…" />
+        ) : configs.unavailable ? (
+          <ErrorState
+            message="Конфигурации недоступны."
+            onRetry={configs.retry}
+          />
+        ) : (
+          <ResourceList asChild variant="bordered" density="comfortable">
+            <ul>
+              {configs.items.map((config) => (
+                <ResourceListRow asChild key={config.id}>
+                  <li>
+                    <TextLink asChild>
+                      <Link to={`/delivery-configs/${config.id}/pipelines`}>
+                        {config.name}
+                      </Link>
+                    </TextLink>
+                    <ResourceListDescription asChild technical>
+                      <p className="break-all">{config.repository_url}</p>
+                    </ResourceListDescription>
+                  </li>
+                </ResourceListRow>
+              ))}
+              {!configs.total && (
+                <ResourceListRow asChild>
+                  <li className="text-text-muted">
+                    Все конфигурации подключены.
+                  </li>
+                </ResourceListRow>
+              )}
+            </ul>
+          </ResourceList>
+        )}
+        <AdaptivePageNavigation
+          {...configs.navigation}
+          className="mt-auto"
+          hideSinglePage
+          label="Страницы конфигураций поставки"
+          previousLabel="Назад"
+          nextLabel="Далее"
+        />
+      </div>
     </div>
   );
 }

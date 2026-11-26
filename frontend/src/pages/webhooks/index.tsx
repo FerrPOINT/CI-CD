@@ -1,21 +1,23 @@
+import { useOffsetResults } from "@/shared/lib/offset-results";
 import {
   ActionGroup,
   EmptyState,
   ResourceListDescription,
   ResourceListTitle,
-  PageNavigation,
+  AdaptivePageNavigation,
   CardContent,
 } from "@pdlc/ui/ui";
 import { FormField } from "@pdlc/ui/ui";
 import { Notice, Badge, PageHeader, SectionHeader } from "@pdlc/ui/ui";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router";
 import {
   useWebhooks,
   useCreateWebhook,
   useDeleteWebhook,
-  useOutboxDeliveries,
+  listOutboxDeliveries,
+  browserNotificationStreamEnabled,
   useOutboxDelivery,
   useRequeueOutboxDelivery,
   useNotifications,
@@ -54,8 +56,6 @@ import type {
   Webhook as WebhookType,
 } from "@/api/types";
 
-const deliveryPageSize = 20;
-const maxDeliveryPage = Math.floor(0xffff_ffff / deliveryPageSize) + 1;
 const deliveryStatuses = [
   "pending",
   "retry_scheduled",
@@ -346,11 +346,8 @@ function DeliveryHistorySection() {
   const { projectId } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const rawPage = Number(searchParams.get("page"));
-  const page =
-    Number.isSafeInteger(rawPage) && rawPage > 0 && rawPage <= maxDeliveryPage
-      ? rawPage
-      : 1;
+  const rawOffset = Number(searchParams.get("offset"));
+  const anchor = Number.isSafeInteger(rawOffset) && rawOffset >= 0 && rawOffset <= 0xffffffff ? rawOffset : 0;
   const rawStatus = searchParams.get("status");
   const status: DeliveryStatusFilter = deliveryStatuses.includes(
     rawStatus as (typeof deliveryStatuses)[number],
@@ -363,50 +360,39 @@ function DeliveryHistorySection() {
   )
     ? (rawChannel as (typeof deliveryChannels)[number])
     : "all";
-  const deliveriesQuery = useOutboxDeliveries(projectId, {
-    limit: deliveryPageSize,
-    offset: (page - 1) * deliveryPageSize,
-    status: status === "all" ? undefined : status,
-    channel: channel === "all" ? undefined : channel,
+  const changeOffset = useCallback((offset: number, replace = false) => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      if (offset) next.set("offset", String(offset));
+      else next.delete("offset");
+      return next;
+    }, { replace });
+  }, [setSearchParams]);
+  const { ref, minHeight, ...deliveries } = useOffsetResults({
+    key: ["outbox-deliveries", projectId, status, channel],
+    anchor,
+    enabled: !!projectId,
+    rowHeight: 78,
+    load: (limit, offset, signal) => listOutboxDeliveries(projectId!, {
+      limit, offset,
+      status: status === "all" ? undefined : status,
+      channel: channel === "all" ? undefined : channel,
+    }, signal),
+    refetchInterval: browserNotificationStreamEnabled() ? 10_000 : undefined,
+    retry: false,
+    onOffsetChange: changeOffset,
   });
   const detail = useOutboxDelivery(selectedId);
   const requeue = useRequeueOutboxDelivery();
   const selectedDelivery = detail.data?.delivery;
   const hasFilters = status !== "all" || channel !== "all";
 
-  useEffect(() => setSelectedId(null), [page, status, channel]);
-
+  useEffect(() => setSelectedId(null), [anchor, status, channel, projectId]);
   useEffect(() => {
-    if (!deliveriesQuery.data || deliveriesQuery.isPlaceholderData) return;
-    const lastPage = Math.max(
-      1,
-      Math.ceil(deliveriesQuery.data.total / deliveryPageSize),
-    );
-    if (page <= lastPage) return;
-    setSearchParams(
-      (current) => {
-        const next = new URLSearchParams(current);
-        if (lastPage === 1) next.delete("page");
-        else next.set("page", String(lastPage));
-        return next;
-      },
-      { replace: true },
-    );
-  }, [
-    deliveriesQuery.data,
-    deliveriesQuery.isPlaceholderData,
-    page,
-    setSearchParams,
-  ]);
-
-  function changePage(nextPage: number) {
-    setSearchParams((current) => {
-      const next = new URLSearchParams(current);
-      if (nextPage <= 1) next.delete("page");
-      else next.set("page", String(nextPage));
-      return next;
-    });
-  }
+    if (!deliveries.first || deliveries.navigation.mobile) return;
+    const last = Math.max(0, Math.ceil(deliveries.total / deliveries.size) - 1) * deliveries.size;
+    if (deliveries.offset > last) changeOffset(last, true);
+  }, [changeOffset, deliveries.first, deliveries.navigation.mobile, deliveries.offset, deliveries.size, deliveries.total]);
 
   function changeFilter(key: "status" | "channel", value: string) {
     setSearchParams(
@@ -414,7 +400,7 @@ function DeliveryHistorySection() {
         const next = new URLSearchParams(current);
         if (value === "all") next.delete(key);
         else next.set(key, value);
-        next.delete("page");
+        next.delete("offset");
         return next;
       },
       { replace: true },
@@ -433,28 +419,6 @@ function DeliveryHistorySection() {
 
   return (
     <div className="space-y-4">
-      <QueryState
-        data={deliveriesQuery.data}
-        isLoading={deliveriesQuery.isLoading}
-        error={deliveriesQuery.error}
-        errorMessage={t("deliveries.loadFailed")}
-        onRetry={() => void deliveriesQuery.refetch()}
-        isEmpty={(result) => result.total === 0 && !hasFilters}
-        empty={{ title: t("deliveries.empty") }}
-      >
-        {(result) => {
-          const pageCount = Math.max(
-            1,
-            Math.ceil(result.total / deliveryPageSize),
-          );
-          const firstItem = result.total === 0 ? 0 : result.offset + 1;
-          const lastItem = result.offset + result.items.length;
-          return (
-            <section
-              aria-label={t("deliveries.title")}
-              aria-busy={deliveriesQuery.isFetching}
-              className="space-y-3"
-            >
               <div className="grid gap-2 sm:grid-cols-2">
                 <FormField
                   id="delivery-status"
@@ -513,6 +477,26 @@ function DeliveryHistorySection() {
                   )}
                 </FormField>
               </div>
+      <div ref={ref} className="flex flex-col" style={{ minHeight }}>
+      <QueryState
+        data={deliveries.first}
+        isLoading={deliveries.pending}
+        error={deliveries.error}
+        errorMessage={t("deliveries.loadFailed")}
+        onRetry={deliveries.retry}
+        isEmpty={(result) => result.total === 0 && !hasFilters}
+        empty={{ title: t("deliveries.empty") }}
+      >
+        {(result) => {
+          const firstItem = result.total === 0 ? 0 : result.offset + 1;
+          const lastItem = result.offset + deliveries.items.length;
+          return (
+            <section
+              aria-label={t("deliveries.title")}
+              aria-busy={deliveries.navigation.pending}
+              className="flex grow flex-col gap-3"
+            >
+
               <p
                 className="flex flex-wrap gap-2 text-xs text-text-muted"
                 aria-live="polite"
@@ -524,7 +508,7 @@ function DeliveryHistorySection() {
                     total: result.total,
                   })}
                 </span>
-                {deliveriesQuery.isFetching && (
+                {deliveries.navigation.pending && (
                   <span>{t("common.loading")}</span>
                 )}
               </p>
@@ -536,7 +520,7 @@ function DeliveryHistorySection() {
                 <Card className="overflow-hidden">
                   <ResourceList asChild>
                     <div className="md:hidden">
-                      {result.items.map((delivery) => (
+                      {deliveries.items.map((delivery) => (
                         <ResourceListRow asChild key={delivery.id}>
                           <div className="space-y-2">
                             <DeliveryOpenButton
@@ -597,7 +581,7 @@ function DeliveryHistorySection() {
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {result.items.map((delivery) => (
+                        {deliveries.items.map((delivery) => (
                           <TableRow key={delivery.id}>
                             <TableCell className="max-w-xl">
                               <DeliveryOpenButton
@@ -648,21 +632,19 @@ function DeliveryHistorySection() {
                   </div>
                 </Card>
               )}
-              {result.total > deliveryPageSize && (
-                <PageNavigation
-                  page={page}
-                  pageCount={pageCount}
-                  onPageChange={changePage}
-                  label={t("deliveries.pages")}
-                  previousLabel={t("deliveries.previous")}
-                  nextLabel={t("deliveries.next")}
-                  pending={deliveriesQuery.isFetching}
-                />
-              )}
+              <AdaptivePageNavigation
+                className="mt-auto pt-3"
+                {...deliveries.navigation}
+                label={t("deliveries.pages")}
+                previousLabel={t("deliveries.previous")}
+                nextLabel={t("deliveries.next")}
+                hideSinglePage
+              />
             </section>
           );
         }}
       </QueryState>
+      </div>
       {selectedId && (
         <Card id="delivery-details">
           <CardContent>

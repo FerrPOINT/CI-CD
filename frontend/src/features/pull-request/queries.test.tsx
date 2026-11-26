@@ -1,8 +1,8 @@
 import type { PropsWithChildren } from 'react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
-import { usePullRequest, usePullRequestAction, usePullRequests } from './queries'
+import { listPullRequests, pullRequestKey, usePullRequest, usePullRequestAction } from './queries'
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
 vi.mock('@/api/client', () => ({ api, apiRetry: () => false }))
@@ -24,11 +24,14 @@ beforeEach(() => {
 
 it('uses the paged list contract and a dedicated detail endpoint', async () => {
   renderHook(() => {
-    usePullRequests('platform core', {
-      limit: 25,
-      offset: 50,
-      status: 'closed',
-      search: ' release branch ',
+    useQuery({
+      queryKey: [...pullRequestKey('platform core'), 'list'],
+      queryFn: ({ signal }) => listPullRequests('platform core', {
+        limit: 25,
+        offset: 50,
+        status: 'closed',
+        search: ' release branch ',
+      }, signal),
     })
     usePullRequest('platform core', 7)
   }, { wrapper: queryProvider() })
@@ -36,6 +39,7 @@ it('uses the paged list contract and a dedicated detail endpoint', async () => {
   await waitFor(() => expect(api).toHaveBeenCalledTimes(2))
   expect(api).toHaveBeenCalledWith(
     '/repos/platform%20core/pulls/page?limit=25&offset=50&status=closed&search=release+branch',
+    { signal: expect.any(AbortSignal) },
   )
   expect(api).toHaveBeenCalledWith('/repos/platform%20core/pulls/7')
 })
@@ -45,7 +49,10 @@ it('refreshes the affected repository only after a confirmed action', async () =
   const detailPath = '/repos/alpha/pulls/7'
   const otherDetailPath = '/repos/beta/pulls/7'
   const { result } = renderHook(() => ({
-    list: usePullRequests('alpha'),
+    list: useQuery({
+      queryKey: [...pullRequestKey('alpha'), 'list'],
+      queryFn: ({ signal }) => listPullRequests('alpha', { limit: 20, offset: 0 }, signal),
+    }),
     detail: usePullRequest('alpha', 7),
     otherDetail: usePullRequest('beta', 7),
     action: usePullRequestAction('alpha'),

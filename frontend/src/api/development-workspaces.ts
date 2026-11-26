@@ -31,8 +31,8 @@ export const developmentWorkspaceKeys = {
   configuration: (id: string) =>
     ["development-workspace-configuration", id] as const,
   repository: (id: string) => ["development-workspace-repository", id] as const,
-  list: (project: string, offset: number) =>
-    ["development-workspaces", project, offset] as const,
+  list: (project: string) =>
+    ["development-workspaces", project] as const,
   detail: (id: string) => ["development-workspace", id] as const,
   targets: (project: string) =>
     ["development-workspace-targets", project] as const,
@@ -57,9 +57,9 @@ export const developmentWorkspaces = {
       `/catalog/repositories/${encodeURIComponent(id)}`,
       { signal },
     ),
-  list: (project: string, offset: number, signal?: AbortSignal) =>
+  list: (project: string, limit: number, offset: number, signal: AbortSignal) =>
     api<components["schemas"]["DevelopmentWorkspacePage"]>(
-      `/projects/${encodeURIComponent(project)}/development-workspaces?limit=20&offset=${offset}`,
+      `/projects/${encodeURIComponent(project)}/development-workspaces?limit=${limit}&offset=${offset}`,
       { signal },
     ),
   targets: (project: string, signal?: AbortSignal) =>

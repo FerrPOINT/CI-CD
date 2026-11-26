@@ -1,4 +1,4 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, apiRetry } from '@/api/client'
 import type { components } from '@/api/schema'
 import type { PullRequest, PullRequestAction, PullRequestStatus } from '@/api/types'
@@ -7,29 +7,18 @@ type PullRequestPage = Omit<components['schemas']['PullRequestPage'], 'items'> &
   items: PullRequest[]
 }
 
-const pullRequestKey = (repo: string | undefined) => ['pull-requests', repo ?? ''] as const
+export const pullRequestKey = (repo: string | undefined) => ['pull-requests', repo ?? ''] as const
 const pullRequestsEndpoint = (repo: string | undefined) => `/repos/${encodeURIComponent(repo ?? '')}/pulls`
 
-export function usePullRequests(
-  repo: string | undefined,
-  options: { limit?: number; offset?: number; status?: PullRequestStatus; search?: string } = {},
+export function listPullRequests(
+  repo: string,
+  options: { limit: number; offset: number; status?: PullRequestStatus; search?: string },
+  signal: AbortSignal,
 ) {
-  const limit = options.limit ?? 20
-  const offset = options.offset ?? 0
-  const status = options.status ?? ''
-  const search = options.search?.trim() ?? ''
-  return useQuery({
-    queryKey: [...pullRequestKey(repo), 'list', limit, offset, status, search],
-    queryFn: () => {
-      const params = new URLSearchParams({ limit: String(limit), offset: String(offset) })
-      if (status) params.set('status', status)
-      if (search) params.set('search', search)
-      return api<PullRequestPage>(`${pullRequestsEndpoint(repo)}/page?${params}`)
-    },
-    enabled: Boolean(repo),
-    retry: apiRetry,
-    placeholderData: keepPreviousData,
-  })
+  const params = new URLSearchParams({ limit: String(options.limit), offset: String(options.offset) })
+  if (options.status) params.set('status', options.status)
+  if (options.search?.trim()) params.set('search', options.search.trim())
+  return api<PullRequestPage>(`${pullRequestsEndpoint(repo)}/page?${params}`, { signal })
 }
 
 export function usePullRequest(repo: string | undefined, number: number | undefined) {
