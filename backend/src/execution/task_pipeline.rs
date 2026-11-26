@@ -605,7 +605,6 @@ pub(crate) async fn prepare(
     let storage = crate::repository_catalog::local_storage_for_project(pool, record.project_id)
         .await?
         .ok_or_else(|| ApiError::conflict("Hosted repository недоступен"))?;
-    let storage = crate::git_host::validate_repo_name(&storage).map_err(ApiError::conflict)?;
     let source = preparation::PreparationSource {
         project_id: record.project_id,
         repository_id: request.repository_id,

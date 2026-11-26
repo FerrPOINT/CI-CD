@@ -204,7 +204,7 @@ mod tests {
         development_workspaces::tracker::TrackerReadError,
         execution::project_membership::MembershipError,
         namespace::ProjectionError,
-        repository_catalog::{CatalogWriteError, GitOriginError},
+        repository_catalog::{RepositoryAccessError, GitOriginError},
         space_admission::CatalogError,
     };
     use axum::http::StatusCode;
@@ -223,12 +223,12 @@ mod tests {
                 "delivery_operation_payload_conflict",
             ),
             (
-                CatalogWriteError::ReadOnly.into(),
+                RepositoryAccessError::ReadOnly.into(),
                 StatusCode::CONFLICT,
                 "namespace_resource_read_only",
             ),
             (
-                CatalogWriteError::Projection(ProjectionError::Missing).into(),
+                RepositoryAccessError::Projection(ProjectionError::Missing).into(),
                 StatusCode::SERVICE_UNAVAILABLE,
                 "namespace_projection_missing",
             ),

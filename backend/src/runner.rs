@@ -943,7 +943,6 @@ async fn task_job_source(
     let storage = crate::repository_catalog::local_storage_for_project(pool, job.project_id)
         .await?
         .ok_or_else(|| ApiError::conflict("Hosted source unavailable"))?;
-    let storage = crate::git_host::validate_repo_name(&storage).map_err(ApiError::conflict)?;
     Ok(crate::runner_workspace::preparation::PreparationSource {
         project_id: job.project_id,
         repository_id: record.intent.repository_id,
@@ -2205,8 +2204,7 @@ async fn prepare_workspace(
     let storage_name =
         crate::repository_catalog::local_storage_for_project(pool, job.project_id).await?;
     let repository = if let Some(storage) = storage_name {
-        let name = crate::git_host::validate_repo_name(&storage).map_err(ApiError::conflict)?;
-        let path = config.git_root.join(format!("{name}.git"));
+        let path = config.git_root.join(format!("{storage}.git"));
         if !path.is_dir() {
             return Err(ApiError::conflict("hosted_repository_storage_unavailable"));
         }

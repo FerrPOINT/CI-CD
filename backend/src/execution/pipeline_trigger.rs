@@ -448,7 +448,6 @@ async fn read_local_forge_ci_config(
     git_root: &FsPath,
 ) -> Result<String, ApiError> {
     let name = storage_name
-        .and_then(|name| crate::git_host::validate_repo_name(name).ok())
         .ok_or_else(|| ApiError::conflict("Pipeline recipe requires a local repository"))?;
     let bare_path = git_root.join(format!("{name}.git"));
     let output = tokio::process::Command::new("git")
@@ -472,7 +471,7 @@ async fn resolve_commit_sha(
     git_ref: &str,
     git_root: &FsPath,
 ) -> Option<String> {
-    let name = crate::git_host::validate_repo_name(storage_name?).ok()?;
+    let name = storage_name?;
     let bare_path = git_root.join(format!("{name}.git"));
     if !bare_path.is_dir() {
         return None;

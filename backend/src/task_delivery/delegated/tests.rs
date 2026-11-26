@@ -470,8 +470,9 @@ async fn delivery_pg_retained_variables_current_child_lock_and_http_denial_witho
             .await.expect("namespace guard must not acquire another pool slot").unwrap_err();
         // The fixture deliberately has no process-wide owner configuration.
         // Pool saturation must preserve that fail-closed policy result.
-        assert_eq!(denied.status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(denied.message, "namespace_owner_not_configured");
+        let http = ApiError::from(denied);
+        assert_eq!(http.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(http.message, "namespace_owner_not_configured");
         drop(occupied);
         let (_, actual) = current(&mut tx, &identity, pipeline).await.unwrap();
         assert_eq!(canonical_hash(&actual).unwrap(), canonical_hash(&variables.forge_task_delivery).unwrap());

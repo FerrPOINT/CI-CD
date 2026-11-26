@@ -677,15 +677,17 @@ impl From<crate::namespace::ProjectionError> for ApiError {
     }
 }
 
-impl From<crate::repository_catalog::CatalogWriteError> for ApiError {
-    fn from(error: crate::repository_catalog::CatalogWriteError) -> Self {
-        use crate::repository_catalog::CatalogWriteError;
+impl From<crate::repository_catalog::RepositoryAccessError> for ApiError {
+    fn from(error: crate::repository_catalog::RepositoryAccessError) -> Self {
+        use crate::repository_catalog::RepositoryAccessError;
 
         match error {
-            CatalogWriteError::NotFound => Self::not_found(),
-            CatalogWriteError::ReadOnly => Self::conflict(error.to_string()),
-            CatalogWriteError::Projection(source) => source.into(),
-            CatalogWriteError::Storage(source) => {
+            RepositoryAccessError::NotFound => Self::not_found(),
+            RepositoryAccessError::ReadOnly => Self::conflict(error.to_string()),
+            RepositoryAccessError::InitializationPending => Self::service_unavailable(error.to_string()),
+            RepositoryAccessError::InvalidStorageName(message) => Self::bad_request(message),
+            RepositoryAccessError::Projection(source) => source.into(),
+            RepositoryAccessError::Storage(source) => {
                 crate::repository_catalog::catalog_database_error(source)
             }
         }
@@ -855,6 +857,35 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[test]
+    fn hosted_repository_resolution_keeps_its_http_contract() {
+        use crate::repository_catalog::RepositoryAccessError;
+
+        for (error, status, message) in [
+            (
+                RepositoryAccessError::NotFound,
+                StatusCode::NOT_FOUND,
+                "resource not found",
+            ),
+            (
+                RepositoryAccessError::InitializationPending,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "repository_initialization_pending",
+            ),
+            (
+                RepositoryAccessError::InvalidStorageName(
+                    "repository name must be 1-100 characters".into(),
+                ),
+                StatusCode::BAD_REQUEST,
+                "repository name must be 1-100 characters",
+            ),
+        ] {
+            let response = ApiError::from(error);
+            assert_eq!(response.status, status);
+            assert_eq!(response.message, message);
+        }
     }
 
     #[test]

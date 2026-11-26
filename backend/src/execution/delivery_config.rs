@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     config::SdlcWorkspaceConfig,
-    repository_catalog::{CatalogWriteError, GitOriginError, catalog_write_lease_on_pool},
+    repository_catalog::{RepositoryAccessError, GitOriginError, catalog_write_lease_on_pool},
     request_identity::VerifiedRequestIdentity,
     space_admission::{self, CatalogError, CatalogRead},
 };
@@ -107,7 +107,7 @@ pub(crate) enum DeliveryError {
     #[error(transparent)]
     Storage(#[from] sqlx::Error),
     #[error(transparent)]
-    Catalog(#[from] CatalogWriteError),
+    Catalog(#[from] RepositoryAccessError),
     #[error(transparent)]
     Origin(#[from] GitOriginError),
     #[error(transparent)]
@@ -229,14 +229,14 @@ pub(crate) async fn connect(
     let mut tx = catalog_write_lease_on_pool(admission_pool, repository).await?;
     let (group, state) = store::repository_group_state(&mut tx, repository)
         .await
-        .map_err(CatalogWriteError::Storage)?
+        .map_err(RepositoryAccessError::Storage)?
         .ok_or(DeliveryError::NotFound)?;
     if group.is_some() && state.as_deref() != Some("active") {
-        return Err(CatalogWriteError::ReadOnly.into());
+        return Err(RepositoryAccessError::ReadOnly.into());
     }
     if !store::connect_repository(&mut tx, configuration, repository)
         .await
-        .map_err(CatalogWriteError::Storage)?
+        .map_err(RepositoryAccessError::Storage)?
     {
         return Err(DeliveryError::Conflict("delivery_repository_already_bound"));
     }
@@ -248,7 +248,7 @@ pub(crate) async fn connect(
         identity,
     )
     .await?;
-    tx.commit().await.map_err(CatalogWriteError::Storage)?;
+    tx.commit().await.map_err(RepositoryAccessError::Storage)?;
     Ok(())
 }
 
