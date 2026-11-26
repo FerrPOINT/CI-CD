@@ -436,13 +436,11 @@ async fn check_repo_access(
     let identity =
         crate::authentication::authenticate_bearer(pool, auth_secret, token.trim()).await?;
     let claims = &identity.claims;
-    let method = match operation {
-        GitOperation::Read => "GET",
-        GitOperation::Write => "POST",
+    let required_scope = match operation {
+        GitOperation::Read => "git:read",
+        GitOperation::Write => "git:write",
     };
-    if !crate::central_auth::personal_scope_allows(token.trim(), &claims.token_scopes, method) {
-        return Err(ApiError::forbidden());
-    }
+    identity.require_scope(required_scope)?;
     let global_role = cicd_app::Role::parse(&claims.role).ok_or_else(ApiError::unauthorized)?;
     if visibility.is_none() {
         return Err(ApiError::not_found());
@@ -451,11 +449,6 @@ async fn check_repo_access(
         GitOperation::Read => cicd_app::Role::Viewer,
         GitOperation::Write => cicd_app::Role::Developer,
     };
-    let required_scope = match operation {
-        GitOperation::Read => "git:read",
-        GitOperation::Write => "git:write",
-    };
-    identity.require_scope(required_scope)?;
     let common = if admission_active {
         Some(
             crate::space_admission::repository(

@@ -87,11 +87,7 @@ impl VerifiedRequestIdentity {
                 return Err(IdentityError::Unauthorized);
             }
             let required = if source.is_human() {
-                match required {
-                    "git:read" => "ci-cd:read",
-                    "git:write" => "ci-cd:write",
-                    other => other,
-                }
+                central_application_scope(required)
             } else {
                 required
             };
@@ -116,6 +112,18 @@ impl VerifiedRequestIdentity {
         }
         Ok(())
     }
+
+    /// Reject missing central PAT scopes before HTTP resolves project data.
+    pub(crate) fn require_central_pat_scope(&self, required: &str) -> Result<(), IdentityError> {
+        if self
+            .central
+            .as_ref()
+            .is_some_and(|source| pdlc_auth_core::is_personal_token(&source.context.token))
+        {
+            self.require_scope(required)?;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn bearer_token_has_scope(claims: &AccessClaims, required_scope: &str) -> bool {
@@ -124,11 +132,7 @@ pub(crate) fn bearer_token_has_scope(claims: &AccessClaims, required_scope: &str
         return true;
     }
     let required_scope = if claims.token_id.is_none() {
-        match required_scope {
-            "api:read" | "git:read" => "ci-cd:read",
-            "api:write" | "git:write" => "ci-cd:write",
-            other => other,
-        }
+        central_application_scope(required_scope)
     } else {
         required_scope
     };
@@ -136,6 +140,14 @@ pub(crate) fn bearer_token_has_scope(claims: &AccessClaims, required_scope: &str
         .token_scopes
         .iter()
         .any(|scope| scope == required_scope)
+}
+
+fn central_application_scope(required: &str) -> &str {
+    match required {
+        "api:read" | "git:read" => "ci-cd:read",
+        "api:write" | "git:write" => "ci-cd:write",
+        other => other,
+    }
 }
 
 #[cfg(test)]
@@ -163,6 +175,7 @@ mod tests {
         };
 
         assert!(identity.require_scope("api:read").is_ok());
+        assert!(identity.require_central_pat_scope("api:write").is_ok());
         for scope in ["api:write", "git:read", "ci-cd:read"] {
             assert!(matches!(
                 identity.require_scope(scope),

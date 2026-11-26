@@ -13,19 +13,6 @@ use uuid::Uuid;
 /// Env prefix: CICD_AUTH__CENTRAL_{JWKS_URI,ISSUER,TIMEOUT_SECS}.
 pub static BRIDGE: ServiceBridge = ServiceBridge::for_application("CICD_AUTH__CENTRAL", "ci-cd");
 
-/// Token kind remains explicit even when synthetic local claims have no local token id.
-pub(crate) fn personal_scope_allows(token: &str, scopes: &[String], method: &str) -> bool {
-    !pdlc_auth_core::is_personal_token(token)
-        || scopes.iter().any(|scope| {
-            scope
-                == if matches!(method, "GET" | "HEAD" | "OPTIONS") {
-                    "ci-cd:read"
-                } else {
-                    "ci-cd:write"
-                }
-        })
-}
-
 /// One current SDK identity for human, machine and delegated authentication.
 pub async fn try_verified_central(
     token: &str,
@@ -267,7 +254,53 @@ mod child_expiry_tests {
                     "{case}"
                 );
             }
+            use crate::authentication::BearerCredential;
             use tower::ServiceExt;
+            assert!(matches!(
+                BearerCredential::classify("forge_sat_fixture")
+                    .await
+                    .unwrap(),
+                BearerCredential::Local("forge_sat_fixture")
+            ));
+            assert!(matches!(
+                BearerCredential::classify("cicd_fixture").await.unwrap(),
+                BearerCredential::Local("cicd_fixture")
+                    | BearerCredential::ProductPersonal("cicd_fixture")
+            ));
+            for (mode, denied) in [("read", "write"), ("write", "read")] {
+                let source = try_verified_central(&format!("pdlc_pat_fixture_human_{mode}"))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let identity = crate::request_identity::VerifiedRequestIdentity {
+                    claims: AccessClaims {
+                        sub: SUBJECT.parse().unwrap(),
+                        sid: None,
+                        service_account_name: None,
+                        token_id: None,
+                        token_project_id: None,
+                        token_scopes: source.context.scopes.iter().cloned().collect(),
+                        role: "user".into(),
+                        ver: 0,
+                        iat: 1,
+                        exp: source.lifetime.local_valid_until(),
+                    },
+                    central: Some(source),
+                    product_personal: None,
+                };
+                assert!(
+                    identity
+                        .require_central_pat_scope(&format!("api:{mode}"))
+                        .is_ok()
+                );
+                assert!(
+                    identity
+                        .require_central_pat_scope(&format!("api:{denied}"))
+                        .is_err()
+                );
+                assert!(identity.require_scope(&format!("git:{mode}")).is_ok());
+                assert!(identity.require_scope(&format!("git:{denied}")).is_err());
+            }
             let pool = sqlx::postgres::PgPoolOptions::new()
                 .connect_lazy("postgres://fixture@127.0.0.1/forge")
                 .unwrap();
@@ -283,6 +316,10 @@ mod child_expiry_tests {
                     axum::http::StatusCode::FORBIDDEN,
                 ),
                 ("bearer cicd_fixture", axum::http::StatusCode::UNAUTHORIZED),
+                (
+                    "bearer forge_sat_fixture",
+                    axum::http::StatusCode::UNAUTHORIZED,
+                ),
             ] {
                 let request = axum::http::Request::builder()
                     .uri("/api/v1/projects")
@@ -356,6 +393,15 @@ mod child_expiry_tests {
                                 wire["subject_role"] = json!("user");
                                 wire["expires_at"] = serde_json::Value::Null;
                             }
+                            "Bearer pdlc_pat_fixture_human_read" => {
+                                wire["subject_kind"] = json!("human");
+                                wire["subject_role"] = json!("user");
+                            }
+                            "Bearer pdlc_pat_fixture_human_write" => {
+                                wire["subject_kind"] = json!("human");
+                                wire["subject_role"] = json!("user");
+                                wire["scopes"] = json!(["ci-cd:write"]);
+                            }
                             "Bearer pdlc_pat_fixture_root_missing_bound" => {
                                 wire.as_object_mut().unwrap().remove("expires_at");
                             }
@@ -412,41 +458,8 @@ mod child_expiry_tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        // Sixteen original checks plus one shared bearer and one middleware check.
-        assert_eq!(identity_calls.load(Ordering::SeqCst), 18);
-    }
-}
-
-#[cfg(test)]
-mod personal_scope_tests {
-    use super::*;
-    #[test]
-    fn synthetic_central_pat_claims_do_not_turn_missing_local_token_id_into_git_write() {
-        let token = "pdlc_pat_synthetic";
-        assert!(personal_scope_allows(token, &["ci-cd:read".into()], "GET"));
-        assert!(!personal_scope_allows(
-            token,
-            &["ci-cd:read".into()],
-            "POST"
-        ));
-        assert!(personal_scope_allows(
-            token,
-            &["ci-cd:write".into()],
-            "POST"
-        ));
-        assert!(!personal_scope_allows(
-            token,
-            &["ci-cd:write".into()],
-            "GET"
-        ));
-        assert!(!personal_scope_allows(token, &[], "POST"));
-        assert!(!personal_scope_allows(token, &["api:write".into()], "POST"));
-        assert!(!personal_scope_allows("browser-session", &[], "POST"));
-        assert!(personal_scope_allows(
-            "header.payload.signature",
-            &[],
-            "POST"
-        ));
+        // Eighteen original checks plus two human PAT scope checks.
+        assert_eq!(identity_calls.load(Ordering::SeqCst), 20);
     }
 }
 

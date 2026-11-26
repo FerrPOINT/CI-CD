@@ -59,17 +59,12 @@ pub(crate) async fn bearer_identity(
     auth_secret: &str,
     token: &str,
 ) -> Result<AccessClaims, ApiError> {
-    let service_account = token.starts_with("forge_sat_");
-    if crate::central_auth::application_policy_required()? && !service_account {
+    let opaque_kind = opaque_token_kind(token);
+    if crate::central_auth::application_policy_required()?
+        && !matches!(opaque_kind, Some(OpaqueTokenKind::ServiceAccount))
+    {
         return Err(ApiError::forbidden());
     }
-    let opaque_kind = if service_account {
-        Some(OpaqueTokenKind::ServiceAccount)
-    } else if token.starts_with("cicd_") {
-        Some(OpaqueTokenKind::StandaloneUser)
-    } else {
-        None
-    };
     if let Some(kind) = opaque_kind {
         let identity = store::opaque_token_identity(pool, &auth::hash_token(token), kind)
             .await
@@ -91,6 +86,16 @@ pub(crate) async fn bearer_identity(
     claims.role = current.role;
     claims.ver = current.token_version;
     Ok(claims)
+}
+
+pub(crate) fn opaque_token_kind(token: &str) -> Option<OpaqueTokenKind> {
+    if token.starts_with("forge_sat_") {
+        Some(OpaqueTokenKind::ServiceAccount)
+    } else if token.starts_with("cicd_") {
+        Some(OpaqueTokenKind::StandaloneUser)
+    } else {
+        None
+    }
 }
 
 fn opaque_claims(identity: OpaqueTokenIdentity, issued_at: i64) -> AccessClaims {

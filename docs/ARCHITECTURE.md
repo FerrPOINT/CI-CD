@@ -510,6 +510,9 @@ standalone и токенов service account принадлежат `backend/inf
 Git и доставки. HTTP разбирает заголовок и сохраняет отдельные правила
 маршрутов для делегированных и машинных субъектов. Уже проведённая
 проверка Central Auth повторно используется для того же значения токена.
+Форматы `cicd_` и `forge_sat_` ведут к проверке в Forge. Для подтверждённого
+Central PAT действуют scopes `ci-cd:read` и `ci-cd:write`. Product PAT и
+service-account токены используют свои API/Git scopes и привязку к проекту.
 При подключённом Central Auth подтверждение центральной личности и владельца
 пользовательского PAT выполняют `central_auth` и `product_tokens`.
 `backend/src/request_identity.rs` владеет исходным подтверждением, сроком и

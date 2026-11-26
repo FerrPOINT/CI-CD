@@ -2,8 +2,8 @@
 
 use super::{ApiError, AppState, REQUEST_ID, pool};
 use crate::{
-    authentication::BearerCredential, repository_catalog::repository_scope_allows,
-    request_identity::bearer_token_has_scope,
+    authentication::BearerCredential, local_auth::opaque_token_kind,
+    repository_catalog::repository_scope_allows, request_identity::bearer_token_has_scope,
 };
 use axum::extract::ConnectInfo;
 use axum::extract::State;
@@ -193,7 +193,7 @@ pub(crate) async fn require_auth(
     // Preserve the SDK spelling for Central Auth and the exact native header.
     let bearer = authorization.and_then(pdlc_auth_core::bearer_from_header);
     let exact_bearer = authorization.and_then(|value| value.strip_prefix("Bearer "));
-    let checked = if let Some(token) = bearer.filter(|token| !token.starts_with("cicd_")) {
+    let checked = if let Some(token) = bearer.filter(|token| opaque_token_kind(token).is_none()) {
         let credential = BearerCredential::classify(token).await?;
         if let BearerCredential::Central(verified) = credential {
             let central = &verified.context;
@@ -287,11 +287,7 @@ pub(crate) async fn require_auth(
         authority.restrict_to(deadline);
     }
     let claims = identity.claims.clone();
-    if let Some(token) = bearer
-        && !crate::central_auth::personal_scope_allows(token, &claims.token_scopes, &method)
-    {
-        return Err(ApiError::forbidden());
-    }
+    identity.require_central_pat_scope(api_required_scope(&method))?;
     // Role::parse maps machine principals ("service_account") to the
     // developer class; token scopes still constrain every route.
     let role = cicd_app::Role::parse(&claims.role).ok_or_else(ApiError::unauthorized)?;
@@ -672,12 +668,15 @@ fn pull_token_scopes_allow_only_their_exact_write_routes() {
 }
 
 pub(crate) fn api_token_scope_allows(claims: &cicd_app::auth::AccessClaims, method: &str) -> bool {
-    let required_scope = if matches!(method, "GET" | "HEAD" | "OPTIONS") {
+    bearer_token_has_scope(claims, api_required_scope(method))
+}
+
+fn api_required_scope(method: &str) -> &'static str {
+    if matches!(method, "GET" | "HEAD" | "OPTIONS") {
         "api:read"
     } else {
         "api:write"
-    };
-    bearer_token_has_scope(claims, required_scope)
+    }
 }
 
 pub(crate) fn project_scope_ref(path: &str) -> Option<ProjectScopeRef> {
