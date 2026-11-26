@@ -524,7 +524,9 @@ pub(crate) async fn before_delegated_effect(
             "Task authority expired before publication",
         ));
     }
-    until.map(crate::git_host::GitDeadline::native).transpose()
+    Ok(until
+        .map(crate::git_host::GitDeadline::native)
+        .transpose()?)
 }
 
 /// Verify an already submitted task attempt without claiming or replaying it.

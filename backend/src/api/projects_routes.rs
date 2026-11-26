@@ -3,7 +3,7 @@
 use super::dto::ProjectMembershipInput;
 use super::{ApiError, ApiResult, AppState, PageParams, pool};
 use crate::execution::{
-    project_membership,
+    project_membership::{self, MembershipError},
     projects::{self, CreateProject, ProjectError, UpdateProject},
 };
 use axum::Json;
@@ -22,6 +22,27 @@ impl From<ProjectError> for ApiError {
             ProjectError::NotFound => Self::not_found(),
             ProjectError::Database(error) => Self::internal(error),
             ProjectError::Delete(error) => Self::resource_delete(error),
+        }
+    }
+}
+
+impl From<MembershipError> for ApiError {
+    fn from(error: MembershipError) -> Self {
+        match error {
+            MembershipError::InvalidRole => Self::bad_request(error.to_string()),
+            MembershipError::NotFound => Self::not_found(),
+            MembershipError::UserNotFound => Self::not_found_named("user"),
+            MembershipError::LastMaintainer | MembershipError::AgentBindingRequired => {
+                Self::conflict(error.to_string())
+            }
+            MembershipError::Forbidden => Self::forbidden(),
+            MembershipError::Unavailable => Self::unavailable(),
+            MembershipError::ProjectionRequired
+            | MembershipError::InvalidProjection
+            | MembershipError::AgentUnconfirmed => Self::service_unavailable(error.to_string()),
+            MembershipError::Storage(source) => Self::internal(source),
+            MembershipError::Identity(source) => source.into(),
+            MembershipError::Deadline(source) => source.into(),
         }
     }
 }
@@ -212,6 +233,54 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(response.status(), status, "{role}");
+            let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let (code, message) = if status == StatusCode::BAD_REQUEST {
+                (
+                    "invalid_request",
+                    "role (maintainer, developer, viewer) is required",
+                )
+            } else {
+                ("unavailable", "database is unavailable")
+            };
+            assert_eq!(body["error"]["code"], code, "{role}");
+            assert_eq!(body["error"]["message"], message, "{role}");
+        }
+    }
+
+    #[test]
+    fn membership_operational_errors_keep_their_http_contract() {
+        for (error, status, message) in [
+            (MembershipError::UserNotFound, StatusCode::NOT_FOUND, "user"),
+            (
+                MembershipError::LastMaintainer,
+                StatusCode::CONFLICT,
+                "project must keep at least one maintainer",
+            ),
+            (
+                MembershipError::AgentBindingRequired,
+                StatusCode::CONFLICT,
+                "default_agent_project_binding_required",
+            ),
+            (
+                MembershipError::AgentUnconfirmed,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "default_agent_principal_unconfirmed",
+            ),
+            (
+                MembershipError::Deadline(crate::git_host::DeadlineError::Expired),
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+            ),
+            (
+                MembershipError::Deadline(crate::git_host::DeadlineError::InvalidTimestamp),
+                StatusCode::FORBIDDEN,
+                "forbidden",
+            ),
+        ] {
+            let mapped = ApiError::from(error);
+            assert_eq!(mapped.status, status);
+            assert_eq!(mapped.message, message);
         }
     }
 

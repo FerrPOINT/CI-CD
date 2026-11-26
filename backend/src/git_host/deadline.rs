@@ -19,16 +19,17 @@ pub(crate) struct GitDeadline {
     until: Option<i64>,
 }
 impl GitDeadline {
-    pub(crate) fn native(instant: Instant) -> Result<Self, ApiError> {
+    pub(crate) fn native(instant: Instant) -> Result<Self, DeadlineError> {
         let wall = Utc::now();
         let remaining = instant
             .checked_duration_since(Instant::now())
-            .ok_or_else(ApiError::forbidden)?;
+            .ok_or(DeadlineError::InvalidTimestamp)?;
         let until = wall
             .checked_add_signed(
-                chrono::Duration::from_std(remaining).map_err(|_| ApiError::forbidden())?,
+                chrono::Duration::from_std(remaining)
+                    .map_err(|_| DeadlineError::InvalidTimestamp)?,
             )
-            .ok_or_else(ApiError::forbidden)?
+            .ok_or(DeadlineError::InvalidTimestamp)?
             .timestamp();
         let clock = Self {
             instant: Some(instant),
@@ -390,6 +391,15 @@ async fn output_with_stdout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_deadline_requires_a_current_window() {
+        let past = Instant::now() - Duration::from_secs(1);
+        assert!(matches!(
+            GitDeadline::native(past),
+            Err(DeadlineError::InvalidTimestamp)
+        ));
+    }
 
     #[test]
     fn persistent_transport_preserves_an_independent_finite_owner() {

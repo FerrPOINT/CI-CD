@@ -9,12 +9,47 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
-    api::ApiError, config::SdlcWorkspaceConfig, request_identity::VerifiedRequestIdentity,
+    config::SdlcWorkspaceConfig,
+    git_host::{DeadlineError, GitDeadline},
+    request_identity::{IdentityError, VerifiedRequestIdentity},
 };
 
-pub(crate) async fn list(pool: &PgPool, project: Uuid) -> Result<Vec<ProjectMembership>, ApiError> {
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum MembershipError {
+    #[error("role (maintainer, developer, viewer) is required")]
+    InvalidRole,
+    #[error("project or membership not found")]
+    NotFound,
+    #[error("user not found")]
+    UserNotFound,
+    #[error("project must keep at least one maintainer")]
+    LastMaintainer,
+    #[error("project membership operation is forbidden")]
+    Forbidden,
+    #[error("database is unavailable")]
+    Unavailable,
+    #[error("default_agent_projection_required")]
+    ProjectionRequired,
+    #[error("invalid_default_agent_projection")]
+    InvalidProjection,
+    #[error("default_agent_project_binding_required")]
+    AgentBindingRequired,
+    #[error("default_agent_principal_unconfirmed")]
+    AgentUnconfirmed,
+    #[error(transparent)]
+    Storage(#[from] sqlx::Error),
+    #[error(transparent)]
+    Identity(#[from] IdentityError),
+    #[error(transparent)]
+    Deadline(#[from] DeadlineError),
+}
+
+pub(crate) async fn list(
+    pool: &PgPool,
+    project: Uuid,
+) -> Result<Vec<ProjectMembership>, MembershipError> {
     ensure_project_exists(pool, project).await?;
-    store::list(pool, project).await.map_err(ApiError::internal)
+    Ok(store::list(pool, project).await?)
 }
 
 pub(crate) async fn grant(
@@ -23,33 +58,24 @@ pub(crate) async fn grant(
     user: Uuid,
     role: &str,
     identity: Option<&VerifiedRequestIdentity>,
-) -> Result<ProjectMembership, ApiError> {
+) -> Result<ProjectMembership, MembershipError> {
     let role = role.trim();
     if !matches!(role, "maintainer" | "developer" | "viewer") {
-        return Err(ApiError::bad_request(
-            "role (maintainer, developer, viewer) is required",
-        ));
+        return Err(MembershipError::InvalidRole);
     }
-    let pool = pool.ok_or_else(ApiError::unavailable)?;
-    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    let pool = pool.ok_or(MembershipError::Unavailable)?;
+    let mut tx = pool.begin().await?;
     lock_project(&mut tx, project).await?;
-    if !store::user_exists(&mut tx, user)
-        .await
-        .map_err(ApiError::internal)?
-    {
-        return Err(ApiError::not_found_named("user"));
+    if !store::user_exists(&mut tx, user).await? {
+        return Err(MembershipError::UserNotFound);
     }
 
     let owner = central_machine_membership_owner(&mut tx, identity, user, true).await?;
     if role != "maintainer" {
-        let current = store::role(&mut tx, project, user)
-            .await
-            .map_err(ApiError::internal)?;
+        let current = store::role(&mut tx, project, user).await?;
         ensure_maintainer_remains(&mut tx, project, current.as_deref()).await?;
     }
-    let membership = store::upsert(&mut *tx, project, user, role)
-        .await
-        .map_err(ApiError::internal)?;
+    let membership = store::upsert(&mut *tx, project, user, role).await?;
     let target = format!("{}:{}", membership.user_id, membership.role);
     record_manual_change(
         &mut tx,
@@ -60,7 +86,7 @@ pub(crate) async fn grant(
         &target,
     )
     .await?;
-    tx.commit().await.map_err(ApiError::internal)?;
+    tx.commit().await?;
     Ok(membership)
 }
 
@@ -69,18 +95,15 @@ pub(crate) async fn revoke(
     project: Uuid,
     user: Uuid,
     identity: Option<&VerifiedRequestIdentity>,
-) -> Result<(), ApiError> {
-    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+) -> Result<(), MembershipError> {
+    let mut tx = pool.begin().await?;
     lock_project(&mut tx, project).await?;
     let owner = central_machine_membership_owner(&mut tx, identity, user, false).await?;
     let role = store::role(&mut tx, project, user)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(ApiError::not_found)?;
+        .await?
+        .ok_or(MembershipError::NotFound)?;
     ensure_maintainer_remains(&mut tx, project, Some(&role)).await?;
-    store::delete(&mut tx, project, user)
-        .await
-        .map_err(ApiError::internal)?;
+    store::delete(&mut tx, project, user).await?;
     record_manual_change(
         &mut tx,
         project,
@@ -90,18 +113,18 @@ pub(crate) async fn revoke(
         &user.to_string(),
     )
     .await?;
-    tx.commit().await.map_err(ApiError::internal)
+    tx.commit().await?;
+    Ok(())
 }
 
 async fn lock_project(
     connection: &mut sqlx::PgConnection,
     project: Uuid,
-) -> Result<(), ApiError> {
+) -> Result<(), MembershipError> {
     store::lock_project(connection, project)
-        .await
-        .map_err(ApiError::internal)?
+        .await?
         .then_some(())
-        .ok_or_else(ApiError::not_found)
+        .ok_or(MembershipError::NotFound)
 }
 
 // Both writers hold the project row lock through the check and the write.
@@ -109,30 +132,23 @@ async fn ensure_maintainer_remains(
     connection: &mut sqlx::PgConnection,
     project: Uuid,
     current: Option<&str>,
-) -> Result<(), ApiError> {
-    if current == Some("maintainer")
-        && store::maintainer_count(connection, project)
-            .await
-            .map_err(ApiError::internal)?
-            <= 1
-    {
-        return Err(ApiError::conflict(
-            "project must keep at least one maintainer",
-        ));
+) -> Result<(), MembershipError> {
+    if current == Some("maintainer") && store::maintainer_count(connection, project).await? <= 1 {
+        return Err(MembershipError::LastMaintainer);
     }
     Ok(())
 }
 
-/// Both HTTP mutations audit the affected identity and bind the same authority
+/// Both membership mutations audit the affected identity and bind the same authority
 /// clock before their transaction commits.
 async fn record_manual_change(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     project: Uuid,
     user: Uuid,
-    owner: Option<(Uuid, crate::git_host::GitDeadline)>,
+    owner: Option<(Uuid, GitDeadline)>,
     action: &str,
     target: &str,
-) -> Result<(), ApiError> {
+) -> Result<(), MembershipError> {
     let actor = owner.as_ref().map(|(actor, _)| *actor);
     let audit_actor = match actor {
         Some(actor) => format!("{actor}:{target}"),
@@ -151,20 +167,16 @@ async fn record_manual_change(
         Some(&audit_actor),
         Some(serde_json::json!(identity_refs)),
     )
-    .await
-    .map_err(ApiError::internal)?;
+    .await?;
     if let Some((_, clock)) = owner {
         clock.bind_commit_clock(tx).await?;
     }
     Ok(())
 }
 
-async fn ensure_project_exists(pool: &PgPool, project: Uuid) -> Result<(), ApiError> {
-    if !cicd_infra::projects::project_exists(pool, project)
-        .await
-        .map_err(ApiError::internal)?
-    {
-        return Err(ApiError::not_found());
+async fn ensure_project_exists(pool: &PgPool, project: Uuid) -> Result<(), MembershipError> {
+    if !cicd_infra::projects::project_exists(pool, project).await? {
+        return Err(MembershipError::NotFound);
     }
     Ok(())
 }
@@ -196,26 +208,28 @@ async fn central_machine_membership_owner(
     identity: Option<&VerifiedRequestIdentity>,
     target: Uuid,
     grant: bool,
-) -> Result<Option<(Uuid, crate::git_host::GitDeadline)>, ApiError> {
+) -> Result<Option<(Uuid, GitDeadline)>, MembershipError> {
     if std::env::var_os("CICD_AUTH__CENTRAL_JWKS_URI").is_none() {
         return Ok(None);
     }
-    let identity = identity.ok_or_else(ApiError::forbidden)?;
-    let central = identity.central.as_ref().ok_or_else(ApiError::forbidden)?;
+    let identity = identity.ok_or(MembershipError::Forbidden)?;
+    let central = identity
+        .central
+        .as_ref()
+        .ok_or(MembershipError::Forbidden)?;
     if identity.product_personal.is_some()
         || identity.claims.service_account_name.is_some()
         || identity.claims.role == "service_account"
         || !central.is_human()
         || identity.claims.sub == target
     {
-        return Err(ApiError::forbidden());
+        return Err(MembershipError::Forbidden);
     }
     identity.require_scope("ci-cd:write")?;
     let (kind, enabled, subject): (String, bool, Option<String>) =
         store::lock_target(&mut *tx, target)
-            .await
-            .map_err(ApiError::internal)?
-            .ok_or_else(|| ApiError::not_found_named("user"))?;
+            .await?
+            .ok_or(MembershipError::UserNotFound)?;
     let subject = subject.as_deref().and_then(|value| {
         Uuid::parse_str(value)
             .ok()
@@ -226,12 +240,12 @@ async fn central_machine_membership_owner(
         || subject.is_none()
         || subject.is_some_and(|id| id.to_string() == central.context.user_id)
     {
-        return Err(ApiError::forbidden());
+        return Err(MembershipError::Forbidden);
     }
-    let clock = crate::git_host::GitDeadline::native(
+    let clock = GitDeadline::native(
         identity
             .original_deadline()?
-            .ok_or_else(ApiError::forbidden)?,
+            .ok_or(MembershipError::Forbidden)?,
     )?;
     Ok(Some((identity.claims.sub, clock)))
 }
@@ -239,7 +253,7 @@ async fn central_machine_membership_owner(
 fn default_agent_subjects(
     raw: Option<&str>,
     required: bool,
-) -> Result<std::collections::BTreeMap<Uuid, String>, ApiError> {
+) -> Result<std::collections::BTreeMap<Uuid, String>, MembershipError> {
     use serde::de::{MapAccess, Visitor};
     struct Subjects;
     impl<'de> Visitor<'de> for Subjects {
@@ -274,23 +288,19 @@ fn default_agent_subjects(
     }
     let Some(raw) = raw else {
         return if required {
-            Err(ApiError::service_unavailable(
-                "default_agent_projection_required",
-            ))
+            Err(MembershipError::ProjectionRequired)
         } else {
             Ok(std::collections::BTreeMap::new())
         };
     };
     let mut input = serde_json::Deserializer::from_str(raw);
     let result = serde::Deserializer::deserialize_map(&mut input, Subjects)
-        .map_err(|_| ApiError::service_unavailable("invalid_default_agent_projection"))?;
+        .map_err(|_| MembershipError::InvalidProjection)?;
     input
         .end()
-        .map_err(|_| ApiError::service_unavailable("invalid_default_agent_projection"))?;
+        .map_err(|_| MembershipError::InvalidProjection)?;
     if result.is_empty() {
-        return Err(ApiError::service_unavailable(
-            "default_agent_projection_required",
-        ));
+        return Err(MembershipError::ProjectionRequired);
     }
     Ok(result)
 }
@@ -310,15 +320,12 @@ pub(crate) async fn enroll_default_agents(
     project: Uuid,
     repository: Uuid,
     identity: Option<&VerifiedRequestIdentity>,
-) -> Result<(), ApiError> {
-    let raw = std::env::var("CICD_DEFAULT_AGENT_SUBJECTS_JSON")
-        .map(Some)
-        .or_else(|error| match error {
-            std::env::VarError::NotPresent => Ok(None),
-            _ => Err(ApiError::service_unavailable(
-                "invalid_default_agent_projection",
-            )),
-        })?;
+) -> Result<(), MembershipError> {
+    let raw = match std::env::var("CICD_DEFAULT_AGENT_SUBJECTS_JSON") {
+        Ok(raw) => Some(raw),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => return Err(MembershipError::InvalidProjection),
+    };
     let subjects = default_agent_subjects(
         raw.as_deref(),
         config.tracker_read_url.is_some() || config.operation_subject.is_some(),
@@ -326,36 +333,29 @@ pub(crate) async fn enroll_default_agents(
     if subjects.is_empty() {
         return Ok(());
     }
-    let identity = identity.ok_or_else(ApiError::forbidden)?;
+    let identity = identity.ok_or(MembershipError::Forbidden)?;
     if identity.claims.role == "service_account" || identity.claims.service_account_name.is_some() {
-        return Err(ApiError::forbidden());
+        return Err(MembershipError::Forbidden);
     }
     identity.require_scope("ci-cd:write")?;
-    let human = store::read_actor(&mut *tx, identity.claims.sub, project)
-        .await
-        .map_err(ApiError::internal)?;
+    let human = store::read_actor(&mut *tx, identity.claims.sub, project).await?;
     if !human.is_some_and(|(enabled, kind, role)| {
         enabled
             && kind != "service_account"
             && (role == "maintainer"
                 || matches!(identity.claims.role.as_str(), "admin" | "maintainer"))
     }) {
-        return Err(ApiError::forbidden());
+        return Err(MembershipError::Forbidden);
     }
-    let binding = store::lock_binding(&mut *tx, project, repository)
-        .await
-        .map_err(ApiError::internal)?;
-    binding.ok_or_else(|| ApiError::conflict("default_agent_project_binding_required"))?;
+    store::lock_binding(&mut *tx, project, repository)
+        .await?
+        .ok_or(MembershipError::AgentBindingRequired)?;
     for (subject, profession) in subjects {
         let user = store::lock_agent(&mut *tx, subject)
-            .await
-            .map_err(ApiError::internal)?;
-        let user = user
-            .ok_or_else(|| ApiError::service_unavailable("default_agent_principal_unconfirmed"))?;
+            .await?
+            .ok_or(MembershipError::AgentUnconfirmed)?;
         let role = default_agent_project_role(&profession);
-        let changed = store::upsert_default_agent(&mut *tx, project, user, role)
-            .await
-            .map_err(ApiError::internal)?;
+        let changed = store::upsert_default_agent(&mut *tx, project, user, role).await?;
         if changed {
             audit_log::append(
                 &mut **tx,
@@ -365,19 +365,19 @@ pub(crate) async fn enroll_default_agents(
                 Some(&format!("{}:{user}:{role}", identity.claims.sub)),
                 Some(serde_json::json!([{"kind":"local_user_id","alias":user}])),
             )
-            .await
-            .map_err(ApiError::internal)?;
+            .await?;
         }
     }
     let clock = match identity.central.as_ref() {
-        Some(central) => crate::git_host::GitDeadline::identity(central),
-        None => crate::git_host::GitDeadline::native(
+        Some(central) => GitDeadline::identity(central),
+        None => GitDeadline::native(
             identity
                 .original_deadline()?
-                .ok_or_else(ApiError::forbidden)?,
+                .ok_or(MembershipError::Forbidden)?,
         )?,
     };
-    clock.bind_commit_clock(tx).await.map_err(ApiError::from)
+    clock.bind_commit_clock(tx).await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -395,18 +395,29 @@ mod tests {
     #[test]
     fn default_agent_projection_requires_installed_subjects_and_rejects_invalid_map() {
         assert!(default_agent_subjects(None, false).unwrap().is_empty());
-        assert!(default_agent_subjects(None, true).is_err());
+        for raw in [None, Some("{}")] {
+            assert!(matches!(
+                default_agent_subjects(raw, true),
+                Err(MembershipError::ProjectionRequired)
+            ));
+        }
         let subject = Uuid::new_v4();
         for raw in [
-            "{}".to_owned(),
             "[]".to_owned(),
             format!(r#"{{"{subject}":"reviewer","{subject}":"developer"}}"#),
             format!(r#"{{"{}":"reviewer"}}"#, Uuid::nil()),
             format!(r#"{{"{}":"reviewer"}}"#, subject.simple()),
             format!(r#"{{"{subject}":"Reviewer"}}"#),
             format!(r#"{{"{subject}":""}}"#),
+            format!(r#"{{"{subject}":"reviewer"}} true"#),
         ] {
-            assert!(default_agent_subjects(Some(&raw), true).is_err(), "{raw}");
+            assert!(
+                matches!(
+                    default_agent_subjects(Some(&raw), true),
+                    Err(MembershipError::InvalidProjection)
+                ),
+                "{raw}"
+            );
         }
     }
 
