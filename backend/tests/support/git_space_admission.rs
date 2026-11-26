@@ -47,6 +47,12 @@ async fn attach(
         .execute(pool)
         .await
         .unwrap();
+    sqlx::query("INSERT INTO repository_aliases(alias,repository_id) VALUES($1,$2)")
+        .bind(format!("{slug}/repository"))
+        .bind(repository)
+        .execute(pool)
+        .await
+        .unwrap();
     let command = SpaceOwnerCommandV2 {
         schema_version: 2,
         space: space.clone(),
@@ -711,7 +717,7 @@ pub(super) async fn verify(
         "obsolete header is not common admission"
     );
     assert_eq!(
-        http.post(format!("{origin}/git/{other_public}/git-upload-pack"))
+        http.post(format!("{origin}/git/{other_name}/git-upload-pack"))
             .bearer_auth("pdlc_pat_fixture_product_roles")
             .header("content-type", "application/x-git-upload-pack-request")
             .body("0000")
