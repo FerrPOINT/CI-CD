@@ -424,9 +424,10 @@ pub async fn evidence(
          JOIN repository_catalog r ON r.id=l.repository_id
          LEFT JOIN forge_space_catalog c ON c.group_id=r.group_id
          WHERE l.tracker_instance_id=$1 AND l.task_id=$2 AND l.registry_instance_id=$3 AND l.namespace_id=$4
-         ORDER BY p.created_at DESC,p.id LIMIT 10 OFFSET $5",
+         ORDER BY p.created_at DESC,p.id LIMIT $5 OFFSET $6",
     )
     .bind(tracker).bind(task).bind(registry_instance_id).bind(space_id)
+    .bind(query.limit(10)?)
     .bind(i64::from(query.offset.unwrap_or(0))).fetch_all(pool).await.map_err(ApiError::internal)?;
     let instance = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?;
     let mut items = Vec::new();
