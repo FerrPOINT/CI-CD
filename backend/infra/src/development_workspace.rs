@@ -120,10 +120,7 @@ pub async fn list(
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<Workspace>, i64), Error> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = crate::read_snapshot(pool).await?;
     let total =
         sqlx::query_scalar("SELECT count(*) FROM development_workspaces WHERE project_id=$1")
             .bind(project)

@@ -1,7 +1,7 @@
 //! PostgreSQL ownership and membership lookups for project-scoped access.
 
 use cicd_app::Role;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +17,25 @@ pub enum ProjectResource {
     Webhook(Uuid),
     OutboxDelivery(Uuid),
     DevelopmentWorkspace(Uuid),
+}
+
+pub async fn repository_in_view(
+    snapshot: &mut PgConnection,
+    repository_id: Uuid,
+    allowed_groups: &[Uuid],
+    (view_groups, view_repositories): (Option<&[Uuid]>, Option<&[Uuid]>),
+) -> Result<bool, sqlx::Error> {
+    let predicate = view_repository_predicate(3, 4);
+    sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT 1 FROM repository_catalog r
+            WHERE r.id=$1 AND r.group_id=ANY($2::uuid[]) AND {predicate})"
+    ))
+    .bind(repository_id)
+    .bind(allowed_groups)
+    .bind(view_groups)
+    .bind(view_repositories)
+    .fetch_one(snapshot)
+    .await
 }
 
 pub async fn project_for_resource(

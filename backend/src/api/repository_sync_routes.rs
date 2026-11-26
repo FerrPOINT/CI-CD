@@ -194,7 +194,7 @@ pub(crate) async fn list(
     let admitted_groups = if enforced { groups } else { None };
     let view_groups = if scoped { groups } else { None };
     let bindings = admission.as_ref().map_or((None, None), |scope| scope.view_bindings());
-    let mut tx = crate::workspace_spaces::view_snapshot(pool).await?;
+    let mut tx = cicd_infra::read_snapshot(pool).await.map_err(ApiError::internal)?;
     if let Some(expected) = candidates.as_deref() {
         let actual = filter.repository_candidates(
             &mut *tx, access.project_id, selected_spaces, crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE,
@@ -435,9 +435,11 @@ pub(crate) async fn runs(
             &sync_store.pool, &identity, view, Some(vec![id]),
         ).await?)
     } else { None };
-    let mut tx = crate::workspace_spaces::view_snapshot(&sync_store.pool).await?;
+    let mut tx = cicd_infra::read_snapshot(&sync_store.pool).await.map_err(ApiError::internal)?;
     let included = if let Some(catalog) = &catalog {
-        crate::workspace_spaces::repository_in_view(&mut tx, id, catalog).await?
+        cicd_infra::project_access::repository_in_view(
+            &mut tx, id, &catalog.groups, catalog.view_bindings(),
+        ).await.map_err(ApiError::internal)?
     } else {
         true
     };

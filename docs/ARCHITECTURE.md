@@ -391,6 +391,19 @@ unit-тестами.
 `scoped_api_tokens_limit_project_routes_and_soft_revoke` и
 `service_account_tokens_authenticate_as_machine_principal`.
 
+### Сводка пространств и снимок каталога
+
+`backend/src/workspace_spaces.rs` подтверждает область чтения общей сводки
+и сводки пространства. Запросы счётчиков и чтение группы пространства
+принадлежат `backend/infra/src/workspace_spaces.rs`. SQLx сопоставляет колонки
+с полями сводки. Проверка вхождения репозитория в выбранную область находится
+рядом с предикатом доступа в `backend/infra/src/project_access.rs`.
+
+Каталоги, журнал синхронизаций, delivery-конфигурации и список рабочих окружений
+открывают снимок через `cicd_infra::read_snapshot` с `REPEATABLE READ, READ ONLY`.
+Основной вход, чужое пространство и фильтр сводки покрывает интеграционный
+сценарий `current_owner_and_product_scopes_govern_real_git_and_direct_api`.
+
 ### Квитанция рабочего окружения и свидетельства кандидата
 
 `backend/src/api/sdlc_workspace.rs` разбирает HTTP и передаёт запрос

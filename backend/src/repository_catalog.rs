@@ -129,7 +129,7 @@ async fn read_page(
             }
         }
     }
-    let mut tx = crate::workspace_spaces::view_snapshot(pool).await?;
+    let mut tx = cicd_infra::read_snapshot(pool).await.map_err(ApiError::internal)?;
     if let Some(expected) = repository_ids.as_deref() {
         crate::workspace_spaces::check_repository_candidates(
             expected, &probe().fetch_all(&mut *tx).await.map_err(catalog_database_error)?,

@@ -50,7 +50,7 @@ pub(crate) async fn list(
     } else {
         Some(workspace_spaces::view_catalog(pool, identity, selection, repository_ids.clone()).await?)
     };
-    let mut tx = workspace_spaces::view_snapshot(pool).await?;
+    let mut tx = cicd_infra::read_snapshot(pool).await.map_err(ApiError::internal)?;
     if let Some(expected) = repository_ids.as_deref() {
         let actual = store::repository_candidates(&mut *tx, filters, candidate_scope, probe_limit)
             .await

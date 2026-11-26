@@ -17,6 +17,15 @@ mod repository_sync_schedule;
 pub mod sdlc_workspace;
 pub mod secrets;
 pub mod sync_git;
+pub mod workspace_spaces;
+
+pub async fn read_snapshot(pool: &PgPool) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
 
 /// Hook the host wires at startup to wake embedded runners after enqueue.
 /// Defaults to no-op so the crate stays transport-agnostic; the server crate
