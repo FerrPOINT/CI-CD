@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { NamespaceLink as Link } from '@pdlc/ui/ui'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PipelinesPage } from './index'
+import { ApiError } from '@/api/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 vi.mock('@/api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/client')>()),
@@ -10,8 +11,7 @@ vi.mock('@/api/client', async (importOriginal) => ({
 }))
 
 const mocks = vi.hoisted(() => ({
-  usePipelines: vi.fn(),
-  refetch: vi.fn(),
+  listPipelines: vi.fn(),
   trigger: vi.fn(),
 }))
 
@@ -25,7 +25,7 @@ vi.mock('@/api/hooks', () => ({
   useProjects: () => ({
     data: [{ id: 'project-1', name: 'Project 01', default_branch: 'main' }],
   }),
-  usePipelines: mocks.usePipelines,
+  listPipelines: mocks.listPipelines,
   useTriggerPipeline: () => ({ mutate: mocks.trigger, isPending: false }),
 }))
 vi.mock('@pdlc/ui/ui', async (importOriginal) => ({...(await importOriginal<typeof import('@pdlc/ui/ui')>()),...await (() => ({ toast: { success: vi.fn(), error: vi.fn() } }))()}))
@@ -45,7 +45,7 @@ function pipeline(index: number) {
 function setup() {
   render(
     <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      client={new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })}
     >
       <MemoryRouter initialEntries={['/delivery-configs/project-1/pipelines']}>
         <Routes>
@@ -65,7 +65,7 @@ function setup() {
   )
 }
 
-afterEach(() => vi.clearAllMocks())
+afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals() })
 
 describe('PipelinesPage', () => {
   it.each([
@@ -75,56 +75,41 @@ describe('PipelinesPage', () => {
     ['failed', 'danger'],
     ['canceled', 'muted'],
     ['future_state', 'neutral'],
-  ])('preserves %s while delegating its semantic tone to Base', (status, tone) => {
-    mocks.usePipelines.mockReturnValue({data:[{...pipeline(1),status}],isLoading:false,error:null,refetch:mocks.refetch});
-    setup();
-    const label = screen.getByText(`pipelines.${status}`);
-    expect(label).toHaveAttribute('data-tone', tone);
-    expect(label).toHaveAttribute('data-appearance', 'inline');
-    expect(label.closest('a')).toHaveAttribute('href', `/pipelines/${pipeline(1).id}`);
-    expect(mocks.trigger).not.toHaveBeenCalled();
-  });
-  it('shows 20 runs and fetches the next server page', () => {
-    mocks.usePipelines.mockImplementation((_projectId: string, page: number) => ({
-      data:
-        page === 0 ? Array.from({ length: 21 }, (_, index) => pipeline(index + 1)) : [pipeline(21)],
-      isLoading: false,
-      isFetching: false,
-      error: null,
-      refetch: mocks.refetch,
-    }))
+  ])('preserves %s while delegating its semantic tone to Base', async (status, tone) => {
+    mocks.listPipelines.mockResolvedValue([{...pipeline(1),status}])
+    setup()
+    const label = await screen.findByText(`pipelines.${status}`)
+    expect(label).toHaveAttribute('data-tone', tone)
+    expect(label).toHaveAttribute('data-appearance', 'inline')
+    expect(label.closest('a')).toHaveAttribute('href', `/pipelines/${pipeline(1).id}`)
+    expect(mocks.trigger).not.toHaveBeenCalled()
+  })
+  it('shows 20 runs and fetches the next server page', async () => {
+    vi.stubGlobal('innerHeight', 1480)
+    const rows = Array.from({ length: 21 }, (_, index) => pipeline(index + 1))
+    mocks.listPipelines.mockImplementation(async (_project: string, limit: number, offset: number) => rows.slice(offset, offset + limit))
     setup()
 
-    expect(screen.getAllByRole('link', { name: /#000000/ })).toHaveLength(20)
-    expect(screen.getByText('pipelines.page 1')).toBeInTheDocument()
+    expect(await screen.findAllByRole('link', { name: /#000000/ })).toHaveLength(20)
+    expect(mocks.listPipelines.mock.lastCall?.slice(0, 3)).toEqual(['project-1', 21, 0])
     fireEvent.click(screen.getByRole('button', { name: 'projects.next' }))
-    expect(mocks.usePipelines).toHaveBeenLastCalledWith('project-1', 1, 20, '')
-    expect(screen.getAllByRole('link', { name: /#000000/ })).toHaveLength(1)
+    await waitFor(() => expect(mocks.listPipelines.mock.lastCall?.slice(0, 3)).toEqual(['project-1', 21, 20]))
+    expect(await screen.findAllByRole('link', { name: /#000000/ })).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'projects.next' })).toBeDisabled()
   })
 
-  it('starts from the first page when the project changes', () => {
-    mocks.usePipelines.mockImplementation(() => ({
-      data: Array.from({ length: 21 }, (_, index) => pipeline(index + 1)),
-      isLoading: false,
-      isFetching: false,
-      error: null,
-      refetch: mocks.refetch,
-    }))
+  it('starts from the first page when the project changes', async () => {
+    vi.stubGlobal('innerHeight', 1480)
+    const rows = Array.from({ length: 21 }, (_, index) => pipeline(index + 1))
+    mocks.listPipelines.mockImplementation(async (_project: string, limit: number, offset: number) => rows.slice(offset, offset + limit))
     setup()
-    fireEvent.click(screen.getByRole('button', { name: 'projects.next' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'projects.next' }))
     fireEvent.click(screen.getByRole('link', { name: 'Switch project' }))
-    expect(mocks.usePipelines).toHaveBeenLastCalledWith('project-2', 0, 20, '')
+    await waitFor(() => expect(mocks.listPipelines.mock.lastCall?.slice(0, 3)).toEqual(['project-2', 21, 0]))
   })
 
   it('opens a newly triggered pipeline instead of leaving the user in the list', () => {
-    mocks.usePipelines.mockReturnValue({
-      data: [],
-      isLoading: false,
-      isFetching: false,
-      error: null,
-      refetch: mocks.refetch,
-    })
+    mocks.listPipelines.mockResolvedValue([])
     mocks.trigger.mockImplementation(
       (_gitRef: string, callbacks: { onSuccess: (value: unknown) => void }) =>
         callbacks.onSuccess({ pipeline: { id: 'new-pipeline' } }),
@@ -142,19 +127,15 @@ describe('PipelinesPage', () => {
     expect(screen.getByText('Created pipeline')).toBeInTheDocument()
   })
 
-  it('offers retry when the run list fails to load', () => {
-    mocks.usePipelines.mockReturnValue({
-      data: undefined,
-      isLoading: false,
-      isFetching: false,
-      error: new Error('offline'),
-      refetch: mocks.refetch,
-    })
+  it('offers retry when the run list fails to load', async () => {
+    mocks.listPipelines.mockRejectedValue(new ApiError({ kind: 'api', status: 503, message: 'offline' }))
     setup()
-    expect(screen.getByRole('alert')).toHaveTextContent('baseUi.readError')
+    expect(await screen.findByRole('alert')).toHaveTextContent('baseUi.readError')
     expect(screen.queryByText('offline')).not.toBeInTheDocument()
     expect(screen.queryByText('common.empty')).not.toBeInTheDocument()
+    mocks.listPipelines.mockResolvedValue([pipeline(1)])
     fireEvent.click(screen.getByRole('button', { name: 'common.retry' }))
-    expect(mocks.refetch).toHaveBeenCalledOnce()
+    expect(await screen.findByText('pipelines.running')).toBeInTheDocument()
+    expect(mocks.listPipelines.mock.lastCall?.slice(0, 3)).toEqual(['project-1', 10, 0])
   })
 })

@@ -144,8 +144,10 @@ afterEach(() => {
 describe("app router smoke", () => {
   it("keeps PR diff navigation on the current public name, not stored history", async () => {
     renderRoute(`/repositories/${repoName}/pulls/7`);
-    expect(await screen.findByRole("link", { name: "pulls.viewDiff" }))
-      .toHaveAttribute("href", `/repositories/${repoName}/pulls/7?view=diff`);
+    const link = await screen.findByRole("link", { name: "pulls.viewDiff" });
+    const target = new URL(link.getAttribute("href")!, "https://fixture.invalid");
+    expect(target.pathname).toBe(`/repositories/${repoName}/pulls/7`);
+    expect(target.searchParams.get("view")).toBe("diff");
   });
   it.each(["pipelines", "secrets", "environments", "schedules", "webhooks", "reports"])(
     "rejects the retired project configuration route %s",

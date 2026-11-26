@@ -4,8 +4,10 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/api/client'
 import { RepositoriesPage } from './index'
-vi.mock('@/api/client', () => ({
-  apiRetry: () => false, api: vi.fn() }))
+vi.mock('@/api/client', async (original) => ({
+  ...(await original<object>()),
+  apiRetry: () => false, api: vi.fn(),
+}))
 afterEach(() => {
   cleanup()
   vi.resetAllMocks()

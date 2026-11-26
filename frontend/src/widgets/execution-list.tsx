@@ -87,6 +87,7 @@ export function ExecutionList({
       );
     },
     retainOnRefreshFailure: !view,
+    retry: false,
     isActive: (row) => ["queued", "running", "pending"].includes(row.status),
     onOffsetChange: (offset) => setParams((current) => {
       const next = new URLSearchParams(current);

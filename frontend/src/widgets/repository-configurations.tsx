@@ -272,6 +272,7 @@ function AdministrativeRepositoryConfigurations({
         )}
         <AdaptivePageNavigation
           {...configs.navigation}
+          hideSinglePage
           className="mt-auto"
           summary={`Найдено ${configs.total}`}
           label="Страницы CI-конфигураций"

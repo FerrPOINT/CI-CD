@@ -68,7 +68,7 @@ it.each(['pipelines', 'deployments'])(
       ),
     )
     expect(api).toHaveBeenCalledWith(
-      `/catalog/repositories/${repository}/${tab}?limit=50&offset=0`,
+      `/catalog/repositories/${repository}/${tab}?limit=9&offset=0`,
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     )
     expect(vi.mocked(api).mock.calls.map(([path]) => path)).not.toContain(
@@ -93,7 +93,7 @@ it('drops deployment-only filters when navigating to repository pipelines', asyn
   mount(namespace, 'deployments', '&environment_id=env&approval_state=pending')
   await screen.findByRole('heading', { name: 'project/api' })
   fireEvent.click(screen.getByRole('link', { name: 'Пайплайны' }))
-  await waitFor(() => expect(api).toHaveBeenCalledWith(`/catalog/repositories/${repository}/pipelines?limit=50&offset=0`, expect.objectContaining({ signal: expect.any(AbortSignal) })))
+  await waitFor(() => expect(api).toHaveBeenCalledWith(`/catalog/repositories/${repository}/pipelines?limit=9&offset=0`, expect.objectContaining({ signal: expect.any(AbortSignal) })))
   expect(vi.mocked(api).mock.calls.filter(([path]) => path.includes('/pipelines?')).every(([path]) => !path.includes('environment_id') && !path.includes('approval_state'))).toBe(true)
 })
 
