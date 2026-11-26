@@ -16,15 +16,12 @@ import { api } from "@/api/client";
 import { useViewSearch } from "@pdlc/ui/lib";
 import { transportViewSelection } from "@pdlc/ui/lib";
 import type { components } from "@/api/schema";
+import { useRunnerSummary } from "@/features/runner-inventory";
 import { ExecutionList } from "@/widgets/execution-list";
 
-import type { Runner } from "@/api/types";
 export function DashboardPage() {
   const view = useViewSearch();
-  const runners = useQuery({
-    queryKey: ["runners"],
-    queryFn: ({ signal }) => api<Runner[]>("/runners", { signal }),
-  });
+  const runners = useRunnerSummary();
   const summary = useQuery({
     queryKey: ["workspace-summary", view],
     queryFn: ({ signal }) =>

@@ -571,8 +571,10 @@ DevOps вызывают этот модуль после проверки исх
 
 ### Реестр runner-ов
 
-Ручной реестр проходит от страницы `frontend/src/pages/runners` через
-`/api/v1/runners` к `backend/src/api/runner_inventory_routes.rs`.
+Страница реестра `frontend/src/pages/runners` и сводка Dashboard используют
+публичный вход `frontend/src/features/runner-inventory`. Модуль владеет
+запросами к `/runners` и общей инвалидацией их кеша. На сервере маршруты
+`/api/v1/runners` находятся в `backend/src/api/runner_inventory_routes.rs`.
 Применимость статуса и транзакции регистрации и удаления принадлежат
 `backend/src/execution/runner_inventory.rs`. Запросы к PostgreSQL находятся
 в `backend/infra/src/runner_inventory.rs`. Изменение реестра и запись аудита

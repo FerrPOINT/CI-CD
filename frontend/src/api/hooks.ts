@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
-import { useOffsetResults } from '@/shared/lib/offset-results'
 import { sessionRevision } from './auth'
 import { api, apiRetry, authenticatedFetch } from './client'
 import { invalidateExecutionViews, pipelineListKey } from './execution-cache'
+import { usePlatformResults, type ResourceListOptions } from './platform-results'
 import type {
   TreeEntry,
   BlobContent,
@@ -29,7 +29,6 @@ import type {
   RequeuedOutboxDelivery,
   Repository,
   RepositoryRef,
-  Runner,
   Schedule,
   SecretMetadata,
   Status,
@@ -237,7 +236,6 @@ export function useRepositoryTags(repo: string | undefined, options: { limit?: n
 // --- Platform hooks ---
 
 const PLATFORM_KEYS = {
-  runners: ['runners'] as const,
   secrets: (projectId: string) => ['secrets', projectId] as const,
   artifacts: (jobId: string) => ['artifacts', jobId] as const,
   environments: (projectId: string) => ['environments', projectId] as const,
@@ -254,70 +252,6 @@ const PLATFORM_KEYS = {
 
 export function browserNotificationStreamEnabled(): boolean {
   return typeof window !== 'undefined' && !window.navigator.userAgent.toLowerCase().includes('jsdom')
-}
-
-type ResourceListOptions = {
-  search: string;
-  status?: string;
-  anchor: number;
-  onOffsetChange: (offset: number) => void;
-  parameters?: Record<string, string>;
-};
-
-function usePlatformResults<T extends { id: string }>(
-  key: readonly unknown[],
-  path: string,
-  options: ResourceListOptions,
-  rowHeight: number,
-  enabled = true,
-  refetchInterval?: number,
-) {
-  const { search, status, anchor, onOffsetChange, parameters } = options;
-  const q = search.trim();
-  const { ref, minHeight, ...results } = useOffsetResults({
-    key: [...key, q, status, parameters],
-    anchor,
-    rowHeight,
-    enabled,
-    retry: false,
-    onOffsetChange,
-    refetchInterval,
-    load: async (size, offset, signal) => {
-      const query = new URLSearchParams({ limit: String(size + 1), offset: String(offset), q, ...parameters });
-      if (status && status !== 'all') query.set('status', status);
-      const items = await api<T[]>(`${path}?${query}`, { signal });
-      return { items: items.slice(0, size), hasNext: items.length > size };
-    },
-  });
-
-  useEffect(() => {
-    if (!results.navigation.mobile && results.first && results.first.items.length === 0 && results.offset > 0) {
-      onOffsetChange(Math.max(0, results.offset - results.size));
-    }
-  }, [onOffsetChange, results.first, results.navigation.mobile, results.offset, results.size]);
-
-  return { ref, minHeight, ...results };
-}
-
-export function useRunners(options: ResourceListOptions) {
-  return usePlatformResults<Runner>(PLATFORM_KEYS.runners, '/runners', options, 88, true, 30_000);
-}
-
-export function useRegisterRunner() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (input: { name: string; tags?: string[] }) =>
-      api<Runner>('/runners', { method: 'POST', body: JSON.stringify(input) }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: PLATFORM_KEYS.runners }),
-  })
-}
-
-export function useDeleteRunner() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (id: string) => api<{ deleted: string }>(`/runners/${id}`, { method: 'DELETE' }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: PLATFORM_KEYS.runners }),
-  })
 }
 
 export function useSecrets(projectId: string | undefined, options: ResourceListOptions) {
