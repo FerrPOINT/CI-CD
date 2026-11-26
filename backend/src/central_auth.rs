@@ -71,10 +71,17 @@ pub async fn link_central_user(
     pool: &PgPool,
     verified: &pdlc_auth_core::service_bridge::VerifiedCentralToken,
 ) -> Result<AccessClaims, crate::api::ApiError> {
+    let ctx = &verified.context;
+    if !verified.is_human()
+        || crate::namespace::registered_machine(&ctx.user_id)
+        || crate::delegated_credentials::has_grant(ctx)
+        || crate::delegated_credentials::configured_subject(&ctx.user_id)
+    {
+        return Err(crate::api::ApiError::forbidden());
+    }
     if !verified.lifetime.is_current() {
         return Err(crate::api::ApiError::unauthorized());
     }
-    let ctx = &verified.context;
     let personal = pdlc_auth_core::is_personal_token(&ctx.token);
     // Reject an unrelated/empty PAT before creating or touching its local user.
     if personal
@@ -82,13 +89,6 @@ pub async fn link_central_user(
             .scopes
             .iter()
             .any(|scope| matches!(scope.as_str(), "ci-cd:read" | "ci-cd:write"))
-    {
-        return Err(crate::api::ApiError::forbidden());
-    }
-    if !verified.is_human()
-        || crate::namespace::registered_machine(&ctx.user_id)
-        || crate::delegated_credentials::has_grant(ctx)
-        || crate::delegated_credentials::configured_subject(&ctx.user_id)
     {
         return Err(crate::api::ApiError::forbidden());
     }
@@ -268,6 +268,29 @@ mod child_expiry_tests {
                 );
             }
             use tower::ServiceExt;
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://fixture@127.0.0.1/forge")
+                .unwrap();
+            let secret = "fixture-secret";
+            assert!(matches!(
+                crate::authentication::authenticate_bearer(&pool, secret, token).await,
+                Err(error) if error.status == axum::http::StatusCode::FORBIDDEN
+            ));
+            let app = crate::api::app_with_auth_secret(Some(pool), Some(secret.to_owned()));
+            for (authorization, status) in [
+                (
+                    "bearer  pdlc_pat_fixture_valid ",
+                    axum::http::StatusCode::FORBIDDEN,
+                ),
+                ("bearer cicd_fixture", axum::http::StatusCode::UNAUTHORIZED),
+            ] {
+                let request = axum::http::Request::builder()
+                    .uri("/api/v1/projects")
+                    .header("authorization", authorization)
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                assert_eq!(app.clone().oneshot(request).await.unwrap().status(), status);
+            }
             let repository = "00000000-0000-0000-0000-000000000003";
             let request = axum::http::Request::builder()
                 .uri(format!(
@@ -389,8 +412,8 @@ mod child_expiry_tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        // Fifteen direct checks and one request through the background API.
-        assert_eq!(identity_calls.load(Ordering::SeqCst), 16);
+        // Sixteen original checks plus one shared bearer and one middleware check.
+        assert_eq!(identity_calls.load(Ordering::SeqCst), 18);
     }
 }
 
@@ -418,7 +441,12 @@ mod personal_scope_tests {
         ));
         assert!(!personal_scope_allows(token, &[], "POST"));
         assert!(!personal_scope_allows(token, &["api:write".into()], "POST"));
-        assert!(personal_scope_allows("browser-session", &[], "POST"));
+        assert!(!personal_scope_allows("browser-session", &[], "POST"));
+        assert!(personal_scope_allows(
+            "header.payload.signature",
+            &[],
+            "POST"
+        ));
     }
 }
 

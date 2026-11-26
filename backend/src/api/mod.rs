@@ -29,9 +29,7 @@ use authz_mw::{
     ProjectScopeRef, RateLimitRule, api_token_scope_allows, project_scope_ref, rate_limit_client,
     rate_limit_rule,
 };
-pub(crate) use authz_mw::{
-    identity_for_bearer_token, rate_limit_mw, request_id_mw, verified_identity_for_bearer_token,
-};
+pub(crate) use authz_mw::{rate_limit_mw, request_id_mw};
 #[cfg(test)]
 use axum::http::{Method, header};
 #[cfg(test)]

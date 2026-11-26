@@ -1,4 +1,5 @@
 pub mod api;
+mod authentication;
 #[cfg(test)]
 mod authz_route_coverage;
 pub(crate) mod body_limits;

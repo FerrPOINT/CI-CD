@@ -267,7 +267,7 @@ pub async fn local_command(
         "owner machine credential required"
     );
     let db = state.pool.as_ref().context("owner database unavailable")?;
-    let claims = crate::api::identity_for_bearer_token(
+    let claims = crate::authentication::authenticate_bearer(
         db,
         state
             .auth_secret
@@ -276,7 +276,8 @@ pub async fn local_command(
         token,
     )
     .await
-    .map_err(|_| anyhow::anyhow!("owner credential rejected"))?;
+    .map_err(|_| anyhow::anyhow!("owner credential rejected"))?
+    .claims;
     let mut tx = db.begin().await?;
     authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:read")
         .await

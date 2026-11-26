@@ -2,8 +2,8 @@
 
 use super::{ApiError, AppState, REQUEST_ID, pool};
 use crate::{
-    repository_catalog::repository_scope_allows,
-    request_identity::{VerifiedRequestIdentity, bearer_token_has_scope},
+    authentication::BearerCredential, repository_catalog::repository_scope_allows,
+    request_identity::bearer_token_has_scope,
 };
 use axum::extract::ConnectInfo;
 use axum::extract::State;
@@ -186,93 +186,99 @@ pub(crate) async fn require_auth(
         ));
     };
     let pool = pool(&state)?;
-    let bearer = req
+    let authorization = req
         .headers()
         .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(pdlc_auth_core::bearer_from_header);
-    let mut checked_central = None;
-    if let Some(token) = bearer
-        && !token.starts_with("cicd_")
-        && let Some(verified) = crate::central_auth::try_verified_central(token).await?
-    {
-        let central = &verified.context;
-        if crate::delegated_credentials::has_grant(central)
-            || state
-                .config
-                .sdlc_workspace
-                .delegated_subject
-                .is_some_and(|id| id.to_string() == central.user_id)
-        {
-            if verified.subject_kind != pdlc_auth_core::service_bridge::VerifiedSubjectKind::Agent {
-                return Err(ApiError::forbidden());
+        .and_then(|v| v.to_str().ok());
+    // Preserve the SDK spelling for Central Auth and the exact native header.
+    let bearer = authorization.and_then(pdlc_auth_core::bearer_from_header);
+    let exact_bearer = authorization.and_then(|value| value.strip_prefix("Bearer "));
+    let checked = if let Some(token) = bearer.filter(|token| !token.starts_with("cicd_")) {
+        let credential = BearerCredential::classify(token).await?;
+        if let BearerCredential::Central(verified) = credential {
+            let central = &verified.context;
+            if crate::delegated_credentials::has_grant(central)
+                || state
+                    .config
+                    .sdlc_workspace
+                    .delegated_subject
+                    .is_some_and(|id| id.to_string() == central.user_id)
+            {
+                if verified.subject_kind
+                    != pdlc_auth_core::service_bridge::VerifiedSubjectKind::Agent
+                {
+                    return Err(ApiError::forbidden());
+                }
+                let identity = crate::delegated_credentials::Identity::verified(
+                    central,
+                    &state.config.sdlc_workspace,
+                )?;
+                identity.route(&method, req.uri().path())?;
+                let mut req = req;
+                req.extensions_mut().insert(identity);
+                return Ok(next.run(req).await);
             }
-            let identity = crate::delegated_credentials::Identity::verified(
-                central,
-                &state.config.sdlc_workspace,
-            )?;
-            identity.route(&method, req.uri().path())?;
-            let mut req = req;
-            req.extensions_mut().insert(identity);
-            return Ok(next.run(req).await);
-        }
-        if verified.subject_kind == pdlc_auth_core::service_bridge::VerifiedSubjectKind::Agent
-            && crate::development_workspaces::machine::handles(method.as_str(), req.uri().path())
-        {
-            let (mut parts, body) = req.into_parts();
-            let path = parts.uri.path().to_owned();
-            let decoded_repository =
-                if crate::development_workspaces::machine::repository_path(&method, &path) {
-                    use axum::extract::FromRequestParts;
-                    let axum::extract::Path(mut params) = axum::extract::Path::<
-                        std::collections::HashMap<String, String>,
-                    >::from_request_parts(
-                        &mut parts, &()
-                    )
-                    .await
-                    .map_err(|_| ApiError::bad_request("invalid_repository_path"))?;
-                    params.remove("repo")
-                } else {
-                    None
-                };
-            let identity = crate::development_workspaces::machine::authenticate(
-                pool,
-                verified,
-                method.as_str(),
-                &path,
-                decoded_repository.as_deref(),
-            )
-            .await?;
-            let authority = parts
-                .extensions
-                .get::<pdlc_auth_core::http_authority::RequestAuthority>()
-                .ok_or_else(|| ApiError::service_unavailable("Request authority guard missing"))?;
-            if let Some(deadline) = identity.original_deadline()? {
-                authority.restrict_to(deadline);
+            if verified.subject_kind == pdlc_auth_core::service_bridge::VerifiedSubjectKind::Agent
+                && crate::development_workspaces::machine::handles(
+                    method.as_str(),
+                    req.uri().path(),
+                )
+            {
+                let (mut parts, body) = req.into_parts();
+                let path = parts.uri.path().to_owned();
+                let decoded_repository =
+                    if crate::development_workspaces::machine::repository_path(&method, &path) {
+                        use axum::extract::FromRequestParts;
+                        let axum::extract::Path(mut params) = axum::extract::Path::<
+                            std::collections::HashMap<String, String>,
+                        >::from_request_parts(
+                            &mut parts, &()
+                        )
+                        .await
+                        .map_err(|_| ApiError::bad_request("invalid_repository_path"))?;
+                        params.remove("repo")
+                    } else {
+                        None
+                    };
+                let identity = crate::development_workspaces::machine::authenticate(
+                    pool,
+                    *verified,
+                    method.as_str(),
+                    &path,
+                    decoded_repository.as_deref(),
+                )
+                .await?;
+                let authority = parts
+                    .extensions
+                    .get::<pdlc_auth_core::http_authority::RequestAuthority>()
+                    .ok_or_else(|| {
+                        ApiError::service_unavailable("Request authority guard missing")
+                    })?;
+                if let Some(deadline) = identity.original_deadline()? {
+                    authority.restrict_to(deadline);
+                }
+                parts.extensions.insert(identity.claims.clone());
+                parts.extensions.insert(identity);
+                return Ok(next
+                    .run(axum::extract::Request::from_parts(parts, body))
+                    .await);
             }
-            parts.extensions.insert(identity.claims.clone());
-            parts.extensions.insert(identity);
-            return Ok(next
-                .run(axum::extract::Request::from_parts(parts, body))
-                .await);
+            Some(BearerCredential::Central(verified))
+        } else if exact_bearer == Some(token) {
+            Some(credential)
+        } else {
+            None
         }
-        checked_central = Some(VerifiedRequestIdentity {
-            claims: central_identity(pool, &verified).await?,
-            central: Some(verified),
-            product_personal: None,
-        });
-    }
-    let is_platform_token = req
-        .headers()
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            pdlc_auth_core::bearer_from_header(value).is_some_and(pdlc_auth_core::is_personal_token)
-        });
-    let identity = match checked_central {
-        Some(identity) => identity,
-        None => verified_bearer_identity(pool, auth_secret, req.headers()).await?,
+    } else {
+        None
     };
+    let credential = match checked {
+        Some(credential) => credential,
+        None => {
+            BearerCredential::classify(exact_bearer.ok_or_else(ApiError::unauthorized)?).await?
+        }
+    };
+    let identity = credential.verify(pool, auth_secret).await?;
     if let Some(deadline) = identity.original_deadline()? {
         let authority = req
             .extensions()
@@ -281,12 +287,8 @@ pub(crate) async fn require_auth(
         authority.restrict_to(deadline);
     }
     let claims = identity.claims.clone();
-    if is_platform_token
-        && !crate::central_auth::personal_scope_allows(
-            bearer.unwrap_or_default(),
-            &claims.token_scopes,
-            &method,
-        )
+    if let Some(token) = bearer
+        && !crate::central_auth::personal_scope_allows(token, &claims.token_scopes, &method)
     {
         return Err(ApiError::forbidden());
     }
@@ -719,76 +721,6 @@ pub(crate) fn project_scope_ref(path: &str) -> Option<ProjectScopeRef> {
     }
 }
 
-/// Checks an already resolved storage identity; public names are resolved at ingress.
-/// JWT access tokens are bound to `sessions.id`; PATs (`cicd_...`) are
-/// resolved against api_tokens and carry explicit token scopes/bindings.
-async fn verified_bearer_identity(
-    pool: &PgPool,
-    auth_secret: &str,
-    headers: &axum::http::HeaderMap,
-) -> Result<VerifiedRequestIdentity, ApiError> {
-    let value = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(ApiError::unauthorized)?;
-    let token = value
-        .strip_prefix("Bearer ")
-        .ok_or_else(ApiError::unauthorized)?;
-    verified_identity_for_bearer_token(pool, auth_secret, token).await
-}
-
-async fn central_identity(
-    pool: &PgPool,
-    verified: &pdlc_auth_core::service_bridge::VerifiedCentralToken,
-) -> Result<cicd_app::auth::AccessClaims, ApiError> {
-    let central = &verified.context;
-    if crate::namespace::registered_machine(&central.user_id)
-        || !verified.is_human()
-        || crate::delegated_credentials::has_grant(central)
-        || crate::delegated_credentials::configured_subject(&central.user_id)
-    {
-        return Err(ApiError::forbidden());
-    }
-    crate::central_auth::link_central_user(pool, verified).await
-}
-
-pub(crate) async fn verified_identity_for_bearer_token(
-    pool: &PgPool,
-    auth_secret: &str,
-    token: &str,
-) -> Result<VerifiedRequestIdentity, ApiError> {
-    if token.starts_with("cicd_") && crate::central_auth::application_policy_required()? {
-        let source = crate::product_tokens::authenticate(pool, token).await?;
-        return Ok(VerifiedRequestIdentity {
-            claims: source.claims().clone(),
-            central: None,
-            product_personal: Some(source),
-        });
-    }
-    if let Some(verified) = crate::central_auth::try_verified_central(token).await? {
-        let claims = central_identity(pool, &verified).await?;
-        return Ok(VerifiedRequestIdentity {
-            claims,
-            central: Some(verified),
-            product_personal: None,
-        });
-    }
-    let claims = crate::local_auth::bearer_identity(pool, auth_secret, token).await?;
-    Ok(VerifiedRequestIdentity {
-        claims,
-        central: None,
-        product_personal: None,
-    })
-}
-pub(crate) async fn identity_for_bearer_token(
-    pool: &PgPool,
-    auth_secret: &str,
-    token: &str,
-) -> Result<cicd_app::auth::AccessClaims, ApiError> {
-    Ok(verified_identity_for_bearer_token(pool, auth_secret, token)
-        .await?
-        .claims)
-}
 #[cfg(test)]
 mod token_scope_tests {
     use super::*;

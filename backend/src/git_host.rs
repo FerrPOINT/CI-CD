@@ -434,7 +434,7 @@ async fn check_repo_access(
     };
     let token = bearer_or_basic_password(headers)?.ok_or_else(ApiError::unauthorized)?;
     let identity =
-        crate::api::verified_identity_for_bearer_token(pool, auth_secret, token.trim()).await?;
+        crate::authentication::authenticate_bearer(pool, auth_secret, token.trim()).await?;
     let claims = &identity.claims;
     let method = match operation {
         GitOperation::Read => "GET",

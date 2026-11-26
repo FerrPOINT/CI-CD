@@ -806,9 +806,10 @@ pub async fn local_command(
         .auth_secret
         .as_deref()
         .context("owner auth unavailable")?;
-    let claims = crate::api::identity_for_bearer_token(db, secret, token)
+    let claims = crate::authentication::authenticate_bearer(db, secret, token)
         .await
-        .map_err(|_| anyhow::anyhow!("owner credential rejected"))?;
+        .map_err(|_| anyhow::anyhow!("owner credential rejected"))?
+        .claims;
     let mut tx = db.begin().await?;
     authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:read")
         .await
