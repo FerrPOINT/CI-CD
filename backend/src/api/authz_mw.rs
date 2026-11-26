@@ -895,7 +895,7 @@ pub(crate) async fn verified_identity_for_bearer_token(
             product_personal: None,
         });
     }
-    let claims = local_identity_for_bearer_token(pool, auth_secret, token).await?;
+    let claims = crate::local_auth::bearer_identity(pool, auth_secret, token).await?;
     Ok(VerifiedRequestIdentity {
         claims,
         central: None,
@@ -911,100 +911,6 @@ pub(crate) async fn identity_for_bearer_token(
         .await?
         .claims)
 }
-async fn local_identity_for_bearer_token(
-    pool: &PgPool,
-    auth_secret: &str,
-    token: &str,
-) -> Result<cicd_app::auth::AccessClaims, ApiError> {
-    if crate::central_auth::application_policy_required()? && !token.starts_with("forge_sat_") {
-        return Err(ApiError::forbidden());
-    }
-    if token.starts_with("forge_sat_") {
-        let hash = cicd_app::auth::hash_token(token);
-        let row = sqlx::query_as::<_, (Uuid, Uuid, String, Option<Uuid>, Vec<String>)>(
-            "SELECT t.id, sa.id, sa.name, t.project_id, t.scopes \
-             FROM api_tokens t JOIN service_accounts sa ON sa.id = t.service_account_id \
-             WHERE t.token_hash = $1 AND t.principal_type = 'service_account' \
-               AND sa.enabled AND t.revoked_at IS NULL \
-               AND (t.expires_at IS NULL OR t.expires_at > now())",
-        )
-        .bind(&hash)
-        .fetch_optional(pool)
-        .await
-        .map_err(ApiError::internal)?;
-        let (token_id, service_account_id, sa_name, token_project_id, token_scopes) =
-            row.ok_or_else(ApiError::unauthorized)?;
-        let _ = sqlx::query("UPDATE api_tokens SET last_used_at = now() WHERE id = $1")
-            .bind(token_id)
-            .execute(pool)
-            .await;
-        let now = chrono::Utc::now();
-        Ok(cicd_app::auth::AccessClaims {
-            sub: service_account_id,
-            sid: None,
-            token_id: Some(token_id),
-            token_project_id,
-            token_scopes,
-            role: "service_account".to_string(),
-            ver: 0,
-            iat: now.timestamp(),
-            exp: Some(now.timestamp() + 900),
-            service_account_name: Some(sa_name),
-        })
-    } else if token.starts_with("cicd_") {
-        let hash = cicd_app::auth::hash_token(token);
-        let row = sqlx::query_as::<_, (Uuid, Uuid, String, Option<Uuid>, Vec<String>)>(
-            "SELECT t.id, u.id, u.role, t.project_id, t.scopes \
-             FROM api_tokens t JOIN users u ON u.id = t.user_id \
-             WHERE t.token_hash = $1 AND u.enabled \
-               AND t.revoked_at IS NULL \
-               AND (t.expires_at IS NULL OR t.expires_at > now())",
-        )
-        .bind(&hash)
-        .fetch_optional(pool)
-        .await
-        .map_err(ApiError::internal)?;
-        let (token_id, sub, role, token_project_id, token_scopes) =
-            row.ok_or_else(ApiError::unauthorized)?;
-        // Touch last_used_at best-effort.
-        let _ = sqlx::query("UPDATE api_tokens SET last_used_at = now() WHERE id = $1")
-            .bind(token_id)
-            .execute(pool)
-            .await;
-        let now = chrono::Utc::now();
-        Ok(cicd_app::auth::AccessClaims {
-            sub,
-            service_account_name: None,
-            sid: None,
-            token_id: Some(token_id),
-            token_project_id,
-            token_scopes,
-            role,
-            ver: 0,
-            iat: now.timestamp(),
-            exp: Some(now.timestamp() + 900),
-        })
-    } else {
-        if std::env::var_os("CICD_AUTH__CENTRAL_JWKS_URI").is_some() {
-            return Err(ApiError::unauthorized());
-        }
-        let mut claims = cicd_app::auth::verify_access_with_secret(token, auth_secret)
-            .map_err(|_| ApiError::unauthorized())?;
-        let session_id = claims.sid.ok_or_else(ApiError::unauthorized)?;
-        let current = cicd_app::auth::access_session_user_with_version(
-            pool,
-            session_id,
-            claims.sub,
-            Some(claims.ver),
-        )
-        .await
-        .map_err(|_| ApiError::unauthorized())?;
-        claims.role = current.role;
-        claims.ver = current.token_version;
-        Ok(claims)
-    }
-}
-
 #[cfg(test)]
 mod token_scope_tests {
     use super::*;

@@ -6,6 +6,7 @@ pub(crate) mod body_limits;
 pub mod central_auth;
 pub mod config;
 mod database_readiness;
+mod local_auth;
 pub mod delegated_credentials;
 pub mod dispatch_signal;
 pub mod metrics;

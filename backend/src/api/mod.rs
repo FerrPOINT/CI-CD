@@ -682,6 +682,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn password_login_route_validates_payload_and_requires_storage() {
+        let app = app_with_auth_secret(None, Some("login-fixture-signing-key".into()));
+        for (body, status) in [
+            (r#"{"username":"editor"}"#, StatusCode::UNPROCESSABLE_ENTITY),
+            (
+                r#"{"username":"editor","password":"fixture"}"#,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::post("/api/v1/auth/login")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status);
+        }
+    }
+
+    #[tokio::test]
     async fn release_routes_require_database() {
         let app = app_with_auth_secret(None, Some("release-fixture-signing-key".into()));
         let response = app

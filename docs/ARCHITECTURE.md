@@ -388,6 +388,18 @@ unit-тестами.
 `scoped_api_tokens_limit_project_routes_and_soft_revoke` и
 `service_account_tokens_authenticate_as_machine_principal`.
 
+### Учётные данные Forge
+
+`backend/src/api/auth_routes.rs` извлекает данные входа и выставляет cookies.
+Вход по паролю и проверка учётных данных Forge из Bearer-заголовка находятся
+в `backend/src/local_auth.rs`. Запросы профиля для входа, токенов пользователей
+standalone и токенов service account принадлежат `backend/infra/src/local_auth.rs`.
+Оба непрозрачных токена используют общее формирование claims с областью проекта
+и точными scopes. Актуальность браузерной сессии проверяет `cicd_app::auth`.
+При подключённом Central Auth подтверждение центральной личности и владельца
+пользовательского PAT выполняют `central_auth` и `product_tokens`.
+Ротацию сессии, отзыв и допуск по токенам проверяет `backend/tests/integration_db.rs`.
+
 ```text
 CI-CD/
 ├── backend/

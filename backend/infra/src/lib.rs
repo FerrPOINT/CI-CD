@@ -5,6 +5,7 @@ pub mod central_directory;
 pub mod delivery_configs;
 pub mod development_workspace;
 pub mod job_logs;
+pub mod local_auth;
 pub mod pipelines;
 pub mod project_access;
 pub mod projects;
