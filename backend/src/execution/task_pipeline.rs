@@ -9,6 +9,7 @@ use crate::{
 };
 use chrono::Utc;
 use cicd_app::auth::AccessClaims;
+use cicd_app::workspace_receipt::{matches_original_request, request_hash};
 use cicd_domain::sdlc_workspace::{
     TaskWorkspaceIntent, WorkspaceOperationBlocker, WorkspaceOperationReceipt,
     WorkspaceOperationRequest, WorkspaceOperationStatus, WorkspaceRole,
@@ -81,15 +82,6 @@ pub(crate) struct Submission {
     pub intent: TaskWorkspaceIntent,
     pub config: SdlcWorkspaceConfig,
     pub secrets: SecretsConfig,
-}
-
-fn hash(value: &impl serde::Serialize) -> Result<String, ApiError> {
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(
-            serde_json::to_vec(value).map_err(|_| ApiError::conflict("Task intent невалиден"))?
-        )
-    ))
 }
 
 fn canonical(value: Value) -> Value {
@@ -630,7 +622,9 @@ pub(crate) async fn prepare(
     let until = authorize_saved(&mut tx, &config.sdlc_workspace, &record, &config.secrets).await?;
     verify_lease(&mut tx, record.project_id, job, &request).await?;
     if let Some(receipt) = find_owned_receipt(&mut tx, &record).await? {
-        if receipt.request != request || receipt.request_hash != hash(&request)? {
+        if !matches_original_request(&receipt, Some(&request))
+            .map_err(|_| ApiError::conflict("Task intent невалиден"))?
+        {
             return Err(ApiError::conflict("Original receipt не совпадает"));
         }
     } else {
@@ -638,7 +632,8 @@ pub(crate) async fn prepare(
             schema: "forge/workspace-operation-receipt/v1".into(),
             operation_id: Uuid::new_v4(),
             project_id: record.project_id,
-            request_hash: hash(&request)?,
+            request_hash: request_hash(&request)
+                .map_err(|_| ApiError::conflict("Task intent невалиден"))?,
             request,
             recorded_at: Utc::now(),
             status: WorkspaceOperationStatus::Blocked,
@@ -747,8 +742,8 @@ pub(crate) async fn read_receipt(
     }
     let receipt = find_owned_receipt(&mut tx, &record).await?;
     if let Some(receipt) = &receipt {
-        if record.preparation_request.as_ref().map(|r| &r.0) != Some(&receipt.request)
-            || receipt.request_hash != hash(&receipt.request)?
+        if !matches_original_request(receipt, record.preparation_request.as_ref().map(|r| &r.0))
+            .map_err(|_| ApiError::conflict("Task intent невалиден"))?
         {
             return Err(ApiError::conflict("Original receipt locator не совпадает"));
         }

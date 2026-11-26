@@ -7,8 +7,8 @@ use crate::{
 };
 use chrono::Utc;
 use cicd_app::auth::AccessClaims;
+use cicd_app::workspace_receipt::request_hash;
 use cicd_domain::sdlc_workspace::*;
-use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
 use std::{path::Path, time::Duration};
 use uuid::Uuid;
@@ -58,13 +58,8 @@ pub(crate) async fn prepare(
     request: WorkspaceOperationRequest,
 ) -> Result<WorkspaceOperationReceipt, ApiError> {
     request.validate().map_err(ApiError::bad_request)?;
-    let hash = format!(
-        "{:x}",
-        Sha256::digest(
-            serde_json::to_vec(&request)
-                .map_err(|e| ApiError::internal(sqlx::Error::Encode(Box::new(e))))?
-        )
-    );
+    let hash = request_hash(&request)
+        .map_err(|error| ApiError::internal(sqlx::Error::Encode(Box::new(error))))?;
     let mut tx = pool
         .ok_or_else(ApiError::unavailable)?
         .begin()

@@ -3,6 +3,44 @@ use axum::Json;
 use cicd_domain::sdlc_workspace::{WorkspaceAccess, WorkspaceTaskBinding};
 use std::time::Duration;
 
+#[test]
+fn receipt_requires_the_exact_original_request_and_its_persisted_hash() {
+    let (intent, _) = fixture(WorkspaceRole::Developer, "Development");
+    let attempt = Uuid::new_v4();
+    let lease = Uuid::new_v4();
+    let suffix = Uuid::new_v4().simple().to_string();
+    let request = intent
+        .request(lease, attempt, 2, format!("attempt-{attempt}-2-{suffix}"))
+        .unwrap();
+    let mut receipt = WorkspaceOperationReceipt {
+        schema: "forge/workspace-operation-receipt/v1".into(),
+        operation_id: Uuid::new_v4(),
+        project_id: Uuid::new_v4(),
+        request_hash: format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&request).unwrap())
+        ),
+        request: request.clone(),
+        recorded_at: Utc::now(),
+        status: WorkspaceOperationStatus::Blocked,
+        blockers: vec![],
+        physical_source_observed: true,
+        dispatch_allowed: false,
+    };
+    assert_eq!(request_hash(&request).unwrap(), receipt.request_hash);
+    assert!(matches_original_request(&receipt, Some(&request)).unwrap());
+    assert!(!matches_original_request(&receipt, None).unwrap());
+
+    receipt.request_hash = "0".repeat(64);
+    assert!(!matches_original_request(&receipt, Some(&request)).unwrap());
+
+    receipt.request = intent
+        .request(lease, attempt, 3, format!("attempt-{attempt}-3-{suffix}"))
+        .unwrap();
+    receipt.request_hash = request_hash(&receipt.request).unwrap();
+    assert!(!matches_original_request(&receipt, Some(&request)).unwrap());
+}
+
 #[tokio::test]
 async fn delegated_child_expiring_during_tracker_await_has_zero_effects() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -145,7 +183,10 @@ pub(crate) fn fixture(role: WorkspaceRole, stage: &str) -> (TaskWorkspaceIntent,
         "agent_id":intent.agent_id,"lease_id":intent.tracker_lease_id,"role":role,
         "stage":stage,"cycle":0,"attempt":1,"owner_subject":"owner",
         "fencing_token":3,"routing":routing});
-    intent.binding.assignment_hash = hash(&canonical(assignment.clone())).unwrap();
+    intent.binding.assignment_hash = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&canonical(assignment.clone())).unwrap())
+    );
     assignment["assignment_hash"] = json!(intent.binding.assignment_hash);
     let value = json!({"observed_at":now,"runtime_state":"running","receipt":{
         "task":{"task_id":task,"stage":stage,"status":"InProgress","runtime":"running",

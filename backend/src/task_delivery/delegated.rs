@@ -2,6 +2,7 @@
 use super::*;
 use crate::api::ApiError;
 use crate::delegated_credentials::{Identity, TaskCredentialContext, digest as canonical_hash};
+use cicd_app::workspace_receipt::matches_original_request;
 use serde_json::Value;
 
 const KIND: &str = "forge/task-delivery/v1";
@@ -246,9 +247,8 @@ impl Session {
         let original = crate::execution::task_pipeline::find_owned_receipt(conn, &source)
             .await?
             .ok_or_else(ApiError::forbidden)?;
-        if source.preparation_request.as_ref().map(|v| &v.0) != Some(&original.request)
-            || sha(&serde_json::to_vec(&original.request).map_err(|_| ApiError::forbidden())?)
-                != original.request_hash
+        if !matches_original_request(&original, source.preparation_request.as_ref().map(|v| &v.0))
+            .map_err(|_| ApiError::forbidden())?
         {
             return Err(ApiError::forbidden());
         }

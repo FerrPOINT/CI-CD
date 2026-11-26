@@ -21,6 +21,7 @@ use axum::{
     extract::{Path as ApiPath, Query, State},
 };
 use chrono::Utc;
+use cicd_app::workspace_receipt::request_hash;
 use cicd_domain::{sdlc_workspace::*, task_delivery::*};
 use files::*;
 pub use probes::DeliveryPolicy;
@@ -208,7 +209,7 @@ impl Target {
             value.operation_receipt.project_id == self.project_id
                 && value.operation_receipt.request.validate().is_ok()
                 && value.operation_receipt.request_hash
-                    == sha(&serde_json::to_vec(&value.operation_receipt.request)?),
+                    == request_hash(&value.operation_receipt.request)?,
             "manifest original owner identity mismatch"
         );
         ensure!(

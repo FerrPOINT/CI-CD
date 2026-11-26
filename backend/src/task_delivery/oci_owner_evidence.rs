@@ -68,9 +68,7 @@ pub(in crate::task_delivery) fn snapshot(
             .map_err(anyhow::Error::msg)?;
         ensure!(
             manifest.candidate.operation_receipt.request_hash
-                == sha(&serde_json::to_vec(
-                    &manifest.candidate.operation_receipt.request
-                )?),
+                == request_hash(&manifest.candidate.operation_receipt.request)?,
             "OCI manifest original request hash mismatch"
         );
         Ok(())

@@ -11,9 +11,9 @@ use axum::{
     extract::{Path, Query, State},
     routing::get,
 };
+use cicd_app::workspace_receipt::matches_original_request;
 use cicd_domain::sdlc_workspace::*;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -157,12 +157,8 @@ fn retained_matches(
         || receipt.request.operation_key != intent.operation_key
         || receipt.request.source_commit != intent.source_commit
         || receipt.request.binding != intent.binding
-        || record.preparation_request.as_ref().map(|r| &r.0) != Some(&receipt.request)
-        || receipt.request_hash
-            != format!(
-                "{:x}",
-                Sha256::digest(serde_json::to_vec(&receipt.request).map_err(|_| unavailable())?)
-            )
+        || !matches_original_request(receipt, record.preparation_request.as_ref().map(|r| &r.0))
+            .map_err(|_| unavailable())?
         || receipt.request.validate().is_err()
     {
         return Err(ApiError::conflict("devops_retained_source_mismatch"));

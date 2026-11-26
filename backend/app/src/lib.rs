@@ -10,6 +10,7 @@ pub mod pipeline_plan;
 pub mod product_token;
 pub mod repository_sync;
 pub mod test_reports;
+pub mod workspace_receipt;
 
 const GET: &[&str] = &["GET"];
 const POST: &[&str] = &["POST"];
