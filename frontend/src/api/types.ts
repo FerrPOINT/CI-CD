@@ -117,40 +117,8 @@ export interface Comparison {
 export type PullRequestStatus = 'open' | 'closed' | 'merged'
 export type PullRequestAction = 'merge' | 'close' | 'reopen'
 
-export interface PullRequest {
-  repository_id?: string | null
-  primary_tracker_instance_id?: string | null
-  primary_task_id?: string | null
-  id: string
-  repository_name: string
-  number: number
-  title: string
-  description: string
-  source_branch: string
-  target_branch: string
+export type PullRequest = Omit<components['schemas']['PullRequest'], 'status'> & {
   status: PullRequestStatus
-  created_by: string
-  created_at: string
-  updated_at: string
-  merged_at: string | null
-  merge_commit_sha: string | null
-}
-
-export interface PullRequestPage {
-  items: PullRequest[]
-  total: number
-  limit: number
-  offset: number
-}
-
-export interface CreatePullRequestInput {
-  primary_task: { tracker_instance_id: string; task_id: string }
-  repository_name: string
-  title: string
-  description?: string
-  source_branch: string
-  target_branch: string
-  author?: string
 }
 
 // --- Platform: runners / secrets / artifacts / environments / schedules / webhooks / reports / audit / users / tokens ---

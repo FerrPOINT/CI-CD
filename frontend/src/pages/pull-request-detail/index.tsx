@@ -25,7 +25,7 @@ import {
 } from "@pdlc/ui/ui";
 import { useParams, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
-import { usePullRequest, useRepositoryComparison } from "@/api/hooks";
+import { useRepositoryComparison } from "@/api/hooks";
 import { ApiError } from "@/api/client";
 
 import {
@@ -37,7 +37,7 @@ import {
 import type { PullRequestStatus } from "@/api/types";
 import { formatDate } from "@/shared/lib/format";
 import { QueryState } from "@/shared/ui/query-state";
-import { PullComments, PullRequestActions, usePullReviewContext } from "@/features/pull-request";
+import { PullComments, PullRequestActions, usePullRequest, usePullReviewContext } from "@/features/pull-request";
 
 const statusTones = {
   open: "info",

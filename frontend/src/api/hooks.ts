@@ -13,7 +13,6 @@ import type {
   Comparison,
   CreateApiTokenInput,
   CreatedApiToken,
-  CreatePullRequestInput,
   Deployment,
   DeploymentApproval,
   Environment,
@@ -28,10 +27,6 @@ import type {
   OutboxDeliveryDetail,
   PipelineDetail,
   Project,
-  PullRequest,
-  PullRequestAction,
-  PullRequestPage,
-  PullRequestStatus,
   RequeuedOutboxDelivery,
   Repository,
   RepositoryRef,
@@ -57,12 +52,8 @@ const KEYS = {
   commits: (repo: string, branch: string, page: number, pageSize: number) =>
     ['repository-commits', repo, branch, page, pageSize] as const,
   comparison: (repo: string, from: string, to: string) => ['repository-comparison', repo, from, to] as const,
-  pullRequests: (repo: string) => ['pull-requests', repo] as const,
   repositoryTree: (repo: string, gitRef: string, path: string, limit: number | undefined, offset: number | undefined, search: string) =>
     ['repository-tree', repo, gitRef, path, limit, offset, search] as const,
-  pullRequestList: (repo: string, limit: number, offset: number, status: string, search: string) =>
-    [...KEYS.pullRequests(repo), 'list', limit, offset, status, search] as const,
-  pullRequest: (repo: string, number: number) => [...KEYS.pullRequests(repo), 'detail', number] as const,
   repositoryBlob: (repo: string, gitRef: string, path: string) => ['repository-blob', repo, gitRef, path] as const,
   repositoryTags: (repo: string, limit: number | undefined, offset: number | undefined, search: string) =>
     ['repository-tags', repo, limit, offset, search] as const,
@@ -285,37 +276,6 @@ export function useRepositoryComparison(repo: string | undefined, from: string, 
   })
 }
 
-export function usePullRequests(
-  repo: string | undefined,
-  options: { limit?: number; offset?: number; status?: PullRequestStatus; search?: string } = {},
-) {
-  const limit = options.limit ?? 20
-  const offset = options.offset ?? 0
-  const status = options.status ?? ''
-  const search = options.search?.trim() ?? ''
-  return useQuery({
-    queryKey: KEYS.pullRequestList(repo ?? '', limit, offset, status, search),
-    queryFn: () => {
-      const params = new URLSearchParams({ limit: String(limit), offset: String(offset) })
-      if (status) params.set('status', status)
-      if (search) params.set('search', search)
-      return api<PullRequestPage>(`/repos/${repositoryPath(repo ?? '')}/pulls/page?${params}`)
-    },
-    enabled: Boolean(repo),
-    retry: apiRetry,
-    placeholderData: keepPreviousData,
-  })
-}
-
-export function usePullRequest(repo: string | undefined, number: number | undefined) {
-  return useQuery({
-    queryKey: KEYS.pullRequest(repo ?? '', number ?? 0),
-    queryFn: () => api<PullRequest>(`/repos/${repositoryPath(repo ?? '')}/pulls/${number}`),
-    enabled: Boolean(repo && number),
-    retry: apiRetry,
-  })
-}
-
 export function useRepositoryTree(
   repo: string | undefined,
   gitRef: string | undefined,
@@ -363,30 +323,6 @@ export function useRepositoryTags(
     queryKey: KEYS.repositoryTags(repo ?? '', options.limit, options.offset, search),
     queryFn: () => api<TagInfo[]>(`/repos/${repositoryPath(repo ?? '')}/tags${params ? `?${params}` : ''}`),
     enabled: !!repo,
-  })
-}
-
-export function useCreatePullRequest(repo: string | undefined) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (input: CreatePullRequestInput) =>
-      api<PullRequest>(`/repos/${repositoryPath(repo ?? '')}/pulls`, {
-        method: 'POST',
-        body: JSON.stringify(input),
-      }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: KEYS.pullRequests(repo ?? '') }),
-  })
-}
-
-export function usePullRequestAction(repo: string | undefined) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: ({ number, action }: { number: number; action: PullRequestAction }) =>
-      api<PullRequest>(`/repos/${repositoryPath(repo ?? '')}/pulls/${number}/action`, {
-        method: 'POST',
-        body: JSON.stringify({ action }),
-      }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: KEYS.pullRequests(repo ?? '') }),
   })
 }
 

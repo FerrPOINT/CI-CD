@@ -49,15 +49,14 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 vi.mock("@/api/hooks", () => ({
-  usePullRequests: mocks.list,
-  usePullRequest: mocks.detail,
   useRepositoryRefs: mocks.refs,
   useRepositoryComparison: mocks.comparison,
+}));
+vi.mock("@/features/pull-request/queries", () => ({
+  usePullRequests: mocks.list,
+  usePullRequest: mocks.detail,
   useCreatePullRequest: () => ({ mutate: mocks.create, isPending: false }),
   usePullRequestAction: () => ({ mutate: mocks.action, isPending: false }),
-}));
-vi.mock("@/features/pull-request", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/features/pull-request")>()),
   usePullReviewContext: () => ({ data: { base_sha: "a".repeat(40), head_sha: "b".repeat(40) } }),
 }));
 vi.mock("@/api/client", async (original) => ({

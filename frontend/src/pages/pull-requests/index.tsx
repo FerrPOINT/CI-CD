@@ -29,11 +29,7 @@ import { useParams, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, FileDiff, GitPullRequest, Plus } from "lucide-react";
 
-import {
-  useCreatePullRequest,
-  usePullRequests,
-  useRepositoryRefs,
-} from "@/api/hooks";
+import { useRepositoryRefs } from "@/api/hooks";
 import { currentSession } from "@/api/auth";
 import type { PullRequest, PullRequestStatus } from "@/api/types";
 import { formatDate } from "@/shared/lib/format";
@@ -41,7 +37,7 @@ import { QueryState } from "@/shared/ui/query-state";
 
 import { useDebouncedValue } from "@pdlc/ui/lib";
 
-import { PullRequestActions } from "@/features/pull-request";
+import { PullRequestActions, useCreatePullRequest, usePullRequests } from "@/features/pull-request";
 
 const pageSize = 20;
 const pullRequestStatuses: PullRequestStatus[] = ["open", "closed", "merged"];

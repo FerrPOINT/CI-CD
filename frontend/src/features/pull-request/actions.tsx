@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { GitMerge, RotateCcw, XCircle } from "lucide-react";
 import {toast, ConfirmDialog, Button, ActionGroup} from '@pdlc/ui/ui'
-import { usePullRequestAction } from "@/api/hooks";
+import { usePullRequestAction } from "./queries";
 import type { PullRequest } from "@/api/types";
 
 
