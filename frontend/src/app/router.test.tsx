@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ThemeProvider } from "@pdlc/ui/lib";
 import { appRoutes } from "./router";
 import { acceptSso, clearSession, currentSession } from "@/api/auth";
+import type { WebhookPage } from "@/api/types";
 import { ssoConfig } from "@/shared/auth/auth-provider";
 
 vi.mock("@pdlc/ui/sso", async (importOriginal) => ({
@@ -676,16 +677,19 @@ function mockFetch(
     ]);
   }
   if (path === `/projects/${projectId}/webhooks`) {
-    return json([
-      {
-        id: "webhook-1",
-        project_id: projectId,
-        url: "https://hooks.example.com/ci",
-        events: ["pipeline.failed"],
-        enabled: true,
-        created_at: now,
-      },
-    ]);
+    return json({
+      hasNext: false,
+      items: [
+        {
+          id: "webhook-1",
+          project_id: projectId,
+          url: "https://hooks.example.com/ci",
+          events: ["pipeline.failed"],
+          enabled: true,
+          created_at: now,
+        },
+      ],
+    } satisfies WebhookPage);
   }
   if (path === `/projects/${projectId}/outbox-deliveries`) {
     return json([
