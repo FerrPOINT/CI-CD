@@ -13,6 +13,7 @@ use uuid::Uuid;
 use crate::{
     api::ApiError,
     config::SdlcWorkspaceConfig,
+    repository_catalog::{catalog_database_error, catalog_write_lease_on_pool},
     request_identity::VerifiedRequestIdentity,
     space_admission::{self, CatalogRead},
     workspace_spaces,
@@ -203,6 +204,48 @@ pub(crate) async fn create(
     Ok(result)
 }
 
+pub(crate) async fn connect(
+    pool: &PgPool,
+    admission_pool: Option<&PgPool>,
+    config: &SdlcWorkspaceConfig,
+    repository: Uuid,
+    configuration: Uuid,
+    claims: &AccessClaims,
+    identity: Option<&VerifiedRequestIdentity>,
+) -> Result<(), ApiError> {
+    if !store::configuration_visible(pool, configuration, claims.role == "admin", claims.sub)
+        .await
+        .map_err(ApiError::internal)?
+    {
+        return Err(ApiError::not_found());
+    }
+    let admission_pool = admission_pool.ok_or_else(ApiError::unavailable)?;
+    let mut tx = catalog_write_lease_on_pool(admission_pool, repository).await?;
+    let (group, state) = store::repository_group_state(&mut tx, repository)
+        .await
+        .map_err(catalog_database_error)?
+        .ok_or_else(ApiError::not_found)?;
+    if group.is_some() && state.as_deref() != Some("active") {
+        return Err(ApiError::conflict("namespace_resource_read_only"));
+    }
+    if !store::connect_repository(&mut tx, configuration, repository)
+        .await
+        .map_err(catalog_database_error)?
+    {
+        return Err(ApiError::conflict("delivery_repository_already_bound"));
+    }
+    super::project_membership::enroll_default_agents(
+        config,
+        &mut tx,
+        configuration,
+        repository,
+        identity,
+    )
+    .await?;
+    tx.commit().await.map_err(catalog_database_error)?;
+    Ok(())
+}
+
 pub(crate) async fn set_push_policy(
     pool: Option<&PgPool>,
     id: Uuid,
@@ -237,7 +280,7 @@ pub(crate) async fn set_push_policy(
         }
     }
     let pool = pool.ok_or_else(ApiError::unavailable)?;
-    let mut tx = crate::repository_catalog::catalog_write_lease_on_pool(pool, id).await?;
+    let mut tx = catalog_write_lease_on_pool(pool, id).await?;
     if let Some(config) = configuration_id {
         let matches = cicd_infra::projects::belongs_to_repository(&mut *tx, config, id)
             .await

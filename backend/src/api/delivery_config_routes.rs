@@ -134,6 +134,29 @@ pub(crate) async fn create(
     .await
     .map(Json)
 }
+
+#[utoipa::path(put,operation_id="forge_repository_catalog_connect_delivery",path="/api/v1/catalog/repositories/{id}/delivery-configs/{project_id}",tag="namespaces",params(("id"=Uuid,Path),("project_id"=Uuid,Path)),responses((status=200,description="Explicit stable repository/config mapping")))]
+pub(crate) async fn connect(
+    State(state): State<Arc<AppState>>,
+    Path((repository, configuration)): Path<(Uuid, Uuid)>,
+    Extension(claims): Extension<cicd_app::auth::AccessClaims>,
+    identity: Option<Extension<VerifiedRequestIdentity>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    operations::connect(
+        super::pool(&state)?,
+        state.namespace_admission_pool.as_ref(),
+        &state.config.sdlc_workspace,
+        repository,
+        configuration,
+        &claims,
+        identity.as_ref().map(|value| &value.0),
+    )
+    .await?;
+    Ok(Json(
+        serde_json::json!({"repository_id":repository,"project_id":configuration}),
+    ))
+}
+
 #[utoipa::path(get,operation_id="forge_delivery_push_get",path="/api/v1/catalog/repositories/{id}/push-config",tag="delivery-configurations",params(("id"=Uuid,Path)),responses((status=200,body=PushConfig)))]
 pub async fn push_get(
     State(state): State<Arc<AppState>>,

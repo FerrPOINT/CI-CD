@@ -14,7 +14,7 @@ use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
 
-fn catalog_database_error(error: sqlx::Error) -> ApiError {
+pub(crate) fn catalog_database_error(error: sqlx::Error) -> ApiError {
     match error
         .as_database_error()
         .and_then(|value| value.code())
@@ -838,42 +838,6 @@ pub async fn create(
     lease.commit().await.map_err(catalog_database_error)?;
     Ok(Json(
         serde_json::json!({"id":input.id,"group_id":group,"slug":input.slug,"kind":input.kind,"ready":true,"public_name":format!("{group_slug}/{}",input.slug)}),
-    ))
-}
-
-#[utoipa::path(put,operation_id="forge_repository_catalog_connect_delivery",path="/api/v1/catalog/repositories/{id}/delivery-configs/{project_id}",tag="namespaces",params(("id"=Uuid,Path),("project_id"=Uuid,Path)),responses((status=200,description="Explicit stable repository/config mapping")))]
-pub(crate) async fn connect_delivery(
-    State(state): State<Arc<AppState>>,
-    Path((id, project)): Path<(Uuid, Uuid)>,
-    axum::Extension(claims): axum::Extension<cicd_app::auth::AccessClaims>,
-    identity: Option<axum::Extension<crate::request_identity::VerifiedRequestIdentity>>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    if !cicd_infra::delivery_configs::configuration_visible(pool, project, claims.role == "admin", claims.sub).await.map_err(ApiError::internal)? {
-        return Err(ApiError::not_found());
-    }
-    let mut tx = catalog_write_lease(&state, id).await?;
-    let row = sqlx::query("SELECT r.group_id,forge_effective_group_state(r.group_id) AS state FROM repository_catalog r WHERE r.id=$1").bind(id).fetch_optional(&mut *tx).await.map_err(catalog_database_error)?.ok_or_else(ApiError::not_found)?;
-    if row.get::<Option<Uuid>, _>("group_id").is_some()
-        && row.get::<Option<String>, _>("state").as_deref() != Some("active")
-    {
-        return Err(ApiError::conflict("namespace_resource_read_only"));
-    }
-    let affected = sqlx::query("UPDATE projects SET repository_id=$2 WHERE id=$1 AND (repository_id IS NULL OR repository_id=$2)").bind(project).bind(id).execute(&mut *tx).await.map_err(catalog_database_error)?.rows_affected();
-    if affected != 1 {
-        return Err(ApiError::conflict("delivery_repository_already_bound"));
-    }
-    crate::execution::project_membership::enroll_default_agents(
-        &state.config.sdlc_workspace,
-        &mut tx,
-        project,
-        id,
-        identity.as_ref().map(|value| &value.0),
-    )
-    .await?;
-    tx.commit().await.map_err(catalog_database_error)?;
-    Ok(Json(
-        serde_json::json!({"repository_id":id,"project_id":project}),
     ))
 }
 

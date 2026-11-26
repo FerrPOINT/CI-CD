@@ -126,7 +126,7 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::repository_catalog::verified_repositories,
         crate::repository_catalog::list,
         crate::repository_catalog::create,
-        crate::repository_catalog::connect_delivery,
+        delivery_config_routes::connect,
         crate::repository_catalog::get,
         crate::repository_catalog::available,
         crate::repository_catalog::attach,

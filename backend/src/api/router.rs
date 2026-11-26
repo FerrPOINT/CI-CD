@@ -227,7 +227,7 @@ pub(crate) fn build_router_with_cors(
         )
         .route(
             "/api/v1/catalog/repositories/{id}/delivery-configs/{project_id}",
-            axum::routing::put(crate::repository_catalog::connect_delivery),
+            axum::routing::put(super::delivery_config_routes::connect),
         )
         .route(
             "/api/v1/catalog/repositories/{id}",

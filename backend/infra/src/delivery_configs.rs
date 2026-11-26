@@ -102,6 +102,35 @@ pub async fn readback(
     sqlx::query_scalar("SELECT readback FROM delivery_configuration_operations WHERE operation_id=$1 AND repository_id=$2 AND actor_id=$3").bind(operation).bind(repository).bind(actor).fetch_optional(pool).await
 }
 
+pub async fn repository_group_state(
+    connection: &mut PgConnection,
+    repository: Uuid,
+) -> Result<Option<(Option<Uuid>, Option<String>)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT r.group_id,forge_effective_group_state(r.group_id) AS state
+         FROM repository_catalog r WHERE r.id=$1",
+    )
+    .bind(repository)
+    .fetch_optional(connection)
+    .await
+}
+
+pub async fn connect_repository(
+    connection: &mut PgConnection,
+    configuration: Uuid,
+    repository: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE projects SET repository_id=$2 WHERE id=$1
+         AND (repository_id IS NULL OR repository_id=$2)",
+    )
+    .bind(configuration)
+    .bind(repository)
+    .execute(connection)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
 pub struct ConfigFilters<'a> {
     pub repository: Option<Uuid>,
     pub unbound: bool,
