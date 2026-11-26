@@ -517,7 +517,9 @@ unit-тестами.
 
 `backend/src/api/sdlc_workspace.rs` разбирает HTTP и передаёт запрос
 в `backend/src/execution/workspace_operations.rs`. Прикладной модуль
-проверяет исходный ключ, полномочия и наблюдение lease. Привязку квитанции
+проверяет исходный ключ, полномочия и наблюдение lease. Подготовка, чтение
+и наблюдение кандидата возвращают `WorkspaceOperationError`. HTTP-адаптер
+преобразует её в статус и сообщение. Привязку квитанции
 к исходному хешу, задаче, назначению, исполнению и fencing token проверяет
 `WorkspaceOperationLookup::verify` в `backend/domain/src/sdlc_workspace.rs`.
 Чтение, доставка и DevOps используют этот метод. HTTP сохраняет `409`

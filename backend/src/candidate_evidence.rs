@@ -1,7 +1,8 @@
 //! Bounded owner-local artifact observation. Never admission or deployment authority.
-use crate::{api::ApiError, store::sdlc_workspace as ledger};
+use crate::store::sdlc_workspace as ledger;
 use anyhow::{Context, ensure};
 use chrono::Utc;
+use cicd_app::workspace_receipt::WorkspaceOperationError;
 use cicd_domain::sdlc_workspace::{
     CandidateArtifactEvidence, CandidateEvidenceReadback, WorkspaceOperationReceipt,
 };
@@ -107,29 +108,28 @@ pub async fn verify_artifact(
         .context("artifact observation timed out")??
 }
 
-
 /// The caller authorizes the exact retained receipt before observing its candidate.
 pub(crate) async fn observe(
     git_root: &Path,
     artifact_root: &Path,
     tx: &mut sqlx::PgConnection,
     receipt: WorkspaceOperationReceipt,
-) -> Result<CandidateEvidenceReadback, ApiError> {
+) -> Result<CandidateEvidenceReadback, WorkspaceOperationError> {
     let project = receipt.project_id;
-    let pipeline = ledger::candidate_pipeline(tx, &receipt)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(|| ApiError::conflict("original pipeline identity unavailable"))?;
+    let pipeline = ledger::candidate_pipeline(tx, &receipt).await?.ok_or(
+        WorkspaceOperationError::Conflict("original pipeline identity unavailable"),
+    )?;
     let lease = ledger::lease_observation(tx, project, receipt.request.lease_id, false)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(|| ApiError::conflict("original lease identity unavailable"))?;
+        .await?
+        .ok_or(WorkspaceOperationError::Conflict(
+            "original lease identity unavailable",
+        ))?;
     if lease.attempt_id != receipt.request.attempt_id
         || lease.generation != receipt.request.workspace_generation
         || lease.current_generation != lease.generation
         || pipeline.commit_sha.as_deref() != Some(&receipt.request.source_commit)
     {
-        return Err(ApiError::conflict(
+        return Err(WorkspaceOperationError::Conflict(
             "original candidate attempt, generation or SHA superseded",
         ));
     }
@@ -146,7 +146,7 @@ pub(crate) async fn observe(
     let observed_at = Utc::now();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let repository = crate::git_host::validate_repo_name(&pipeline.repository_name)
-        .map_err(ApiError::bad_request)?;
+        .map_err(WorkspaceOperationError::InvalidInput)?;
     let repository = git_root.join(format!("{repository}.git"));
     let config = tokio::time::timeout(
         Duration::from_secs(3),
@@ -184,9 +184,7 @@ pub(crate) async fn observe(
         candidate_observed = false;
         blockers.push("exact_repository_pipeline_config_unverified".into());
     }
-    let jobs = ledger::candidate_jobs(tx, pipeline.pipeline_id)
-        .await
-        .map_err(ApiError::internal)?;
+    let jobs = ledger::candidate_jobs(tx, pipeline.pipeline_id).await?;
     if pipeline.status != "success"
         || pipeline.finished_at.is_none()
         || jobs.is_empty()
@@ -198,9 +196,7 @@ pub(crate) async fn observe(
         candidate_observed = false;
         blockers.push("pipeline_gates_or_completion_ack_unverified".into());
     }
-    let rows = ledger::candidate_artifacts(tx, pipeline.pipeline_id)
-        .await
-        .map_err(ApiError::internal)?;
+    let rows = ledger::candidate_artifacts(tx, pipeline.pipeline_id).await?;
     let mut artifacts = Vec::new();
     let mut artifacts_valid = !rows.is_empty() && rows.len() <= 32;
     let mut total = 0i64;

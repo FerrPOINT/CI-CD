@@ -1,13 +1,12 @@
 //! Original workspace receipts and readback for Forge machine credentials.
 use crate::{
-    api::ApiError,
     candidate_evidence,
     config::{RuntimeConfig, SdlcWorkspaceConfig},
     store::sdlc_workspace as ledger,
 };
 use chrono::Utc;
 use cicd_app::auth::AccessClaims;
-use cicd_app::workspace_receipt::request_hash;
+use cicd_app::workspace_receipt::{WorkspaceOperationError, request_hash};
 use cicd_domain::sdlc_workspace::*;
 use sqlx::{PgConnection, PgPool};
 use std::{path::Path, time::Duration};
@@ -56,65 +55,60 @@ pub(crate) async fn prepare(
     claims: &AccessClaims,
     project: Uuid,
     request: WorkspaceOperationRequest,
-) -> Result<WorkspaceOperationReceipt, ApiError> {
-    request.validate().map_err(ApiError::bad_request)?;
-    let hash = request_hash(&request)
-        .map_err(|error| ApiError::internal(sqlx::Error::Encode(Box::new(error))))?;
+) -> Result<WorkspaceOperationReceipt, WorkspaceOperationError> {
+    request
+        .validate()
+        .map_err(|message| WorkspaceOperationError::InvalidInput(message.into()))?;
+    let hash = request_hash(&request)?;
     let mut tx = pool
-        .ok_or_else(ApiError::unavailable)?
+        .ok_or(WorkspaceOperationError::Unavailable)?
         .begin()
-        .await
-        .map_err(ApiError::internal)?;
+        .await?;
     authorize_machine(&mut tx, config, claims, project, "api:write").await?;
     // Serializes original-key inserts within one owner project. No job is queued or claimed.
-    let exists = ledger::lock_operation_project(&mut tx, project)
-        .await
-        .map_err(ApiError::internal)?;
+    let exists = ledger::lock_operation_project(&mut tx, project).await?;
     if exists.is_none() {
-        return Err(ApiError::not_found_named("project"));
+        return Err(WorkspaceOperationError::MissingProject);
     }
     if let Some(receipt) =
-        ledger::find_receipt(&mut tx, project, claims.sub, &request.operation_key)
-            .await
-            .map_err(ApiError::internal)?
+        ledger::find_receipt(&mut tx, project, claims.sub, &request.operation_key).await?
     {
         if receipt.request != request || receipt.request_hash != hash {
-            return Err(ApiError::conflict(
+            return Err(WorkspaceOperationError::Conflict(
                 "operation key already has different immutable input",
             ));
         }
-        tx.commit().await.map_err(ApiError::internal)?;
+        tx.commit().await?;
         return Ok(receipt);
     }
-    let claimed_key = ledger::operation_key_taken(&mut tx, project, &request.operation_key)
-        .await
-        .map_err(ApiError::internal)?;
+    let claimed_key = ledger::operation_key_taken(&mut tx, project, &request.operation_key).await?;
     if claimed_key {
-        return Err(ApiError::conflict(
+        return Err(WorkspaceOperationError::Conflict(
             "operation key belongs to another owner subject",
         ));
     }
     let lease = ledger::lease_observation(&mut tx, project, request.lease_id, true)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(|| ApiError::conflict("lease does not belong to this project"))?;
+        .await?
+        .ok_or(WorkspaceOperationError::Conflict(
+            "lease does not belong to this project",
+        ))?;
     if !source_lease_matches(&request, &lease) {
-        return Err(ApiError::conflict(
+        return Err(WorkspaceOperationError::Conflict(
             "stale lease, generation, attempt or source pin",
         ));
     }
     let repository = ledger::lock_repository_name(&mut tx, request.repository_id)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(|| ApiError::conflict("unknown pinned repository"))?;
-    let repository =
-        crate::git_host::validate_repo_name(&repository).map_err(ApiError::bad_request)?;
+        .await?
+        .ok_or(WorkspaceOperationError::Conflict(
+            "unknown pinned repository",
+        ))?;
+    let repository = crate::git_host::validate_repo_name(&repository)
+        .map_err(WorkspaceOperationError::InvalidInput)?;
     let linked =
         cicd_infra::projects::belongs_to_repository(&mut *tx, project, request.repository_id)
-            .await
-            .map_err(ApiError::internal)?;
+            .await?;
     if !linked {
-        return Err(ApiError::conflict(
+        return Err(WorkspaceOperationError::Conflict(
             "repository is not linked to owner project",
         ));
     }
@@ -126,7 +120,9 @@ pub(crate) async fn prepare(
     if let Some(root) = &config.observation_root {
         let owned = crate::runner_workspace::OwnedWorkspace::reopen(root, &request.workspace_id)
             .map_err(|_| {
-                ApiError::conflict("owned physical workspace unavailable or mismatched")
+                WorkspaceOperationError::Conflict(
+                    "owned physical workspace unavailable or mismatched",
+                )
             })?;
         owned
             .verify_identity(
@@ -134,21 +130,23 @@ pub(crate) async fn prepare(
                 request.lease_id,
                 request.workspace_generation,
             )
-            .map_err(|_| ApiError::conflict("physical workspace identity mismatch"))?;
+            .map_err(|_| {
+                WorkspaceOperationError::Conflict("physical workspace identity mismatch")
+            })?;
         let source = git_root.join(format!("{repository}.git"));
         tokio::time::timeout(
             Duration::from_secs(3),
             owned.observe_pinned_source(&source, &request.source_commit),
         )
         .await
-        .map_err(|_| {
-            ApiError::service_unavailable("bounded physical source observation timed out")
-        })?
+        .map_err(|_| WorkspaceOperationError::ObservationTimeout)?
         .map_err(|error| {
             if error.is::<crate::runner_workspace::SourceObservationTimeout>() {
-                ApiError::service_unavailable("bounded physical source observation timed out")
+                WorkspaceOperationError::ObservationTimeout
             } else {
-                ApiError::conflict("physical repository/source pin or clean state mismatch")
+                WorkspaceOperationError::Conflict(
+                    "physical repository/source pin or clean state mismatch",
+                )
             }
         })?;
         observed = true;
@@ -156,11 +154,10 @@ pub(crate) async fn prepare(
         blockers.push(WorkspaceOperationBlocker::PhysicalWorkspaceObservationUnavailable);
     }
     let fresh = ledger::lease_observation(&mut tx, project, request.lease_id, false)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(|| ApiError::conflict("lease unavailable"))?;
+        .await?
+        .ok_or(WorkspaceOperationError::Conflict("lease unavailable"))?;
     if !source_lease_matches(&request, &fresh) {
-        return Err(ApiError::conflict(
+        return Err(WorkspaceOperationError::Conflict(
             "lease expired or superseded during observation",
         ));
     }
@@ -177,10 +174,8 @@ pub(crate) async fn prepare(
         physical_source_observed: observed,
         dispatch_allowed: false,
     };
-    ledger::append_receipt(&mut tx, claims.sub, &receipt)
-        .await
-        .map_err(ApiError::internal)?;
-    tx.commit().await.map_err(ApiError::internal)?;
+    ledger::append_receipt(&mut tx, claims.sub, &receipt).await?;
+    tx.commit().await?;
     Ok(receipt)
 }
 
@@ -191,12 +186,11 @@ async fn authorized_receipt(
     project: Uuid,
     key: &str,
     expected: &WorkspaceOperationLookup,
-) -> Result<WorkspaceOperationReceipt, ApiError> {
+) -> Result<WorkspaceOperationReceipt, WorkspaceOperationError> {
     authorize_machine(connection, config, claims, project, "api:read").await?;
     let receipt = ledger::find_receipt(connection, project, claims.sub, key)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(|| ApiError::not_found_named("workspace operation"))?;
+        .await?
+        .ok_or(WorkspaceOperationError::MissingReceipt)?;
     expected.verify(&receipt)?;
     Ok(receipt)
 }
@@ -208,26 +202,25 @@ pub(crate) async fn read_workspace(
     project: Uuid,
     key: &str,
     expected: &WorkspaceOperationLookup,
-) -> Result<WorkspaceOperationReadback, ApiError> {
-    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+) -> Result<WorkspaceOperationReadback, WorkspaceOperationError> {
+    let mut tx = pool.begin().await?;
     let receipt = authorized_receipt(&mut tx, config, claims, project, key, expected).await?;
     let result = observe_receipt(&mut tx, receipt).await?;
-    tx.commit().await.map_err(ApiError::internal)?;
+    tx.commit().await?;
     Ok(result)
 }
 
 pub(crate) async fn observe_receipt(
     connection: &mut PgConnection,
     receipt: WorkspaceOperationReceipt,
-) -> Result<WorkspaceOperationReadback, ApiError> {
+) -> Result<WorkspaceOperationReadback, WorkspaceOperationError> {
     let observation = ledger::lease_observation(
         connection,
         receipt.project_id,
         receipt.request.lease_id,
         false,
     )
-    .await
-    .map_err(ApiError::internal)?;
+    .await?;
     let current_generation = observation.as_ref().map(|l| l.current_generation);
     let expired = observation.as_ref().is_none_or(|l| l.expired);
     let reconciliation_needed = needs_reconciliation(&receipt.request, observation.as_ref());
@@ -249,10 +242,8 @@ pub(crate) async fn read_candidate(
     project: Uuid,
     key: &str,
     expected: &WorkspaceOperationLookup,
-) -> Result<CandidateEvidenceReadback, ApiError> {
-    let mut tx = ledger::begin_candidate_snapshot(pool)
-        .await
-        .map_err(ApiError::internal)?;
+) -> Result<CandidateEvidenceReadback, WorkspaceOperationError> {
+    let mut tx = ledger::begin_candidate_snapshot(pool).await?;
     let receipt = authorized_receipt(
         &mut tx,
         &config.sdlc_workspace,
@@ -264,7 +255,7 @@ pub(crate) async fn read_candidate(
     .await?;
     let result =
         candidate_evidence::observe(git_root, &config.artifacts.root, &mut tx, receipt).await?;
-    tx.commit().await.map_err(ApiError::internal)?;
+    tx.commit().await?;
     Ok(result)
 }
 

@@ -6,6 +6,7 @@ use axum::{
     routing::{get, post},
 };
 use cicd_app::auth::AccessClaims;
+use cicd_app::workspace_receipt::WorkspaceOperationError;
 use cicd_domain::sdlc_workspace::*;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -15,6 +16,24 @@ pub(crate) mod task_pipeline;
 impl From<WorkspaceOperationMismatch> for ApiError {
     fn from(error: WorkspaceOperationMismatch) -> Self {
         Self::conflict(error.to_string())
+    }
+}
+
+impl From<WorkspaceOperationError> for ApiError {
+    fn from(error: WorkspaceOperationError) -> Self {
+        use WorkspaceOperationError::*;
+
+        match error {
+            InvalidInput(message) => Self::bad_request(message),
+            Conflict(message) => Self::conflict(message),
+            MissingProject | MissingReceipt => Self::not_found_named(error.to_string()),
+            Forbidden => Self::forbidden(),
+            Unavailable => Self::unavailable(),
+            UnconfiguredOwner | ObservationTimeout => Self::service_unavailable(error.to_string()),
+            Mismatch(error) => error.into(),
+            Serialization(error) => Self::internal(sqlx::Error::Encode(Box::new(error))),
+            Storage(error) => Self::internal(error),
+        }
     }
 }
 
@@ -70,6 +89,7 @@ pub async fn prepare_workspace_operation(
     )
     .await
     .map(Json)
+    .map_err(Into::into)
 }
 
 #[utoipa::path(get, path="/api/v1/projects/{project_id}/sdlc/workspace-operations/{operation_key}",
@@ -107,6 +127,7 @@ pub(crate) async fn get_workspace_operation(
     )
     .await
     .map(Json)
+    .map_err(Into::into)
 }
 
 #[utoipa::path(get, path="/api/v1/projects/{project_id}/sdlc/workspace-operations/{operation_key}/candidate-evidence",
@@ -143,4 +164,5 @@ pub(crate) async fn get_candidate_evidence(
     )
     .await
     .map(Json)
+    .map_err(Into::into)
 }

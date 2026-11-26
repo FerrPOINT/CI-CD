@@ -9,7 +9,9 @@ use crate::{
 };
 use chrono::Utc;
 use cicd_app::auth::AccessClaims;
-use cicd_app::workspace_receipt::{matches_original_request, request_hash};
+use cicd_app::workspace_receipt::{
+    WorkspaceOperationError, matches_original_request, request_hash,
+};
 use cicd_domain::sdlc_workspace::{
     TaskWorkspaceIntent, WorkspaceOperationBlocker, WorkspaceOperationReceipt,
     WorkspaceOperationRequest, WorkspaceOperationStatus, WorkspaceRole,
@@ -26,24 +28,22 @@ pub(crate) async fn authorize_machine(
     claims: &AccessClaims,
     project: Uuid,
     scope: &str,
-) -> Result<(), ApiError> {
-    let subject = config.operation_subject.ok_or_else(|| {
-        ApiError::service_unavailable("SDLC workspace machine subject is not configured")
-    })?;
+) -> Result<(), WorkspaceOperationError> {
+    let subject = config
+        .operation_subject
+        .ok_or(WorkspaceOperationError::UnconfiguredOwner)?;
     if claims.sub != subject
         || claims.role != "service_account"
         || claims.service_account_name.is_none()
         || claims.token_project_id != Some(project)
         || claims.sid.is_some()
     {
-        return Err(ApiError::forbidden());
+        return Err(WorkspaceOperationError::Forbidden);
     }
     // Re-read and lock credential state in the operation transaction; no human/admin fallback.
-    let valid = ledger::lock_machine_token(conn, claims.token_id, subject, project, scope)
-        .await
-        .map_err(ApiError::internal)?;
+    let valid = ledger::lock_machine_token(conn, claims.token_id, subject, project, scope).await?;
     if valid.is_none() {
-        return Err(ApiError::forbidden());
+        return Err(WorkspaceOperationError::Forbidden);
     }
     Ok(())
 }
