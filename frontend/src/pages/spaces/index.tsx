@@ -8,6 +8,7 @@ import {
   ResourceListTitle,
   AdaptivePageNavigation,
   usePageCapacity,
+  alignPageOffset,
   PageHeader,
   Input,
   ProjectAvatar,
@@ -30,7 +31,7 @@ export function SpacesPage() {
   const view = useViewSearch();
   const capacity = usePageCapacity(72, 100);
   const [page, setPage] = useState({ view, offset: 0 });
-  const offset = page.view === view ? page.offset : 0;
+  const offset = alignPageOffset(page.view === view ? page.offset : 0, capacity.size);
   const setOffset = (offset: number) => setPage({ view, offset });
   const currentPage = Math.ceil(offset / capacity.size) + 1;
   const catalog = useInfiniteQuery({
