@@ -56,10 +56,6 @@ impl Role {
             _ => None,
         }
     }
-
-    pub fn is_project_role(self) -> bool {
-        !matches!(self, Self::Admin)
-    }
 }
 
 /// Published route access class.

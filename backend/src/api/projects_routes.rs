@@ -192,7 +192,12 @@ mod tests {
     async fn membership_grant_validates_role_before_persistence() {
         for (role, status) in [
             ("admin", StatusCode::BAD_REQUEST),
+            ("user", StatusCode::BAD_REQUEST),
+            (" service_account ", StatusCode::BAD_REQUEST),
+            (" ", StatusCode::BAD_REQUEST),
+            ("maintainer", StatusCode::SERVICE_UNAVAILABLE),
             (" developer ", StatusCode::SERVICE_UNAVAILABLE),
+            ("viewer", StatusCode::SERVICE_UNAVAILABLE),
         ] {
             let response = project_router()
                 .oneshot(

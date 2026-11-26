@@ -26,7 +26,7 @@ pub(crate) async fn grant(
     identity: Option<&VerifiedRequestIdentity>,
 ) -> Result<ProjectMembership, ApiError> {
     let role = role.trim();
-    if !valid_project_role(role) {
+    if !matches!(role, "maintainer" | "developer" | "viewer") {
         return Err(ApiError::bad_request(
             "role (maintainer, developer, viewer) is required",
         ));
@@ -168,10 +168,6 @@ async fn ensure_project_exists(pool: &PgPool, project: Uuid) -> Result<(), ApiEr
         return Err(ApiError::not_found());
     }
     Ok(())
-}
-
-fn valid_project_role(role: &str) -> bool {
-    Role::parse(role).is_some_and(Role::is_project_role)
 }
 
 pub(crate) async fn grant_creator(
@@ -390,12 +386,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn project_membership_roles_exclude_instance_admin() {
-        assert!(valid_project_role("maintainer"));
-        assert!(valid_project_role("developer"));
-        assert!(valid_project_role("viewer"));
-        assert!(!valid_project_role("admin"));
+    fn creator_membership_is_derived_from_instance_role() {
         assert_eq!(default_project_role("admin"), Some("maintainer"));
+        assert_eq!(default_project_role("maintainer"), Some("maintainer"));
         assert_eq!(default_project_role("developer"), Some("developer"));
         assert_eq!(default_project_role("viewer"), None);
     }
