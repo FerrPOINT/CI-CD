@@ -18,7 +18,7 @@ function renderSchedulesPage(requests: string[]) {
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input.toString()
     requests.push(`${init?.method ?? 'GET'} ${url}`)
-    if (url === `/api/v1/projects/${projectId}/schedules`) {
+    if (new URL(url, 'https://fixture.invalid').pathname === `/api/v1/projects/${projectId}/schedules`) {
       return json([
         {
           id: '33333333-3333-4333-8333-333333333333',
@@ -89,6 +89,6 @@ describe('SchedulesPage', () => {
     fireEvent.click(screen.getByText('schedules.errorPaused'))
     expect(screen.getByText('cron must have five fields')).toBeVisible()
     expect(screen.getByRole('button', { name: /schedules.editFor bad cron/ })).toHaveClass('h-10', 'w-10')
-    expect(requests).toContain(`GET /api/v1/projects/${projectId}/schedules`)
+    expect(requests).toContain(`GET /api/v1/projects/${projectId}/schedules?limit=7&offset=0&q=`)
   })
 })

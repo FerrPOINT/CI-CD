@@ -1,10 +1,9 @@
 import { useApplicationAccess } from "@pdlc/ui/auth";
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import {
   ResourceListDescription,
   EmptyState,
-  PageNavigation,
+  AdaptivePageNavigation,
   PageHeader,
   CardTitle,
   Card,
@@ -19,6 +18,7 @@ import { transportViewSelection, withNamespaceLocation } from "@pdlc/ui/lib";
 import { useViewSearch } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
 import type { components } from "@/api/schema";
+import { useOffsetResults } from "@/shared/lib/offset-results";
 export function RepositoriesPage() {
   const canAdmin = useApplicationAccess()?.permits([], true) === true;
   const view = useViewSearch();
@@ -26,11 +26,17 @@ export function RepositoriesPage() {
   const offset = page.view === view ? page.offset : 0;
   const setOffset = (offset: number) => setPage({ view, offset });
   const [search, setSearch] = useState("");
-  const catalog = useQuery({
-    queryKey: ["repository-catalog", view, search, offset],
-    queryFn: ({ signal }) =>
+  const { ref: listRef, minHeight, ...catalog } = useOffsetResults({
+    key: ["repository-catalog", view, search],
+    anchor: offset,
+    rowHeight: 72,
+    onOffsetChange: setOffset,
+    load: (limit, offset, signal) =>
       api<components["schemas"]["CatalogPage"]>(
-        transportViewSelection(`/catalog/repositories?limit=50&offset=${offset}&search=${encodeURIComponent(search)}`, view),
+        transportViewSelection(
+          `/catalog/repositories?limit=${limit}&offset=${offset}&search=${encodeURIComponent(search)}`,
+          view,
+        ),
         { signal },
       ),
   });
@@ -42,9 +48,7 @@ export function RepositoriesPage() {
           <>
             {canAdmin && (
               <TextLink asChild>
-                <Link to="/spaces">
-                  Добавить репозиторий в проект
-                </Link>
+                <Link to="/spaces">Добавить репозиторий в проект</Link>
               </TextLink>
             )}
           </>
@@ -60,61 +64,62 @@ export function RepositoriesPage() {
           setOffset(0);
         }}
       />
-      {catalog.isPending ? (
-        <LoadingState message="Загружаем репозитории…" />
-      ) : catalog.isError ? (
-        <ErrorState message="Каталог недоступен." />
-      ) : (
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {catalog.data.items.map((repo) => (
-            <Card asChild interactive key={repo.id}>
-              <Link
-                to={withNamespaceLocation(
-                  `/catalog/repositories/${repo.id}`,
-                  repo.namespace ?? null,
-                )}
-              >
-                <CardContent>
-                  <CardTitle asChild>
-                    <h2>{repo.public_name}</h2>
-                  </CardTitle>
-                  <ResourceListDescription asChild>
-                    <p className="mt-2">
-                    {repo.kind === "hosted" ? "Git в Forge" : "Внешний Git"} ·{" "}
-                    {repo.availability
-                      ? "Хранилище недоступно"
-                      : !repo.namespace
-                        ? "Не подключён к проекту"
-                        : repo.state === "archived"
-                          ? "В архиве"
-                          : repo.ready
-                            ? "Подключён"
-                            : "Инициализируется"}
-                  </p>
-                  </ResourceListDescription>
-                </CardContent>
-              </Link>
-            </Card>
-          ))}
-          {!catalog.data.items.length && (
-            <EmptyState message="Репозиториев пока нет." />
-          )}
-        </div>
-      )}
-      <PageNavigation
-        page={Math.ceil(offset / 50) + 1}
-        hasNext={!!catalog.data && offset + 50 < catalog.data.total}
-        onPageChange={(nextPage) =>
-          setOffset(
-            nextPage < Math.ceil(offset / 50) + 1
-              ? Math.max(0, offset - 50)
-              : offset + 50,
-          )
-        }
-        label="Страницы репозиториев"
-        previousLabel="Назад"
-        nextLabel="Далее"
-      />
+      <div
+        ref={listRef}
+        className="flex flex-col"
+        style={{ minHeight }}
+      >
+        {catalog.pending ? (
+          <LoadingState message="Загружаем репозитории…" />
+        ) : catalog.unavailable ? (
+          <ErrorState message="Каталог недоступен." onRetry={catalog.retry} />
+        ) : (
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+            {catalog.items.map((repo) => (
+              <Card asChild interactive key={repo.id}>
+                <Link
+                  to={withNamespaceLocation(
+                    `/catalog/repositories/${repo.id}`,
+                    repo.namespace ?? null,
+                  )}
+                >
+                  <CardContent>
+                    <CardTitle asChild>
+                      <h2>{repo.public_name}</h2>
+                    </CardTitle>
+                    <ResourceListDescription asChild>
+                      <p className="mt-2">
+                        {repo.kind === "hosted" ? "Git в Forge" : "Внешний Git"}{" "}
+                        ·{" "}
+                        {repo.availability
+                          ? "Хранилище недоступно"
+                          : !repo.namespace
+                            ? "Не подключён к проекту"
+                            : repo.state === "archived"
+                              ? "В архиве"
+                              : repo.ready
+                                ? "Подключён"
+                                : "Инициализируется"}
+                      </p>
+                    </ResourceListDescription>
+                  </CardContent>
+                </Link>
+              </Card>
+            ))}
+            {!catalog.items.length && (
+              <EmptyState message="Репозиториев пока нет." />
+            )}
+          </div>
+        )}
+        <AdaptivePageNavigation
+          {...catalog.navigation}
+          className="mt-auto"
+          hideSinglePage
+          label="Страницы репозиториев"
+          previousLabel="Назад"
+          nextLabel="Далее"
+        />
+      </div>
     </div>
   );
 }

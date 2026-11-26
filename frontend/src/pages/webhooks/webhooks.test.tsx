@@ -63,6 +63,7 @@ function renderWebhooksPage(requests: string[], options: {
   let webhookReads = 0
   let deliveryReads = 0
   let detailReads = 0
+  vi.stubGlobal('innerHeight', 1640)
   let eventsReads = 0
   let deleteRequests = 0
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
@@ -230,13 +231,13 @@ describe('WebhooksPage', () => {
     const requests: string[] = []
     renderWebhooksPage(requests, {
       deliveryCount: 43,
-      initialSearch: '?view=deliveries&page=2&status=failed&channel=notification',
+      initialSearch: '?view=deliveries&offset=20&status=failed&channel=notification',
     })
 
     await waitFor(() => expect(requests).toContain(
       `GET /api/v1/projects/${projectId}/outbox-deliveries/page?limit=20&offset=20&status=failed&channel=notification`,
     ))
-    expect(screen.getByTestId('location')).toHaveTextContent('?view=deliveries&page=2&status=failed&channel=notification')
+    expect(screen.getByTestId('location')).toHaveTextContent('?view=deliveries&offset=20&status=failed&channel=notification')
     expect(await screen.findByRole('combobox', { name: 'deliveries.statusFilter' })).toHaveAttribute('data-value', 'failed')
     expect(screen.getByRole('combobox', { name: 'deliveries.channelFilter' })).toHaveAttribute('data-value', 'notification')
 
@@ -244,18 +245,18 @@ describe('WebhooksPage', () => {
     await waitFor(() => expect(requests).toContain(
       `GET /api/v1/projects/${projectId}/outbox-deliveries/page?limit=20&offset=40&status=failed&channel=notification`,
     ))
-    expect(screen.getByTestId('location')).toHaveTextContent('page=3')
+    expect(screen.getByTestId('location')).toHaveTextContent('offset=40')
 
     await chooseValue(screen.getByRole('combobox', { name: 'deliveries.statusFilter' }), 'delivered')
     expect(await screen.findByText('deliveries.noMatches')).toBeInTheDocument()
     expect(screen.getByTestId('location')).toHaveTextContent('?view=deliveries&status=delivered&channel=notification')
-    expect(screen.getByTestId('location')).not.toHaveTextContent('page=')
+    expect(screen.getByTestId('location')).not.toHaveTextContent('offset=')
   })
 
   it('falls back to the first delivery page for an unsafe URL offset', async () => {
     const requests: string[] = []
     renderWebhooksPage(requests, {
-      initialSearch: '?view=deliveries&page=9999999999999999',
+      initialSearch: '?view=deliveries&offset=9999999999999999',
     })
 
     await waitFor(() => expect(requests).toContain(

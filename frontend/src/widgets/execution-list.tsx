@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ResourceListDescription,
-  PageNavigation,
+  AdaptivePageNavigation,
   TextLink,
   EmptyState,
   Badge,
@@ -23,6 +23,7 @@ import {
 import { type NamespaceLocation, transportViewSelection, useViewSearch, withNamespaceLocation } from "@pdlc/ui/lib";
 import type { components } from "@/api/schema";
 import { api, ApiError } from "@/api/client";
+import { useOffsetResults } from "@/shared/lib/offset-results";
 import { workspaceKey, workspacePath } from "@/api/workspaces";
 import { executionBoundary } from "@/api/execution-filters";
 import {
@@ -58,11 +59,7 @@ export function ExecutionList({
     preview || !Number.isSafeInteger(requestedOffset)
       ? 0
       : Math.max(0, requestedOffset);
-  const pageSize = preview ? 5 : 50;
-  const query = new URLSearchParams({
-    limit: String(pageSize),
-    offset: String(offset),
-  });
+  const query = new URLSearchParams();
   for (const key of executionFilterKeys)
     if (applied[key])
       query.set(
@@ -76,26 +73,28 @@ export function ExecutionList({
     : namespace
       ? `/workspace-spaces/${workspaceKey(namespace)}/${deployment ? "deployments" : "pipelines"}`
       : "/workspace-pipelines";
-  const list = useQuery({
-    queryKey: [
-      "executions",
-      namespace?.registry_instance_id,
-      namespace?.namespace_id,
-      repositoryId,
-      deployment,
-      query.toString(),
-      view,
-    ],
-    queryFn: ({ signal }) =>
-      api<components["schemas"]["ExecutionPage"]>(transportViewSelection(`${path}?${query}`, view), {
-        signal,
-      }),
-    refetchInterval: (current) =>
-      current.state.data?.items.some((row) =>
-        ["queued", "running", "pending"].includes(row.status),
-      )
-        ? 3000
-        : false,
+  const { ref: resultsRef, minHeight, ...list } = useOffsetResults({
+    key: ["executions", namespace?.registry_instance_id, namespace?.namespace_id, repositoryId, deployment, query.toString(), view, preview],
+    anchor: offset,
+    rowHeight: 76,
+    rowLimit: preview ? 5 : 100,
+    load: (limit, offset, signal) => {
+      const page = new URLSearchParams(query);
+      page.set("limit", String(limit));
+      page.set("offset", String(offset));
+      return api<components["schemas"]["ExecutionPage"]>(
+        transportViewSelection(path + "?" + page.toString(), view), { signal },
+      );
+    },
+    retainOnRefreshFailure: !view,
+    retry: false,
+    isActive: (row) => ["queued", "running", "pending"].includes(row.status),
+    onOffsetChange: (offset) => setParams((current) => {
+      const next = new URLSearchParams(current);
+      if (offset) next.set("offset", String(offset));
+      else next.delete("offset");
+      return next;
+    }),
   });
   const emptyConfigurations = useQuery({
     queryKey: [
@@ -105,7 +104,7 @@ export function ExecutionList({
       repositoryId,
       view,
     ],
-    enabled: list.data?.total === 0 && !activeKeys.length,
+    enabled: list.first?.total === 0 && !activeKeys.length,
     queryFn: ({ signal }) => {
       const scope = namespace
         ? `&registry_instance_id=${namespace.registry_instance_id}&namespace_id=${namespace.namespace_id}`
@@ -145,9 +144,7 @@ export function ExecutionList({
           `${item.name}${item.repository_name ? ` · ${item.repository_name}` : ""}`,
       ),
   });
-  const denied =
-    list.error instanceof ApiError && [401, 403].includes(list.error.status);
-  const display = denied || (view && list.isError) ? undefined : list.data;
+  const display = list.first;
   const statusLabel = (status: string) =>
     t(
       deployment
@@ -189,6 +186,7 @@ export function ExecutionList({
       </Link>
     </Button>
   );
+  const denied = list.error instanceof ApiError && [401, 403].includes(list.error.status);
   const errorMessage = denied
     ? "Нет доступа к этому списку."
     : list.error?.message === "invalid_execution_period"
@@ -200,7 +198,7 @@ export function ExecutionList({
     <section
       className="min-w-0 space-y-4"
       aria-label={deployment ? "Список деплоев" : "Список пайплайнов"}
-      aria-busy={list.isFetching || undefined}
+      aria-busy={list.navigation.pending || undefined}
     >
       {!preview && (
         <SectionHeader
@@ -217,8 +215,8 @@ export function ExecutionList({
               <Button
                 type="button"
                 variant="outline"
-                disabled={list.isFetching}
-                onClick={() => void list.refetch()}
+                disabled={list.navigation.pending}
+                onClick={list.retry}
               >
                 Обновить
               </Button>
@@ -279,7 +277,8 @@ export function ExecutionList({
           />
         </DialogContent>
       </Dialog>
-      {list.isError && (
+      <div ref={resultsRef} className="flex flex-col gap-3" style={{ minHeight: preview ? undefined : minHeight }}>
+      {(list.unavailable || list.refreshError) && (
         <Notice
           role="alert"
 
@@ -289,7 +288,7 @@ export function ExecutionList({
             <Button
               type="button"
               variant="outline"
-              onClick={() => void list.refetch()}
+              onClick={list.retry}
             >
               Повторить
             </Button>
@@ -302,15 +301,15 @@ export function ExecutionList({
           </p>
         </Notice>
       )}
-      {list.isPending ? (
+      {list.pending ? (
         <LoadingState message="Загружаем запуски…" />
       ) : (
         display && (
           <>
-            {!!display.items.length && (
+            {!!list.items.length && (
               <ResourceList asChild variant="bordered" density="comfortable">
                 <ul>
-                  {display.items.map((row) => {
+                  {list.items.map((row) => {
                     const target = deployment
                       ? `/delivery-configs/${row.configuration_id}/environments?environment_id=${row.environment_id}&deployment_id=${row.id}`
                       : `/pipelines/${row.pipeline_id ?? row.id}`;
@@ -442,7 +441,7 @@ export function ExecutionList({
                 </ul>
               </ResourceList>
             )}
-            {!display.items.length && (
+            {!list.items.length && (
               <EmptyState
                 message={
                   activeKeys.length
@@ -462,46 +461,19 @@ export function ExecutionList({
               />
             )}
             {!preview && (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-sm text-text-muted">
-                  {display.total
-                    ? `${offset + (display.items.length ? 1 : 0)}–${offset + display.items.length} из ${display.total}`
-                    : "0 результатов"}
-                </p>
-                {display.total > pageSize && (
-                  <PageNavigation
-                    page={Math.ceil(offset / pageSize) + 1}
-                    hasNext={offset + pageSize < display.total}
-                    onPageChange={(nextPage) =>
-                      setParams((current) => {
-                        const next = new URLSearchParams(current);
-                        next.set(
-                          "offset",
-                          String(
-                            nextPage < Math.ceil(offset / pageSize) + 1
-                              ? Math.max(0, offset - pageSize)
-                              : offset + pageSize,
-                          ),
-                        );
-                        return next;
-                      })
-                    }
-                    label="Страницы запусков"
-                    previousLabel="Назад"
-                    nextLabel="Далее"
-                    summary={
-                      <>
-                        {Math.floor(offset / pageSize) + 1} /{" "}
-                        {Math.ceil(display.total / pageSize)}
-                      </>
-                    }
-                  />
-                )}
-              </div>
+              <AdaptivePageNavigation
+                className="mt-auto"
+                {...list.navigation}
+                label="Страницы запусков"
+                previousLabel="Назад"
+                nextLabel="Далее"
+                hideSinglePage
+              />
             )}
           </>
         )
       )}
+      </div>
     </section>
   );
 }

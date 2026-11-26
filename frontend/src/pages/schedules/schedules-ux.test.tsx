@@ -1,3 +1,5 @@
+import type { Schedule } from '@/api/types'
+import { fixtureResourcePage, type FixturePageOptions } from '@/test/resource-page'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -23,7 +25,7 @@ vi.mock('react-i18next', () => ({
   }),
 }))
 vi.mock('@/api/hooks', () => ({
-  useSchedules: mocks.useSchedules,
+  useSchedules: (_id: string | undefined, options: FixturePageOptions) => fixtureResourcePage<Schedule>(mocks.useSchedules(), options, row => row.cron + " " + row.git_ref),
   useCreateSchedule: () => ({ mutate: mocks.create, isPending: mocks.createPending }),
   useUpdateSchedule: () => ({ mutate: mocks.update, isPending: mocks.updatePending }),
   useDeleteSchedule: () => ({ mutate: mocks.remove, isPending: mocks.deletePending }),

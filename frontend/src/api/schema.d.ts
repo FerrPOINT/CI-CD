@@ -7112,7 +7112,12 @@ export interface operations {
     };
     list_deployments: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+                q?: string;
+                confirmed?: boolean;
+            };
             header?: never;
             path: {
                 environment_id: string;
@@ -7128,6 +7133,12 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Deployment"][];
                 };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -7336,7 +7347,12 @@ export interface operations {
     };
     list_artifacts: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+                q?: string;
+                status?: string;
+            };
             header?: never;
             path: {
                 job_id: string;
@@ -7352,6 +7368,12 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Artifact"][];
                 };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -8420,7 +8442,14 @@ export interface operations {
     };
     list_environments: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+                q?: string;
+                status?: string;
+                id?: string;
+                exclude_workspace_targets?: boolean;
+            };
             header?: never;
             path: {
                 project_id: string;
@@ -8436,6 +8465,12 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Environment"][];
                 };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -9128,7 +9163,11 @@ export interface operations {
     };
     list_schedules: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+                q?: string;
+            };
             header?: never;
             path: {
                 project_id: string;
@@ -9144,6 +9183,12 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Schedule"][];
                 };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -9537,7 +9582,12 @@ export interface operations {
     };
     list_secrets: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+                q?: string;
+                exact_key?: string;
+            };
             header?: never;
             path: {
                 project_id: string;
@@ -9553,6 +9603,12 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SecretMetadata"][];
                 };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -11108,7 +11164,12 @@ export interface operations {
     };
     list_runners: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+                q?: string;
+                status?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -11122,6 +11183,12 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Runner"][];
                 };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

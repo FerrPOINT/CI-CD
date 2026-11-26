@@ -1,4 +1,4 @@
-import { useViewSearch } from '@pdlc/ui/lib';
+import { useViewSearch } from "@pdlc/ui/lib";
 import { ContentSection } from "@pdlc/ui/ui";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/api/client";
@@ -7,7 +7,7 @@ import { FormEvent, useState, type ComponentProps } from "react";
 import {
   Badge,
   ResourceListDescription,
-  PageNavigation,
+  AdaptivePageNavigation,
   PageHeader,
   NamespaceLink as Link,
   ResourceList,
@@ -24,10 +24,10 @@ import { useParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, Clock, Play } from "lucide-react";
 
-import { usePipelines, useTriggerPipeline } from "@/api/hooks";
+import { listPipelines, useTriggerPipeline } from "@/api/hooks";
+import { useOffsetResults } from "@/shared/lib/offset-results";
 import { QueryState } from "@/shared/ui/query-state";
 
-const pageSize = 20;
 const statusTones: Record<string, ComponentProps<typeof Badge>["tone"]> = {
   queued: "muted",
   running: "warning",
@@ -47,12 +47,34 @@ export function PipelinesPage() {
   });
   const project = configQuery.data;
   const view = useViewSearch();
-  const [paging, setPaging] = useState({ projectId, view, page: 0 });
-  const page = paging.projectId === projectId && paging.view === view ? paging.page : 0;
-  const setPage = (page: number) => setPaging({ projectId, view, page });
-  const pipelinesQuery = usePipelines(projectId, page, pageSize, view);
-  const pipelines = (pipelinesQuery.data ?? []).slice(0, pageSize);
-  const hasNextPage = (pipelinesQuery.data?.length ?? 0) > pageSize;
+  const [paging, setPaging] = useState({ projectId, view, offset: 0 });
+  const anchor =
+    paging.projectId === projectId && paging.view === view ? paging.offset : 0;
+  const {
+    ref,
+    minHeight,
+    items: pipelines,
+    ...results
+  } = useOffsetResults({
+    key: ["pipelines", projectId, view],
+    anchor,
+    enabled: !!projectId,
+    rowHeight: 70,
+    rowLimit: 99,
+    load: async (limit, offset, signal) => {
+      const page = await listPipelines(
+        projectId!,
+        limit + 1,
+        offset,
+        view,
+        signal,
+      );
+      return { items: page.slice(0, limit), hasNext: page.length > limit };
+    },
+    isActive: (pipeline) =>
+      pipeline.status === "queued" || pipeline.status === "running",
+    onOffsetChange: (offset) => setPaging({ projectId, view, offset }),
+  });
   const trigger = useTriggerPipeline(projectId);
   const [showForm, setShowForm] = useState(false);
   const [gitRef, setGitRef] = useState("");
@@ -151,68 +173,69 @@ export function PipelinesPage() {
         </ContentSection>
       )}
 
-      <QueryState
-        data={pipelines}
-        isLoading={pipelinesQuery.isLoading}
-        error={pipelinesQuery.error}
-        onRetry={() => void pipelinesQuery.refetch()}
-        isEmpty={(items) => items.length === 0}
-        empty={{ title: t("pipelines.empty") }}
-      >
-        {() => (
-          <ResourceList asChild>
-            <section aria-label={t("pipelines.title")}>
-              {pipelines.map((pipeline) => (
-                <ResourceListRow asChild interactive key={pipeline.id}>
-                  <Link
-                    to={`/pipelines/${pipeline.id}`}
-                    className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1"
-                  >
-                    <span className="flex min-w-0 flex-wrap items-center gap-2">
-                      <code className="text-sm font-medium text-text-primary">
-                        #{pipeline.id.slice(0, 8)}
-                      </code>
-                      <code className="min-w-0 break-all text-xs text-text-secondary">
-                        {pipeline.git_ref}
-                      </code>
-                      <Badge
-                        appearance="inline"
-                        tone={statusTones[pipeline.status] ?? "neutral"}
-                      >
-                        {t(`pipelines.${pipeline.status}`)}
-                      </Badge>
-                    </span>
-                    <ResourceListDescription
-                      asChild
-                      className="flex items-center gap-2"
+      <div ref={ref} className="flex flex-col gap-4" style={{ minHeight }}>
+        <QueryState
+          data={pipelines}
+          isLoading={results.pending}
+          error={results.error}
+          onRetry={() => void results.retry()}
+          isEmpty={(items) => items.length === 0}
+          empty={{ title: t("pipelines.empty") }}
+        >
+          {() => (
+            <ResourceList asChild>
+              <section aria-label={t("pipelines.title")}>
+                {pipelines.map((pipeline) => (
+                  <ResourceListRow asChild interactive key={pipeline.id}>
+                    <Link
+                      to={`/pipelines/${pipeline.id}`}
+                      className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1"
                     >
-                      <span>
-                        <Clock className="h-4 w-4" aria-hidden />
-                        <time dateTime={pipeline.created_at}>
-                          {new Date(pipeline.created_at).toLocaleString()}
-                        </time>
-                        <ChevronRight className="h-4 w-4" aria-hidden />
+                      <span className="flex min-w-0 flex-wrap items-center gap-2">
+                        <code className="text-sm font-medium text-text-primary">
+                          #{pipeline.id.slice(0, 8)}
+                        </code>
+                        <code className="min-w-0 break-all text-xs text-text-secondary">
+                          {pipeline.git_ref}
+                        </code>
+                        <Badge
+                          appearance="inline"
+                          tone={statusTones[pipeline.status] ?? "neutral"}
+                        >
+                          {t(`pipelines.${pipeline.status}`)}
+                        </Badge>
                       </span>
-                    </ResourceListDescription>
-                  </Link>
-                </ResourceListRow>
-              ))}
-            </section>
-          </ResourceList>
-        )}
-      </QueryState>
-      {(page > 0 || hasNextPage) && !pipelinesQuery.isError && (
-        <PageNavigation
-          page={page + 1}
-          hasNext={hasNextPage && !pipelinesQuery.isFetching}
-          onPageChange={(nextPage) => setPage(nextPage - 1)}
-          label={t("pipelines.title")}
-          previousLabel={t("projects.previous")}
-          nextLabel={t("projects.next")}
-          pending={pipelinesQuery.isFetching}
-          summary={t("pipelines.page", { page: page + 1 })}
-        />
-      )}
+                      <ResourceListDescription
+                        asChild
+                        className="flex items-center gap-2"
+                      >
+                        <span>
+                          <Clock className="h-4 w-4" aria-hidden />
+                          <time dateTime={pipeline.created_at}>
+                            {new Date(pipeline.created_at).toLocaleString()}
+                          </time>
+                          <ChevronRight className="h-4 w-4" aria-hidden />
+                        </span>
+                      </ResourceListDescription>
+                    </Link>
+                  </ResourceListRow>
+                ))}
+              </section>
+            </ResourceList>
+          )}
+        </QueryState>
+        {!results.unavailable &&
+          (pipelines.length > 0 || results.offset > 0) && (
+            <AdaptivePageNavigation
+              className="mt-auto"
+              {...results.navigation}
+              label={t("pipelines.title")}
+              previousLabel={t("projects.previous")}
+              nextLabel={t("projects.next")}
+              hideSinglePage
+            />
+          )}
+      </div>
     </div>
   );
 }
