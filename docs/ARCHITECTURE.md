@@ -331,7 +331,12 @@ HTTP-операции и откат проекта при сбое записи 
 Маршруты списка, назначения и удаления участников находятся в
 `backend/src/api/projects_routes.rs`. Правила ролей, допуск Central Auth и
 общая запись аудита перед commit находятся в
-`backend/src/execution/project_membership.rs`. Назначение создателя использует
+`backend/src/execution/project_membership.rs`. Изменение роли и удаление
+берут одну блокировку проекта перед чтением текущей роли. Проверка последнего
+maintainer выполняется под этой блокировкой до записи и аудита.
+`project_membership_writes_keep_a_maintainer_under_concurrent_changes`
+проверяет обе команды через HTTP на изолированной PostgreSQL.
+Назначение создателя использует
 тот же запрос записи, что и ручное назначение.
 `backend/infra/src/projects/memberships.rs` владеет запросами к PostgreSQL.
 `configured_developer_is_fenced_by_assignment_and_keeps_humans_separate`

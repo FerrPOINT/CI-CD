@@ -1690,8 +1690,11 @@ curl -sS "http://127.0.0.1:22801/api/v1/pipelines/$(printf '%s' "$PIPELINE" | jq
 | Метод | Путь | Назначение |
 |---|---|---|
 | GET | `/projects/{project_id}/memberships` | Список участников проекта: user, enabled, role |
-| POST | `/projects/{project_id}/memberships` | Создать/обновить роль участника (`maintainer`, `developer`, `viewer`) |
-| DELETE | `/projects/{project_id}/memberships/{user_id}` | Удалить участника; последнего maintainer удалить нельзя |
+| POST | `/projects/{project_id}/memberships` | Создать или обновить роль участника (`maintainer`, `developer`, `viewer`) |
+| DELETE | `/projects/{project_id}/memberships/{user_id}` | Удалить участника |
+
+Понижение роли или удаление последнего `maintainer` возвращает `409` с кодом
+`conflict`. Обе команды проверяют состав под одной блокировкой проекта.
 
 > При включённом `CICD_AUTH_SECRET` `admin` видит все проекты; остальные пользователи видят только проекты из `project_memberships`. Эффективный доступ ограничен и глобальной ролью, и project role. Mutation секретов и membership требуют maintainer+.
 

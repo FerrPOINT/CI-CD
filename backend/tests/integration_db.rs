@@ -4226,6 +4226,84 @@ async fn artifact_retention_expires_download_and_purges_file() {
 }
 
 #[tokio::test]
+async fn project_membership_writes_keep_a_maintainer_under_concurrent_changes() {
+    let pool = test_pool().await;
+    let app = authenticated_app(pool.clone()).await;
+    let project = app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/projects")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"name":"membership-guard","repository_url":"https://example.invalid/guard.git"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(project.status(), StatusCode::OK);
+    let project = Uuid::parse_str(response_json(project).await["id"].as_str().unwrap()).unwrap();
+    let first: Uuid = sqlx::query_scalar(
+        "SELECT user_id FROM project_memberships WHERE project_id = $1 AND role = 'maintainer'",
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let second = Uuid::new_v4();
+    sqlx::query("INSERT INTO users (id, username, role) VALUES ($1, 'second-maintainer', 'maintainer')")
+        .bind(second)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let memberships = format!("/api/v1/projects/{project}/memberships");
+    let set_role = |user, role| {
+        Request::post(memberships.as_str())
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({"user_id": user, "role": role}).to_string(),
+            ))
+            .unwrap()
+    };
+    let remove = |user| {
+        Request::delete(format!("{memberships}/{user}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    for request in [set_role(first, "developer"), remove(first)] {
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = response_json(response).await;
+        assert_eq!(body["error"]["code"], "conflict");
+        assert_eq!(
+            body["error"]["message"],
+            "project must keep at least one maintainer"
+        );
+    }
+    assert_eq!(
+        app.clone().oneshot(set_role(second, "maintainer")).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let (remove_response, demote_response) = tokio::join!(
+        app.clone().oneshot(remove(first)),
+        app.oneshot(set_role(second, "developer")),
+    );
+    let mut statuses = [remove_response.unwrap().status(), demote_response.unwrap().status()];
+    statuses.sort_by_key(|status| status.as_u16());
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+
+    let maintainers: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM project_memberships WHERE project_id = $1 AND role = 'maintainer'",
+    )
+    .bind(project)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(matches!(maintainers.as_slice(), [id] if *id == first || *id == second));
+}
+
+#[tokio::test]
 async fn project_memberships_enforce_project_roles_and_cascade() {
     let pool = test_pool().await;
     let project_id = Uuid::new_v4();

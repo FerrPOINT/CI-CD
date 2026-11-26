@@ -8557,6 +8557,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Project must keep at least one maintainer */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     delete_project_membership: {

@@ -55,7 +55,7 @@ pub(crate) async fn list_project_memberships(
     Ok(Json(rows))
 }
 
-#[utoipa::path(post, path="/api/v1/projects/{project_id}/memberships", tag="memberships", request_body=ProjectMembershipInput, params(("project_id"=Uuid, Path)), responses((status=200, body=ProjectMembership), (status=400), (status=404)))]
+#[utoipa::path(post, path="/api/v1/projects/{project_id}/memberships", tag="memberships", request_body=ProjectMembershipInput, params(("project_id"=Uuid, Path)), responses((status=200, body=ProjectMembership), (status=400), (status=404), (status=409, description="Project must keep at least one maintainer")))]
 pub(crate) async fn upsert_project_membership(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,

@@ -32,16 +32,22 @@ pub(crate) async fn grant(
         ));
     }
     let pool = pool.ok_or_else(ApiError::unavailable)?;
-    ensure_project_exists(pool, project).await?;
-    if !store::user_exists(pool, user)
+    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    lock_project(&mut tx, project).await?;
+    if !store::user_exists(&mut tx, user)
         .await
         .map_err(ApiError::internal)?
     {
         return Err(ApiError::not_found_named("user"));
     }
 
-    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
     let owner = central_machine_membership_owner(&mut tx, identity, user, true).await?;
+    if role != "maintainer" {
+        let current = store::role(&mut tx, project, user)
+            .await
+            .map_err(ApiError::internal)?;
+        ensure_maintainer_remains(&mut tx, project, current.as_deref()).await?;
+    }
     let membership = store::upsert(&mut *tx, project, user, role)
         .await
         .map_err(ApiError::internal)?;
@@ -65,23 +71,14 @@ pub(crate) async fn revoke(
     user: Uuid,
     identity: Option<&VerifiedRequestIdentity>,
 ) -> Result<(), ApiError> {
-    ensure_project_exists(pool, project).await?;
     let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    lock_project(&mut tx, project).await?;
     let owner = central_machine_membership_owner(&mut tx, identity, user, false).await?;
     let role = store::role(&mut tx, project, user)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(ApiError::not_found)?;
-    if role == "maintainer"
-        && store::maintainer_count(&mut tx, project)
-            .await
-            .map_err(ApiError::internal)?
-            <= 1
-    {
-        return Err(ApiError::conflict(
-            "project must keep at least one maintainer",
-        ));
-    }
+    ensure_maintainer_remains(&mut tx, project, Some(&role)).await?;
     store::delete(&mut tx, project, user)
         .await
         .map_err(ApiError::internal)?;
@@ -95,6 +92,36 @@ pub(crate) async fn revoke(
     )
     .await?;
     tx.commit().await.map_err(ApiError::internal)
+}
+
+async fn lock_project(
+    connection: &mut sqlx::PgConnection,
+    project: Uuid,
+) -> Result<(), ApiError> {
+    store::lock_project(connection, project)
+        .await
+        .map_err(ApiError::internal)?
+        .then_some(())
+        .ok_or_else(ApiError::not_found)
+}
+
+// Both writers hold the project row lock through the check and the write.
+async fn ensure_maintainer_remains(
+    connection: &mut sqlx::PgConnection,
+    project: Uuid,
+    current: Option<&str>,
+) -> Result<(), ApiError> {
+    if current == Some("maintainer")
+        && store::maintainer_count(connection, project)
+            .await
+            .map_err(ApiError::internal)?
+            <= 1
+    {
+        return Err(ApiError::conflict(
+            "project must keep at least one maintainer",
+        ));
+    }
+    Ok(())
 }
 
 /// Both HTTP mutations audit the affected identity and bind the same authority

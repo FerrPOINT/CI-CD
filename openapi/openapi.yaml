@@ -3745,6 +3745,8 @@ paths:
           description: ''
         '404':
           description: ''
+        '409':
+          description: Project must keep at least one maintainer
   /api/v1/projects/{project_id}/memberships/{user_id}:
     delete:
       tags:

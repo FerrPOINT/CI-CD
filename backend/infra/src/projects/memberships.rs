@@ -30,10 +30,21 @@ pub async fn list(pool: &PgPool, project: Uuid) -> Result<Vec<ProjectMembership>
     .await
 }
 
-pub async fn user_exists(pool: &PgPool, user: Uuid) -> Result<bool, sqlx::Error> {
+pub async fn lock_project(
+    connection: &mut PgConnection,
+    project: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, Uuid>("SELECT id FROM projects WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(project)
+        .fetch_optional(connection)
+        .await
+        .map(|row| row.is_some())
+}
+
+pub async fn user_exists(connection: &mut PgConnection, user: Uuid) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)")
         .bind(user)
-        .fetch_one(pool)
+        .fetch_one(connection)
         .await
 }
 
