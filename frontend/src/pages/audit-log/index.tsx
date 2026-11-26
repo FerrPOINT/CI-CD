@@ -62,7 +62,7 @@ export function AuditLogPage() {
     key: ["audit-log", action, query],
     anchor,
     rowHeight: 62,
-    measureTable: true,
+    measureRows: true,
     load: (limit, offset, signal) =>
       listAuditLog({ limit, offset, action, q: query }, signal),
     onOffsetChange: changeOffset,
@@ -292,7 +292,7 @@ export function AuditLogPage() {
                             <TableHead>{t("auditLog.time")}</TableHead>
                           </TableRow>
                         </TableHeader>
-                        <TableBody>
+                        <TableBody data-page-rows>
                           {audit.items.map((event) => (
                             <TableRow key={event.id}>
                               <TableCell size="sm">

@@ -19,7 +19,7 @@ export function useOffsetResults<
   key,
   anchor,
   rowHeight,
-  measureTable = false,
+  measureRows = false,
   load,
   enabled = true,
   refetchInterval,
@@ -32,7 +32,7 @@ export function useOffsetResults<
   key: QueryKey;
   anchor: number;
   rowHeight: number;
-  measureTable?: boolean;
+  measureRows?: boolean;
   load: (limit: number, offset: number, signal: AbortSignal) => Promise<Page>;
   enabled?: boolean;
   refetchInterval?: number;
@@ -45,7 +45,7 @@ export function useOffsetResults<
   const { ref, size, height, ready, mobile } = usePageCapacity(
     rowHeight,
     rowLimit,
-    { measureTable },
+    { measureRows },
   );
   const offset = alignPageOffset(anchor, size);
   const query = useInfiniteQuery<
