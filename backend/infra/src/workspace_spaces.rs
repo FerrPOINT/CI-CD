@@ -6,6 +6,8 @@ use uuid::Uuid;
 
 use crate::project_access::view_repository_predicate;
 
+pub mod executions;
+
 pub const LISTED_SPACE_STATE: &str = "c.state<>'archived'";
 
 #[derive(Serialize, sqlx::FromRow, utoipa::ToSchema)]

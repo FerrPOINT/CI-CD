@@ -3,6 +3,7 @@ use uuid::Uuid;
 pub mod audit_log;
 pub mod central_directory;
 pub mod delivery_configs;
+pub mod deployments;
 pub mod development_workspace;
 pub mod job_logs;
 pub mod local_auth;
