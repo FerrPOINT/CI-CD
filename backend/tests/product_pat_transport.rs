@@ -1401,6 +1401,61 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
         StatusCode::OK,
         "API-scoped PAT also retains space write fence: {body}"
     );
+    let second_repo = cicd::git_host::create_repository_core(
+        &pool,
+        &cicd::git_host::GitConfig {
+            root: root.join("repositories"),
+            internal_token: None,
+        },
+        "visible-two",
+        Some("private"),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE repository_catalog SET group_id=(SELECT group_id FROM repository_catalog WHERE id=$1)
+         WHERE id=$2 AND group_id IS NULL",
+    )
+    .bind(repo.id)
+    .bind(second_repo.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (name, repository) in [
+        ("Second visible configuration", Some(second_repo.id)),
+        ("Hidden configuration", Some(hidden_repo.id)),
+        ("Unbound configuration", None),
+    ] {
+        sqlx::query(
+            "INSERT INTO projects(id,name,repository_id,repository_url)
+             VALUES($1,$2,$3,'https://example.test/fixture.git')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(name)
+        .bind(repository)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    owner.write().unwrap().role = "admin".into();
+    for (path, total) in [
+        ("/api/v1/catalog/repositories?managed=true&limit=1&offset=1", 2),
+        ("/api/v1/delivery-configurations?managed=true&limit=1&offset=1", 2),
+        ("/api/v1/delivery-configurations?limit=1", 3),
+    ] {
+        let response = http
+            .get(format!("{origin}{path}"))
+            .bearer_auth(global_token)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let page: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{path}: {page}");
+        assert_eq!(page["total"], total, "{path}: {page}");
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    }
+    owner.write().unwrap().role = "user".into();
     sqlx::query("UPDATE api_tokens SET scopes=ARRAY['git:read','git:write'] WHERE id=$1")
         .bind(token_id)
         .execute(&pool)

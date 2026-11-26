@@ -10764,53 +10764,6 @@ async fn catalog_write_lease_requires_an_active_confirmed_group() {
 }
 
 #[tokio::test]
-async fn repository_and_configuration_catalogs_paginate_managed_records() {
-    let pool = test_pool().await;
-    let (_, repo_a, _) = workspace_fixture(&pool, Uuid::new_v4(), "group-a").await;
-    let (_, repo_b, _) = workspace_fixture(&pool, Uuid::new_v4(), "group-b").await;
-    let config_a = Uuid::new_v4();
-    let config_b = Uuid::new_v4();
-    for (configuration, repository) in [(config_a, repo_a), (config_b, repo_b)] {
-        sqlx::query("INSERT INTO projects(id,name,repository_id,repository_url) VALUES($1,'Build',$2,'https://example.test/api.git')").bind(configuration).bind(repository).execute(&pool).await.unwrap();
-    }
-    let app = authenticated_app(pool.clone()).await;
-    let request = |path: String| Request::get(path).body(Body::empty()).unwrap();
-    sqlx::query("INSERT INTO projects(id,name,repository_url) VALUES($1,'Unbound','https://example.test/legacy.git')").bind(Uuid::new_v4()).execute(&pool).await.unwrap();
-    for path in [
-        "/api/v1/catalog/repositories?managed=true&limit=1&offset=1",
-        "/api/v1/delivery-configurations?managed=true&limit=1&offset=1",
-    ] {
-        let response = app.clone().oneshot(request(path.to_owned())).await.unwrap();
-        let status = response.status();
-        let page = response_json(response).await;
-        assert_eq!(status, StatusCode::OK, "{path}: {page}");
-        assert_eq!(page["total"], 2);
-        assert_eq!(page["items"].as_array().unwrap().len(), 1);
-        if path.contains("delivery-configurations") {
-            assert!(
-                page["items"][0]["repository_name"]
-                    .as_str()
-                    .unwrap()
-                    .contains("/api")
-            );
-        }
-    }
-    let all_configs = response_json(
-        app.clone()
-            .oneshot(request(
-                "/api/v1/delivery-configurations?limit=1".to_owned(),
-            ))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(
-        all_configs["total"], 3,
-        "default legacy catalog keeps unbound configurations"
-    );
-}
-
-#[tokio::test]
 async fn deployment_approval_states_match_environment_history() {
     let pool = test_pool().await;
     let namespace = Uuid::new_v4();
