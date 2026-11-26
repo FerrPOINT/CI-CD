@@ -337,10 +337,6 @@ pub(crate) async fn pipeline_variables(
     Ok(Json(vars.unwrap_or_else(|| serde_json::json!({}))))
 }
 
-pub(crate) fn valid_project_role(role: &str) -> bool {
-    crate::authz::Role::parse(role).is_some_and(crate::authz::Role::is_project_role)
-}
-
 #[derive(Deserialize, utoipa::IntoParams)]
 pub(crate) struct PipelinePage {
     limit: Option<i64>,
@@ -424,21 +420,4 @@ pub(crate) async fn get_pipeline(
         .map_err(ApiError::pipeline_read)
         .map(Json)
         .map(IntoResponse::into_response)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::api::projects_routes::default_project_role;
-
-    #[test]
-    fn project_membership_roles_exclude_instance_admin() {
-        assert!(valid_project_role("maintainer"));
-        assert!(valid_project_role("developer"));
-        assert!(valid_project_role("viewer"));
-        assert!(!valid_project_role("admin"));
-        assert_eq!(default_project_role("admin"), Some("maintainer"));
-        assert_eq!(default_project_role("developer"), Some("developer"));
-        assert_eq!(default_project_role("viewer"), None);
-    }
 }

@@ -276,7 +276,7 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         cicd_domain::sdlc_workspace::WorkspaceOperationStatus,
         cicd_domain::sdlc_workspace::WorkspaceOperationBlocker,
         cicd_app::auth::LoginRequest, cicd_app::auth::LogoutRequest, cicd_app::auth::LogoutResponse, cicd_app::auth::RefreshRequest, cicd_app::auth::TokenPair,
-        cicd_infra::projects::Project, dto::CreateProject, projects_routes::UpdateProject, dto::ProjectMembership, dto::ProjectMembershipInput,
+        cicd_infra::projects::Project, dto::CreateProject, projects_routes::UpdateProject, cicd_infra::projects::memberships::ProjectMembership, dto::ProjectMembershipInput,
         crate::database_readiness::Readiness,
         crate::database_readiness::MigrationReadiness,
         pipelines_routes::TaskTriggerPipeline, cicd_infra::pipelines::Pipeline, cicd_infra::pipelines::Stage, cicd_infra::pipelines::Job,

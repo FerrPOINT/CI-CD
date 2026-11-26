@@ -1,15 +1,14 @@
 //! Projects + memberships vertical (ADR-0012).
 
-use super::dto::{CreateProject, ProjectMembership, ProjectMembershipInput};
-use super::pipelines_routes::valid_project_role;
+use super::dto::{CreateProject, ProjectMembershipInput};
 use super::{ApiError, ApiResult, AppState, PageParams, pool};
+use crate::execution::project_membership;
 use axum::Json;
 use axum::extract::{Extension, Path, State};
 use cicd_app::{Role, auth::AccessClaims};
 use cicd_domain::repository_url::validate_repository_url;
-use cicd_infra::projects::{Project, ProjectVisibility};
+use cicd_infra::projects::{Project, ProjectVisibility, memberships::ProjectMembership};
 use serde::{Deserialize, Deserializer};
-use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -42,9 +41,7 @@ pub(crate) async fn create_project(
         "INSERT INTO projects (id, name, repository_url, default_branch, tenant_id) VALUES ($1, $2, $3, $4, $5) RETURNING id, name, repository_url, default_branch, max_running_jobs, created_at"
     ).bind(Uuid::new_v4()).bind(input.name.trim()).bind(input.repository_url.trim()).bind(input.default_branch.unwrap_or_else(|| "main".into())).bind(input.tenant_id).fetch_one(db).await.map_err(ApiError::internal)?;
     if let Some(axum::Extension(claims)) = claims {
-        if let Some(role) = default_project_role(&claims.role) {
-            upsert_project_membership_record(db, project.id, claims.sub, role).await?;
-        }
+        project_membership::grant_creator(db, project.id, claims.sub, &claims.role).await?;
     }
     Ok(Json(project))
 }
@@ -91,20 +88,7 @@ pub(crate) async fn list_project_memberships(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Vec<ProjectMembership>> {
-    let db = pool(&state)?;
-    ensure_project_exists(db, project_id).await?;
-    let rows = sqlx::query_as::<_, ProjectMembership>(
-        "SELECT m.project_id, m.user_id, u.username, u.enabled AS user_enabled, \
-                m.role, m.created_at, m.updated_at \
-         FROM project_memberships m \
-         JOIN users u ON u.id = m.user_id \
-         WHERE m.project_id = $1 \
-         ORDER BY m.role, u.username",
-    )
-    .bind(project_id)
-    .fetch_all(db)
-    .await
-    .map_err(ApiError::internal)?;
+    let rows = project_membership::list(pool(&state)?, project_id).await?;
     Ok(Json(rows))
 }
 
@@ -115,48 +99,14 @@ pub(crate) async fn upsert_project_membership(
     identity: Option<Extension<super::authz_mw::VerifiedRequestIdentity>>,
     Json(input): Json<ProjectMembershipInput>,
 ) -> ApiResult<ProjectMembership> {
-    let role = input.role.trim();
-    if !valid_project_role(role) {
-        return Err(ApiError::bad_request(
-            "role (maintainer, developer, viewer) is required",
-        ));
-    }
-    let db = pool(&state)?;
-    ensure_project_exists(db, project_id).await?;
-    ensure_user_exists(db, input.user_id).await?;
-    let mut tx = db.begin().await.map_err(ApiError::internal)?;
-    let owner = central_machine_membership_owner(
-        &mut tx,
-        identity.as_ref().map(|v| &v.0),
-        input.user_id,
-        true,
-    )
-    .await?;
-    let membership =
-        upsert_project_membership_record(&mut *tx, project_id, input.user_id, role).await?;
-    let audit_actor = match owner {
-        Some((actor, _)) => format!("{actor}:{}:{}", membership.user_id, membership.role),
-        None => format!("{}:{}", membership.user_id, membership.role),
-    };
-    let identity_refs: Vec<_> = owner
-        .map(|v| v.0)
-        .into_iter()
-        .chain([membership.user_id])
-        .map(|id| serde_json::json!({"kind":"local_user_id","alias":id}))
-        .collect();
-    crate::platform::audit_with_refs(
-        &mut *tx,
-        "project_membership.upserted",
-        "project",
+    let membership = project_membership::grant(
+        state.pool.as_ref(),
         project_id,
-        Some(&audit_actor),
-        Some(serde_json::json!(identity_refs)),
+        input.user_id,
+        &input.role,
+        identity.as_ref().map(|identity| &identity.0),
     )
     .await?;
-    if let Some((_, clock)) = owner {
-        clock.bind_commit_clock(&mut tx).await?;
-    }
-    tx.commit().await.map_err(ApiError::internal)?;
     Ok(Json(membership))
 }
 
@@ -166,181 +116,14 @@ pub(crate) async fn delete_project_membership(
     Path((project_id, user_id)): Path<(Uuid, Uuid)>,
     identity: Option<Extension<super::authz_mw::VerifiedRequestIdentity>>,
 ) -> ApiResult<serde_json::Value> {
-    let db = pool(&state)?;
-    ensure_project_exists(db, project_id).await?;
-    let mut tx = db.begin().await.map_err(ApiError::internal)?;
-    let owner =
-        central_machine_membership_owner(&mut tx, identity.as_ref().map(|v| &v.0), user_id, false)
-            .await?;
-    let Some(role) = sqlx::query_scalar::<_, String>(
-        "SELECT role FROM project_memberships WHERE project_id = $1 AND user_id = $2",
-    )
-    .bind(project_id)
-    .bind(user_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(ApiError::internal)?
-    else {
-        return Err(ApiError::not_found());
-    };
-    if role == "maintainer" {
-        let maintainer_count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM project_memberships WHERE project_id = $1 AND role = 'maintainer'",
-        )
-        .bind(project_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
-        if maintainer_count <= 1 {
-            return Err(ApiError::conflict(
-                "project must keep at least one maintainer",
-            ));
-        }
-    }
-    sqlx::query("DELETE FROM project_memberships WHERE project_id = $1 AND user_id = $2")
-        .bind(project_id)
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
-    let audit_actor = match owner {
-        Some((actor, _)) => format!("{actor}:{user_id}"),
-        None => user_id.to_string(),
-    };
-    let identity_refs: Vec<_> = owner
-        .map(|v| v.0)
-        .into_iter()
-        .chain([user_id])
-        .map(|id| serde_json::json!({"kind":"local_user_id","alias":id}))
-        .collect();
-    crate::platform::audit_with_refs(
-        &mut *tx,
-        "project_membership.deleted",
-        "project",
+    project_membership::revoke(
+        pool(&state)?,
         project_id,
-        Some(&audit_actor),
-        Some(serde_json::json!(identity_refs)),
+        user_id,
+        identity.as_ref().map(|identity| &identity.0),
     )
     .await?;
-    if let Some((_, clock)) = owner {
-        clock.bind_commit_clock(&mut tx).await?;
-    }
-    tx.commit().await.map_err(ApiError::internal)?;
-    Ok(Json(
-        serde_json::json!({"deleted": user_id, "project_id": project_id}),
-    ))
-}
-
-/// Human project authority may enroll an already authenticated central machine.
-/// Central human grants remain owned by Auth, not this local membership API.
-async fn central_machine_membership_owner(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    identity: Option<&super::authz_mw::VerifiedRequestIdentity>,
-    target: Uuid,
-    grant: bool,
-) -> Result<Option<(Uuid, crate::git_host::GitDeadline)>, ApiError> {
-    if std::env::var_os("CICD_AUTH__CENTRAL_JWKS_URI").is_none() {
-        return Ok(None);
-    }
-    let identity = identity.ok_or_else(ApiError::forbidden)?;
-    let central = identity.central.as_ref().ok_or_else(ApiError::forbidden)?;
-    if identity.product_personal.is_some()
-        || identity.claims.service_account_name.is_some()
-        || identity.claims.role == "service_account"
-        || !central.is_human()
-        || identity.claims.sub == target
-    {
-        return Err(ApiError::forbidden());
-    }
-    identity.require_scope("ci-cd:write")?;
-    let (kind, enabled, subject): (String, bool, Option<String>) =
-        sqlx::query_as("SELECT role,enabled,central_sub FROM users WHERE id=$1 FOR SHARE")
-            .bind(target)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(ApiError::internal)?
-            .ok_or_else(|| ApiError::not_found_named("user"))?;
-    let subject = subject.as_deref().and_then(|value| {
-        Uuid::parse_str(value)
-            .ok()
-            .filter(|id| !id.is_nil() && id.to_string() == value)
-    });
-    if kind != "service_account"
-        || (grant && !enabled)
-        || subject.is_none()
-        || subject.is_some_and(|id| id.to_string() == central.context.user_id)
-    {
-        return Err(ApiError::forbidden());
-    }
-    let clock = crate::git_host::GitDeadline::native(
-        identity
-            .original_deadline()?
-            .ok_or_else(ApiError::forbidden)?,
-    )?;
-    Ok(Some((identity.claims.sub, clock)))
-}
-
-async fn ensure_project_exists(db: &PgPool, project_id: Uuid) -> Result<(), ApiError> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id = $1)")
-        .bind(project_id)
-        .fetch_one(db)
-        .await
-        .map_err(ApiError::internal)?;
-    if exists {
-        Ok(())
-    } else {
-        Err(ApiError::not_found())
-    }
-}
-
-async fn ensure_user_exists(db: &PgPool, user_id: Uuid) -> Result<(), ApiError> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)")
-        .bind(user_id)
-        .fetch_one(db)
-        .await
-        .map_err(ApiError::internal)?;
-    if exists {
-        Ok(())
-    } else {
-        Err(ApiError::not_found_named("user"))
-    }
-}
-
-async fn upsert_project_membership_record<'e, E>(
-    db: E,
-    project_id: Uuid,
-    user_id: Uuid,
-    role: &str,
-) -> Result<ProjectMembership, ApiError>
-where
-    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
-{
-    sqlx::query_as::<_, ProjectMembership>(
-        "WITH upsert AS ( \
-             INSERT INTO project_memberships (project_id, user_id, role) \
-             VALUES ($1, $2, $3) \
-             ON CONFLICT (project_id, user_id) DO UPDATE \
-                 SET role = EXCLUDED.role, updated_at = now() \
-             RETURNING project_id, user_id, role, created_at, updated_at \
-         ) \
-         SELECT upsert.project_id, upsert.user_id, u.username, u.enabled AS user_enabled, \
-                upsert.role, upsert.created_at, upsert.updated_at \
-         FROM upsert JOIN users u ON u.id = upsert.user_id",
-    )
-    .bind(project_id)
-    .bind(user_id)
-    .bind(role)
-    .fetch_one(db)
-    .await
-    .map_err(ApiError::internal)
-}
-
-pub(crate) fn default_project_role(global_role: &str) -> Option<&'static str> {
-    match crate::authz::Role::parse(global_role)? {
-        crate::authz::Role::Admin | crate::authz::Role::Maintainer => Some("maintainer"),
-        crate::authz::Role::Developer => Some("developer"),
-        crate::authz::Role::Viewer => None,
-    }
+    Ok(Json(serde_json::json!({"deleted": user_id, "project_id": project_id})))
 }
 
 #[utoipa::path(get, path="/api/v1/projects/{project_id}", tag="projects", params(("project_id"=Uuid, Path)), responses((status=200, body=Project), (status=404)))]
@@ -493,6 +276,10 @@ mod tests {
         Router::new()
             .route("/projects", post(create_project))
             .route("/projects/{project_id}", patch(update_project))
+            .route(
+                "/projects/{project_id}/memberships",
+                post(upsert_project_membership),
+            )
             .with_state(Arc::new(AppState {
                 pool: None,
                 namespace_admission_pool: None,
@@ -502,6 +289,27 @@ mod tests {
                 running_jobs: None,
                 rate_limiter: Arc::new(crate::rate_limit::RateLimiter::default()),
             }))
+    }
+
+    #[tokio::test]
+    async fn membership_grant_validates_role_before_persistence() {
+        for (role, status) in [
+            ("admin", StatusCode::BAD_REQUEST),
+            (" developer ", StatusCode::SERVICE_UNAVAILABLE),
+        ] {
+            let response = project_router()
+                .oneshot(
+                    Request::post(format!("/projects/{}/memberships", Uuid::new_v4()))
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            serde_json::json!({"user_id": Uuid::new_v4(), "role": role}).to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "{role}");
+        }
     }
 
     #[tokio::test]

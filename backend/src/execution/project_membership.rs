@@ -1,12 +1,220 @@
-//! Enrollment of the configured default agents in a project.
+//! Project membership rules for explicit grants and default agents.
 
-use cicd_infra::projects::memberships as store;
+use cicd_app::Role;
+use cicd_infra::{
+    audit_log,
+    projects::memberships::{self as store, ProjectMembership},
+};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
     api::{ApiError, authz_mw::VerifiedRequestIdentity},
     config::SdlcWorkspaceConfig,
 };
+
+pub(crate) async fn list(pool: &PgPool, project: Uuid) -> Result<Vec<ProjectMembership>, ApiError> {
+    ensure_project_exists(pool, project).await?;
+    store::list(pool, project).await.map_err(ApiError::internal)
+}
+
+pub(crate) async fn grant(
+    pool: Option<&PgPool>,
+    project: Uuid,
+    user: Uuid,
+    role: &str,
+    identity: Option<&VerifiedRequestIdentity>,
+) -> Result<ProjectMembership, ApiError> {
+    let role = role.trim();
+    if !valid_project_role(role) {
+        return Err(ApiError::bad_request(
+            "role (maintainer, developer, viewer) is required",
+        ));
+    }
+    let pool = pool.ok_or_else(ApiError::unavailable)?;
+    ensure_project_exists(pool, project).await?;
+    if !store::user_exists(pool, user)
+        .await
+        .map_err(ApiError::internal)?
+    {
+        return Err(ApiError::not_found_named("user"));
+    }
+
+    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    let owner = central_machine_membership_owner(&mut tx, identity, user, true).await?;
+    let membership = store::upsert(&mut *tx, project, user, role)
+        .await
+        .map_err(ApiError::internal)?;
+    let target = format!("{}:{}", membership.user_id, membership.role);
+    record_manual_change(
+        &mut tx,
+        project,
+        membership.user_id,
+        owner,
+        "project_membership.upserted",
+        &target,
+    )
+    .await?;
+    tx.commit().await.map_err(ApiError::internal)?;
+    Ok(membership)
+}
+
+pub(crate) async fn revoke(
+    pool: &PgPool,
+    project: Uuid,
+    user: Uuid,
+    identity: Option<&VerifiedRequestIdentity>,
+) -> Result<(), ApiError> {
+    ensure_project_exists(pool, project).await?;
+    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    let owner = central_machine_membership_owner(&mut tx, identity, user, false).await?;
+    let role = store::role(&mut tx, project, user)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(ApiError::not_found)?;
+    if role == "maintainer"
+        && store::maintainer_count(&mut tx, project)
+            .await
+            .map_err(ApiError::internal)?
+            <= 1
+    {
+        return Err(ApiError::conflict(
+            "project must keep at least one maintainer",
+        ));
+    }
+    store::delete(&mut tx, project, user)
+        .await
+        .map_err(ApiError::internal)?;
+    record_manual_change(
+        &mut tx,
+        project,
+        user,
+        owner,
+        "project_membership.deleted",
+        &user.to_string(),
+    )
+    .await?;
+    tx.commit().await.map_err(ApiError::internal)
+}
+
+/// Both HTTP mutations audit the affected identity and bind the same authority
+/// clock before their transaction commits.
+async fn record_manual_change(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project: Uuid,
+    user: Uuid,
+    owner: Option<(Uuid, crate::git_host::GitDeadline)>,
+    action: &str,
+    target: &str,
+) -> Result<(), ApiError> {
+    let actor = owner.as_ref().map(|(actor, _)| *actor);
+    let audit_actor = match actor {
+        Some(actor) => format!("{actor}:{target}"),
+        None => target.to_owned(),
+    };
+    let identity_refs: Vec<_> = actor
+        .into_iter()
+        .chain([user])
+        .map(|id| serde_json::json!({"kind":"local_user_id","alias":id}))
+        .collect();
+    audit_log::append(
+        &mut **tx,
+        action,
+        "project",
+        project,
+        Some(&audit_actor),
+        Some(serde_json::json!(identity_refs)),
+    )
+    .await
+    .map_err(ApiError::internal)?;
+    if let Some((_, clock)) = owner {
+        clock.bind_commit_clock(tx).await?;
+    }
+    Ok(())
+}
+
+async fn ensure_project_exists(pool: &PgPool, project: Uuid) -> Result<(), ApiError> {
+    if !store::project_exists(pool, project)
+        .await
+        .map_err(ApiError::internal)?
+    {
+        return Err(ApiError::not_found());
+    }
+    Ok(())
+}
+
+fn valid_project_role(role: &str) -> bool {
+    Role::parse(role).is_some_and(Role::is_project_role)
+}
+
+pub(crate) async fn grant_creator(
+    pool: &PgPool,
+    project: Uuid,
+    creator: Uuid,
+    global_role: &str,
+) -> Result<(), ApiError> {
+    if let Some(role) = default_project_role(global_role) {
+        store::upsert(pool, project, creator, role)
+            .await
+            .map_err(ApiError::internal)?;
+    }
+    Ok(())
+}
+
+fn default_project_role(global_role: &str) -> Option<&'static str> {
+    match Role::parse(global_role)? {
+        Role::Admin | Role::Maintainer => Some("maintainer"),
+        Role::Developer => Some("developer"),
+        Role::Viewer => None,
+    }
+}
+
+/// Human project authority may enroll an already authenticated central machine.
+/// Central human grants remain owned by Auth, not this local membership API.
+async fn central_machine_membership_owner(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    identity: Option<&VerifiedRequestIdentity>,
+    target: Uuid,
+    grant: bool,
+) -> Result<Option<(Uuid, crate::git_host::GitDeadline)>, ApiError> {
+    if std::env::var_os("CICD_AUTH__CENTRAL_JWKS_URI").is_none() {
+        return Ok(None);
+    }
+    let identity = identity.ok_or_else(ApiError::forbidden)?;
+    let central = identity.central.as_ref().ok_or_else(ApiError::forbidden)?;
+    if identity.product_personal.is_some()
+        || identity.claims.service_account_name.is_some()
+        || identity.claims.role == "service_account"
+        || !central.is_human()
+        || identity.claims.sub == target
+    {
+        return Err(ApiError::forbidden());
+    }
+    identity.require_scope("ci-cd:write")?;
+    let (kind, enabled, subject): (String, bool, Option<String>) =
+        store::lock_target(&mut *tx, target)
+            .await
+            .map_err(ApiError::internal)?
+            .ok_or_else(|| ApiError::not_found_named("user"))?;
+    let subject = subject.as_deref().and_then(|value| {
+        Uuid::parse_str(value)
+            .ok()
+            .filter(|id| !id.is_nil() && id.to_string() == value)
+    });
+    if kind != "service_account"
+        || (grant && !enabled)
+        || subject.is_none()
+        || subject.is_some_and(|id| id.to_string() == central.context.user_id)
+    {
+        return Err(ApiError::forbidden());
+    }
+    let clock = crate::git_host::GitDeadline::native(
+        identity
+            .original_deadline()?
+            .ok_or_else(ApiError::forbidden)?,
+    )?;
+    Ok(Some((identity.claims.sub, clock)))
+}
 
 fn default_agent_subjects(
     raw: Option<&str>,
@@ -129,7 +337,7 @@ pub(crate) async fn enroll_default_agents(
             .await
             .map_err(ApiError::internal)?;
         if changed {
-            cicd_infra::audit_log::append(
+            audit_log::append(
                 &mut **tx,
                 "project_membership.upserted",
                 "project",
@@ -155,6 +363,17 @@ pub(crate) async fn enroll_default_agents(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_membership_roles_exclude_instance_admin() {
+        assert!(valid_project_role("maintainer"));
+        assert!(valid_project_role("developer"));
+        assert!(valid_project_role("viewer"));
+        assert!(!valid_project_role("admin"));
+        assert_eq!(default_project_role("admin"), Some("maintainer"));
+        assert_eq!(default_project_role("developer"), Some("developer"));
+        assert_eq!(default_project_role("viewer"), None);
+    }
 
     #[test]
     fn default_agent_projection_requires_installed_subjects_and_rejects_invalid_map() {

@@ -301,6 +301,17 @@ Git push, слияние и синхронизация используют од
 события. Сценарии повтора и архива покрывает
 `delivery_configurations_replay_and_archive_preserve_identity_and_history`.
 
+### Членство в проекте
+
+Маршруты списка, назначения и удаления участников находятся в
+`backend/src/api/projects_routes.rs`. Правила ролей, допуск Central Auth и
+общая запись аудита перед commit находятся в
+`backend/src/execution/project_membership.rs`. Назначение создателя использует
+тот же запрос записи, что и ручное назначение.
+`backend/infra/src/projects/memberships.rs` владеет запросами к PostgreSQL.
+`configured_developer_is_fenced_by_assignment_and_keeps_humans_separate`
+проверяет HTTP-допуск, список и атомарность назначения с записью аудита.
+
 ### Пересчёт статусов выполнения
 
 `backend/src/execution/pipeline_status.rs` владеет пересчётом статусов

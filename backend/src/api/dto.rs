@@ -1,8 +1,6 @@
 //! Shared project/pipeline DTOs (ADR-0012 vertical split).
 
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
+use serde::Deserialize;
 use uuid::Uuid;
 
 pub(crate) fn trim_optional(value: Option<String>) -> Option<String> {
@@ -18,16 +16,6 @@ pub(crate) struct CreateProject {
     pub(crate) default_branch: Option<String>,
     /// Target-model tenancy (AUTHORIZATION): optional during backfill.
     pub(crate) tenant_id: Option<Uuid>,
-}
-#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
-pub(crate) struct ProjectMembership {
-    pub(crate) project_id: Uuid,
-    pub(crate) user_id: Uuid,
-    pub(crate) username: String,
-    pub(crate) user_enabled: bool,
-    pub(crate) role: String,
-    pub(crate) created_at: DateTime<Utc>,
-    pub(crate) updated_at: DateTime<Utc>,
 }
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub(crate) struct ProjectMembershipInput {
