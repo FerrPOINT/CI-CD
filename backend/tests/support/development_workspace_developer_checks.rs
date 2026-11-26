@@ -311,9 +311,12 @@ pub(super) async fn exercise_publication(app:&Router,pool:&PgPool,workspace:Uuid
     replaced_image["recipes"]["unit"]["jobs"]["unit"]["image"] =
         json!(format!("fixture/tools@sha256:{}", "b".repeat(64)));
     std::fs::write(&recipes_path, serde_json::to_vec(&replaced_image).unwrap()).unwrap();
-    let (status, body) = http(app, "POST", &path, Some(TOKEN), request(command.clone())).await;
+    let replaced = request(command.clone());
+    let replaced_id = replaced["operation_id"].as_str().unwrap().parse().unwrap();
+    let (status, body) = http(app, "POST", &path, Some(TOKEN), replaced).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"]["message"], "workspace_published_recipes_changed");
+    assert!(matches!(store::operation(pool, workspace, replaced_id).await, Err(store::Error::NotFound)));
     let publication=recipes["recipes"]["publish"].clone();
     for jobs in [
         json!({"publish":publication["jobs"]["publish"],"shell":{"commands":["false"]}}),
@@ -412,9 +415,11 @@ pub(super) async fn exercise_devops(app:&Router,pool:&PgPool,workspace:Uuid,data
     assert_eq!(current.profile["services"],json!([]));
     assert_eq!(current.runtime,"stopped");
     let recipes_path=catalog.join("targets").join(current.catalog_target_id.to_string()).join("recipes.json");
-    let recipes:Value=serde_json::from_slice(&std::fs::read(&recipes_path).unwrap()).unwrap();
+    let mut recipes:Value=serde_json::from_slice(&std::fs::read(&recipes_path).unwrap()).unwrap();
     let environment=recipes["recipes"]["release"]["jobs"]["deploy"]["helm_deploy"]["environment_id"]
         .as_str().unwrap().parse::<Uuid>().unwrap();
+    let target: Value = sqlx::query_scalar("SELECT kubernetes_target FROM environments WHERE id=$1")
+        .bind(environment).fetch_one(pool).await.unwrap();
     let (status,principal)=http(app,"GET","/api/v1/auth/principal",Some(DEVOPS_TOKEN),json!(null)).await;
     assert_eq!(status,StatusCode::OK,"{principal}");
     let developer_actor:Uuid=sqlx::query_scalar("SELECT id FROM users WHERE central_sub=$1").bind(data["subject"].as_str().unwrap()).fetch_one(pool).await.unwrap();
@@ -512,7 +517,7 @@ pub(super) async fn exercise_devops(app:&Router,pool:&PgPool,workspace:Uuid,data
     assert_eq!(unchanged.environment_hash,current.environment_hash);
     assert_eq!(unchanged.runtime,"stopped");
     // Original-key replay retains the accepted selection after recipe changes.
-    recipes["recipes"]["release"]["jobs"]["deploy"]["helm_deploy"]["environment_id"]=json!(foreign_environment);
+    recipes["recipes"]["release"]["jobs"]["deploy"]["helm_deploy"]["environment_id"]=json!(Uuid::new_v4());
     std::fs::write(&recipes_path,serde_json::to_vec(&recipes).unwrap()).unwrap();
     let (status,replayed)=http(app,"POST",&path,Some(DEVOPS_TOKEN),json!({"operation_id":operation,"expected_version":version,"command":release})).await;
     assert_eq!(status,StatusCode::OK,"{replayed}");
