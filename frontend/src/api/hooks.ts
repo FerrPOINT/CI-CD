@@ -1,4 +1,4 @@
-import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { api, apiRetry, authenticatedFetch } from './client'
 import { invalidateExecutionViews, pipelineListKey } from './execution-cache'
@@ -17,9 +17,6 @@ import type {
   DeploymentApproval,
   Environment,
   Job,
-  JobAttempt,
-  JobLog,
-  JobLogPage,
   NotificationConfig,
   NotificationInput,
   NotificationEvent,
@@ -42,10 +39,6 @@ import type {
 const KEYS = {
   projects: ['projects'] as const,
   pipeline: (id: string) => ['pipeline', id] as const,
-  logs: (jobId: string) => ['logs', jobId] as const,
-  attempts: (jobId: string) => ['attempts', jobId] as const,
-  attemptLogs: (jobId: string, attemptId: string) => ['logs', jobId, attemptId] as const,
-  attemptLogPages: (jobId: string, attemptId: string, search: string) => ['logs', jobId, attemptId, 'page', search] as const,
   repositories: ['repositories'] as const,
   refs: (repo: string, limit: number | undefined, offset: number | undefined, search: string, kind: string) =>
     ['repository-refs', repo, limit, offset, search, kind] as const,
@@ -133,72 +126,6 @@ export function useUpdateJobStatus() {
     mutationFn: ({ jobId, status }: { jobId: string; status: Status }) =>
       api<Job>(`/jobs/${jobId}/status`, { method: 'POST', body: JSON.stringify({ status }) }),
     onSuccess: () => qc.invalidateQueries(),
-  })
-}
-
-export function useJobAttempts(jobId: string | undefined, live = false) {
-  return useQuery({
-    queryKey: KEYS.attempts(jobId ?? ''),
-    queryFn: () => api<JobAttempt[]>(`/jobs/${jobId}/attempts`),
-    enabled: !!jobId,
-    refetchInterval: live ? 3000 : false,
-  })
-}
-
-export function useJobLogs(jobId: string | undefined, attemptId?: string) {
-  return useQuery({
-    queryKey: attemptId ? KEYS.attemptLogs(jobId ?? '', attemptId) : KEYS.logs(jobId ?? ''),
-    queryFn: () =>
-      attemptId
-        ? api<JobLog[]>(`/jobs/${jobId}/attempts/${attemptId}/logs`)
-        : api<JobLog[]>(`/jobs/${jobId}/logs`),
-    enabled: !!jobId,
-  })
-}
-
-export function useJobLogPages(jobId: string | undefined, attemptId: string | undefined, search = '', live = false) {
-  const q = search.trim()
-  const tailMode = q.length === 0
-  const initialPageParam: JobLogPageCursor = tailMode
-    ? { before: LOG_TAIL_CURSOR }
-    : { after: 0 }
-  return useInfiniteQuery({
-    queryKey: KEYS.attemptLogPages(jobId ?? '', attemptId ?? '', q),
-    initialPageParam,
-    queryFn: ({ pageParam }) => {
-      const params = new URLSearchParams({ limit: String(LOG_PAGE_SIZE) })
-      if ('before' in pageParam) params.set('before', String(pageParam.before))
-      else params.set('after', String(pageParam.after))
-      if (q) params.set('q', q)
-      return api<JobLogPage>(`/jobs/${jobId}/attempts/${attemptId}/logs/page?${params.toString()}`)
-    },
-    getNextPageParam: (lastPage): JobLogPageCursor | undefined => {
-      if (lastPage.next_after == null) return undefined
-      if (tailMode) {
-        return lastPage.has_more_before ? { before: lastPage.next_after } : undefined
-      }
-      return { after: lastPage.next_after }
-    },
-    enabled: !!jobId && !!attemptId,
-    refetchInterval: live ? 5000 : false,
-  })
-}
-
-const LOG_PAGE_SIZE = 200
-// The API's exclusive `before` cursor is an int32 sequence.
-const LOG_TAIL_CURSOR = 2_147_483_647
-
-type JobLogPageCursor = { after: number } | { before: number }
-
-export function useAppendLog() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: ({ jobId, message }: { jobId: string; message: string }) =>
-      api<JobLog>(`/jobs/${jobId}/logs`, { method: 'POST', body: JSON.stringify({ message }) }),
-    onSuccess: (_data, vars) => {
-      qc.invalidateQueries({ queryKey: KEYS.logs(vars.jobId) })
-      qc.invalidateQueries({ queryKey: KEYS.attempts(vars.jobId) })
-    },
   })
 }
 
