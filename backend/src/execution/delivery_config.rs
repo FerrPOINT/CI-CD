@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::{
     api::ApiError,
     config::SdlcWorkspaceConfig,
-    repository_catalog::{catalog_database_error, catalog_write_lease_on_pool},
+    repository_catalog::{CatalogWriteError, GitOriginError, catalog_write_lease_on_pool},
     request_identity::VerifiedRequestIdentity,
     space_admission::{self, CatalogRead},
     workspace_spaces,
@@ -94,23 +94,37 @@ pub(crate) struct CreateConfig {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ReadError {
+pub(crate) enum DeliveryError {
     #[error("delivery configuration or operation is unavailable to the actor")]
     NotFound,
-    #[error("invalid stored delivery readback")]
+    #[error("invalid_delivery_readback")]
     InvalidReadback,
+    #[error("invalid_delivery_repository")]
+    InvalidRepository,
+    #[error("database is unavailable")]
+    Unavailable,
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error("{0}")]
+    Conflict(&'static str),
     #[error(transparent)]
     Storage(#[from] sqlx::Error),
+    #[error(transparent)]
+    Catalog(#[from] CatalogWriteError),
+    #[error(transparent)]
+    Origin(#[from] GitOriginError),
+    #[error(transparent)]
+    Membership(#[from] super::project_membership::MembershipError),
 }
 
 pub(crate) async fn get(
     pool: &PgPool,
     configuration: Uuid,
     claims: &AccessClaims,
-) -> Result<DeliveryConfig, ReadError> {
+) -> Result<DeliveryConfig, DeliveryError> {
     store::get_visible(pool, configuration, claims.role == "admin", claims.sub)
         .await?
-        .ok_or(ReadError::NotFound)
+        .ok_or(DeliveryError::NotFound)
 }
 
 pub(crate) async fn readback(
@@ -118,15 +132,15 @@ pub(crate) async fn readback(
     repository: Uuid,
     operation: Uuid,
     actor: Uuid,
-) -> Result<DeliveryConfig, ReadError> {
+) -> Result<DeliveryConfig, DeliveryError> {
     let value = store::readback(pool, operation, repository, actor)
         .await?
-        .ok_or(ReadError::NotFound)?;
+        .ok_or(DeliveryError::NotFound)?;
     decode_readback(value)
 }
 
-fn decode_readback(value: Value) -> Result<DeliveryConfig, ReadError> {
-    serde_json::from_value(value).map_err(|_| ReadError::InvalidReadback)
+fn decode_readback(value: Value) -> Result<DeliveryConfig, DeliveryError> {
+    serde_json::from_value(value).map_err(|_| DeliveryError::InvalidReadback)
 }
 
 pub(crate) async fn create(
@@ -136,38 +150,35 @@ pub(crate) async fn create(
     actor: Uuid,
     identity: Option<&VerifiedRequestIdentity>,
     input: CreateConfig,
-) -> Result<DeliveryConfig, ApiError> {
+) -> Result<DeliveryConfig, DeliveryError> {
+    const INVALID_COMMAND: DeliveryError = DeliveryError::Invalid("invalid_delivery_configuration");
     if input.operation_id.is_nil()
         || input.name.trim().is_empty()
         || input.name.len() > 255
         || input.default_branch.trim().is_empty()
         || input.default_branch.len() > 255
     {
-        return Err(ApiError::bad_request("invalid_delivery_configuration"));
+        return Err(INVALID_COMMAND);
     }
-    let payload = serde_json::to_value(&input)
-        .map_err(|_| ApiError::bad_request("invalid_delivery_configuration"))?;
-    let pool = pool.ok_or_else(ApiError::unavailable)?;
-    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
-    if let Some(row) = store::lock_and_load_operation(&mut tx, input.operation_id)
-        .await
-        .map_err(ApiError::internal)?
-    {
+    let payload = serde_json::to_value(&input).map_err(|_| INVALID_COMMAND)?;
+    let pool = pool.ok_or(DeliveryError::Unavailable)?;
+    let mut tx = pool.begin().await?;
+    if let Some(row) = store::lock_and_load_operation(&mut tx, input.operation_id).await? {
         if row.repository_id != id || row.actor_id != actor || row.payload != payload {
-            return Err(ApiError::conflict("delivery_operation_payload_conflict"));
+            return Err(DeliveryError::Conflict(
+                "delivery_operation_payload_conflict",
+            ));
         }
         let readback = decode_readback(row.readback)?;
-        tx.commit().await.map_err(ApiError::internal)?;
+        tx.commit().await?;
         return Ok(readback);
     }
     crate::repository_catalog::lock_catalog_write(&mut tx, id).await?;
     let row = store::ready_repository(&mut tx, id)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(|| ApiError::conflict("repository_not_ready_or_attached"))?;
+        .await?
+        .ok_or(DeliveryError::Conflict("repository_not_ready_or_attached"))?;
     let url = if row.kind == "external" {
-        row.external_url
-            .ok_or_else(|| ApiError::service_unavailable("invalid_delivery_repository"))?
+        row.external_url.ok_or(DeliveryError::InvalidRepository)?
     } else {
         crate::repository_catalog::public_git_url(&row.group_slug, &row.slug)?
     };
@@ -183,12 +194,10 @@ pub(crate) async fn create(
             branch: input.default_branch.trim(),
         },
     )
-    .await
-    .map_err(ApiError::internal)?;
+    .await?;
     super::project_membership::enroll_default_agents(config, &mut tx, configuration, id, identity)
         .await?;
-    let readback = serde_json::to_value(&result)
-        .map_err(|_| ApiError::bad_request("invalid_delivery_configuration"))?;
+    let readback = serde_json::to_value(&result).map_err(|_| INVALID_COMMAND)?;
     store::record_operation(
         &mut tx,
         input.operation_id,
@@ -198,9 +207,8 @@ pub(crate) async fn create(
         configuration,
         readback,
     )
-    .await
-    .map_err(ApiError::internal)?;
-    tx.commit().await.map_err(ApiError::internal)?;
+    .await?;
+    tx.commit().await?;
     Ok(result)
 }
 
@@ -212,27 +220,26 @@ pub(crate) async fn connect(
     configuration: Uuid,
     claims: &AccessClaims,
     identity: Option<&VerifiedRequestIdentity>,
-) -> Result<(), ApiError> {
+) -> Result<(), DeliveryError> {
     if !store::configuration_visible(pool, configuration, claims.role == "admin", claims.sub)
-        .await
-        .map_err(ApiError::internal)?
+        .await?
     {
-        return Err(ApiError::not_found());
+        return Err(DeliveryError::NotFound);
     }
-    let admission_pool = admission_pool.ok_or_else(ApiError::unavailable)?;
+    let admission_pool = admission_pool.ok_or(DeliveryError::Unavailable)?;
     let mut tx = catalog_write_lease_on_pool(admission_pool, repository).await?;
     let (group, state) = store::repository_group_state(&mut tx, repository)
         .await
-        .map_err(catalog_database_error)?
-        .ok_or_else(ApiError::not_found)?;
+        .map_err(CatalogWriteError::Storage)?
+        .ok_or(DeliveryError::NotFound)?;
     if group.is_some() && state.as_deref() != Some("active") {
-        return Err(ApiError::conflict("namespace_resource_read_only"));
+        return Err(CatalogWriteError::ReadOnly.into());
     }
     if !store::connect_repository(&mut tx, configuration, repository)
         .await
-        .map_err(catalog_database_error)?
+        .map_err(CatalogWriteError::Storage)?
     {
-        return Err(ApiError::conflict("delivery_repository_already_bound"));
+        return Err(DeliveryError::Conflict("delivery_repository_already_bound"));
     }
     super::project_membership::enroll_default_agents(
         config,
@@ -242,7 +249,7 @@ pub(crate) async fn connect(
         identity,
     )
     .await?;
-    tx.commit().await.map_err(catalog_database_error)?;
+    tx.commit().await.map_err(CatalogWriteError::Storage)?;
     Ok(())
 }
 
@@ -251,18 +258,18 @@ pub(crate) async fn set_push_policy(
     id: Uuid,
     configuration_id: Option<Uuid>,
     refs: Option<&[String]>,
-) -> Result<(), ApiError> {
+) -> Result<(), DeliveryError> {
     if let Some(refs) = refs {
         if refs.len() > 32
             || refs.iter().collect::<std::collections::BTreeSet<_>>().len() != refs.len()
         {
-            return Err(ApiError::bad_request(
+            return Err(DeliveryError::Invalid(
                 "At most 32 distinct full Git refs are supported",
             ));
         }
         for reference in refs {
             if !reference.starts_with("refs/heads/") && !reference.starts_with("refs/tags/") {
-                return Err(ApiError::bad_request(
+                return Err(DeliveryError::Invalid(
                     "Push filters require full branch or tag refs",
                 ));
             }
@@ -271,45 +278,47 @@ pub(crate) async fn set_push_policy(
                     .args(["check-ref-format", reference])
                     .output()
                     .await
-                    .map_err(|_| ApiError::bad_request("Git ref validation unavailable"))?
+                    .map_err(|_| DeliveryError::Invalid("Git ref validation unavailable"))?
                     .status
                     .success()
             {
-                return Err(ApiError::bad_request("Invalid push ref filter"));
+                return Err(DeliveryError::Invalid("Invalid push ref filter"));
             }
         }
     }
-    let pool = pool.ok_or_else(ApiError::unavailable)?;
+    let pool = pool.ok_or(DeliveryError::Unavailable)?;
     let mut tx = catalog_write_lease_on_pool(pool, id).await?;
     if let Some(config) = configuration_id {
-        let matches = cicd_infra::projects::belongs_to_repository(&mut *tx, config, id)
-            .await
-            .map_err(ApiError::internal)?;
+        let matches = cicd_infra::projects::belongs_to_repository(&mut *tx, config, id).await?;
         if !matches {
-            return Err(ApiError::conflict("push_configuration_repository_mismatch"));
+            return Err(DeliveryError::Conflict(
+                "push_configuration_repository_mismatch",
+            ));
         }
     }
-    store::set_push_policy(&mut tx, id, configuration_id, refs)
-        .await
-        .map_err(ApiError::internal)?;
-    tx.commit().await.map_err(ApiError::internal)?;
+    store::set_push_policy(&mut tx, id, configuration_id, refs).await?;
+    tx.commit().await?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::StatusCode;
 
     #[tokio::test]
     async fn validates_create_before_opening_the_transaction() {
         let config = crate::config::RuntimeConfig::test_default();
         let valid = Uuid::new_v4();
         for (operation_id, name, branch, expected) in [
-            (Uuid::nil(), "Build", "main", StatusCode::BAD_REQUEST),
-            (valid, " ", "main", StatusCode::BAD_REQUEST),
-            (valid, "Build", " ", StatusCode::BAD_REQUEST),
-            (valid, " Build ", "main", StatusCode::SERVICE_UNAVAILABLE),
+            (
+                Uuid::nil(),
+                "Build",
+                "main",
+                "invalid_delivery_configuration",
+            ),
+            (valid, " ", "main", "invalid_delivery_configuration"),
+            (valid, "Build", " ", "invalid_delivery_configuration"),
+            (valid, " Build ", "main", "database is unavailable"),
         ] {
             let result = create(
                 None,
@@ -324,27 +333,27 @@ mod tests {
                 },
             )
             .await;
-            assert_eq!(result.err().unwrap().status, expected);
+            assert_eq!(result.err().unwrap().to_string(), expected);
         }
     }
 
     #[tokio::test]
     async fn validates_push_filters_before_taking_the_repository_lease() {
         for (refs, expected) in [
-            (vec!["main"], StatusCode::BAD_REQUEST),
+            (vec!["main"], "Push filters require full branch or tag refs"),
             (
                 vec!["refs/heads/main", "refs/heads/main"],
-                StatusCode::BAD_REQUEST,
+                "At most 32 distinct full Git refs are supported",
             ),
-            (vec!["refs/heads/has space"], StatusCode::BAD_REQUEST),
+            (vec!["refs/heads/has space"], "Invalid push ref filter"),
             (
                 vec!["refs/heads/main", "refs/tags/v1"],
-                StatusCode::SERVICE_UNAVAILABLE,
+                "database is unavailable",
             ),
         ] {
             let refs: Vec<_> = refs.into_iter().map(str::to_owned).collect();
             let result = set_push_policy(None, Uuid::new_v4(), None, Some(&refs)).await;
-            assert_eq!(result.unwrap_err().status, expected);
+            assert_eq!(result.unwrap_err().to_string(), expected);
         }
     }
 }

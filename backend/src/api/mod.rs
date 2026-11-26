@@ -613,6 +613,47 @@ impl From<crate::pipeline_authority::AuthorityError> for ApiError {
     }
 }
 
+impl From<crate::space_owner::OwnerConfigError> for ApiError {
+    fn from(error: crate::space_owner::OwnerConfigError) -> Self {
+        Self::service_unavailable(error.to_string())
+    }
+}
+
+impl From<crate::namespace::ProjectionError> for ApiError {
+    fn from(error: crate::namespace::ProjectionError) -> Self {
+        use crate::namespace::ProjectionError;
+
+        match error {
+            ProjectionError::Storage(source) => Self::internal(source),
+            ProjectionError::Configuration(source) => source.into(),
+            ProjectionError::Missing | ProjectionError::Invalid => {
+                Self::service_unavailable(error.to_string())
+            }
+        }
+    }
+}
+
+impl From<crate::repository_catalog::CatalogWriteError> for ApiError {
+    fn from(error: crate::repository_catalog::CatalogWriteError) -> Self {
+        use crate::repository_catalog::CatalogWriteError;
+
+        match error {
+            CatalogWriteError::NotFound => Self::not_found(),
+            CatalogWriteError::ReadOnly => Self::conflict(error.to_string()),
+            CatalogWriteError::Projection(source) => source.into(),
+            CatalogWriteError::Storage(source) => {
+                crate::repository_catalog::catalog_database_error(source)
+            }
+        }
+    }
+}
+
+impl From<crate::repository_catalog::GitOriginError> for ApiError {
+    fn from(error: crate::repository_catalog::GitOriginError) -> Self {
+        Self::service_unavailable(error.to_string())
+    }
+}
+
 impl ApiError {
     fn pipeline_read(error: sqlx::Error) -> Self {
         match error {

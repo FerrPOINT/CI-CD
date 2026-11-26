@@ -24,12 +24,16 @@ fn current(authority: &SpaceOwnerAuthority) -> Result<(), ApiError> {
         Err(ApiError::unauthorized())
     }
 }
-pub(crate) fn configured(key: &str) -> Result<Uuid, ApiError> {
+#[derive(Debug, thiserror::Error)]
+#[error("space_owner_not_configured")]
+pub struct OwnerConfigError;
+
+pub(crate) fn configured(key: &str) -> Result<Uuid, OwnerConfigError> {
     std::env::var(key)
         .ok()
         .and_then(|s| s.parse::<Uuid>().ok())
         .filter(|id| !id.is_nil())
-        .ok_or_else(|| ApiError::service_unavailable("space_owner_not_configured"))
+        .ok_or(OwnerConfigError)
 }
 fn database(error: sqlx::Error) -> ApiError {
     match error.as_database_error().and_then(|e| e.code()).as_deref() {

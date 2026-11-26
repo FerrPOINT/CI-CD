@@ -143,7 +143,10 @@ async fn execute(
     let storage = crate::git_host::validate_repo_name(storage).map_err(Error::Invalid)?;
     // Namespace admission always precedes the OS mutation guard, as in receive-pack/merge.
     let mut lease =
-        match crate::repository_catalog::catalog_write_lease_on_pool(admission, repository).await {
+        match crate::repository_catalog::catalog_write_lease_on_pool(admission, repository)
+            .await
+            .map_err(crate::api::ApiError::from)
+        {
             Ok(lease) => Some(lease),
             Err(error) if error.status == StatusCode::CONFLICT => None,
             Err(_) => return Err(Error::Unavailable("Namespace admission недоступен")),

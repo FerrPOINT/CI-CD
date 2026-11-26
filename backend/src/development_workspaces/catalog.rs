@@ -209,13 +209,9 @@ pub(super) async fn project_sources(
     .fetch_all(db)
     .await
     .map_err(ApiError::internal)?;
-    checkout_sources(
-        &group.slug,
-        profile,
-        configured,
-        attached,
-        crate::repository_catalog::public_git_url,
-    )
+    checkout_sources(&group.slug, profile, configured, attached, |group, slug| {
+        crate::repository_catalog::public_git_url(group, slug).map_err(ApiError::from)
+    })
 }
 
 fn checkout_sources(

@@ -1,5 +1,5 @@
 //! Delivery configuration HTTP entry points.
-use crate::execution::delivery_config::{self as operations, CreateConfig, ReadError};
+use crate::execution::delivery_config::{self as operations, CreateConfig, DeliveryError};
 use crate::{
     api::{ApiError, AppState},
     request_identity::VerifiedRequestIdentity,
@@ -14,12 +14,20 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
 
-impl From<ReadError> for ApiError {
-    fn from(error: ReadError) -> Self {
+impl From<DeliveryError> for ApiError {
+    fn from(error: DeliveryError) -> Self {
         match error {
-            ReadError::NotFound => Self::not_found(),
-            ReadError::InvalidReadback => Self::service_unavailable("invalid_delivery_readback"),
-            ReadError::Storage(source) => Self::internal(source),
+            DeliveryError::NotFound => Self::not_found(),
+            DeliveryError::InvalidReadback | DeliveryError::InvalidRepository => {
+                Self::service_unavailable(error.to_string())
+            }
+            DeliveryError::Unavailable => Self::unavailable(),
+            DeliveryError::Invalid(message) => Self::bad_request(message),
+            DeliveryError::Conflict(message) => Self::conflict(message),
+            DeliveryError::Storage(source) => Self::internal(source),
+            DeliveryError::Catalog(source) => source.into(),
+            DeliveryError::Origin(source) => source.into(),
+            DeliveryError::Membership(source) => source.into(),
         }
     }
 }
@@ -123,7 +131,7 @@ pub(crate) async fn create(
     identity: Option<Extension<crate::request_identity::VerifiedRequestIdentity>>,
     Json(input): Json<CreateConfig>,
 ) -> Result<Json<DeliveryConfig>, ApiError> {
-    operations::create(
+    let configuration = operations::create(
         state.namespace_admission_pool.as_ref(),
         &state.config.sdlc_workspace,
         id,
@@ -131,8 +139,8 @@ pub(crate) async fn create(
         identity.as_ref().map(|value| &value.0),
         input,
     )
-    .await
-    .map(Json)
+    .await?;
+    Ok(Json(configuration))
 }
 
 #[utoipa::path(put,operation_id="forge_repository_catalog_connect_delivery",path="/api/v1/catalog/repositories/{id}/delivery-configs/{project_id}",tag="namespaces",params(("id"=Uuid,Path),("project_id"=Uuid,Path)),responses((status=200,description="Explicit stable repository/config mapping")))]
@@ -186,4 +194,55 @@ pub async fn push_put(
     )
     .await?;
     Ok(Json(input))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        execution::project_membership::MembershipError,
+        namespace::ProjectionError,
+        repository_catalog::{CatalogWriteError, GitOriginError},
+    };
+    use axum::http::StatusCode;
+
+    #[test]
+    fn delivery_errors_keep_their_http_contract() {
+        for (error, status, message) in [
+            (
+                DeliveryError::Invalid("invalid_delivery_configuration"),
+                StatusCode::BAD_REQUEST,
+                "invalid_delivery_configuration",
+            ),
+            (
+                DeliveryError::Conflict("delivery_operation_payload_conflict"),
+                StatusCode::CONFLICT,
+                "delivery_operation_payload_conflict",
+            ),
+            (
+                CatalogWriteError::ReadOnly.into(),
+                StatusCode::CONFLICT,
+                "namespace_resource_read_only",
+            ),
+            (
+                CatalogWriteError::Projection(ProjectionError::Missing).into(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "namespace_projection_missing",
+            ),
+            (
+                GitOriginError::Invalid.into(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "invalid_public_git_origin",
+            ),
+            (
+                MembershipError::Forbidden.into(),
+                StatusCode::FORBIDDEN,
+                "forbidden",
+            ),
+        ] {
+            let mapped = ApiError::from(error);
+            assert_eq!(mapped.status, status);
+            assert_eq!(mapped.message, message);
+        }
+    }
 }

@@ -444,13 +444,26 @@ pub async fn catalog_write_lease<'a>(
         .namespace_admission_pool
         .as_ref()
         .ok_or_else(ApiError::unavailable)?;
-    catalog_write_lease_on_pool(pool, repository).await
+    Ok(catalog_write_lease_on_pool(pool, repository).await?)
 }
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CatalogWriteError {
+    #[error("repository not found")]
+    NotFound,
+    #[error("namespace_resource_read_only")]
+    ReadOnly,
+    #[error(transparent)]
+    Projection(#[from] crate::namespace::ProjectionError),
+    #[error(transparent)]
+    Storage(#[from] sqlx::Error),
+}
+
 pub(crate) async fn catalog_write_lease_on_pool(
     pool: &PgPool,
     repository: Uuid,
-) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, ApiError> {
-    let mut tx = pool.begin().await.map_err(catalog_database_error)?;
+) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, CatalogWriteError> {
+    let mut tx = pool.begin().await?;
     lock_catalog_write(&mut tx, repository).await?;
     Ok(tx)
 }
@@ -458,35 +471,31 @@ pub(crate) async fn catalog_write_lease_on_pool(
 pub(crate) async fn lock_catalog_write(
     connection: &mut sqlx::PgConnection,
     repository: Uuid,
-) -> Result<(), ApiError> {
+) -> Result<(), CatalogWriteError> {
     sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,3))")
         .bind(repository.to_string())
         .execute(&mut *connection)
-        .await
-        .map_err(catalog_database_error)?;
+        .await?;
     let group: Option<Uuid> =
         sqlx::query_scalar("SELECT group_id FROM repository_catalog WHERE id=$1")
             .bind(repository)
             .fetch_optional(&mut *connection)
-            .await
-            .map_err(catalog_database_error)?
-            .ok_or_else(ApiError::not_found)?;
+            .await?
+            .ok_or(CatalogWriteError::NotFound)?;
     if let Some(group) = group {
         sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
             .bind(group.to_string())
             .execute(&mut *connection)
-            .await
-            .map_err(catalog_database_error)?;
+            .await?;
         crate::namespace::binding_on(&mut *connection, group)
             .await?
-            .ok_or_else(|| ApiError::service_unavailable("namespace_projection_missing"))?;
+            .ok_or(crate::namespace::ProjectionError::Missing)?;
         let state: Option<String> = sqlx::query_scalar("SELECT forge_effective_group_state($1)")
             .bind(group)
             .fetch_one(&mut *connection)
-            .await
-            .map_err(catalog_database_error)?;
+            .await?;
         if state.as_deref() != Some("active") {
-            return Err(ApiError::conflict("namespace_resource_read_only"));
+            return Err(CatalogWriteError::ReadOnly);
         }
     }
     Ok(())
@@ -557,11 +566,18 @@ pub async fn local_storage_for_project(
         .map(Some)
         .map_err(ApiError::bad_request)
 }
-pub(crate) fn public_git_origin() -> Result<reqwest::Url, ApiError> {
-    let raw = std::env::var("CICD_NAMESPACE__PUBLIC_GIT_ORIGIN")
-        .map_err(|_| ApiError::service_unavailable("public_git_origin_not_configured"))?;
-    let origin = reqwest::Url::parse(&raw)
-        .map_err(|_| ApiError::service_unavailable("invalid_public_git_origin"))?;
+#[derive(Debug, thiserror::Error)]
+pub enum GitOriginError {
+    #[error("public_git_origin_not_configured")]
+    Missing,
+    #[error("invalid_public_git_origin")]
+    Invalid,
+}
+
+pub(crate) fn public_git_origin() -> Result<reqwest::Url, GitOriginError> {
+    let raw =
+        std::env::var("CICD_NAMESPACE__PUBLIC_GIT_ORIGIN").map_err(|_| GitOriginError::Missing)?;
+    let origin = reqwest::Url::parse(&raw).map_err(|_| GitOriginError::Invalid)?;
     if !matches!(origin.scheme(), "http" | "https")
         || origin.host_str().is_none()
         || !origin.username().is_empty()
@@ -570,25 +586,27 @@ pub(crate) fn public_git_origin() -> Result<reqwest::Url, ApiError> {
         || origin.query().is_some()
         || origin.fragment().is_some()
     {
-        return Err(ApiError::service_unavailable("invalid_public_git_origin"));
+        return Err(GitOriginError::Invalid);
     }
     Ok(origin)
 }
 
-pub fn public_git_url(group: &str, slug: &str) -> Result<String, ApiError> {
+pub fn public_git_url(group: &str, slug: &str) -> Result<String, GitOriginError> {
     public_git_origin()?
         .join(&format!("git/{group}/{slug}.git"))
         .map(|url| url.to_string())
-        .map_err(|_| ApiError::service_unavailable("invalid_public_git_origin"))
+        .map_err(|_| GitOriginError::Invalid)
 }
 pub async fn checkout_url_for_project(pool: &PgPool, project: Uuid) -> Result<String, ApiError> {
     let row=sqlx::query("SELECT p.repository_url,r.kind,r.external_url,r.slug,g.slug AS group_slug FROM projects p LEFT JOIN repository_catalog r ON r.id=p.repository_id LEFT JOIN git_groups g ON g.id=r.group_id WHERE p.id=$1").bind(project).fetch_optional(pool).await.map_err(catalog_database_error)?.ok_or_else(ApiError::not_found)?;
     match row.get::<Option<String>, _>("kind").as_deref() {
         Some("external") => row.try_get("external_url").map_err(ApiError::internal),
-        Some("hosted") if row.get::<Option<String>, _>("group_slug").is_some() => public_git_url(
-            &row.get::<String, _>("group_slug"),
-            &row.get::<String, _>("slug"),
-        ),
+        Some("hosted") if row.get::<Option<String>, _>("group_slug").is_some() => {
+            Ok(public_git_url(
+                &row.get::<String, _>("group_slug"),
+                &row.get::<String, _>("slug"),
+            )?)
+        }
         _ => row.try_get("repository_url").map_err(ApiError::internal),
     }
 }
