@@ -353,6 +353,7 @@ pub async fn enqueue_job_attempt_tx(
            AND a.status = 'queued' \
            AND NOT j.manual \
            AND p.status IN ('queued','running') \
+         FOR SHARE OF p \
          ON CONFLICT (attempt_id) DO UPDATE \
          SET state = 'queued', \
              lease_id = NULL, \
@@ -403,6 +404,7 @@ pub async fn enqueue_current_job_attempt(pool: &PgPool, job_id: Uuid) -> Result<
     }
 }
 
+/// Repair absent rows. Only the execution commands and lease recovery can requeue work.
 pub async fn enqueue_missing_ready_jobs(pool: &PgPool) -> Result<u64, sqlx::Error> {
     let result = sqlx::query(
         "INSERT INTO job_queue (id, job_id, attempt_id, pipeline_id, stage_id, state, required_tags, queued_at) \
@@ -426,14 +428,9 @@ pub async fn enqueue_missing_ready_jobs(pool: &PgPool) -> Result<u64, sqlx::Erro
                FROM job_leases l \
                WHERE l.job_id = j.id AND l.lease_status = 'active' \
            ) \
-         ON CONFLICT (attempt_id) DO UPDATE \
-         SET state = 'queued', \
-             lease_id = NULL, \
-             leased_at = NULL, \
-             completed_at = NULL, \
-             required_tags = EXCLUDED.required_tags, \
-             updated_at = now() \
-         WHERE job_queue.state IN ('queued','completed','canceled')",
+           AND NOT EXISTS (SELECT 1 FROM job_queue q WHERE q.attempt_id = a.id) \
+         FOR SHARE OF p SKIP LOCKED \
+         ON CONFLICT (attempt_id) DO NOTHING",
     )
     .execute(pool)
     .await?;

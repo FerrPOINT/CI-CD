@@ -6317,6 +6317,121 @@ async fn terminal_pipeline_reconciliation_cancels_never_started_queue_entries() 
 }
 
 #[tokio::test]
+async fn queue_repair_only_inserts_missing_rows_from_unlocked_active_pipelines() {
+    let pool = test_pool().await;
+    let (root, project, _, _) = pipeline_recipe_project(
+        &pool,
+        "version: 1\njobs:\n  missing:\n    commands: [echo missing]\n  closed:\n    commands: [echo closed]\n",
+    )
+    .await;
+    let app = authenticated_app_with_git(
+        pool.clone(),
+        cicd::git_host::GitConfig {
+            root: root.path().to_owned(),
+            ..Default::default()
+        },
+    )
+    .await;
+    let created = app
+        .clone()
+        .oneshot(
+            Request::post(format!("/api/v1/projects/{project}/pipelines"))
+                .header("content-type", "application/json")
+                .header("Idempotency-Key", Uuid::new_v4().to_string())
+                .body(Body::from(r#"{"git_ref":"main"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::OK);
+    let pipeline: Uuid = response_json(created).await["pipeline"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let missing_attempt: Uuid = sqlx::query_scalar(
+        "DELETE FROM job_queue q USING jobs j \
+         WHERE q.job_id=j.id AND q.pipeline_id=$1 AND j.name='missing' RETURNING q.attempt_id",
+    )
+    .bind(pipeline)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let closed: (Uuid, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+        "UPDATE job_queue q SET state='canceled', completed_at=now() FROM jobs j \
+         WHERE q.job_id=j.id AND q.pipeline_id=$1 AND j.name='closed' RETURNING q.id,q.completed_at",
+    )
+    .bind(pipeline)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let mut locking = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM pipelines WHERE id=$1 FOR UPDATE")
+        .bind(pipeline)
+        .execute(&mut *locking)
+        .await
+        .unwrap();
+    let skipped = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        cicd::store::enqueue_missing_ready_jobs(&pool),
+    )
+    .await
+    .expect("queue repair skips the pipeline lock")
+    .unwrap();
+    assert_eq!(skipped, 0);
+    locking.commit().await.unwrap();
+
+    assert_eq!(
+        cicd::store::enqueue_missing_ready_jobs(&pool)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        cicd::store::enqueue_missing_ready_jobs(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    let repaired: String = sqlx::query_scalar("SELECT state FROM job_queue WHERE attempt_id=$1")
+        .bind(missing_attempt)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(repaired, "queued");
+    let (closed_state, completed_at): (String, chrono::DateTime<chrono::Utc>) =
+        sqlx::query_as("SELECT state,completed_at FROM job_queue WHERE id=$1")
+            .bind(closed.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(closed_state, "canceled");
+    assert_eq!(completed_at, closed.1);
+
+    let canceled = app
+        .oneshot(
+            Request::post(format!("/api/v1/pipelines/{pipeline}/cancel"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(canceled.status(), StatusCode::OK);
+    sqlx::query("DELETE FROM job_queue WHERE attempt_id=$1")
+        .bind(missing_attempt)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        cicd::store::enqueue_missing_ready_jobs(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
 async fn queue_timeout_keeps_old_work_when_compatible_protocol_runner_exists() {
     let pool = test_pool().await;
     let namespace = Uuid::new_v4();
