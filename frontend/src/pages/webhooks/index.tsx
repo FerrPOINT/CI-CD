@@ -835,7 +835,7 @@ function NotificationsSection() {
       return next;
     });
   }, [setParams]);
-  const eventsQuery = useNotificationEvents(projectId, anchor, changeOffset);
+  const { ref: eventsRef, minHeight: eventsHeight, ...eventsQuery } = useNotificationEvents(projectId, anchor, changeOffset);
   const save = useSaveNotifications(projectId);
   const [items, setItems] = useState<NotificationInput[]>([]);
   const [loadedData, setLoadedData] = useState<
@@ -974,7 +974,7 @@ function NotificationsSection() {
           </QueryState>
         </CardContent>
       </Card>
-      <div ref={eventsQuery.ref} className="flex flex-col" style={{ minHeight: eventsQuery.minHeight }}>
+      <div ref={eventsRef} className="flex flex-col" style={{ minHeight: eventsHeight }}>
       <QueryState
         data={eventsQuery.items}
         isLoading={eventsQuery.pending}
