@@ -8,8 +8,11 @@ pub(crate) mod machine_git;
 mod native;
 pub(crate) mod tracker;
 pub mod worker;
-use crate::api::{ApiError, AppState, authz_mw::VerifiedRequestIdentity};
 use crate::space_admission::RepositoryWrite;
+use crate::{
+    api::{ApiError, AppState},
+    request_identity::VerifiedRequestIdentity,
+};
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
@@ -128,7 +131,9 @@ fn principal_access(identity: &VerifiedRequestIdentity, write: bool) -> Result<(
     {
         return Err(ApiError::forbidden());
     }
-    identity.require_scope(if write { "ci-cd:write" } else { "ci-cd:read" })
+    identity
+        .require_scope(if write { "ci-cd:write" } else { "ci-cd:read" })
+        .map_err(ApiError::from)
 }
 
 async fn require_maintainer(
@@ -137,11 +142,11 @@ async fn require_maintainer(
     role: &str,
     configuration: Uuid,
 ) -> Result<(), ApiError> {
-    if crate::authz::Role::parse(role).is_some_and(|role| role >= crate::authz::Role::Maintainer)
+    if cicd_app::Role::parse(role).is_some_and(|role| role >= cicd_app::Role::Maintainer)
         || cicd_infra::project_access::project_membership_role(pool, actor, configuration)
             .await
             .map_err(ApiError::internal)?
-            .is_some_and(|role| role >= crate::authz::Role::Maintainer)
+            .is_some_and(|role| role >= cicd_app::Role::Maintainer)
     {
         Ok(())
     } else {
@@ -348,8 +353,8 @@ pub(crate) async fn registration_projects(
     let proof = identity.confirm_spaces(
         crate::space_admission::client().await?, std::slice::from_ref(&space),
     ).await?;
-    let admission = proof.admission().map_err(crate::space_admission::owner_error)?;
-    let actor = proof.read_delegation().map_err(crate::space_admission::owner_error)?;
+    let admission = proof.admission().map_err(ApiError::from)?;
+    let actor = proof.read_delegation().map_err(ApiError::from)?;
     if !admission.spaces.iter().any(|item| item.space == space && item.state == SpaceState::Active)
         || !admission.can_read_space(
         &actor.identity, &space, chrono::Utc::now().timestamp(), actor.validity.valid_until,
@@ -408,8 +413,8 @@ pub(crate) async fn detail(
         pool(&state)?,
         &storage,
         identity.claims.sub,
-        crate::authz::Role::parse(&identity.claims.role).unwrap_or(crate::authz::Role::Viewer),
-        crate::authz::Role::Developer,
+        cicd_app::Role::parse(&identity.claims.role).unwrap_or(cicd_app::Role::Viewer),
+        cicd_app::Role::Developer,
         Some(workspace.project_id),
     )
     .await?;
@@ -796,12 +801,12 @@ async fn can_maintain(
     identity: &VerifiedRequestIdentity,
     project: Uuid,
 ) -> Result<bool, ApiError> {
-    Ok(crate::authz::Role::parse(&identity.claims.role)
-        .is_some_and(|role| role >= crate::authz::Role::Maintainer)
+    Ok(cicd_app::Role::parse(&identity.claims.role)
+        .is_some_and(|role| role >= cicd_app::Role::Maintainer)
         || cicd_infra::project_access::project_membership_role(pool, identity.claims.sub, project)
             .await
             .map_err(ApiError::internal)?
-            .is_some_and(|role| role >= crate::authz::Role::Maintainer))
+            .is_some_and(|role| role >= cicd_app::Role::Maintainer))
 }
 fn action_availability(
     workspace: &Workspace,

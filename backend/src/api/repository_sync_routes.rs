@@ -70,13 +70,13 @@ pub(crate) fn store(state: &AppState) -> Result<PgSyncStore, ApiError> {
     })
 }
 fn access(claims: &cicd_app::auth::AccessClaims) -> Access {
-    let role = crate::authz::Role::parse(&claims.role).unwrap_or(crate::authz::Role::Viewer);
+    let role = cicd_app::Role::parse(&claims.role).unwrap_or(cicd_app::Role::Viewer);
     Access {
         actor_id: claims.sub,
         project_id: claims.token_project_id,
-        admin: role == crate::authz::Role::Admin,
+        admin: role == cicd_app::Role::Admin,
         machine: claims.role == "service_account",
-        writable: role >= crate::authz::Role::Developer,
+        writable: role >= cicd_app::Role::Developer,
     }
 }
 async fn authorize(
@@ -103,7 +103,7 @@ async fn authorize(
     {
         return Err(ApiError::conflict("repository_read_only"));
     }
-    if write && !crate::api::bearer_token_has_scope(claims, "git:write") {
+    if write && !crate::request_identity::bearer_token_has_scope(claims, "git:write") {
         return Err(ApiError::forbidden());
     }
     Ok(access)
@@ -133,7 +133,7 @@ pub(crate) async fn list(
     State(state): State<Arc<AppState>>,
     Extension(claims): Extension<cicd_app::auth::AccessClaims>,
     Query(query): Query<SyncListQuery>,
-    identity: Option<Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
+    identity: Option<Extension<crate::request_identity::VerifiedRequestIdentity>>,
 ) -> Result<Response, ApiError> {
     let sync_store = store(&state)?;
     let view = crate::workspace_spaces::parse_view_selection(query.view_spaces, query.view_projects)?;
@@ -222,7 +222,7 @@ pub(crate) async fn list(
                 .authorize(item.repository_id, access, true)
                 .await
                 .is_ok()
-            && crate::api::bearer_token_has_scope(&claims, "git:write");
+            && crate::request_identity::bearer_token_has_scope(&claims, "git:write");
         if repo.availability.is_some() {
             item.paused_reason = Some("storage_unavailable".into());
         }
@@ -280,7 +280,7 @@ pub(crate) async fn get_connection(
         });
     connection.can_manage_protected_branch_updates = access.can_manage_protected_branch_updates();
     connection.writable = sync_store.authorize(id, access, true).await.is_ok()
-        && crate::api::bearer_token_has_scope(&claims, "git:write")
+        && crate::request_identity::bearer_token_has_scope(&claims, "git:write")
         && repo.ready
         && repo.availability.is_none()
         && repo.state.as_deref().is_none_or(|s| s == "active");
@@ -424,7 +424,7 @@ pub(crate) async fn runs(
     common: Option<Extension<crate::space_admission::RepositoryRead>>,
     Path(id): Path<Uuid>,
     Query(query): Query<SyncRunsQuery>,
-    identity: Option<Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
+    identity: Option<Extension<crate::request_identity::VerifiedRequestIdentity>>,
 ) -> Result<Response, ApiError> {
     authorize(&state, id, &claims, false, common.is_some()).await?;
     let sync_store = store(&state)?;

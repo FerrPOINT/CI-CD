@@ -267,7 +267,7 @@ pub async fn task_pulls(
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let identity = request
         .extensions()
-        .get::<crate::api::authz_mw::VerifiedRequestIdentity>()
+        .get::<crate::request_identity::VerifiedRequestIdentity>()
         .cloned();
     let native_actor = identity
         .as_ref()

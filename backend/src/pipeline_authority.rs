@@ -1,8 +1,9 @@
 //! Immutable central owner of human-created pipelines, separate from runner credentials.
 use crate::{
-    api::{ApiError, authz_mw::VerifiedRequestIdentity},
+    api::ApiError,
     central_auth::InvalidApplicationPolicy,
     git_host::{DeadlineError, GitDeadline},
+    request_identity::VerifiedRequestIdentity,
 };
 use cicd_infra::pipelines::authority as store;
 use sqlx::{PgConnection, Postgres, Transaction};

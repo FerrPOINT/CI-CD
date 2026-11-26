@@ -1,5 +1,4 @@
 pub mod api;
-pub mod authz;
 #[cfg(test)]
 mod authz_route_coverage;
 pub(crate) mod body_limits;
@@ -17,6 +16,7 @@ pub(crate) mod product_tokens;
 pub mod quiescence;
 pub mod rate_limit;
 pub mod request_database;
+pub(crate) mod request_identity;
 pub(crate) mod schedule;
 use std::path::{Path, PathBuf};
 #[path = "../migration/catalog.rs"]

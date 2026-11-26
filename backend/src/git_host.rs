@@ -443,13 +443,13 @@ async fn check_repo_access(
     if !crate::central_auth::personal_scope_allows(token.trim(), &claims.token_scopes, method) {
         return Err(ApiError::forbidden());
     }
-    let global_role = crate::authz::Role::parse(&claims.role).ok_or_else(ApiError::unauthorized)?;
+    let global_role = cicd_app::Role::parse(&claims.role).ok_or_else(ApiError::unauthorized)?;
     if visibility.is_none() {
         return Err(ApiError::not_found());
     }
     let min_role = match operation {
-        GitOperation::Read => crate::authz::Role::Viewer,
-        GitOperation::Write => crate::authz::Role::Developer,
+        GitOperation::Read => cicd_app::Role::Viewer,
+        GitOperation::Write => cicd_app::Role::Developer,
     };
     let required_scope = match operation {
         GitOperation::Read => "git:read",
@@ -495,7 +495,7 @@ async fn check_repo_access(
     )
     .await?
     {
-        global_role == crate::authz::Role::Admin
+        global_role == cicd_app::Role::Admin
     } else {
         return Err(ApiError::forbidden());
     };

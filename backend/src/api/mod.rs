@@ -30,8 +30,7 @@ use authz_mw::{
     rate_limit_rule,
 };
 pub(crate) use authz_mw::{
-    bearer_token_has_scope, identity_for_bearer_token, rate_limit_mw, request_id_mw,
-    verified_identity_for_bearer_token,
+    identity_for_bearer_token, rate_limit_mw, request_id_mw, verified_identity_for_bearer_token,
 };
 #[cfg(test)]
 use axum::http::{Method, header};
@@ -564,6 +563,29 @@ impl From<cicd_app::auth::AuthError> for ApiError {
 impl From<crate::central_auth::InvalidApplicationPolicy> for ApiError {
     fn from(error: crate::central_auth::InvalidApplicationPolicy) -> Self {
         Self::service_unavailable(error.to_string())
+    }
+}
+
+impl From<crate::request_identity::IdentityError> for ApiError {
+    fn from(error: crate::request_identity::IdentityError) -> Self {
+        use crate::request_identity::IdentityError;
+
+        match error {
+            IdentityError::Forbidden => Self::forbidden(),
+            IdentityError::Unauthorized => Self::unauthorized(),
+            IdentityError::Admission(source) => source.into(),
+        }
+    }
+}
+
+impl From<pdlc_auth_core::service_bridge::SpaceAdmissionError> for ApiError {
+    fn from(error: pdlc_auth_core::service_bridge::SpaceAdmissionError) -> Self {
+        use pdlc_auth_core::service_bridge::SpaceAdmissionError;
+
+        match error {
+            SpaceAdmissionError::Expired => Self::forbidden(),
+            _ => Self::service_unavailable("space_admission_unavailable"),
+        }
     }
 }
 

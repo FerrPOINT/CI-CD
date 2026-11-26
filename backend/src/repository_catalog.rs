@@ -84,7 +84,7 @@ async fn read_page(
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let identity = request
         .extensions()
-        .get::<crate::api::authz_mw::VerifiedRequestIdentity>()
+        .get::<crate::request_identity::VerifiedRequestIdentity>()
         .cloned();
     drop(request);
     let view = crate::workspace_spaces::parse_view_selection(page.view_spaces, page.view_projects)?;
@@ -374,14 +374,14 @@ pub(crate) async fn repository_scope_allows(
     pool: &PgPool,
     storage: &str,
     user_id: Uuid,
-    global_role: crate::authz::Role,
-    min_role: crate::authz::Role,
+    global_role: cicd_app::Role,
+    min_role: cicd_app::Role,
     token_project_id: Option<Uuid>,
 ) -> Result<bool, ApiError> {
     if global_role >= min_role && shared_human_repository(pool, storage, token_project_id).await? {
         return Ok(true);
     }
-    if global_role == crate::authz::Role::Admin {
+    if global_role == cicd_app::Role::Admin {
         return match token_project_id {
             Some(project_id) => repository_linked_to_project(pool, storage, project_id)
                 .await
@@ -846,7 +846,7 @@ pub(crate) async fn connect_delivery(
     State(state): State<Arc<AppState>>,
     Path((id, project)): Path<(Uuid, Uuid)>,
     axum::Extension(claims): axum::Extension<cicd_app::auth::AccessClaims>,
-    identity: Option<axum::Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
+    identity: Option<axum::Extension<crate::request_identity::VerifiedRequestIdentity>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     if !cicd_infra::delivery_configs::configuration_visible(pool, project, claims.role == "admin", claims.sub).await.map_err(ApiError::internal)? {
@@ -905,7 +905,7 @@ pub async fn get(
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let identity = request
         .extensions()
-        .get::<crate::api::authz_mw::VerifiedRequestIdentity>()
+        .get::<crate::request_identity::VerifiedRequestIdentity>()
         .cloned();
     drop(request);
     // Native credentials reached this handler only after the middleware checked
@@ -1026,7 +1026,7 @@ pub(crate) async fn create_pull(
     Path(id): Path<Uuid>,
     claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     permit: Option<axum::Extension<crate::pulls::RepositoryWrite>>,
-    identity: Option<axum::Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
+    identity: Option<axum::Extension<crate::request_identity::VerifiedRequestIdentity>>,
     Json(input): Json<CreatePull>,
 ) -> Result<Json<crate::pulls::PullRequest>, ApiError> {
     let storage = storage_by_id(state.pool.as_ref().ok_or_else(ApiError::unavailable)?, id).await?;

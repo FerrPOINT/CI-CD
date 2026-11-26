@@ -797,7 +797,7 @@ pub(crate) async fn create_pull_request(
     AxumPath(repo): AxumPath<String>,
     claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     permit: Option<axum::Extension<RepositoryWrite>>,
-    identity: Option<axum::Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
+    identity: Option<axum::Extension<crate::request_identity::VerifiedRequestIdentity>>,
     Json(mut input): Json<CreatePullRequest>,
 ) -> Result<Json<PullRequest>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
@@ -825,7 +825,7 @@ pub(crate) async fn create_in_repository(
     state: std::sync::Arc<AppState>,
     claims: Option<cicd_app::auth::AccessClaims>,
     permit: Option<RepositoryWrite>,
-    identity: Option<crate::api::authz_mw::VerifiedRequestIdentity>,
+    identity: Option<crate::request_identity::VerifiedRequestIdentity>,
     mut input: CreatePullRequest,
 ) -> Result<Json<PullRequest>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
@@ -987,7 +987,7 @@ pub(crate) async fn act_in_repository(
     let authority = extensions.get::<pdlc_auth_core::http_authority::RequestAuthority>();
     let claims = extensions.get::<cicd_app::auth::AccessClaims>();
     let native = extensions
-        .get::<crate::api::authz_mw::VerifiedRequestIdentity>()
+        .get::<crate::request_identity::VerifiedRequestIdentity>()
         .filter(|identity| machine::principal(identity))
         .cloned();
     if (native.is_some() && input.action != "merge")
@@ -1041,7 +1041,7 @@ async fn pr_action_owned(
     number: i32,
     permit: Option<RepositoryWrite>,
     application_clock: Option<crate::git_host::GitDeadline>,
-    native: Option<crate::api::authz_mw::VerifiedRequestIdentity>,
+    native: Option<crate::request_identity::VerifiedRequestIdentity>,
     input: PrAction,
 ) -> Result<Json<PullRequest>, ApiError> {
     use crate::development_workspaces::machine;

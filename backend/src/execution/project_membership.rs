@@ -9,8 +9,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
-    api::{ApiError, authz_mw::VerifiedRequestIdentity},
-    config::SdlcWorkspaceConfig,
+    api::ApiError, config::SdlcWorkspaceConfig, request_identity::VerifiedRequestIdentity,
 };
 
 pub(crate) async fn list(pool: &PgPool, project: Uuid) -> Result<Vec<ProjectMembership>, ApiError> {

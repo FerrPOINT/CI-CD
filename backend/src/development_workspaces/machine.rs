@@ -4,8 +4,9 @@ use super::{
     catalog, tracker,
 };
 use crate::{
-    api::{ApiError, AppState, authz_mw::VerifiedRequestIdentity},
+    api::{ApiError, AppState},
     git_host::GitDeadline,
+    request_identity::VerifiedRequestIdentity,
 };
 use cicd_app::auth::AccessClaims;
 use cicd_domain::development_workspace::WorkspaceAction;

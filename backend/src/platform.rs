@@ -3001,7 +3001,7 @@ pub(crate) struct UserInput {
 #[utoipa::path(get, path = "/api/v1/users", tag = "users", responses((status = 200, body = [User])))]
 async fn list_users(
     State(state): State<Arc<AppState>>,
-    identity: Option<axum::Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
+    identity: Option<axum::Extension<crate::request_identity::VerifiedRequestIdentity>>,
     headers: HeaderMap,
 ) -> ApiResult<Vec<User>> {
     if let Ok(jwks) = std::env::var("CICD_AUTH__CENTRAL_JWKS_URI") {
@@ -3326,7 +3326,7 @@ async fn validate_token_owner_and_project(
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(ApiError::not_found)?;
-    if role == crate::authz::Role::Admin.as_str() {
+    if role == cicd_app::Role::Admin.as_str() {
         return Ok(());
     }
     if cicd_infra::project_access::project_membership_role(pool, user_id, project_id)
@@ -3665,7 +3665,7 @@ fn require_admin_claims(
     claims: &Option<axum::Extension<cicd_app::auth::AccessClaims>>,
 ) -> Result<(), ApiError> {
     match claims {
-        Some(axum::Extension(c)) if c.role == crate::authz::Role::Admin.as_str() => Ok(()),
+        Some(axum::Extension(c)) if c.role == cicd_app::Role::Admin.as_str() => Ok(()),
         Some(_) => Err(ApiError::forbidden()),
         None => Ok(()), // trusted-network mode (no auth secret): open access
     }

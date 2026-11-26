@@ -135,7 +135,7 @@ pub async fn link_central_user(
     if !enabled || !verified.lifetime.is_current() {
         return Err(crate::api::ApiError::unauthorized());
     }
-    if product_role == "service_account" || crate::authz::Role::parse(&product_role).is_none() {
+    if product_role == "service_account" || cicd_app::Role::parse(&product_role).is_none() {
         return Err(crate::api::ApiError::forbidden());
     }
     // Historical assignments remain data; only current Auth grants human authority.

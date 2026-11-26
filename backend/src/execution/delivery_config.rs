@@ -10,8 +10,9 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
-    api::{ApiError, authz_mw::VerifiedRequestIdentity},
+    api::ApiError,
     config::SdlcWorkspaceConfig,
+    request_identity::VerifiedRequestIdentity,
     space_admission::{self, CatalogRead},
     workspace_spaces,
 };

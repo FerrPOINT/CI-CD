@@ -1,8 +1,6 @@
 //! Common visibility is additional to Git write roles and credential scopes.
 use crate::api::ApiError;
-use pdlc_auth_core::service_bridge::{
-    ConfirmedSpaceRead, SpaceAdmissionClient, SpaceAdmissionError,
-};
+use pdlc_auth_core::service_bridge::{ConfirmedSpaceRead, SpaceAdmissionClient};
 use pdlc_shared::space_access::{AdmissionValidity, SpaceReadDelegation, SpaceRef, SpaceState};
 use pdlc_shared::view_selection::{ViewRepositories, ViewRepositoryPage, ViewSelection};
 use sqlx::PgPool;
@@ -29,19 +27,12 @@ pub(crate) async fn client() -> Result<&'static SpaceAdmissionClient, ApiError> 
         .await
 }
 
-pub(crate) fn owner_error(error: SpaceAdmissionError) -> ApiError {
-    match error {
-        SpaceAdmissionError::Expired => ApiError::forbidden(),
-        _ => ApiError::service_unavailable("space_admission_unavailable"),
-    }
-}
-
 /// Resolve only the immutable repository -> group -> owner Space mapping.
 /// Legacy binding/name/first project cannot supply an unconfirmed replacement.
 pub(crate) async fn repository(
     pool: &PgPool,
     storage: &str,
-    actor: &crate::api::authz_mw::VerifiedRequestIdentity,
+    actor: &crate::request_identity::VerifiedRequestIdentity,
     write: bool,
 ) -> Result<ConfirmedSpaceRead, ApiError> {
     let (space, revision, state) = repository_projection(pool, storage).await?;
@@ -90,7 +81,7 @@ fn validate_repository_proof(
     state: &str,
     write: bool,
 ) -> Result<(), ApiError> {
-    let admission = proof.admission().map_err(owner_error)?;
+    let admission = proof.admission().map_err(ApiError::from)?;
     let now = chrono::Utc::now().timestamp();
     let expires_at =
         expires_at.map_or(proof.valid_until(), |expiry| expiry.min(proof.valid_until()));
@@ -124,7 +115,7 @@ pub(crate) async fn saved_repository(
     storage: &str,
     actor: uuid::Uuid,
     owner: Option<&pdlc_auth_core::application_access::VerifiedApplicationAccess>,
-    min_role: crate::authz::Role,
+    min_role: cicd_app::Role,
 ) -> Result<Option<RepositoryWrite>, ApiError> {
     if !active(pool).await? {
         return Ok(None);
@@ -140,7 +131,7 @@ pub(crate) async fn saved_repository(
             std::slice::from_ref(&space),
         )
         .await
-        .map_err(owner_error)?;
+        .map_err(ApiError::from)?;
     let identity = pdlc_shared::space_access::CentralIdentity {
         issuer: owner.decision.issuer.clone(),
         subject: owner.decision.subject.clone(),
@@ -177,7 +168,7 @@ pub(crate) struct CatalogRead {
 pub(crate) struct RepositoryRead;
 pub(crate) async fn catalog_read(
     pool: &PgPool,
-    identity: Option<crate::api::authz_mw::VerifiedRequestIdentity>,
+    identity: Option<crate::request_identity::VerifiedRequestIdentity>,
 ) -> Result<Option<CatalogRead>, ApiError> {
     if !active(pool).await? {
         return Ok(None);
@@ -187,17 +178,22 @@ pub(crate) async fn catalog_read(
 }
 
 pub(crate) async fn confirm_catalog_reader(
-    identity: &crate::api::authz_mw::VerifiedRequestIdentity,
+    identity: &crate::request_identity::VerifiedRequestIdentity,
     subjects: &[SpaceRef],
 ) -> Result<ConfirmedSpaceRead, ApiError> {
     identity.require_scope("ci-cd:read")?;
-    identity.confirm_spaces(client().await?, subjects).await
+    identity
+        .confirm_spaces(client().await?, subjects)
+        .await
+        .map_err(ApiError::from)
 }
 
-pub(crate) fn reader_delegation(proof: &ConfirmedSpaceRead) -> Result<(SpaceReadDelegation, i64), ApiError> {
+pub(crate) fn reader_delegation(
+    proof: &ConfirmedSpaceRead,
+) -> Result<(SpaceReadDelegation, i64), ApiError> {
     Ok((
-        proof.read_delegation().map_err(owner_error)?,
-        proof.admission().map_err(owner_error)?.policy_revision,
+        proof.read_delegation().map_err(ApiError::from)?,
+        proof.admission().map_err(ApiError::from)?.policy_revision,
     ))
 }
 
@@ -216,7 +212,7 @@ async fn resolve_view_repositories(
 /// Read the selected project bindings from their owner and confirm the local spaces.
 pub(crate) async fn read_view_scope(
     pool: &PgPool,
-    identity: &crate::api::authz_mw::VerifiedRequestIdentity,
+    identity: &crate::request_identity::VerifiedRequestIdentity,
     registry: uuid::Uuid,
     mut requested: Option<Vec<SpaceRef>>,
     view: &ViewSelection,
@@ -233,8 +229,8 @@ pub(crate) async fn read_view_scope(
         let reply = resolve_view_repositories(&proof, None, projects, binding_page).await?;
         requested.get_or_insert_default().extend(reply.spaces.iter().cloned());
         let mut catalog = read_catalog(pool, identity, Some(registry), requested.as_deref()).await?;
-        let before = proof.admission().map_err(owner_error)?;
-        let after = catalog.proof.admission().map_err(owner_error)?;
+        let before = proof.admission().map_err(ApiError::from)?;
+        let after = catalog.proof.admission().map_err(ApiError::from)?;
         if before.identity != after.identity || before.policy_revision != after.policy_revision {
             return Err(ApiError::service_unavailable("space_admission_changed"));
         }
@@ -279,7 +275,7 @@ pub(crate) fn space_ref_columns(
 
 pub(crate) async fn read_catalog(
     pool: &PgPool,
-    identity: &crate::api::authz_mw::VerifiedRequestIdentity,
+    identity: &crate::request_identity::VerifiedRequestIdentity,
     registry: Option<uuid::Uuid>,
     requested: Option<&[SpaceRef]>,
 ) -> Result<CatalogRead, ApiError> {
@@ -318,7 +314,7 @@ pub(crate) async fn read_catalog(
     let proof = confirm_catalog_reader(identity, subjects).await?;
     let readable: std::collections::HashSet<_> = proof
         .readable_spaces()
-        .map_err(owner_error)?
+        .map_err(ApiError::from)?
         .into_iter()
         .collect();
     let mut spaces = Vec::new();
@@ -397,14 +393,14 @@ pub struct RepositoryWrite {
     proof: std::sync::Arc<ConfirmedSpaceRead>,
     storage: String,
     actor: uuid::Uuid,
-    min_role: crate::authz::Role,
+    min_role: cicd_app::Role,
 }
 impl RepositoryWrite {
     pub(crate) fn confirmed(
         proof: ConfirmedSpaceRead,
         storage: String,
         actor: uuid::Uuid,
-        min_role: crate::authz::Role,
+        min_role: cicd_app::Role,
     ) -> Self {
         Self {
             proof: std::sync::Arc::new(proof),
@@ -431,7 +427,7 @@ impl RepositoryWrite {
         }
     }
     pub(crate) fn require(&self) -> Result<(), ApiError> {
-        self.proof.admission().map_err(owner_error).map(|_| ())
+        self.proof.admission().map_err(ApiError::from).map(|_| ())
     }
     pub(crate) fn proof(&self) -> &ConfirmedSpaceRead {
         &self.proof
@@ -450,7 +446,7 @@ impl RepositoryWrite {
                 .await
                 .map_err(ApiError::internal)?;
         let (username, role, enabled) = row.ok_or_else(ApiError::forbidden)?;
-        if !enabled || crate::authz::Role::parse(&role).is_none_or(|role| role < self.min_role) {
+        if !enabled || cicd_app::Role::parse(&role).is_none_or(|role| role < self.min_role) {
             return Err(ApiError::forbidden());
         }
         let row: Option<(uuid::Uuid,uuid::Uuid,i64,String)>=sqlx::query_as(
@@ -458,7 +454,7 @@ impl RepositoryWrite {
         ).bind(&self.storage).fetch_optional(&mut **tx).await.map_err(ApiError::internal)?;
         let (registry_instance_id, space_id, revision, state) =
             row.ok_or_else(ApiError::forbidden)?;
-        let admission = self.proof.admission().map_err(owner_error)?;
+        let admission = self.proof.admission().map_err(ApiError::from)?;
         if state != "active" {
             return Err(ApiError::conflict("space_resource_read_only"));
         }
@@ -596,14 +592,26 @@ impl CatalogRead {
             _ => return Err(ApiError::service_unavailable("invalid_view_project_scope")),
         };
         if selected.is_some() || linked.is_some() {
-            let admitted: std::collections::HashSet<_> = self.proof.readable_spaces()
-                .map_err(owner_error)?.into_iter().collect();
-            if selected.into_iter().chain(linked).flatten().any(|space| !admitted.contains(space)) {
+            let admitted: std::collections::HashSet<_> = self
+                .proof
+                .readable_spaces()
+                .map_err(ApiError::from)?
+                .into_iter()
+                .collect();
+            if selected
+                .into_iter()
+                .chain(linked)
+                .flatten()
+                .any(|space| !admitted.contains(space))
+            {
                 return Err(ApiError::forbidden());
             }
-            let linked = linked.map(|spaces| spaces.iter().collect::<std::collections::HashSet<_>>());
-            let included = |space: &SpaceRef| selected.is_none_or(|spaces| spaces.contains(space))
-                && linked.as_ref().is_none_or(|spaces| spaces.contains(space));
+            let linked =
+                linked.map(|spaces| spaces.iter().collect::<std::collections::HashSet<_>>());
+            let included = |space: &SpaceRef| {
+                selected.is_none_or(|spaces| spaces.contains(space))
+                    && linked.as_ref().is_none_or(|spaces| spaces.contains(space))
+            };
             self.spaces.retain(included);
             self.space_groups.retain(|space, _| included(space));
             self.groups = self.space_groups.values().copied().collect();
@@ -639,7 +647,7 @@ fn delegated_deadline(
     validity: AdmissionValidity,
     prior: Option<std::time::Instant>,
 ) -> Result<std::time::Instant, ApiError> {
-    let identity = proof.admission().map_err(owner_error)?.identity.clone();
+    let identity = proof.admission().map_err(ApiError::from)?.identity.clone();
     let ceiling = prior.map_or(proof.monotonic_deadline(), |prior| prior.min(proof.monotonic_deadline()));
     let clock = pdlc_shared::space_lifecycle::SpaceOwnerAuthority::confirmed(identity, validity)
         .ok_or_else(ApiError::forbidden)?
@@ -668,7 +676,7 @@ fn read_response_until(
     deadline: Option<std::time::Instant>,
     mut response: axum::response::Response,
 ) -> Result<axum::response::Response, ApiError> {
-    proof.admission().map_err(owner_error)?;
+    proof.admission().map_err(ApiError::from)?;
     if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
         return Err(ApiError::forbidden());
     }
@@ -723,15 +731,15 @@ pub async fn human_window(
     }
     let identity = request
         .extensions()
-        .get::<crate::api::authz_mw::VerifiedRequestIdentity>()
+        .get::<crate::request_identity::VerifiedRequestIdentity>()
         .cloned()
         .ok_or_else(ApiError::forbidden)?;
     drop(request);
     let scope = catalog_read(pool, Some(identity.clone()))
         .await?
         .ok_or_else(ApiError::forbidden)?;
-    let admission = scope.proof.admission().map_err(owner_error)?;
-    let mut read = scope.proof.readable_spaces().map_err(owner_error)?;
+    let admission = scope.proof.admission().map_err(ApiError::from)?;
+    let mut read = scope.proof.readable_spaces().map_err(ApiError::from)?;
     read.sort_by_key(|s| (s.registry_instance_id, s.space_id));
     let subject = identity.space_identity()?;
     let write: Vec<_> = read

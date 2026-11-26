@@ -351,7 +351,7 @@ pub(crate) struct PipelinePage {
 pub(crate) async fn list_pipelines(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
-    identity: Option<Extension<super::authz_mw::VerifiedRequestIdentity>>,
+    identity: Option<Extension<crate::request_identity::VerifiedRequestIdentity>>,
     axum::extract::Query(page): axum::extract::Query<PipelinePage>,
 ) -> Result<axum::response::Response, ApiError> {
     use axum::response::IntoResponse;

@@ -1,6 +1,6 @@
 //! Forge catalog and execution history scoped by admitted owner spaces.
 use crate::api::{ApiError, AppState};
-use crate::api::authz_mw::VerifiedRequestIdentity;
+use crate::request_identity::VerifiedRequestIdentity;
 use crate::space_admission::CatalogRead;
 use axum::{
     Extension, Json,
@@ -51,7 +51,7 @@ pub(crate) async fn view_spaces(
         SpaceAdmissionError::Expired => ApiError::forbidden(),
         _ => ApiError::service_unavailable("space_catalog_unavailable"),
     })?;
-    let page = read.into_catalog().map_err(crate::space_admission::owner_error)?;
+    let page = read.into_catalog().map_err(ApiError::from)?;
     identity.original_deadline()?;
     let mut response = Json(page).into_response();
     response.headers_mut().insert(

@@ -1,6 +1,9 @@
 //! Delivery configuration HTTP entry points.
-use crate::api::{ApiError, AppState, authz_mw::VerifiedRequestIdentity};
 use crate::execution::delivery_config::{self as operations, CreateConfig};
+use crate::{
+    api::{ApiError, AppState},
+    request_identity::VerifiedRequestIdentity,
+};
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
@@ -122,7 +125,7 @@ pub(crate) async fn create(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
     Extension(claims): Extension<cicd_app::auth::AccessClaims>,
-    identity: Option<Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
+    identity: Option<Extension<crate::request_identity::VerifiedRequestIdentity>>,
     Json(input): Json<CreateConfig>,
 ) -> Result<Json<DeliveryConfig>, ApiError> {
     operations::create(

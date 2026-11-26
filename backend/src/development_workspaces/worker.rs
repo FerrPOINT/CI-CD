@@ -2,9 +2,9 @@
 use super::native;
 use crate::{
     api::{ApiError, AppState},
-    authz::Role,
     pipeline_authority,
 };
+use cicd_app::Role;
 use cicd_domain::development_workspace::WorkspaceAction;
 use cicd_infra::development_workspace::{self as store, Workspace};
 use serde_json::{Value, json};

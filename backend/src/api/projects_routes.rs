@@ -72,7 +72,7 @@ pub(crate) async fn list_project_memberships(
 pub(crate) async fn upsert_project_membership(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
-    identity: Option<Extension<super::authz_mw::VerifiedRequestIdentity>>,
+    identity: Option<Extension<crate::request_identity::VerifiedRequestIdentity>>,
     Json(input): Json<ProjectMembershipInput>,
 ) -> ApiResult<ProjectMembership> {
     let membership = project_membership::grant(
@@ -90,7 +90,7 @@ pub(crate) async fn upsert_project_membership(
 pub(crate) async fn delete_project_membership(
     State(state): State<Arc<AppState>>,
     Path((project_id, user_id)): Path<(Uuid, Uuid)>,
-    identity: Option<Extension<super::authz_mw::VerifiedRequestIdentity>>,
+    identity: Option<Extension<crate::request_identity::VerifiedRequestIdentity>>,
 ) -> ApiResult<serde_json::Value> {
     project_membership::revoke(
         pool(&state)?,

@@ -1,7 +1,10 @@
 //! AuthN/AuthZ middleware + project/repository scope checks (ADR-0012).
 
 use super::{ApiError, AppState, REQUEST_ID, pool};
-use crate::repository_catalog::repository_scope_allows;
+use crate::{
+    repository_catalog::repository_scope_allows,
+    request_identity::{VerifiedRequestIdentity, bearer_token_has_scope},
+};
 use axum::extract::ConnectInfo;
 use axum::extract::State;
 use axum::http::Extensions;
@@ -162,16 +165,16 @@ pub(crate) async fn require_auth(
 ) -> Result<axum::response::Response, ApiError> {
     let path = req.uri().path();
     let method = req.method().as_str().to_string();
-    match crate::authz::route_access(&method, path) {
+    match cicd_app::route_access(&method, path) {
         Some(
-            crate::authz::RouteAccess::Public
-            | crate::authz::RouteAccess::Runner
-            | crate::authz::RouteAccess::System
-            | crate::authz::RouteAccess::NamespaceOwner
-            | crate::authz::RouteAccess::NamespaceReader
-            | crate::authz::RouteAccess::Git { .. },
+            cicd_app::RouteAccess::Public
+            | cicd_app::RouteAccess::Runner
+            | cicd_app::RouteAccess::System
+            | cicd_app::RouteAccess::NamespaceOwner
+            | cicd_app::RouteAccess::NamespaceReader
+            | cicd_app::RouteAccess::Git { .. },
         ) => return Ok(next.run(req).await),
-        Some(crate::authz::RouteAccess::User { .. }) => {}
+        Some(cicd_app::RouteAccess::User { .. }) => {}
         None if path.starts_with("/api/v1/") || path.starts_with("/git/") || path == "/metrics" => {
             return Err(ApiError::not_found());
         }
@@ -289,7 +292,7 @@ pub(crate) async fn require_auth(
     }
     // Role::parse maps machine principals ("service_account") to the
     // developer class; token scopes still constrain every route.
-    let role = crate::authz::Role::parse(&claims.role).ok_or_else(ApiError::unauthorized)?;
+    let role = cicd_app::Role::parse(&claims.role).ok_or_else(ApiError::unauthorized)?;
     let path = req.uri().path().to_string();
     let native_repository = if claims.role == "service_account" {
         native_repository_ref(&method, &path)
@@ -310,7 +313,7 @@ pub(crate) async fn require_auth(
     }
     if matches!(claims.role.as_str(), "user" | "admin")
         && claims.service_account_name.is_none()
-        && !crate::authz::human_allows(claims.role == "admin", &method, &path)
+        && !cicd_app::human_allows(claims.role == "admin", &method, &path)
     {
         return Err(ApiError::forbidden());
     }
@@ -339,7 +342,7 @@ pub(crate) async fn require_auth(
             let proof =
                 crate::space_admission::repository(pool, storage, &identity, write_route).await?;
             if write_route {
-                let (_, min_role) = crate::authz::required_role(&method, &path);
+                let (_, min_role) = cicd_app::required_role(&method, &path);
                 write_permit = Some(crate::space_admission::RepositoryWrite::confirmed(
                     proof,
                     storage.clone(),
@@ -393,7 +396,7 @@ pub(crate) async fn require_auth(
         .and_then(|route| pull_token_scope(&method, route.as_str()));
     let allowed = (api_token_scope_allows(&claims, &method)
         || narrow_pull_scope.is_some_and(|scope| bearer_token_has_scope(&claims, scope)))
-        && crate::authz::allows(role, &method, &path)
+        && cicd_app::allows(role, &method, &path)
         && scope_allowed;
     if !allowed {
         if let Some(pool) = state.pool.as_ref() {
@@ -547,7 +550,7 @@ pub(crate) enum ProjectScopeRef {
 async fn project_scope_allows(
     state: &AppState,
     claims: &cicd_app::auth::AccessClaims,
-    global_role: crate::authz::Role,
+    global_role: cicd_app::Role,
     method: &str,
     path: &str,
     scope_ref: Option<ProjectScopeRef>,
@@ -568,7 +571,7 @@ async fn project_scope_allows(
     let Some(pool) = state.pool.as_ref() else {
         return Err(ApiError::unavailable());
     };
-    let (_, min_role) = crate::authz::required_role(method, path);
+    let (_, min_role) = cicd_app::required_role(method, path);
     let resource = match scope_ref {
         ProjectScopeRef::Resource(resource) => resource,
         ProjectScopeRef::Repository(storage) => {
@@ -595,7 +598,7 @@ async fn project_scope_allows(
     if claims.role == "service_account" {
         return Ok(claims.token_project_id == Some(project_id));
     }
-    if global_role == crate::authz::Role::Admin {
+    if global_role == cicd_app::Role::Admin {
         return Ok(true);
     }
     let storage = project_repository_storage(pool, project_id)
@@ -626,8 +629,8 @@ async fn repository_scope_for_claims(
     pool: &PgPool,
     storage: &str,
     claims: &cicd_app::auth::AccessClaims,
-    global_role: crate::authz::Role,
-    min_role: crate::authz::Role,
+    global_role: cicd_app::Role,
+    min_role: cicd_app::Role,
 ) -> Result<bool, ApiError> {
     if claims.role == "service_account" {
         return match claims.token_project_id {
@@ -673,29 +676,6 @@ pub(crate) fn api_token_scope_allows(claims: &cicd_app::auth::AccessClaims, meth
         "api:write"
     };
     bearer_token_has_scope(claims, required_scope)
-}
-
-pub(crate) fn bearer_token_has_scope(
-    claims: &cicd_app::auth::AccessClaims,
-    required_scope: &str,
-) -> bool {
-    // Only mapped human sessions are unscoped. Central PATs have no local id.
-    if claims.token_id.is_none() && claims.token_scopes.is_empty() {
-        return true;
-    }
-    let required_scope = if claims.token_id.is_none() {
-        match required_scope {
-            "api:read" | "git:read" => "ci-cd:read",
-            "api:write" | "git:write" => "ci-cd:write",
-            other => other,
-        }
-    } else {
-        required_scope
-    };
-    claims
-        .token_scopes
-        .iter()
-        .any(|scope| scope == required_scope)
 }
 
 pub(crate) fn project_scope_ref(path: &str) -> Option<ProjectScopeRef> {
@@ -772,108 +752,6 @@ async fn central_identity(
     crate::central_auth::link_central_user(pool, verified).await
 }
 
-/// Preserve the authenticated origin in memory; central PATs have no local token ID.
-#[derive(Clone)]
-pub(crate) struct VerifiedRequestIdentity {
-    pub(crate) claims: cicd_app::auth::AccessClaims,
-    pub(crate) central: Option<pdlc_auth_core::service_bridge::VerifiedCentralToken>,
-    pub(crate) product_personal: Option<cicd_app::product_token::ConfirmedPersonalToken>,
-}
-impl VerifiedRequestIdentity {
-    pub(crate) fn original_deadline(&self) -> Result<Option<std::time::Instant>, ApiError> {
-        if let Some(source) = &self.central {
-            if !source.lifetime.is_current() {
-                return Err(ApiError::forbidden());
-            }
-            return Ok(source.lifetime.monotonic_deadline());
-        }
-        if let Some(source) = &self.product_personal {
-            if !source.is_current() {
-                return Err(ApiError::forbidden());
-            }
-            return Ok(Some(source.owner().monotonic_deadline()));
-        }
-        Ok(None)
-    }
-    pub(crate) fn space_identity(
-        &self,
-    ) -> Result<pdlc_shared::space_access::CentralIdentity, ApiError> {
-        self.original_deadline()?;
-        if let Some(source) = &self.central {
-            return Ok(pdlc_shared::space_access::CentralIdentity {
-                issuer: source.issuer.clone(),
-                subject: source.context.user_id.clone(),
-            });
-        }
-        if let Some(source) = &self.product_personal {
-            return Ok(pdlc_shared::space_access::CentralIdentity {
-                issuer: source.owner().decision.issuer.clone(),
-                subject: source.owner().decision.subject.clone(),
-            });
-        }
-        Err(ApiError::forbidden())
-    }
-    pub(crate) async fn confirm_spaces(
-        &self,
-        client: &pdlc_auth_core::service_bridge::SpaceAdmissionClient,
-        spaces: &[pdlc_shared::space_access::SpaceRef],
-    ) -> Result<pdlc_auth_core::service_bridge::ConfirmedSpaceRead, ApiError> {
-        self.original_deadline()?;
-        let result = if let Some(source) = &self.central {
-            client
-                .confirm_many_read(&crate::central_auth::BRIDGE, source, spaces)
-                .await
-        } else if let Some(source) = &self.product_personal {
-            client
-                .confirm_owner_many_read(
-                    &crate::central_auth::BRIDGE,
-                    source.owner(),
-                    "ci-cd",
-                    spaces,
-                )
-                .await
-        } else {
-            return Err(ApiError::forbidden());
-        };
-        result.map_err(crate::space_admission::owner_error)
-    }
-    pub(crate) fn require_scope(&self, required: &str) -> Result<(), ApiError> {
-        self.original_deadline()?;
-        if let Some(source) = self.central.as_ref() {
-            if !source.lifetime.is_current() {
-                return Err(ApiError::unauthorized());
-            }
-            let required = if source.is_human() {
-                match required {
-                    "git:read" => "ci-cd:read",
-                    "git:write" => "ci-cd:write",
-                    other => other,
-                }
-            } else {
-                required
-            };
-            if source.context.session_id.is_none() && !source.context.has_scope(required) {
-                return Err(ApiError::forbidden());
-            }
-        } else {
-            // HTTP space adapters ask for the application service scope. Product
-            // PATs retain their independent, exact API/Git scope vocabulary.
-            let required = if self.product_personal.is_some() {
-                match required {
-                    "ci-cd:read" => "api:read",
-                    "ci-cd:write" => "api:write",
-                    other => other,
-                }
-            } else {
-                required
-            };
-            if !bearer_token_has_scope(&self.claims, required) {
-                return Err(ApiError::forbidden());
-            }
-        }
-        Ok(())
-    }
-}
 pub(crate) async fn verified_identity_for_bearer_token(
     pool: &PgPool,
     auth_secret: &str,
