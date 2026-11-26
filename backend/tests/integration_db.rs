@@ -9441,6 +9441,95 @@ async fn repository_release_pages_preserve_tag_uniqueness() {
 }
 
 #[tokio::test]
+async fn pull_review_pages_count_selected_pull_head_and_author() {
+    let pool = test_pool().await;
+    let (root, project, worktree, _) = pipeline_recipe_project(
+        &pool,
+        "version: 1\njobs:\n  build:\n    commands: [echo build]\n",
+    )
+    .await;
+    let (repository, storage): (Uuid, String) = sqlx::query_as(
+        "SELECT r.id,r.storage_name FROM repository_catalog r JOIN projects p ON p.repository_id=r.id WHERE p.id=$1",
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let head = tokio::process::Command::new("git")
+        .current_dir(&worktree)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .await
+        .unwrap();
+    assert!(head.status.success());
+    let head = std::str::from_utf8(&head.stdout).unwrap().trim();
+    let other_head = "e".repeat(40);
+    let pull = pull_fixture::insert(&pool, &storage, 1, "Review", ("main", "main"), "open", "fixture").await;
+    let neighbor = pull_fixture::insert(&pool, &storage, 2, "Neighbor", ("main", "main"), "open", "fixture").await;
+    let author: Uuid = sqlx::query_scalar("SELECT created_by_user_id FROM pull_task_links WHERE pull_request_id=$1")
+        .bind(pull)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let operation = Uuid::new_v4();
+    for (pull_id, count) in [(pull, 3), (neighbor, 1)] {
+        for number in 1..=count {
+            sqlx::query(
+                "INSERT INTO pull_comments(id,pull_request_id,author_id,operation_id,base_sha,head_sha,severity,body) \
+                 VALUES($1,$2,$3,$4,$5,$5,'note',$6)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(pull_id)
+            .bind(author)
+            .bind(if number == 1 { operation } else { Uuid::new_v4() })
+            .bind(head)
+            .bind(format!("Comment {number}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    }
+    for (commit, count) in [(head, 3), (other_head.as_str(), 1)] {
+        for _ in 0..count {
+            sqlx::query(
+                "INSERT INTO pipelines(id,project_id,git_ref,commit_sha,status) VALUES($1,$2,'main',$3,'success')",
+            )
+            .bind(Uuid::now_v7())
+            .bind(project)
+            .bind(commit)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    }
+    let app = authenticated_app_with_git(
+        pool,
+        cicd::git_host::GitConfig { root: root.path().into(), ..Default::default() },
+    )
+    .await;
+    let read = |path: String| {
+        let app = app.clone();
+        async move { app.oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap() }
+    };
+    let route = format!("/api/v1/catalog/repositories/{repository}/pulls/1");
+    for list in [format!("{route}/comments?"), format!("{route}/checks?head_sha={head}&")] {
+        for (offset, expected) in [(0, 2), (2, 1), (4, 0)] {
+            let response = read(format!("{list}limit=2&offset={offset}")).await;
+            assert_eq!(response.status(), StatusCode::OK, "{list}");
+            let page = response_json(response).await;
+            assert_eq!(page["total"], 3);
+            assert_eq!(page["items"].as_array().unwrap().len(), expected);
+        }
+        assert_eq!(read(format!("{list}limit=101")).await.status(), StatusCode::BAD_REQUEST);
+    }
+    let foreign_readback = read(format!("{route}/comments?operation_id={operation}")).await;
+    assert_eq!(foreign_readback.status(), StatusCode::OK);
+    assert_eq!(response_json(foreign_readback).await, serde_json::json!({"items": [], "total": 0}));
+    let stale = read(format!("{route}/checks?head_sha={other_head}")).await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
 async fn pull_requests_are_paged_filtered_and_readable_by_number() {
     let pool = test_pool().await;
     let repository_name = format!("pulls-{}", Uuid::new_v4().simple());

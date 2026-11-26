@@ -2457,10 +2457,14 @@ PR и проверенная связь коммитятся атомарно.
 | GET `/api/v1/task-pulls?tracker_instance_id=&task_id=&offset=&limit=` | `PullRequestPage`, limit 1..100, все связанные PR без фильтра статуса |
 | GET `/api/v1/catalog/repositories/{id}/pulls/{number}/review-context` | `{pull_request_id, base_sha, head_sha, merge_base}` |
 | GET `…/patch?base_sha=&head_sha=&path=` | Полный поток text/plain; path необязателен и трактуется буквально |
-| GET `…/checks?head_sha=&offset=&limit=` | Страница готовых `{pipeline_id, commit_sha, status}` для этого head, limit до 100 |
-| GET `…/comments?offset=&limit=&operation_id=` | Страница замечаний; operation_id ищет исходную запись текущего автора |
+| GET `…/checks?head_sha=&offset=&limit=` | `{items, total}`, готовые проверки `{pipeline_id, commit_sha, status}` для указанного head |
+| GET `…/comments?offset=&limit=&operation_id=` | `{items, total}`, замечания PR. При переданном operation_id выбирается запись текущего автора по ключу операции |
 | POST `…/comments` | `{operation_id, base_sha, head_sha, body, severity, anchor}` |
 | POST `…/tasks` | Прежний TaskRef и необязательный `primary: true` для подтверждённой миграции |
+
+Для обоих списков `limit` от 1 до 100, по умолчанию 50, `offset` от 0.
+`total` учитывает фильтры запроса и доступный репозиторий, в том числе на пустой
+странице после конца списка.
 
 Важность: note/P0/P1/P2/P3. Anchor: null для общего комментария либо
 `{path, side: old|new, line}` с положительной строкой diff. Ответ содержит автора,

@@ -1220,7 +1220,8 @@ paths:
           type:
           - integer
           - 'null'
-          format: int64
+          format: int32
+          minimum: 0
       - name: limit
         in: query
         required: false
@@ -1228,16 +1229,19 @@ paths:
           type:
           - integer
           - 'null'
-          format: int64
+          format: int32
+          minimum: 0
       responses:
         '200':
           description: ''
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/RepositoryCheckRef'
+                $ref: '#/components/schemas/PullCheckPage'
+        '400':
+          description: ''
+        '409':
+          description: ''
   /api/v1/catalog/repositories/{id}/pulls/{number}/comments:
     get:
       tags:
@@ -1263,7 +1267,8 @@ paths:
           type:
           - integer
           - 'null'
-          format: int64
+          format: int32
+          minimum: 0
       - name: limit
         in: query
         required: false
@@ -1271,7 +1276,8 @@ paths:
           type:
           - integer
           - 'null'
-          format: int64
+          format: int32
+          minimum: 0
       - name: operation_id
         in: query
         required: false
@@ -1286,9 +1292,9 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/PullComment'
+                $ref: '#/components/schemas/PullCommentPage'
+        '400':
+          description: ''
     post:
       tags:
       - pulls
@@ -10765,6 +10771,20 @@ components:
         sourceCommit:
           type: string
       additionalProperties: false
+    PullCheckPage:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RepositoryCheckRef'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
     PullComment:
       type: object
       required:
@@ -10809,6 +10829,20 @@ components:
           format: uuid
         severity:
           type: string
+    PullCommentPage:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PullComment'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
     PullRequest:
       type: object
       required:

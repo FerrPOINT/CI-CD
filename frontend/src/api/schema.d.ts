@@ -4047,6 +4047,11 @@ export interface components {
             schema: string;
             sourceCommit: string;
         };
+        PullCheckPage: {
+            items: components["schemas"]["RepositoryCheckRef"][];
+            /** Format: int64 */
+            total: number;
+        };
         PullComment: {
             anchor?: null | components["schemas"]["CommentAnchor"];
             author?: string | null;
@@ -4064,6 +4069,11 @@ export interface components {
             /** Format: uuid */
             pull_request_id: string;
             severity: string;
+        };
+        PullCommentPage: {
+            items: components["schemas"]["PullComment"][];
+            /** Format: int64 */
+            total: number;
         };
         PullRequest: {
             /** Format: date-time */
@@ -6222,8 +6232,20 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RepositoryCheckRef"][];
+                    "application/json": components["schemas"]["PullCheckPage"];
                 };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -6248,8 +6270,14 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PullComment"][];
+                    "application/json": components["schemas"]["PullCommentPage"];
                 };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

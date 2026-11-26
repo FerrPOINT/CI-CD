@@ -384,7 +384,6 @@ export function PullRequestDetailPage() {
           </section>
         </Card>
 
-        {pr.repository_id && <PullComments repositoryId={pr.repository_id} number={pr.number} repo={repo} />}
         <aside className="min-w-0" aria-labelledby="pull-actions-title">
           <SectionHeader
             headingId="pull-actions-title"
@@ -400,6 +399,9 @@ export function PullRequestDetailPage() {
           </ActionGroup>
         </aside>
       </div>
+      {pr.repository_id && (
+        <PullComments repositoryId={pr.repository_id} number={pr.number} repo={repo} />
+      )}
     </div>
   );
 }
