@@ -7352,9 +7352,7 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/TaskPullEvidence'
+                $ref: '#/components/schemas/TaskDeliveryEvidencePage'
   /git/{repo}/git-receive-pack:
     post:
       tags:
@@ -12518,6 +12516,21 @@ components:
           format: int32
           minimum: 0
       additionalProperties: false
+    TaskDeliveryEvidencePage:
+      type: object
+      description: Exact count of PRs visible to the confirmed task-space reader.
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskPullEvidence'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
     TaskDeliveryFence:
       type: object
       required:

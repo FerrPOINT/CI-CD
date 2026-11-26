@@ -4776,6 +4776,12 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        /** @description Exact count of PRs visible to the confirmed task-space reader. */
+        TaskDeliveryEvidencePage: {
+            items: components["schemas"]["TaskPullEvidence"][];
+            /** Format: int64 */
+            total: number;
+        };
         TaskDeliveryFence: {
             /** Format: uuid */
             agentId: string;
@@ -12008,7 +12014,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TaskPullEvidence"][];
+                    "application/json": components["schemas"]["TaskDeliveryEvidencePage"];
                 };
             };
         };
