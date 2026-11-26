@@ -243,7 +243,7 @@ impl Session {
         if source.project_id != project || source.intent.role != WorkspaceRole::Developer {
             return Err(ApiError::forbidden());
         }
-        let original = sdlc_workspace::task_pipeline::find_owned_receipt(conn, &source)
+        let original = crate::execution::task_pipeline::find_owned_receipt(conn, &source)
             .await?
             .ok_or_else(ApiError::forbidden)?;
         if source.preparation_request.as_ref().map(|v| &v.0) != Some(&original.request)
@@ -275,7 +275,7 @@ impl Session {
         }
         let stored = crate::delegated_credentials::custody::current(conn, &record).await?;
         binding.bind_source(&stored.context, &self.original)?;
-        let until = sdlc_workspace::task_pipeline::authorize_saved(
+        let until = crate::execution::task_pipeline::authorize_saved(
             conn,
             &state.config.sdlc_workspace,
             &record,

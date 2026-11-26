@@ -262,14 +262,14 @@ async fn run_inner(
             .map_err(|_| ApiError::conflict("Original Pod secret masks unavailable"))?;
     }
     let submitted = retained
-        && crate::api::sdlc_workspace::task_pipeline::already_submitted(
+        && crate::execution::task_pipeline::already_submitted(
             pool,
             job.pipeline_id,
             lease.attempt_id,
         )
         .await?;
     let (task_owned, until) = if submitted {
-        match crate::api::sdlc_workspace::task_pipeline::verify_submitted_attempt(
+        match crate::execution::task_pipeline::verify_submitted_attempt(
             pool,
             job.pipeline_id,
             lease.attempt_id,
@@ -282,7 +282,7 @@ async fn run_inner(
             Err(_) => return Ok(ExecutionOutcome::Held),
         }
     } else {
-        match crate::api::sdlc_workspace::task_pipeline::before_spawn(
+        match crate::execution::task_pipeline::before_spawn(
             pool,
             job.pipeline_id,
             lease.attempt_id,
@@ -291,11 +291,11 @@ async fn run_inner(
         )
         .await?
         {
-            crate::api::sdlc_workspace::task_pipeline::Spawn::Held => {
+            crate::execution::task_pipeline::Spawn::Held => {
                 return Ok(ExecutionOutcome::Held);
             }
-            crate::api::sdlc_workspace::task_pipeline::Spawn::Legacy => (false, None),
-            crate::api::sdlc_workspace::task_pipeline::Spawn::Permit(until) => (true, until),
+            crate::execution::task_pipeline::Spawn::Legacy => (false, None),
+            crate::execution::task_pipeline::Spawn::Permit(until) => (true, until),
         }
     };
     let mut guard = running.lock().await;
@@ -449,7 +449,7 @@ async fn run_inner(
     let publish_allowed =
         until.is_none_or(|v| std::time::Instant::now() < v) && status != "canceled";
     if publish_allowed {
-        let artifact_clock = crate::api::sdlc_workspace::task_pipeline::before_delegated_effect(
+        let artifact_clock = crate::execution::task_pipeline::before_delegated_effect(
             pool,
             job.pipeline_id,
             lease.attempt_id,
@@ -487,7 +487,7 @@ async fn run_inner(
         status = "failed";
     }
     if status == "success" && task_owned {
-        let until = crate::api::sdlc_workspace::task_pipeline::verify_submitted_attempt(
+        let until = crate::execution::task_pipeline::verify_submitted_attempt(
             pool,
             job.pipeline_id,
             lease.attempt_id,

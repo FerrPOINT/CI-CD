@@ -1,4 +1,5 @@
 use super::{ApiError, ApiResult, AppState, pool};
+use crate::execution::task_pipeline::authorize_machine;
 use crate::store::sdlc_workspace as ledger;
 use axum::{
     Extension, Json, Router,
@@ -39,38 +40,6 @@ pub fn routes() -> Router<Arc<AppState>> {
             response.headers_mut().insert("cache-control", axum::http::HeaderValue::from_static("no-store"));
             response
         }))
-}
-
-pub(crate) async fn authorize(
-    conn: &mut sqlx::PgConnection,
-    state: &AppState,
-    claims: &AccessClaims,
-    project: Uuid,
-    scope: &str,
-) -> Result<(), ApiError> {
-    let subject = state
-        .config
-        .sdlc_workspace
-        .operation_subject
-        .ok_or_else(|| {
-            ApiError::service_unavailable("SDLC workspace machine subject is not configured")
-        })?;
-    if claims.sub != subject
-        || claims.role != "service_account"
-        || claims.service_account_name.is_none()
-        || claims.token_project_id != Some(project)
-        || claims.sid.is_some()
-    {
-        return Err(ApiError::forbidden());
-    }
-    // Re-read and lock credential state in the operation transaction; no human/admin fallback.
-    let valid = sqlx::query_scalar::<_, Uuid>("SELECT t.id FROM api_tokens t JOIN service_accounts sa ON sa.id=t.service_account_id WHERE t.id=$1 AND sa.id=$2 AND t.project_id=$3 AND t.principal_type='service_account' AND sa.enabled AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>clock_timestamp()) AND $4=ANY(t.scopes) FOR SHARE OF t,sa")
-        .bind(claims.token_id).bind(subject).bind(project).bind(scope)
-        .fetch_optional(conn).await.map_err(ApiError::internal)?;
-    if valid.is_none() {
-        return Err(ApiError::forbidden());
-    }
-    Ok(())
 }
 
 pub(crate) fn verify_lookup(
@@ -133,7 +102,7 @@ pub async fn prepare_workspace_operation(
         )
     );
     let mut tx = pool(&state)?.begin().await.map_err(ApiError::internal)?;
-    authorize(&mut tx, &state, &claims, project, "api:write").await?;
+    authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:write").await?;
     // Serializes original-key inserts within one owner project. No job is queued or claimed.
     let exists = sqlx::query_scalar::<_, Uuid>("SELECT id FROM projects WHERE id=$1 FOR UPDATE")
         .bind(project)
@@ -286,7 +255,7 @@ pub(crate) async fn get_workspace_operation(
         _ => return Err(ApiError::forbidden()),
     };
     let mut tx = pool(&state)?.begin().await.map_err(ApiError::internal)?;
-    authorize(&mut tx, &state, &claims, project, "api:read").await?;
+    authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:read").await?;
     let receipt = ledger::find_receipt(&mut tx, project, claims.sub, &key)
         .await
         .map_err(ApiError::internal)?
@@ -345,7 +314,7 @@ pub(crate) async fn get_candidate_evidence(
         .execute(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
-    authorize(&mut tx, &state, &claims, project, "api:read").await?;
+    authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:read").await?;
     let receipt = ledger::find_receipt(&mut tx, project, claims.sub, &key)
         .await
         .map_err(ApiError::internal)?

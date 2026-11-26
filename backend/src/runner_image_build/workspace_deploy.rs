@@ -407,7 +407,7 @@ impl PreparedDeployment {
         pool: &PgPool,
         config: &crate::runner::RuntimeRunnerConfig,
     ) -> anyhow::Result<std::time::Instant> {
-        let until = crate::api::sdlc_workspace::task_pipeline::verify_submitted_attempt(
+        let until = crate::execution::task_pipeline::verify_submitted_attempt(
             pool,
             self.scope.pipeline_id,
             self.scope.attempt_id,

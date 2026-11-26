@@ -5,6 +5,62 @@ use cicd_domain::sdlc_workspace::{
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
+pub async fn lock_machine_token(
+    conn: &mut PgConnection,
+    token: Option<Uuid>,
+    subject: Uuid,
+    project: Uuid,
+    scope: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar("SELECT t.id FROM api_tokens t JOIN service_accounts sa ON sa.id=t.service_account_id WHERE t.id=$1 AND sa.id=$2 AND t.project_id=$3 AND t.principal_type='service_account' AND sa.enabled AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>clock_timestamp()) AND $4=ANY(t.scopes) FOR SHARE OF t,sa")
+        .bind(token)
+        .bind(subject)
+        .bind(project)
+        .bind(scope)
+        .fetch_optional(conn)
+        .await
+}
+
+pub async fn matching_repository_on(
+    conn: &mut PgConnection,
+    project: Uuid,
+    repository: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar("SELECT repository_id FROM projects WHERE id=$1 AND repository_id=$2 FOR SHARE")
+        .bind(project)
+        .bind(repository)
+        .fetch_optional(conn)
+        .await
+}
+
+pub async fn embedded_lease_matches(
+    conn: &mut PgConnection,
+    project: Uuid,
+    job: Uuid,
+    request: &WorkspaceOperationRequest,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM job_leases l JOIN execution_attempts a ON a.id=l.attempt_id AND a.job_id=l.job_id JOIN jobs j ON j.id=a.job_id JOIN stages s ON s.id=j.stage_id JOIN pipelines p ON p.id=s.pipeline_id WHERE l.id=$1 AND a.id=$2 AND l.generation=$3 AND j.id=$4 AND p.project_id=$5 AND p.commit_sha=$6 AND l.runner_id IS NULL AND l.runner_name='embedded' AND l.lease_status='active' AND l.lease_expires_at>clock_timestamp() AND l.cancel_requested_at IS NULL AND a.status='running' AND j.status='running' AND l.generation=(SELECT max(generation) FROM job_leases WHERE job_id=j.id))")
+        .bind(request.lease_id)
+        .bind(request.attempt_id)
+        .bind(request.workspace_generation)
+        .bind(job)
+        .bind(project)
+        .bind(&request.source_commit)
+        .fetch_one(conn)
+        .await
+}
+
+pub async fn acknowledge_embedded_preparation(
+    conn: &mut PgConnection,
+    lease: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE job_leases SET acknowledged_at=COALESCE(acknowledged_at,clock_timestamp()) WHERE id=$1 AND runner_id IS NULL")
+        .bind(lease)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 #[derive(sqlx::FromRow)]
 pub struct TaskPipelineJournal {
     pub pipeline_id: Uuid,

@@ -12,6 +12,7 @@ mod probes;
 pub(crate) mod tracker;
 use crate::{
     api::{AppState, sdlc_workspace},
+    execution::task_pipeline::authorize_machine,
     store::sdlc_workspace as ledger,
 };
 use anyhow::{Context, ensure};
@@ -809,11 +810,11 @@ pub async fn local_command(
         .await
         .map_err(|_| anyhow::anyhow!("owner credential rejected"))?;
     let mut tx = db.begin().await?;
-    sdlc_workspace::authorize(&mut tx, &state, &claims, project, "api:read")
+    authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:read")
         .await
         .map_err(|_| anyhow::anyhow!("owner read authorization rejected"))?;
     if !read_only {
-        sdlc_workspace::authorize(&mut tx, &state, &claims, project, "api:write")
+        authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:write")
             .await
             .map_err(|_| anyhow::anyhow!("owner write authorization rejected"))?;
     }
@@ -844,7 +845,7 @@ pub async fn local_command(
         } else {
             None
         };
-        sdlc_workspace::authorize(&mut tx, &state, &claims, project, "api:write")
+        authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:write")
             .await
             .map_err(|_| anyhow::anyhow!("fresh owner write authorization rejected"))?;
         target
@@ -883,13 +884,15 @@ pub(crate) async fn execute_task_delivery(
         .begin()
         .await
         .map_err(ApiError::internal)?;
-    sdlc_workspace::authorize(&mut tx, &state, &claims, project, "api:write").await?;
+    authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:write")
+    .await?;
     let original = ledger::find_receipt(&mut tx, project, claims.sub, &key)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::not_found_named("workspace operation"))?;
     sdlc_workspace::verify_lookup(&original, &command.original)?;
-    sdlc_workspace::authorize(&mut tx, &state, &claims, project, "api:read").await?;
+    authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:read")
+    .await?;
     let fence = command
         .task_fence
         .as_ref()
@@ -940,7 +943,8 @@ pub(crate) async fn execute_task_delivery(
         None
     };
     let permit = tracker::read(&state, policy, &original, fence, existing).await?;
-    sdlc_workspace::authorize(&mut tx, &state, &claims, project, "api:write").await?;
+    authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:write")
+    .await?;
     let result = target
         .execute(
             &command,
@@ -982,7 +986,8 @@ pub(crate) async fn get_local_delivery(
         .begin()
         .await
         .map_err(ApiError::internal)?;
-    sdlc_workspace::authorize(&mut tx, &state, &claims, project, "api:read").await?;
+    authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:read")
+    .await?;
     let original = ledger::find_receipt(&mut tx, project, claims.sub, &key)
         .await
         .map_err(ApiError::internal)?

@@ -219,6 +219,21 @@ Git push, синхронизацию, расписание, деплой и ра
 и конфликт при другом запросе покрывает `pipeline_trigger_replays_same_idempotency_key`
 в `backend/tests/integration_db.rs`.
 
+### Допуск и подготовка SDLC pipeline
+
+`backend/src/execution/task_pipeline.rs` проверяет исходный ключ, право
+машинной учётной записи, допуск Tracker и закреплённый lease. HTTP передаёт
+проверенные учётные данные. Embedded runner и Kubernetes вызывают тот же
+модуль перед подготовкой, запуском и публикацией результата. Он владеет
+записью факта попытки и чтением исходной квитанции.
+
+`backend/infra/src/sdlc_workspace.rs` выполняет запросы в транзакции
+вызывающей операции. Проверки машинного токена перед первым запуском
+и при повторном допуске используют один запрос с блокировкой и точным
+scope. Маршруты чтения и обновления credentials находятся в
+`backend/src/api/sdlc_workspace/task_pipeline/`. Проверки допуска и срока
+лежат в `backend/src/execution/task_pipeline/tests.rs`.
+
 ### Пересчёт статусов выполнения
 
 `backend/src/execution/pipeline_status.rs` владеет пересчётом статусов

@@ -1,10 +1,15 @@
 use super::*;
-use cicd_infra::pipelines::{Pipeline, PipelinePlan};
+use crate::{
+    config::{SdlcWorkspaceConfig, SecretsConfig},
+    delegated_credentials::TaskCredentialContext,
+};
 use cicd_domain::sdlc_workspace::WorkspaceRole;
+use cicd_infra::pipelines::{Pipeline, PipelinePlan};
 use pdlc_auth_core::AuthContext;
+use serde_json::json;
 
 fn fixture() -> (Identity, StoredCredential, ledger::TaskPipelineJournal) {
-    let (intent, live) = super::super::tests::fixture(WorkspaceRole::Reviewer, "Review");
+    let (intent, live) = crate::execution::task_pipeline::tests::fixture(WorkspaceRole::Reviewer, "Review");
     let context = TaskCredentialContext {
         version: 1,
         project_id: Uuid::new_v4(),

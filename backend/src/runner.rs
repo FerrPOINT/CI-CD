@@ -1242,7 +1242,7 @@ async fn run_job_inner(
     }
 
     if !matches!(
-        crate::api::sdlc_workspace::task_pipeline::already_submitted(
+        crate::execution::task_pipeline::already_submitted(
             &pool,
             job.pipeline_id,
             attempt_id,
@@ -1384,7 +1384,7 @@ async fn run_job_inner(
     )
     .await?;
     let deployment_until = if deployment.is_some() {
-        match crate::api::sdlc_workspace::task_pipeline::before_spawn(
+        match crate::execution::task_pipeline::before_spawn(
             &pool,
             job.pipeline_id,
             attempt_id,
@@ -1393,7 +1393,7 @@ async fn run_job_inner(
         )
         .await
         {
-            Ok(crate::api::sdlc_workspace::task_pipeline::Spawn::Permit(until)) => Some(until),
+            Ok(crate::execution::task_pipeline::Spawn::Permit(until)) => Some(until),
             _ => return Ok(ExecutionOutcome::Held),
         }
     } else {
@@ -1488,11 +1488,11 @@ async fn run_job_inner(
     };
 
     let task_until = if let Some(until) = deployment_until {
-        Ok(crate::api::sdlc_workspace::task_pipeline::Spawn::Permit(
+        Ok(crate::execution::task_pipeline::Spawn::Permit(
             until,
         ))
     } else {
-        crate::api::sdlc_workspace::task_pipeline::before_spawn(
+        crate::execution::task_pipeline::before_spawn(
             &pool,
             job.pipeline_id,
             attempt_id,
@@ -1502,11 +1502,11 @@ async fn run_job_inner(
         .await
     };
     let task_until = match task_until {
-        Err(_) | Ok(crate::api::sdlc_workspace::task_pipeline::Spawn::Held) => {
+        Err(_) | Ok(crate::execution::task_pipeline::Spawn::Held) => {
             return Ok(ExecutionOutcome::Held);
         }
-        Ok(crate::api::sdlc_workspace::task_pipeline::Spawn::Legacy) => None,
-        Ok(crate::api::sdlc_workspace::task_pipeline::Spawn::Permit(until)) => until,
+        Ok(crate::execution::task_pipeline::Spawn::Legacy) => None,
+        Ok(crate::execution::task_pipeline::Spawn::Permit(until)) => until,
     };
     if let Some(clock) = owner_clock {
         clock.require()?;
@@ -1730,7 +1730,7 @@ async fn run_job_inner(
     let mut exit_code = exit_code;
     let mut error_tail = error_tail;
     if image_build.is_none()
-        && crate::api::sdlc_workspace::task_pipeline::before_delegated_effect(
+        && crate::execution::task_pipeline::before_delegated_effect(
             &pool,
             job.pipeline_id,
             attempt_id,
@@ -1798,7 +1798,7 @@ async fn run_job_inner(
         }
     }
     if completed_build.is_some() {
-        let until = match crate::api::sdlc_workspace::task_pipeline::verify_submitted_attempt(
+        let until = match crate::execution::task_pipeline::verify_submitted_attempt(
             &pool,
             job.pipeline_id,
             attempt_id,
@@ -1833,7 +1833,7 @@ async fn run_job_inner(
     let artifact_clock = if let Some(until) = publication_until {
         Some(crate::git_host::GitDeadline::native(until)?)
     } else {
-        match crate::api::sdlc_workspace::task_pipeline::before_delegated_effect(
+        match crate::execution::task_pipeline::before_delegated_effect(
             &pool,
             job.pipeline_id,
             attempt_id,
@@ -1897,7 +1897,7 @@ async fn run_job_inner(
         return Ok(outcome);
     }
     if image_build.is_none()
-        && crate::api::sdlc_workspace::task_pipeline::before_delegated_effect(
+        && crate::execution::task_pipeline::before_delegated_effect(
             &pool,
             job.pipeline_id,
             attempt_id,
@@ -2250,7 +2250,7 @@ async fn prepare_workspace(
     lease: &EmbeddedJobLease,
     config: &RuntimeRunnerConfig,
 ) -> Result<crate::runner_workspace::OwnedWorkspace, ApiError> {
-    if let Some(workspace) = crate::api::sdlc_workspace::task_pipeline::prepare(
+    if let Some(workspace) = crate::execution::task_pipeline::prepare(
         pool,
         job.pipeline_id,
         job.id,

@@ -375,7 +375,7 @@ async fn run_child() {
         .await
         .unwrap()
         .unwrap();
-    let until = super::super::authorize_saved(
+    let until = crate::execution::task_pipeline::authorize_saved(
         &mut tx,
         &state.config.sdlc_workspace,
         &record,

@@ -70,14 +70,25 @@ pub(crate) async fn trigger_pipeline(
                         git_ref.as_deref(),
                         &variables,
                     )?;
-                    super::sdlc_workspace::task_pipeline::admit_delegated(
-                        &state, &identity, project_id, intent, context,
+                    crate::execution::task_pipeline::admit_delegated(
+                        pool,
+                        &state.config,
+                        &identity,
+                        project_id,
+                        intent,
+                        context,
                     )
                     .await?
                 }
                 (None, Some(Extension(claims)), None) => {
-                    super::sdlc_workspace::task_pipeline::admit(&state, &claims, project_id, intent)
-                        .await?
+                    crate::execution::task_pipeline::admit(
+                        pool,
+                        &state.config,
+                        &claims,
+                        project_id,
+                        intent,
+                    )
+                    .await?
                 }
                 _ => return Err(ApiError::forbidden()),
             })

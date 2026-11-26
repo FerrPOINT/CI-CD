@@ -1,6 +1,6 @@
 //! Create or replay a pipeline in the same transaction as its plan and queue.
 
-use crate::api::{ApiError, sdlc_workspace::task_pipeline};
+use crate::{api::ApiError, execution::task_pipeline};
 use cicd_infra::pipelines::{self, Pipeline, trigger as store};
 use serde_json::{Value, json};
 use sqlx::PgPool;

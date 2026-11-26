@@ -1,4 +1,7 @@
 use super::*;
+use axum::Json;
+use cicd_domain::sdlc_workspace::{WorkspaceAccess, WorkspaceTaskBinding};
+use std::time::Duration;
 
 #[tokio::test]
 async fn delegated_child_expiring_during_tracker_await_has_zero_effects() {
@@ -104,7 +107,7 @@ async fn delegated_tracker_readback_requires_exact_native_tuple_and_current_assi
     server.abort();
 }
 
-pub(super) fn fixture(role: WorkspaceRole, stage: &str) -> (TaskWorkspaceIntent, Value) {
+pub(crate) fn fixture(role: WorkspaceRole, stage: &str) -> (TaskWorkspaceIntent, Value) {
     let task = Uuid::new_v4();
     let now = Utc::now();
     let mut intent = TaskWorkspaceIntent {

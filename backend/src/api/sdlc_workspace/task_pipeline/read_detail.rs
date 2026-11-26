@@ -1,5 +1,13 @@
 //! Exact original task-pipeline read; no list, cross-task lookup or effect authority.
-use super::*;
+use crate::{
+    api::{ApiError, ApiResult, AppState, pool},
+    delegated_credentials::{Identity, StoredCredential},
+    execution::task_pipeline::authorize_saved,
+    store::sdlc_workspace as ledger,
+};
+use axum::Json;
+use std::time::Instant;
+use uuid::Uuid;
 use cicd_infra::pipelines::{self, PipelineDetail};
 
 fn bind_read(

@@ -1,5 +1,18 @@
 //! Explicit owner handoff only. No trigger, enqueue, claim, preparation or dispatch.
-use super::*;
+use crate::{
+    api::{ApiError, ApiResult, AppState, pool},
+    config::{SdlcWorkspaceConfig, SecretsConfig},
+    delegated_credentials::{Identity, StoredCredential, TaskCredentialContext},
+    execution::task_pipeline::{task_project_matches, tracker_bound},
+    store::sdlc_workspace as ledger,
+};
+use axum::{Json, Router, extract::{DefaultBodyLimit, Path, State}};
+use serde_json::json;
+use std::{sync::Arc, time::Instant};
+use uuid::Uuid;
+
+#[cfg(test)]
+use {chrono::Utc, serde_json::Value, std::time::Duration};
 use crate::delegated_credentials::{custody, digest};
 use axum::{
     http::HeaderMap,
@@ -167,7 +180,7 @@ async fn live_context(
     record: &ledger::TaskPipelineJournal,
     stored: &StoredCredential,
 ) -> Result<Option<Instant>, ApiError> {
-    if !super::task_project_matches(conn, &state.config.sdlc_workspace, record.project_id, &record.intent).await?
+    if !task_project_matches(conn, &state.config.sdlc_workspace, record.project_id, &record.intent).await?
     {
         return Err(ApiError::forbidden());
     }
