@@ -1,38 +1,45 @@
-import { useQuery } from '@tanstack/react-query'
-import { transportViewSelection, type NamespaceLocation } from '@pdlc/ui/lib'
-import type { components } from './schema'
-import { api } from './client'
+import { useQuery } from "@tanstack/react-query";
+import { transportViewSelection, type NamespaceLocation } from "@pdlc/ui/lib";
+import type { components } from "./schema";
+import { api } from "./client";
 
-export type Workspace = components['schemas']['WorkspaceSpace']
+export type Workspace = components["schemas"]["WorkspaceSpace"];
 export const workspaceLocation = (space: Workspace): NamespaceLocation => ({
   registry_instance_id: space.registry_instance_id,
   namespace_id: space.space_id,
-})
-export type Configuration = components['schemas']['DeliveryConfig']
+});
+export type Configuration = components["schemas"]["DeliveryConfig"];
 export const workspaceKey = (ref: NamespaceLocation) =>
-  `${ref.registry_instance_id}/${ref.namespace_id}`
-export const workspacePath = (ref: NamespaceLocation, section = '') =>
-  `/workspaces/${workspaceKey(ref)}${section ? '/' + section : ''}`
+  `${ref.registry_instance_id}/${ref.namespace_id}`;
+export const workspacePath = (ref: NamespaceLocation, section = "") =>
+  `/workspaces/${workspaceKey(ref)}${section ? "/" + section : ""}`;
 export function useWorkspace(ref: NamespaceLocation | null) {
   return useQuery({
-    queryKey: ['workspace', ref?.registry_instance_id, ref?.namespace_id],
+    queryKey: ["workspace", ref?.registry_instance_id, ref?.namespace_id],
     enabled: !!ref,
     queryFn: ({ signal }) =>
       api<Workspace>(`/workspace-spaces/${workspaceKey(ref!)}`, { signal }),
-  })
+  });
 }
-export function useConfigurations(
-  repositoryId?: string,
-  offset = 0,
-  search = '',
-  view = '',
+export function listConfigurations(
+  repositoryId: string | undefined,
+  limit: number,
+  offset: number,
+  search: string,
+  view: string,
+  signal: AbortSignal,
 ) {
-  return useQuery({
-    queryKey: ['delivery-configurations', repositoryId, offset, search, view],
-    queryFn: ({ signal }) =>
-      api<components['schemas']['ConfigPage']>(
-        transportViewSelection(`${repositoryId ? '/catalog/repositories/' + repositoryId + '/delivery-configs' : '/delivery-configurations?unbound=true'}${repositoryId ? '?' : '&'}limit=50&offset=${offset}&search=${encodeURIComponent(search)}`, view),
-        { signal },
-      ),
-  })
+  const path = repositoryId
+    ? `/catalog/repositories/${repositoryId}/delivery-configs`
+    : "/delivery-configurations";
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+    search,
+  });
+  if (!repositoryId) params.set("unbound", "true");
+  return api<components["schemas"]["ConfigPage"]>(
+    transportViewSelection(`${path}?${params}`, view),
+    { signal },
+  );
 }

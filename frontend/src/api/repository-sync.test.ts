@@ -78,8 +78,8 @@ describe('repository synchronization HTTP boundary', () => {
     await repositorySync.save(connection.repository_id,payload,'operation',selected)
     await repositorySync.check(connection.repository_id,{settings},selected)
     await repositorySync.start(connection.repository_id,'run-operation',selected)
-    await repositorySync.runs(connection.repository_id,20,undefined,selected)
-    await repositorySync.refs(connection.repository_id,run.id,50,undefined,selected)
+    await repositorySync.runs(connection.repository_id,20,20,undefined,selected)
+    await repositorySync.refs(connection.repository_id,run.id,50,50,undefined,selected)
     expect(fetchMock).toHaveBeenCalledTimes(6)
     for(const [input] of fetchMock.mock.calls) {
       const url=new URL(String(input),'https://fixture.invalid')
@@ -139,8 +139,8 @@ describe('repository synchronization HTTP boundary', () => {
     const runId = 'fixture/run?# %'
 
     expect(await repositorySync.get(repository, signal)).toEqual(connection)
-    expect(await repositorySync.runs(repository, 20, signal)).toEqual(history)
-    expect(await repositorySync.refs(repository, runId, 50, signal)).toEqual(references)
+    expect(await repositorySync.runs(repository, 20, 20, signal)).toEqual(history)
+    expect(await repositorySync.refs(repository, runId, 50, 50, signal)).toEqual(references)
     expect(fetchMock.mock.calls.map(([input]) => input)).toEqual([
       '/api/v1/catalog/repositories/fixture%2Frepo%3F%23%20%25/sync',
       '/api/v1/catalog/repositories/fixture%2Frepo%3F%23%20%25/sync/runs?limit=20&offset=20',

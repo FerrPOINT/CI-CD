@@ -1,7 +1,7 @@
 import {
   ResourceListDescription,
   EmptyState,
-  PageNavigation,
+  AdaptivePageNavigation,
   CardTitle,
   Card,
   CardContent,
@@ -20,9 +20,13 @@ import {
 import { useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 
-import { type NamespaceLocation, useSessionCommand, withNamespaceLocation } from "@pdlc/ui/lib";
+import {
+  type NamespaceLocation,
+  useSessionCommand,
+  withNamespaceLocation,
+} from "@pdlc/ui/lib";
 import { api } from "@/api/client";
 import { useViewSearch } from "@pdlc/ui/lib";
 import { transportViewSelection } from "@pdlc/ui/lib";
@@ -30,6 +34,7 @@ import { catalogErrorMessage } from "@/api/catalog-errors";
 import { useAuth } from "@/shared/auth/auth-provider";
 import type { components } from "@/api/schema";
 import { AttachRepository } from "./attach-repository";
+import { useOffsetResults } from "@/shared/lib/offset-results";
 type CreateRepository = components["schemas"]["CreateRepository"];
 export function WorkspaceRepositories({
   namespace,
@@ -44,7 +49,11 @@ export function WorkspaceRepositories({
   const { session } = useAuth();
   const [params, setParams] = useSearchParams();
   const view = useViewSearch();
-  const offset = Math.max(0, Number(params.get("repository_offset")) || 0);
+  const requestedOffset = Number(params.get("repository_offset"));
+  const offset =
+    Number.isSafeInteger(requestedOffset) && requestedOffset >= 0
+      ? requestedOffset
+      : 0;
   const search = params.get("repository_search") ?? "";
   function setOffset(value: number) {
     setParams((current) => {
@@ -64,19 +73,24 @@ export function WorkspaceRepositories({
   );
   const [adding, setAdding] = useState(() => Boolean(journal.command));
   const effectiveKind = journal.command?.kind ?? kind;
-  const repositories = useQuery({
-    queryKey: [
+  const { ref: listRef, minHeight, ...repositories } = useOffsetResults({
+    key: [
       "namespace-repositories",
       namespace.registry_instance_id,
       namespace.namespace_id,
       groupId,
-      offset,
       search,
       view,
     ],
-    queryFn: ({ signal }) =>
+    anchor: offset,
+    rowHeight: 84,
+    onOffsetChange: setOffset,
+    load: (limit, offset, signal) =>
       api<components["schemas"]["CatalogPage"]>(
-        transportViewSelection(`/git-groups/${groupId}/repositories?limit=50&offset=${offset}&search=${encodeURIComponent(search)}`, view),
+        transportViewSelection(
+          `/git-groups/${groupId}/repositories?limit=${limit}&offset=${offset}&search=${encodeURIComponent(search)}`,
+          view,
+        ),
         { signal },
       ),
   });
@@ -104,13 +118,10 @@ export function WorkspaceRepositories({
     setBusy(true);
     setError(undefined);
     try {
-      await api(
-        `/git-groups/${groupId}/repositories`,
-        {
-          method: "POST",
-          body: JSON.stringify(command),
-        },
-      );
+      await api(`/git-groups/${groupId}/repositories`, {
+        method: "POST",
+        body: JSON.stringify(command),
+      });
       journal.clear(command);
       form.reset();
       setAdding(false);
@@ -167,113 +178,108 @@ export function WorkspaceRepositories({
         }}
         className="max-w-md"
       />
-      {repositories.isPending ? (
-        <LoadingState message="Загружаем репозитории…" />
-      ) : repositories.isError ? (
-        <Notice role="alert" tone="danger" appearance="inline">
-          Каталог репозиториев недоступен.
-        </Notice>
-      ) : (
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {repositories.data?.items.map((repo) => (
-            <Card asChild key={repo.id}>
-              <article>
-                <CardContent className="space-y-3">
-                  <CardTitle asChild>
-                    <h2>
-                      <TextLink asChild>
-                        <Link
-                          to={withNamespaceLocation(
-                            `/catalog/repositories/${repo.id}`,
-                            namespace,
-                          )}
-                        >
-                          {repo.public_name}
-                        </Link>
-                      </TextLink>
-                    </h2>
-                  </CardTitle>
-                  <ResourceListDescription asChild>
-                    <p className="mt-2">
-                    {repo.kind === "hosted" ? "Git в Forge" : "Внешний Git"} ·{" "}
-                    {repo.availability
-                      ? "Git-хранилище недоступно"
-                      : repo.ready
-                        ? "Подключён"
-                        : "Инициализируется"}
-                  </p>
-                  </ResourceListDescription>
-                  <div className="flex flex-wrap gap-3 text-sm">
-                    {[
-                      ["pipelines", "Пайплайны"],
-                      ["deployments", "Деплои"],
-                      ["configurations", "CI-конфигурации"],
-                    ].map(([tab, label]) => (
-                      <TextLink asChild>
-                        <Link
-                          key={tab}
+      <div
+        ref={listRef}
+        className="flex flex-col"
+        style={{ minHeight }}
+      >
+        {repositories.pending ? (
+          <LoadingState message="Загружаем репозитории…" />
+        ) : repositories.unavailable ? (
+          <Notice role="alert" tone="danger" appearance="inline">
+            Каталог репозиториев недоступен.
+          </Notice>
+        ) : (
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+            {repositories.items.map((repo) => (
+              <Card asChild key={repo.id}>
+                <article>
+                  <CardContent className="space-y-3">
+                    <CardTitle asChild>
+                      <h2>
+                        <TextLink asChild>
+                          <Link
+                            to={withNamespaceLocation(
+                              `/catalog/repositories/${repo.id}`,
+                              namespace,
+                            )}
+                          >
+                            {repo.public_name}
+                          </Link>
+                        </TextLink>
+                      </h2>
+                    </CardTitle>
+                    <ResourceListDescription asChild>
+                      <p className="mt-2">
+                        {repo.kind === "hosted" ? "Git в Forge" : "Внешний Git"}{" "}
+                        ·{" "}
+                        {repo.availability
+                          ? "Git-хранилище недоступно"
+                          : repo.ready
+                            ? "Подключён"
+                            : "Инициализируется"}
+                      </p>
+                    </ResourceListDescription>
+                    <div className="flex flex-wrap gap-3 text-sm">
+                      {[
+                        ["pipelines", "Пайплайны"],
+                        ["deployments", "Деплои"],
+                        ["configurations", "CI-конфигурации"],
+                      ].map(([tab, label]) => (
+                        <TextLink asChild>
+                          <Link
+                            key={tab}
 
-                          to={withNamespaceLocation(
-                            `/catalog/repositories/${repo.id}?tab=${tab}`,
-                            namespace,
-                          )}
-                        >
-                          {label}
-                        </Link>
-                      </TextLink>
-                    ))}
-                  </div>
-                </CardContent>
-              </article>
-            </Card>
-          ))}
-          {repositories.data?.items.length === 0 && (
-            <EmptyState
-              message={search ? "Репозитории не найдены." : "Репозиториев пока нет."}
-              action={
-                search && (
-                  <Button
-                    variant="outline"
-                    onClick={() =>
-                      setParams((current) => {
-                        const next = new URLSearchParams(current);
-                        next.delete("repository_search");
-                        next.delete("repository_offset");
-                        return next;
-                      })
-                    }
-                  >
-                    Сбросить поиск
-                  </Button>
-                )
-              }
-            />
-          )}
-        </div>
-      )}
-      {repositories.data && (
-        <p className="text-sm text-text-muted">
-          {repositories.data.total
-            ? `${offset + 1}–${offset + repositories.data.items.length} из ${repositories.data.total}`
-            : "0 репозиториев"}
-        </p>
-      )}
-      {(repositories.data?.total ?? 0) > 50 && (
-        <PageNavigation
-          page={Math.ceil(offset / 50) + 1}
-          hasNext={offset + 50 < (repositories.data?.total ?? 0)}
-          onPageChange={(nextPage) =>
-            setOffset(
-              nextPage < Math.ceil(offset / 50) + 1
-                ? Math.max(0, offset - 50)
-                : offset + 50,
-            )
-          }
+                            to={withNamespaceLocation(
+                              `/catalog/repositories/${repo.id}?tab=${tab}`,
+                              namespace,
+                            )}
+                          >
+                            {label}
+                          </Link>
+                        </TextLink>
+                      ))}
+                    </div>
+                  </CardContent>
+                </article>
+              </Card>
+            ))}
+            {repositories.items.length === 0 && (
+              <EmptyState
+                message={
+                  search ? "Репозитории не найдены." : "Репозиториев пока нет."
+                }
+                action={
+                  search && (
+                    <Button
+                      variant="outline"
+                      onClick={() =>
+                        setParams((current) => {
+                          const next = new URLSearchParams(current);
+                          next.delete("repository_search");
+                          next.delete("repository_offset");
+                          return next;
+                        })
+                      }
+                    >
+                      Сбросить поиск
+                    </Button>
+                  )
+                }
+              />
+            )}
+          </div>
+        )}
+        <AdaptivePageNavigation
+          {...repositories.navigation}
+          className="mt-auto"
+          summary={`Найдено ${repositories.total}`}
+          hideSinglePage
           label="Страницы репозиториев"
           previousLabel="Назад"
           nextLabel="Далее"
         />
-      )}
+      </div>
       {writable && (
         <Dialog
           open={adding}

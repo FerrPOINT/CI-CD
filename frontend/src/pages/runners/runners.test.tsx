@@ -1,3 +1,5 @@
+import type { Runner } from '@/api/types'
+import { fixtureResourcePage, type FixturePageOptions } from '@/test/resource-page'
 import { chooseValue } from '../../test/choice'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -19,7 +21,7 @@ vi.mock('react-i18next', () => ({
   }),
 }))
 vi.mock('@/api/hooks', () => ({
-  useRunners: mocks.useRunners,
+  useRunners: (options: FixturePageOptions) => fixtureResourcePage<Runner>(mocks.useRunners(), options, row => row.name + " " + row.tags.join(" "), row => row.status),
   useRegisterRunner: () => ({ mutate: mocks.register, isPending: false }),
   useDeleteRunner: () => ({ mutate: mocks.remove, isPending: false }),
 }))

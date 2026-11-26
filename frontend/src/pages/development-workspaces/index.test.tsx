@@ -252,7 +252,7 @@ it.each(["configuration", "repository", "list"] as const)(
         ? keys.configuration(configuration)
         : boundary === "repository"
           ? keys.repository(repository)
-          : keys.list(configuration, 0);
+          : keys.list(configuration);
     await act(async () => {
       await cache.invalidateQueries({ queryKey });
     });
@@ -542,7 +542,8 @@ it("keeps a return action when a paged workspace catalog shrinks", async () => {
   );
   expect(service.list).toHaveBeenCalledWith(
     configuration,
-    20,
+    4,
+    4,
     expect.any(AbortSignal),
   );
   const previous = within(
@@ -553,6 +554,7 @@ it("keeps a return action when a paged workspace catalog shrinks", async () => {
   await waitFor(() =>
     expect(service.list).toHaveBeenLastCalledWith(
       configuration,
+      expect.any(Number),
       0,
       expect.any(AbortSignal),
     ),
