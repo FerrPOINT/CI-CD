@@ -75,6 +75,7 @@ function mount() {
   );
 }
 beforeEach(() => {
+  vi.stubGlobal("innerHeight", 800);
   accessActor.role = "user";
   accessActor.applications = ["ci-cd"];
 });
@@ -128,19 +129,24 @@ describe("shared workspace catalog", () => {
   });
   it("searches and paginates on the server beyond the first page", async () => {
     vi.mocked(api).mockImplementation(async (path) => ({
-      items: [project(path.includes("offset=50") ? 1 : 0)],
-      total: 51,
+      items: [project(path.includes("offset=10") ? 1 : 0)],
+      total: 11,
     }));
     mount();
     await screen.findByText("Репозитории: 3 · Git-группа git-group");
     fireEvent.click(screen.getByRole("button", { name: "Далее" }));
     await screen.findByText("Git не подключён");
     expect(
-      vi.mocked(api).mock.calls.some(([path]) => path.includes("offset=50")),
+      vi
+        .mocked(api)
+        .mock.calls.some(([path]) => path.includes("limit=10&offset=10")),
     ).toBe(true);
-    fireEvent.change(screen.getByRole("textbox", { name: "Поиск пространств" }), {
-      target: { value: "ONE" },
-    });
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "Поиск пространств" }),
+      {
+        target: { value: "ONE" },
+      },
+    );
     await waitFor(() =>
       expect(
         vi
@@ -157,10 +163,14 @@ describe("shared workspace catalog", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Каталог пространств недоступен",
     );
-    expect(screen.queryByText(/В каталоге Forge пока нет пространств/)).toBeNull();
+    expect(
+      screen.queryByText(/В каталоге Forge пока нет пространств/),
+    ).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Повторить/ }));
     expect(
-      await screen.findByRole("link", { name: "Стенды и workspace пространства ONE" }),
+      await screen.findByRole("link", {
+        name: "Стенды и workspace пространства ONE",
+      }),
     ).toBeInTheDocument();
   });
 
