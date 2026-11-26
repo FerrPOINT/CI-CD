@@ -75,7 +75,8 @@ pub(crate) async fn list(
     identity: Option<Extension<crate::request_identity::VerifiedRequestIdentity>>,
 ) -> Result<Response, ApiError> {
     let sync_store = sync::store(&state)?;
-    let view = crate::workspace_spaces::parse_view_selection(query.view_spaces, query.view_projects)?;
+    let view =
+        crate::workspace_spaces::parse_view_selection(query.view_spaces, query.view_projects)?;
     let filter = SyncListFilter {
         search: query.search.as_deref().unwrap_or(""),
         provider: query.provider.as_deref().unwrap_or(""),
@@ -192,8 +193,17 @@ pub(crate) async fn runs(
     identity: Option<Extension<crate::request_identity::VerifiedRequestIdentity>>,
 ) -> Result<Response, ApiError> {
     let sync_store = sync::store(&state)?;
-    sync::authorize(&sync_store, &state.git.root, id, &claims, false, common.is_some()).await?;
-    let view = crate::workspace_spaces::parse_view_selection(query.view_spaces, query.view_projects)?;
+    sync::authorize(
+        &sync_store,
+        &state.git.root,
+        id,
+        &claims,
+        false,
+        common.is_some(),
+    )
+    .await?;
+    let view =
+        crate::workspace_spaces::parse_view_selection(query.view_spaces, query.view_projects)?;
     let (items, total, catalog) = sync::runs(
         &sync_store,
         id,
@@ -218,8 +228,18 @@ pub(crate) async fn run(
     Query(query): Query<SyncQuery>,
 ) -> Result<Json<SyncRun>, ApiError> {
     let sync_store = sync::store(&state)?;
-    sync::authorize(&sync_store, &state.git.root, id, &claims, false, common.is_some()).await?;
-    Ok(Json(sync::run(&sync_store, id, run_id, query.connection_id).await?))
+    sync::authorize(
+        &sync_store,
+        &state.git.root,
+        id,
+        &claims,
+        false,
+        common.is_some(),
+    )
+    .await?;
+    Ok(Json(
+        sync::run(&sync_store, id, run_id, query.connection_id).await?,
+    ))
 }
 #[utoipa::path(get,operation_id="forge_repository_sync_refs",path="/api/v1/catalog/repositories/{id}/sync/runs/{run_id}/refs",tag="repository-sync",params(("id"=Uuid,Path),("run_id"=Uuid,Path),SyncQuery),responses((status=200,body=RefPage)))]
 pub(crate) async fn refs(
@@ -230,7 +250,15 @@ pub(crate) async fn refs(
     Query(query): Query<SyncQuery>,
 ) -> Result<Json<RefPage>, ApiError> {
     let sync_store = sync::store(&state)?;
-    sync::authorize(&sync_store, &state.git.root, id, &claims, false, common.is_some()).await?;
+    sync::authorize(
+        &sync_store,
+        &state.git.root,
+        id,
+        &claims,
+        false,
+        common.is_some(),
+    )
+    .await?;
     let (items, total) = sync::refs(
         &sync_store,
         id,

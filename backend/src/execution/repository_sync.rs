@@ -78,7 +78,15 @@ pub(crate) async fn save_connection(
     input: SaveConnection,
 ) -> Result<Connection, ApiError> {
     let sync_store = store(state)?;
-    let (access, _) = authorize(&sync_store, &state.git.root, repository, claims, true, false).await?;
+    let (access, _) = authorize(
+        &sync_store,
+        &state.git.root,
+        repository,
+        claims,
+        true,
+        false,
+    )
+    .await?;
     let _lease = writable_lease(state, repository, permit).await?;
     let mut result = app::save(
         &sync_store
@@ -105,7 +113,15 @@ pub(crate) async fn check(
     mut input: CheckConnection,
 ) -> Result<CheckResult, ApiError> {
     let sync_store = store(state)?;
-    authorize(&sync_store, &state.git.root, repository, claims, true, false).await?;
+    authorize(
+        &sync_store,
+        &state.git.root,
+        repository,
+        claims,
+        true,
+        false,
+    )
+    .await?;
     input
         .settings
         .validate(&state.config.git_sync.allowed_gitlab_origins)
@@ -169,7 +185,15 @@ pub(crate) async fn start(
     key: Option<Uuid>,
 ) -> Result<SyncRun, ApiError> {
     let sync_store = store(state)?;
-    let (access, _) = authorize(&sync_store, &state.git.root, repository, claims, true, false).await?;
+    let (access, _) = authorize(
+        &sync_store,
+        &state.git.root,
+        repository,
+        claims,
+        true,
+        false,
+    )
+    .await?;
     if !state.config.git_sync.enabled {
         return Err(Error::Unavailable("Исполнитель синхронизации отключён оператором").into());
     }
@@ -202,7 +226,9 @@ pub(crate) async fn get_schedule(
     claims: &AccessClaims,
 ) -> Result<ScheduleState, ApiError> {
     schedule_administrator(claims)?;
-    Ok(store(state)?.read_schedule(schedule_defaults(state)).await?)
+    Ok(store(state)?
+        .read_schedule(schedule_defaults(state))
+        .await?)
 }
 
 pub(crate) async fn save_schedule(
@@ -214,7 +240,14 @@ pub(crate) async fn save_schedule(
     let access = schedule_administrator(claims)?;
     let sync_store = store(state)?;
     let defaults = schedule_defaults(state);
-    app::save_schedule(&sync_store, require_operation_key(key)?, access, input, defaults).await?;
+    app::save_schedule(
+        &sync_store,
+        require_operation_key(key)?,
+        access,
+        input,
+        defaults,
+    )
+    .await?;
     // A replay confirms its original command. The form displays the current policy.
     Ok(sync_store.read_schedule(defaults).await?)
 }
