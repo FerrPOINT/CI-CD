@@ -1132,11 +1132,11 @@ async fn process_git_push(
     .await?;
     match project_id {
         Some(project_id) => {
-            let outcome = crate::api::pipelines_routes::create_pipeline_at_commit(
+            let outcome = crate::execution::pipeline_trigger::create_pipeline_at_commit(
                 pool,
                 project_id,
                 short_ref,
-                crate::api::PIPELINE_TRIGGER_SOURCE_GIT_PUSH,
+                crate::execution::pipeline_trigger::PIPELINE_TRIGGER_SOURCE_GIT_PUSH,
                 &idempotency_key,
                 &state.config.git.root,
                 new_rev,

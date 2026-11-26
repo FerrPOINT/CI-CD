@@ -196,11 +196,11 @@ async fn deliver_merge_ci(
     crate::pipeline_authority::with_saved(
         trigger.owner_subject,
         false,
-        crate::api::pipelines_routes::create_pipeline_at_commit(
+        crate::execution::pipeline_trigger::create_pipeline_at_commit(
             pool,
             configuration_id,
             branch.to_string(),
-            crate::api::PIPELINE_TRIGGER_SOURCE_GIT_PUSH,
+            crate::execution::pipeline_trigger::PIPELINE_TRIGGER_SOURCE_GIT_PUSH,
             &trigger.idempotency_key,
             git_root,
             &trigger.commit_sha,
@@ -1371,7 +1371,7 @@ async fn process_pending_schedule_fires(pool: &PgPool, git_root: &Path) -> usize
         let pipeline = crate::pipeline_authority::with_saved(
             owner,
             true,
-            crate::api::create_pipeline_with_vars_idempotent(
+            crate::execution::pipeline_trigger::create_pipeline_with_vars_idempotent(
                 pool,
                 project_id,
                 git_ref,
@@ -1379,7 +1379,7 @@ async fn process_pending_schedule_fires(pool: &PgPool, git_root: &Path) -> usize
                     "schedule_id": schedule_id,
                     "scheduled_for": scheduled_for.to_rfc3339(),
                 }),
-                crate::api::PIPELINE_TRIGGER_SOURCE_SCHEDULE,
+                crate::execution::pipeline_trigger::PIPELINE_TRIGGER_SOURCE_SCHEDULE,
                 Some(&schedule_idempotency_key(schedule_id, scheduled_for)),
                 git_root,
             ),

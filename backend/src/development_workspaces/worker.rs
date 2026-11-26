@@ -463,7 +463,7 @@ async fn launch_pipeline(
     let raw = serde_json::to_string(pipeline)
         .map_err(|_| ApiError::conflict("workspace_pipeline_invalid"))?;
     let key = work.id.to_string();
-    let creation = crate::api::pipelines_routes::create_development_pipeline(
+    let creation = crate::execution::pipeline_trigger::create_development_pipeline(
         pool,
         workspace.project_id,
         commit,

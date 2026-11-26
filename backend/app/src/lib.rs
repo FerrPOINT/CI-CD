@@ -6,6 +6,7 @@
 
 pub mod auth;
 pub mod native_owner;
+pub mod pipeline_plan;
 pub mod product_token;
 pub mod repository_sync;
 

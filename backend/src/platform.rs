@@ -1688,7 +1688,7 @@ async fn start_deployment_pipeline(
     start: DeploymentPipelineStart<'_>,
 ) -> Result<Uuid, ApiError> {
     let deployment_id = start.deployment_id;
-    let outcome = crate::api::create_pipeline_with_vars_idempotent(
+    let outcome = crate::execution::pipeline_trigger::create_pipeline_with_vars_idempotent(
         db,
         start.project_id,
         start.git_ref,

@@ -203,6 +203,22 @@ lease, журнал Git-действий и восстановление исх�
 и сверяет проект, commit и срок допуска. Соседние случаи проверяет набор
 `api::sdlc_workspace::task_pipeline::read_detail::tests`.
 
+### Создание pipeline
+
+HTTP-маршрут извлекает ключ повтора, проверяет форму запроса и готовит
+допуск. `backend/src/execution/pipeline_trigger.rs` обслуживает HTTP,
+Git push, синхронизацию, расписание, деплой и рабочее окружение. Он
+выбирает исходный рецепт, проверяет права и повтор команды, затем
+управляет одной транзакцией. `pipeline_trigger/recipe.rs` строит
+неизменяемый план из текущего DSL.
+
+`backend/infra/src/pipelines/trigger.rs` записывает pipeline, план,
+стадии, задания, первые попытки и квитанцию. Повтор и первичная запись
+используют одну проверку связи с deployment. Постановка в очередь идёт
+в той же транзакции, уведомление runner — после commit. Повтор по ключу
+и конфликт при другом запросе покрывает `pipeline_trigger_replays_same_idempotency_key`
+в `backend/tests/integration_db.rs`.
+
 ### Пересчёт статусов выполнения
 
 `backend/src/execution/pipeline_status.rs` владеет пересчётом статусов

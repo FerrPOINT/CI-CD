@@ -642,7 +642,7 @@ async fn deliver_event(
         crate::pipeline_authority::with_saved(
             store.event_owner(run).await?,
             false,
-            crate::api::pipelines_routes::create_pipeline_at_commit(
+            crate::execution::pipeline_trigger::create_pipeline_at_commit(
                 &store.pool,
                 project,
                 short.into(),

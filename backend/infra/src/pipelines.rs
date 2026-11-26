@@ -1,4 +1,6 @@
-//! SQL projections for pipeline readback, shared by the ordinary and delegated routes.
+//! Pipeline persistence shared by the ordinary and delegated routes.
+
+pub mod trigger;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{FromRow, PgConnection, PgPool};
@@ -68,17 +70,24 @@ pub async fn fetch_detail(pool: &PgPool, pipeline_id: Uuid) -> Result<PipelineDe
     fetch_detail_on(&mut connection, pipeline_id).await
 }
 
-pub async fn fetch_detail_on(
+pub async fn fetch_pipeline_on(
     connection: &mut PgConnection,
     pipeline_id: Uuid,
-) -> Result<PipelineDetail, sqlx::Error> {
-    let pipeline = sqlx::query_as::<_, Pipeline>(
+) -> Result<Pipeline, sqlx::Error> {
+    sqlx::query_as::<_, Pipeline>(
         "SELECT id, project_id, git_ref, status, created_at, started_at, finished_at \
          FROM pipelines WHERE id = $1",
     )
     .bind(pipeline_id)
     .fetch_one(&mut *connection)
-    .await?;
+    .await
+}
+
+pub async fn fetch_detail_on(
+    connection: &mut PgConnection,
+    pipeline_id: Uuid,
+) -> Result<PipelineDetail, sqlx::Error> {
+    let pipeline = fetch_pipeline_on(connection, pipeline_id).await?;
     let plan = sqlx::query_as::<_, PipelinePlan>(
         "SELECT pipeline_id, config_source, parser_version, git_ref, resolved_commit_sha, config_sha256, plan_sha256, raw_config, plan, created_at \
          FROM pipeline_plans WHERE pipeline_id = $1",

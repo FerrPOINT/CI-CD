@@ -33,7 +33,6 @@ pub(crate) use authz_mw::{
 use axum::http::{Method, header};
 #[cfg(test)]
 use cicd_infra::project_access::ProjectResource;
-pub(crate) use pipelines_routes::create_pipeline_with_vars_idempotent;
 pub(crate) use dto::PageParams;
 use router::build_router_from_env;
 pub use router::{app_with_auth_secret, app_with_git_and_auth_secret, app_with_git_and_config};
@@ -54,13 +53,9 @@ pub struct AppState {
 
 type ApiResult<T> = Result<Json<T>, ApiError>;
 const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
-const V1_PIPELINE_PLAN_PARSER_VERSION: &str = "forge-dsl/1.0.0";
 pub(super) const AUTH_REFRESH_COOKIE: &str = "forge_refresh";
 pub(super) const AUTH_CSRF_COOKIE: &str = "forge_csrf";
 pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
-pub(crate) const PIPELINE_TRIGGER_SOURCE_API: &str = "api";
-pub(crate) const PIPELINE_TRIGGER_SOURCE_GIT_PUSH: &str = "git-push";
-pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
 
 /// OpenAPI 3 document for the current API surface (API_CONTRACT, utoipa).
 #[derive(utoipa::OpenApi)]
