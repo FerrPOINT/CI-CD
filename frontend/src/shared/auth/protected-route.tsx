@@ -4,12 +4,12 @@ import { LoadingState, Button, Notice, ViewSelectionSession } from "@pdlc/ui/ui"
 import { Navigate, Outlet, useLocation } from "react-router";
 import { useCallback } from "react";
 import { useAuth, ssoConfig } from "./auth-provider";
-import { clearSession, currentSession } from "@/api/auth";
+import { currentSession } from "@/api/auth";
 import {
   ApplicationAccessProvider,
   RequireApplicationAccess,
 } from "@pdlc/ui/auth";
-import { getPlatformProduct } from "@pdlc/ui/platform";
+import { getPlatformProduct, openBrowserSignIn } from "@pdlc/ui/platform";
 
 export function ProtectedRoute() {
   const { status, error, invalidate, session, replaceSession } = useAuth();
@@ -17,10 +17,8 @@ export function ProtectedRoute() {
   const token = session?.access_token;
   const expire = useCallback(() => {
     if (currentSession()?.access_token !== token) return;
-    clearSession();
-    invalidate();
-    getPlatformProduct()?.recheckAuthorization();
-  }, [invalidate, token]);
+    openBrowserSignIn(`${import.meta.env.BASE_URL}login`);
+  }, [token]);
 
   if (status === "checking") {
     return <LoadingState />;

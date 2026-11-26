@@ -16,7 +16,7 @@ import {
 import { queryClient } from '@/shared/query-client'
 import { onTerminalAuthError } from '@/api/client'
 import { applySsoSession, endSso, restoreSso, isSsoLoginRequired, isSsoNavigationInterruption, type SsoSession } from '@pdlc/ui/sso'
-import { getPlatformProduct } from '@pdlc/ui/platform'
+import { getPlatformProduct, openBrowserSignIn } from '@pdlc/ui/platform'
 import {
   acceptSso as acceptApiSso,
   clearSession,
@@ -88,16 +88,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => { active = false }
   }, [activateSession, invalidateNonce])
 
-  // Terminal 401 anywhere in the app: drop to anonymous (router redirects).
   useEffect(() => {
     onTerminalAuthError(() => {
-      const product = getPlatformProduct()
       generation.current++
       clearSession()
       queryClient.clear()
       setSession(null)
-      setStatus(product ? 'checking' : 'anonymous')
-      product?.recheckAuthorization()
+      setStatus('anonymous')
+      openBrowserSignIn(`${import.meta.env.BASE_URL}login`)
     })
   }, [])
 
