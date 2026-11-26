@@ -544,11 +544,12 @@ pub(crate) async fn register(
                 .map_err(|_| ApiError::conflict("invalid_workspace_catalog"))?,
         )
         .map_err(error)?;
-        sqlx::query("INSERT INTO development_workspaces(id,project_id,repository_id,name,profile_id,target_id,catalog_target_id,profile_hash,profile,created_by,tracker_instance_id,tracker_project_id,environment_id,catalog_hash,public_origin,environment_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)")
+        let recipes_hash = catalog::accepted_recipes_hash(&state, &choice)?;
+        sqlx::query("INSERT INTO development_workspaces(id,project_id,repository_id,name,profile_id,target_id,catalog_target_id,profile_hash,profile,created_by,tracker_instance_id,tracker_project_id,environment_id,catalog_hash,public_origin,environment_hash,recipes_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)")
             .bind(input.id).bind(project).bind(repository).bind(&input.name).bind(choice.profile_id).bind(target)
             .bind(choice.id).bind(choice.profile_hash).bind(choice.profile).bind(identity.claims.sub)
             .bind(input.tracker_project.tracker_instance_id).bind(input.tracker_project.project_id)
-            .bind(choice.environment_id).bind(catalog_hash).bind(choice.public_origin).bind(choice.environment_hash)
+            .bind(choice.environment_id).bind(catalog_hash).bind(choice.public_origin).bind(choice.environment_hash).bind(recipes_hash)
             .execute(&mut *tx).await.map_err(ApiError::internal)?;
     }
     let action = if input.create {
