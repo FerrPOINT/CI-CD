@@ -431,15 +431,17 @@ fn effective_human_role(current: Option<&str>) -> &'static str {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("Invalid application access requirement")]
+pub(crate) struct InvalidApplicationPolicy;
+
 /// Independent from space policy; malformed deployment configuration fails closed.
-pub(crate) fn application_policy_required() -> Result<bool, crate::api::ApiError> {
+pub(crate) fn application_policy_required() -> Result<bool, InvalidApplicationPolicy> {
     match std::env::var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_REQUIRED") {
         Ok(value) if value == "true" => Ok(true),
         Ok(value) if value == "false" => Ok(false),
         Err(std::env::VarError::NotPresent) => Ok(false),
-        _ => Err(crate::api::ApiError::service_unavailable(
-            "Invalid application access requirement",
-        )),
+        _ => Err(InvalidApplicationPolicy),
     }
 }
 

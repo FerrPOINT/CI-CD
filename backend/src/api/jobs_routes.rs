@@ -13,6 +13,22 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
 
+impl From<job_control::JobControlError> for ApiError {
+    fn from(error: job_control::JobControlError) -> Self {
+        use job_control::JobControlError;
+
+        match error {
+            JobControlError::NotFound => Self::not_found(),
+            JobControlError::Unavailable => Self::unavailable(),
+            JobControlError::InvalidStatus(message) => Self::bad_request(message),
+            JobControlError::Conflict(message) => Self::conflict(message),
+            JobControlError::Transition(source) => Self::conflict(source.to_string()),
+            JobControlError::Storage(source) => Self::internal(source),
+            JobControlError::Authority(source) => source.into(),
+        }
+    }
+}
+
 impl From<job_logs::LogError> for ApiError {
     fn from(error: job_logs::LogError) -> Self {
         match error {
@@ -228,15 +244,65 @@ impl From<LogPageParams> for job_logs::PageOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        central_auth::InvalidApplicationPolicy, git_host::DeadlineError,
+        pipeline_authority::AuthorityError,
+    };
     use axum::{
         Router,
         body::Body,
         http::{Request, StatusCode},
         routing::post,
     };
+    use job_control::JobControlError;
     use sqlx::PgPool;
     use std::collections::HashMap;
     use tower::ServiceExt;
+
+    #[test]
+    fn job_control_errors_keep_http_status_and_message() {
+        for (error, status, message) in [
+            (
+                JobControlError::NotFound,
+                StatusCode::NOT_FOUND,
+                "resource not found",
+            ),
+            (
+                JobControlError::Conflict("pipeline execution is busy"),
+                StatusCode::CONFLICT,
+                "pipeline execution is busy",
+            ),
+            (
+                JobControlError::Transition(cicd_domain::TransitionError::TerminalStatus),
+                StatusCode::CONFLICT,
+                "terminal status cannot change",
+            ),
+            (
+                JobControlError::Authority(AuthorityError::Forbidden),
+                StatusCode::FORBIDDEN,
+                "forbidden",
+            ),
+            (
+                JobControlError::Authority(AuthorityError::Deadline(DeadlineError::Expired)),
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+            ),
+            (
+                JobControlError::Authority(AuthorityError::Policy(InvalidApplicationPolicy)),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Invalid application access requirement",
+            ),
+            (
+                JobControlError::Storage(sqlx::Error::RowNotFound),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal server error",
+            ),
+        ] {
+            let response = ApiError::from(error);
+            assert_eq!(response.status, status);
+            assert_eq!(response.message, message);
+        }
+    }
 
     #[tokio::test]
     async fn append_log_checks_message_before_opening_storage() {

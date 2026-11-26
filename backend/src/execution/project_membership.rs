@@ -378,7 +378,7 @@ pub(crate) async fn enroll_default_agents(
                 .ok_or_else(ApiError::forbidden)?,
         )?,
     };
-    clock.bind_commit_clock(tx).await
+    clock.bind_commit_clock(tx).await.map_err(ApiError::from)
 }
 
 #[cfg(test)]

@@ -561,6 +561,38 @@ impl From<cicd_app::auth::AuthError> for ApiError {
     }
 }
 
+impl From<crate::central_auth::InvalidApplicationPolicy> for ApiError {
+    fn from(error: crate::central_auth::InvalidApplicationPolicy) -> Self {
+        Self::service_unavailable(error.to_string())
+    }
+}
+
+impl From<crate::git_host::DeadlineError> for ApiError {
+    fn from(error: crate::git_host::DeadlineError) -> Self {
+        use crate::git_host::DeadlineError;
+
+        match error {
+            DeadlineError::Expired => Self::unauthorized(),
+            DeadlineError::InvalidTimestamp => Self::forbidden(),
+            DeadlineError::Storage(source) => Self::internal(source),
+        }
+    }
+}
+
+impl From<crate::pipeline_authority::AuthorityError> for ApiError {
+    fn from(error: crate::pipeline_authority::AuthorityError) -> Self {
+        use crate::pipeline_authority::AuthorityError;
+
+        match error {
+            AuthorityError::Forbidden => Self::forbidden(),
+            AuthorityError::Conflict(message) => Self::conflict(message),
+            AuthorityError::Policy(source) => source.into(),
+            AuthorityError::Deadline(source) => source.into(),
+            AuthorityError::Storage(source) => Self::internal(source),
+        }
+    }
+}
+
 impl ApiError {
     fn pipeline_read(error: sqlx::Error) -> Self {
         match error {

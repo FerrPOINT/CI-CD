@@ -1,12 +1,28 @@
 //! Immutable central owner of human-created pipelines, separate from runner credentials.
 use crate::{
     api::{ApiError, authz_mw::VerifiedRequestIdentity},
-    git_host::GitDeadline,
+    central_auth::InvalidApplicationPolicy,
+    git_host::{DeadlineError, GitDeadline},
 };
 use cicd_infra::pipelines::authority as store;
 use sqlx::{PgConnection, Postgres, Transaction};
 use std::future::Future;
 use uuid::Uuid;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AuthorityError {
+    #[error("pipeline authority denied")]
+    Forbidden,
+    #[error("{0}")]
+    Conflict(&'static str),
+    #[error(transparent)]
+    Policy(#[from] InvalidApplicationPolicy),
+    #[error(transparent)]
+    Deadline(#[from] DeadlineError),
+    #[error(transparent)]
+    Storage(#[from] sqlx::Error),
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Origin {
     subject: Uuid,
@@ -63,7 +79,10 @@ impl Origin {
     pub(crate) fn subject(self) -> Uuid {
         self.subject
     }
-    pub(crate) async fn bind(self, tx: &mut Transaction<'_, Postgres>) -> Result<(), ApiError> {
+    pub(crate) async fn bind(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<(), DeadlineError> {
         self.clock.bind_commit_clock(tx).await
     }
     pub(crate) fn restrict(self, clock: GitDeadline) -> Self {
@@ -77,17 +96,17 @@ impl Origin {
 pub(crate) async fn with_origin<T>(origin: Option<Origin>, work: impl Future<Output = T>) -> T {
     ORIGIN.scope(origin, work).await
 }
-pub(crate) fn current() -> Result<Option<Origin>, ApiError> {
+pub(crate) fn current() -> Result<Option<Origin>, DeadlineError> {
     let origin = ORIGIN.try_with(|value| *value).unwrap_or(None);
     if let Some(origin) = origin {
         origin.clock.require()?;
     }
     Ok(origin)
 }
-pub(crate) fn require_creation(is_task: bool) -> Result<Option<Origin>, ApiError> {
+pub(crate) fn require_creation(is_task: bool) -> Result<Option<Origin>, AuthorityError> {
     let origin = current()?;
     if crate::central_auth::application_policy_required()? && !is_task && origin.is_none() {
-        return Err(ApiError::forbidden());
+        return Err(AuthorityError::Forbidden);
     }
     Ok(origin)
 }
@@ -196,58 +215,71 @@ pub(crate) async fn with_saved<T>(
     .await
 }
 
-pub(crate) async fn retry_origin(
+pub(crate) struct RetryAuthority {
+    pipeline: Uuid,
+    owner: Option<(Origin, bool)>,
+}
+
+/// The caller holds the pipeline row through publication and COMMIT.
+pub(crate) async fn authorize_retry(
     tx: &mut Transaction<'_, Postgres>,
     pipeline: Uuid,
-) -> Result<Option<(Origin, bool)>, ApiError> {
-    if !store::has_plan(tx, pipeline)
-        .await
-        .map_err(ApiError::internal)?
-    {
-        return Err(ApiError::conflict("pipeline has no current execution plan"));
+) -> Result<RetryAuthority, AuthorityError> {
+    if !store::has_plan(tx, pipeline).await? {
+        return Err(AuthorityError::Conflict(
+            "pipeline has no current execution plan",
+        ));
     }
     // Keep the deployment decision stable until retry publication commits.
-    if store::lock_deployment_cancellation(tx, pipeline)
-        .await
-        .map_err(ApiError::internal)?
-    {
-        return Err(ApiError::conflict(
+    if store::lock_deployment_cancellation(tx, pipeline).await? {
+        return Err(AuthorityError::Conflict(
             "canceled deployment requires a new deployment operation",
         ));
     }
     let origin = require_creation(false)?;
     let Some(origin) = origin else {
-        return Ok(None);
+        return Ok(RetryAuthority {
+            pipeline,
+            owner: None,
+        });
     };
-    let task = store::is_task_pipeline(tx, pipeline)
-        .await
-        .map_err(ApiError::internal)?;
+    let task = store::is_task_pipeline(tx, pipeline).await?;
     if task && crate::central_auth::application_policy_required()? {
-        return Err(ApiError::forbidden());
+        return Err(AuthorityError::Forbidden);
     }
-    let admin = store::triggered_by_deployment_decision(tx, pipeline)
-        .await
-        .map_err(ApiError::internal)?;
+    let admin = store::triggered_by_deployment_decision(tx, pipeline).await?;
     if admin && !origin.admin {
-        return Err(ApiError::forbidden());
+        return Err(AuthorityError::Forbidden);
     }
-    Ok(Some((origin, admin)))
+    Ok(RetryAuthority {
+        pipeline,
+        owner: Some((origin, admin)),
+    })
 }
 
-pub(crate) async fn record_retry(
-    tx: &mut Transaction<'_, Postgres>,
-    pipeline: Uuid,
-    attempt: Uuid,
-) -> Result<(), ApiError> {
-    let Some((origin, admin)) = retry_origin(tx, pipeline).await? else {
-        return Ok(());
-    };
-    origin.bind(tx).await?;
-    let inserted = store::insert_attempt_owner(tx, pipeline, attempt, origin.subject, admin)
-        .await
-        .map_err(ApiError::internal)?;
-    if inserted != 1 {
-        return Err(ApiError::conflict("Execution attempt scope changed"));
+impl RetryAuthority {
+    pub(crate) async fn record_attempts(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        attempts: &[Uuid],
+    ) -> Result<(), AuthorityError> {
+        let Some((origin, admin)) = self.owner else {
+            return Ok(());
+        };
+        if attempts.is_empty() {
+            return Ok(());
+        }
+        origin.bind(tx).await?;
+        for &attempt in attempts {
+            origin.clock.require()?;
+            let inserted =
+                store::insert_attempt_owner(tx, self.pipeline, attempt, origin.subject, admin)
+                    .await?;
+            if inserted != 1 {
+                return Err(AuthorityError::Conflict("Execution attempt scope changed"));
+            }
+        }
+        origin.clock.require()?;
+        Ok(())
     }
-    origin.clock.require()
 }

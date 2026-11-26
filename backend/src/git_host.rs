@@ -24,7 +24,7 @@ use crate::repository_catalog::{HostedRepository, catalog_write_lease, resolve_h
 
 mod body;
 mod deadline;
-pub(crate) use deadline::GitDeadline;
+pub(crate) use deadline::{DeadlineError, GitDeadline};
 mod receive_hooks;
 
 pub(crate) async fn notify_repository_change(pool: &PgPool, repository: Uuid) {
