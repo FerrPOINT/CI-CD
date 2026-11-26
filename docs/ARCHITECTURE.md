@@ -236,6 +236,13 @@ Git push, синхронизацию, расписание, деплой и ра
 
 ### Допуск и подготовка SDLC pipeline
 
+`backend/src/pipeline_authority.rs` определяет полномочия текущего владельца,
+сохраняет его при запуске и сверяет при повторном обращении. Запланированные
+запуски, CI-события и рабочие копии используют одно правило допуска владельца.
+`backend/src/product_tokens.rs` читает актуальное решение Central Auth.
+Прикладные `AuthorityError` и `OwnerReadError` преобразуются в HTTP в
+`backend/src/api/mod.rs`.
+
 `backend/src/execution/task_pipeline.rs` проверяет исходный ключ, право
 машинной учётной записи, допуск Tracker и закреплённый lease. HTTP передаёт
 проверенные учётные данные. Embedded runner и Kubernetes вызывают тот же

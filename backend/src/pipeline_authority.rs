@@ -3,9 +3,11 @@ use crate::{
     api::ApiError,
     central_auth::InvalidApplicationPolicy,
     git_host::{DeadlineError, GitDeadline},
-    request_identity::VerifiedRequestIdentity,
+    product_tokens::OwnerReadError,
+    request_identity::{IdentityError, VerifiedRequestIdentity},
 };
 use cicd_infra::pipelines::authority as store;
+use pdlc_auth_core::application_access::{HumanRole, VerifiedApplicationAccess};
 use sqlx::{PgConnection, Postgres, Transaction};
 use std::future::Future;
 use uuid::Uuid;
@@ -16,6 +18,12 @@ pub(crate) enum AuthorityError {
     Forbidden,
     #[error("{0}")]
     Conflict(&'static str),
+    #[error("{0}")]
+    Unavailable(&'static str),
+    #[error(transparent)]
+    Identity(#[from] IdentityError),
+    #[error(transparent)]
+    Owner(#[from] OwnerReadError),
     #[error(transparent)]
     Policy(#[from] InvalidApplicationPolicy),
     #[error(transparent)]
@@ -41,7 +49,7 @@ pub(crate) fn current_clock() -> Option<GitDeadline> {
 impl Origin {
     pub(crate) fn from_identity(
         identity: &VerifiedRequestIdentity,
-    ) -> Result<Option<Self>, ApiError> {
+    ) -> Result<Option<Self>, AuthorityError> {
         if identity.claims.role == "service_account"
             || identity.claims.service_account_name.is_some()
         {
@@ -51,9 +59,9 @@ impl Origin {
             return Ok(None);
         };
         let subject = identity.space_identity()?.subject;
-        let id = Uuid::parse_str(&subject).map_err(|_| ApiError::forbidden())?;
+        let id = Uuid::parse_str(&subject).map_err(|_| AuthorityError::Forbidden)?;
         if id.is_nil() || id.to_string() != subject {
-            return Err(ApiError::forbidden());
+            return Err(AuthorityError::Forbidden);
         }
         Ok(Some(Self {
             subject: id,
@@ -62,18 +70,17 @@ impl Origin {
         }))
     }
     pub(crate) fn from_owner(
-        owner: &pdlc_auth_core::application_access::VerifiedApplicationAccess,
-    ) -> Result<Self, ApiError> {
-        if !owner.decision.enforced || !owner.permits(&["ci-cd"], false) {
-            return Err(ApiError::forbidden());
-        }
+        owner: &VerifiedApplicationAccess,
+        requires_admin: bool,
+    ) -> Result<Self, AuthorityError> {
+        require_owner_access(owner, requires_admin)?;
         let subject =
-            Uuid::parse_str(&owner.decision.subject).map_err(|_| ApiError::forbidden())?;
+            Uuid::parse_str(&owner.decision.subject).map_err(|_| AuthorityError::Forbidden)?;
         let clock = GitDeadline::owner(owner);
         clock.require()?;
         Ok(Self {
             subject,
-            admin: owner.decision.role == pdlc_auth_core::application_access::HumanRole::Admin,
+            admin: owner.decision.role == HumanRole::Admin,
             clock,
         })
     }
@@ -93,6 +100,16 @@ impl Origin {
             clock: self.clock.intersect(clock),
         }
     }
+}
+
+fn require_owner_access(
+    owner: &VerifiedApplicationAccess,
+    requires_admin: bool,
+) -> Result<(), AuthorityError> {
+    if !owner.decision.enforced || !owner.permits(&["ci-cd"], requires_admin) {
+        return Err(AuthorityError::Forbidden);
+    }
+    Ok(())
 }
 pub(crate) async fn with_origin<T>(origin: Option<Origin>, work: impl Future<Output = T>) -> T {
     ORIGIN.scope(origin, work).await
@@ -116,15 +133,13 @@ pub(crate) async fn record(
     pipeline: Uuid,
     origin: Option<Origin>,
     requires_admin: bool,
-) -> Result<(), ApiError> {
+) -> Result<(), AuthorityError> {
     if let Some(origin) = origin {
         if requires_admin && !origin.admin {
-            return Err(ApiError::forbidden());
+            return Err(AuthorityError::Forbidden);
         }
         origin.clock.bind_commit_clock(tx).await?;
-        store::insert_pipeline_owner(tx, pipeline, origin.subject, requires_admin)
-            .await
-            .map_err(ApiError::internal)?;
+        store::insert_pipeline_owner(tx, pipeline, origin.subject, requires_admin).await?;
         origin.clock.require()?;
     }
     Ok(())
@@ -133,16 +148,14 @@ pub(crate) async fn replay(
     tx: &mut Transaction<'_, Postgres>,
     pipeline: Uuid,
     origin: Option<Origin>,
-) -> Result<(), ApiError> {
+) -> Result<(), AuthorityError> {
     if !crate::central_auth::application_policy_required()? {
         return Ok(());
     }
     if let Some(origin) = origin {
-        let subject = store::pipeline_owner(tx, pipeline)
-            .await
-            .map_err(ApiError::internal)?;
+        let subject = store::pipeline_owner(tx, pipeline).await?;
         if subject != Some(origin.subject) {
-            return Err(ApiError::conflict("Pipeline original owner differs"));
+            return Err(AuthorityError::Conflict("Pipeline original owner differs"));
         }
         origin.clock.bind_commit_clock(tx).await?;
     }
@@ -177,9 +190,7 @@ pub(crate) async fn confirm(
             ApiError::service_unavailable("Execution attempt central owner migration pending")
         })?;
     let owner = crate::product_tokens::current_owner(subject).await?;
-    if !owner.decision.enforced || !owner.permits(&["ci-cd"], admin) {
-        return Err(ApiError::forbidden());
-    }
+    require_owner_access(&owner, admin)?;
     let clock = GitDeadline::owner(&owner);
     clock.require()?;
     Ok(Some(clock))
@@ -187,33 +198,22 @@ pub(crate) async fn confirm(
 
 /// An administrator-owned automation is a durable intent, not a durable role.
 /// Its next fire reads the current owner and never selects a substitute admin.
-pub(crate) async fn with_saved<T>(
+pub(crate) async fn with_saved<T, E: From<AuthorityError>>(
     subject: Option<Uuid>,
     admin: bool,
-    work: impl Future<Output = Result<T, ApiError>>,
-) -> Result<T, ApiError> {
-    if !crate::central_auth::application_policy_required()? {
+    work: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    if !crate::central_auth::application_policy_required().map_err(AuthorityError::from)? {
         return work.await;
     }
-    let owner = crate::product_tokens::current_owner(subject.ok_or_else(|| {
-        ApiError::service_unavailable("Automation central owner migration pending")
-    })?)
-    .await?;
-    if !owner.decision.enforced || !owner.permits(&["ci-cd"], admin) {
-        return Err(ApiError::forbidden());
-    }
-    let id = Uuid::parse_str(&owner.decision.subject).map_err(|_| ApiError::forbidden())?;
-    let clock = GitDeadline::owner(&owner);
-    clock.require()?;
-    with_origin(
-        Some(Origin {
-            subject: id,
-            admin: owner.decision.role == pdlc_auth_core::application_access::HumanRole::Admin,
-            clock,
-        }),
-        work,
-    )
-    .await
+    let subject = subject.ok_or(AuthorityError::Unavailable(
+        "Automation central owner migration pending",
+    ))?;
+    let owner = crate::product_tokens::current_owner(subject)
+        .await
+        .map_err(AuthorityError::from)?;
+    let origin = Origin::from_owner(&owner, admin)?;
+    with_origin(Some(origin), work).await
 }
 
 pub(crate) struct RetryAuthority {
@@ -282,5 +282,60 @@ impl RetryAuthority {
         }
         origin.clock.require()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Duration, Utc};
+    use pdlc_auth_core::application_access::ApplicationAccessV1;
+    use std::time::Instant;
+
+    #[test]
+    fn owner_origin_preserves_the_subject_window_and_current_role() {
+        let subject = Uuid::new_v4();
+        let issuer = "https://auth.example.test";
+        let observed_at = Utc::now();
+        let expires_at = observed_at + Duration::seconds(30);
+        for (role, application, enforced, requires_admin, allowed) in [
+            (HumanRole::User, "ci-cd", true, false, true),
+            (HumanRole::User, "ci-cd", true, true, false),
+            (HumanRole::User, "wiki", true, false, false),
+            (HumanRole::Admin, "wiki", true, true, true),
+            (HumanRole::Admin, "ci-cd", false, true, false),
+        ] {
+            let decision = ApplicationAccessV1 {
+                schema_version: 1,
+                issuer: issuer.into(),
+                subject: subject.to_string(),
+                role,
+                applications: vec![application.into()],
+                revision: 1,
+                enforced,
+                observed_at,
+                expires_at,
+            };
+            let proof = VerifiedApplicationAccess::confirm(
+                decision,
+                issuer,
+                &subject.to_string(),
+                Instant::now(),
+                observed_at,
+            )
+            .expect("current owner decision");
+            let origin = Origin::from_owner(&proof, requires_admin);
+            if allowed {
+                let origin = origin.expect("owner authorized for this operation");
+                assert_eq!(origin.subject(), subject);
+                assert_eq!(origin.admin, role == HumanRole::Admin);
+                assert_eq!(
+                    origin.clock.valid_until().unwrap().unwrap().timestamp(),
+                    expires_at.timestamp()
+                );
+            } else {
+                assert!(matches!(origin, Err(AuthorityError::Forbidden)));
+            }
+        }
     }
 }

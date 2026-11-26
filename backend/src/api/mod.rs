@@ -606,9 +606,25 @@ impl From<crate::pipeline_authority::AuthorityError> for ApiError {
         match error {
             AuthorityError::Forbidden => Self::forbidden(),
             AuthorityError::Conflict(message) => Self::conflict(message),
+            AuthorityError::Unavailable(message) => Self::service_unavailable(message),
+            AuthorityError::Identity(source) => source.into(),
+            AuthorityError::Owner(source) => source.into(),
             AuthorityError::Policy(source) => source.into(),
             AuthorityError::Deadline(source) => source.into(),
             AuthorityError::Storage(source) => Self::internal(source),
+        }
+    }
+}
+
+impl From<crate::product_tokens::OwnerReadError> for ApiError {
+    fn from(error: crate::product_tokens::OwnerReadError) -> Self {
+        use crate::product_tokens::OwnerReadError;
+
+        match error {
+            OwnerReadError::Forbidden => Self::forbidden(),
+            OwnerReadError::NotConfigured
+            | OwnerReadError::InvalidReader
+            | OwnerReadError::Unavailable => Self::service_unavailable(error.to_string()),
         }
     }
 }

@@ -209,7 +209,7 @@ async fn execute(
     };
     let origin = owner
         .as_ref()
-        .map(pipeline_authority::Origin::from_owner)
+        .map(|owner| pipeline_authority::Origin::from_owner(owner, false))
         .transpose()?;
     let global = if let Some(owner) = &owner {
         if owner.decision.role == pdlc_auth_core::application_access::HumanRole::Admin {
