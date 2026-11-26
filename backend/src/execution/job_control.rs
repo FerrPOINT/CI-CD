@@ -205,13 +205,7 @@ pub(crate) async fn cancel_pipeline(
         Some(jobs) => Some(jobs.lock().await),
         None => None,
     };
-    store::mark_pipeline_and_jobs_canceled(pool, pipeline)
-        .await
-        .map_err(ApiError::internal)?;
-    crate::runner::cancel_active_leases_for_pipeline(pool, pipeline, "pipeline canceled")
-        .await
-        .map_err(ApiError::internal)?;
-    store::cancel_pipeline_stages(pool, pipeline)
+    store::cancel_pipeline(pool, pipeline)
         .await
         .map_err(ApiError::internal)?;
     if let Some(running) = running.as_ref() {

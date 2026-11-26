@@ -22,10 +22,7 @@ pub async fn pipeline_jobs(pool: &PgPool, pipeline: Uuid) -> Result<Vec<Uuid>, s
     .await
 }
 
-pub async fn mark_pipeline_and_jobs_canceled(
-    pool: &PgPool,
-    pipeline: Uuid,
-) -> Result<(), sqlx::Error> {
+pub async fn cancel_pipeline(pool: &PgPool, pipeline: Uuid) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE pipelines SET status = 'canceled', finished_at = now() WHERE id = $1")
         .bind(pipeline)
         .execute(pool)
@@ -53,10 +50,56 @@ pub async fn mark_pipeline_and_jobs_canceled(
     .bind(pipeline)
     .execute(pool)
     .await?;
-    Ok(())
-}
 
-pub async fn cancel_pipeline_stages(pool: &PgPool, pipeline: Uuid) -> Result<(), sqlx::Error> {
+    let reason = "pipeline canceled";
+    // External runners retain their lease until they confirm termination.
+    sqlx::query(
+        "UPDATE job_leases \
+         SET cancel_requested_at = COALESCE(cancel_requested_at, now()), \
+             error_tail = COALESCE(error_tail, $2) \
+         WHERE lease_status = 'active' \
+           AND cancel_requested_at IS NULL \
+           AND runner_id IS NOT NULL \
+           AND lease_token_hash IS NOT NULL \
+           AND job_id IN ( \
+             SELECT j.id \
+             FROM jobs j \
+             JOIN stages s ON s.id = j.stage_id \
+             WHERE s.pipeline_id = $1 \
+           )",
+    )
+    .bind(pipeline)
+    .bind(reason)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "UPDATE job_leases \
+         SET lease_status = 'canceled', \
+             completed_at = COALESCE(completed_at, now()), \
+             terminal_status = 'canceled', \
+             error_tail = COALESCE(error_tail, $2) \
+         WHERE lease_status = 'active' \
+           AND NOT (runner_id IS NOT NULL AND lease_token_hash IS NOT NULL) \
+           AND job_id IN ( \
+             SELECT j.id \
+             FROM jobs j \
+             JOIN stages s ON s.id = j.stage_id \
+             WHERE s.pipeline_id = $1 \
+           )",
+    )
+    .bind(pipeline)
+    .bind(reason)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "UPDATE job_queue \
+         SET state = 'canceled', completed_at = COALESCE(completed_at, now()), updated_at = now() \
+         WHERE pipeline_id = $1 AND state IN ('queued','leased')",
+    )
+    .bind(pipeline)
+    .execute(pool)
+    .await?;
+
     sqlx::query(
         "UPDATE stages SET status = 'canceled' \
          WHERE status IN ('queued','running') AND pipeline_id = $1",

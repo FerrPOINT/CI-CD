@@ -515,24 +515,6 @@ pub async fn close_job_queue_for_lease(
     Ok(result.rows_affected())
 }
 
-pub async fn close_job_queue_for_pipeline(
-    pool: &PgPool,
-    pipeline_id: Uuid,
-    terminal_status: &str,
-) -> Result<u64, sqlx::Error> {
-    let queue_state = queue_state_for_terminal(terminal_status);
-    let result = sqlx::query(
-        "UPDATE job_queue \
-         SET state = $2, completed_at = COALESCE(completed_at, now()), updated_at = now() \
-         WHERE pipeline_id = $1 AND state IN ('queued','leased')",
-    )
-    .bind(pipeline_id)
-    .bind(queue_state)
-    .execute(pool)
-    .await?;
-    Ok(result.rows_affected())
-}
-
 fn queue_state_for_terminal(terminal_status: &str) -> &'static str {
     match terminal_status {
         "canceled" => "canceled",
