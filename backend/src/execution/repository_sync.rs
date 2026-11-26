@@ -1,21 +1,35 @@
-//! Repository synchronization access, connection reads and run history.
+//! Application operations for repository synchronization.
 
 use crate::{
+    api::{ApiError, AppState},
     repository_catalog::{self, CatalogRepository, RepositoryAccessError},
     request_identity::{VerifiedRequestIdentity, bearer_token_has_scope},
-    space_admission::{self, CatalogError, CatalogRead, REPOSITORY_CANDIDATE_PROBE},
+    space_admission::{
+        self, CatalogError, CatalogRead, REPOSITORY_CANDIDATE_PROBE, RepositoryWrite,
+    },
 };
 use cicd_app::{
     Role,
     auth::AccessClaims,
-    repository_sync::{Access, Error},
+    repository_sync::{self as app, Access, Error, ScheduleStore},
 };
 use cicd_domain::repository_sync::{
-    Connection, Direction, Provider, RefResult, RepositoryNamespace, Settings, SyncRun,
+    CheckConnection, CheckResult, Connection, Direction, Provider, RefResult, RepositoryNamespace,
+    SaveConnection, SaveSchedule, Schedule, ScheduleState, Settings, SyncRun,
 };
-use cicd_infra::repository_sync::{PgSyncStore, SyncListFilter};
+use cicd_infra::{
+    repository_sync::{PgSyncStore, SyncListFilter},
+    secrets::Secrets,
+    sync_git::{GitSession, MutationGuard},
+};
 use pdlc_shared::view_selection::ViewSelection;
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
@@ -30,7 +44,182 @@ pub(crate) enum RepositorySyncError {
     Storage(#[from] sqlx::Error),
 }
 
-pub(crate) fn access(claims: &AccessClaims) -> Access {
+pub(crate) fn store(state: &AppState) -> Result<PgSyncStore, ApiError> {
+    Ok(PgSyncStore {
+        pool: state.pool.clone().ok_or_else(ApiError::unavailable)?,
+        worker_enabled: state.config.git_sync.enabled,
+        interval_seconds: state.config.git_sync.interval_seconds,
+    })
+}
+
+async fn writable_lease<'a>(
+    state: &'a AppState,
+    repository: Uuid,
+    permit: Option<&RepositoryWrite>,
+) -> Result<sqlx::Transaction<'a, sqlx::Postgres>, ApiError> {
+    let mut lease = repository_catalog::catalog_write_lease(state, repository).await?;
+    if let Some(permit) = permit {
+        permit.lock(&mut lease).await?;
+    }
+    Ok(lease)
+}
+
+fn require_operation_key(key: Option<Uuid>) -> Result<Uuid, Error> {
+    key.ok_or_else(|| Error::Invalid("Нужен UUID Idempotency-Key".into()))
+}
+
+pub(crate) async fn save_connection(
+    state: &AppState,
+    claims: &AccessClaims,
+    permit: Option<&RepositoryWrite>,
+    repository: Uuid,
+    connection: Uuid,
+    key: Option<Uuid>,
+    input: SaveConnection,
+) -> Result<Connection, ApiError> {
+    let sync_store = store(state)?;
+    let (access, _) = authorize(&sync_store, &state.git.root, repository, claims, true, false).await?;
+    let _lease = writable_lease(state, repository, permit).await?;
+    let mut result = app::save(
+        &sync_store
+            .scoped(connection)
+            .with_owner(crate::pipeline_authority::current()?.map(|origin| origin.subject())),
+        &Secrets(state.config.secrets.key),
+        repository,
+        require_operation_key(key)?,
+        access,
+        input,
+        &state.config.git_sync.allowed_gitlab_origins,
+    )
+    .await?;
+    result.can_manage_protected_branch_updates = access.can_manage_protected_branch_updates();
+    Ok(result)
+}
+
+pub(crate) async fn check(
+    state: &AppState,
+    claims: &AccessClaims,
+    permit: Option<&RepositoryWrite>,
+    repository: Uuid,
+    connection: Uuid,
+    mut input: CheckConnection,
+) -> Result<CheckResult, ApiError> {
+    let sync_store = store(state)?;
+    authorize(&sync_store, &state.git.root, repository, claims, true, false).await?;
+    input
+        .settings
+        .validate(&state.config.git_sync.allowed_gitlab_origins)
+        .map_err(Error::Invalid)?;
+    let token = app::credential(
+        &sync_store.scoped(connection),
+        &Secrets(state.config.secrets.key),
+        repository,
+        &input.settings,
+        input.token.as_deref(),
+    )
+    .await?;
+    let storage = repository_catalog::storage_by_id(
+        state.pool.as_ref().ok_or_else(ApiError::unavailable)?,
+        repository,
+    )
+    .await?;
+    let _lease = writable_lease(state, repository, permit).await?;
+    let guard = Arc::new(MutationGuard::acquire(&state.git.root, repository).await?);
+    space_admission::require_write(permit)?;
+    let write = matches!(input.settings.direction, Direction::Push | Direction::Both);
+    // Recover repository-scoped scratch under the same guard.
+    let check_root = state.git.root.join(".forge-sync-checks");
+    GitSession::clean_recovered_scratch(&check_root, repository)?;
+    let canceled = Arc::new(AtomicBool::new(false));
+    let mut git = GitSession::new(
+        &check_root,
+        state.git.root.join(format!("{storage}.git")),
+        input.settings,
+        token,
+        repository,
+        0,
+        canceled.clone(),
+    )
+    .await?;
+    git.guard = Some(guard);
+    let action = git.check(write);
+    tokio::pin!(action);
+    let result = if let Some(permit) = permit {
+        tokio::select! {
+            result = &mut action => result?,
+            _ = tokio::time::sleep_until(permit.proof().monotonic_deadline().into()) => {
+                canceled.store(true, Ordering::SeqCst);
+                // Drain the owned Git process before releasing its guard and lease.
+                let _ = action.await;
+                return Err(Error::Forbidden.into());
+            }
+        }
+    } else {
+        action.await?
+    };
+    Ok(result)
+}
+
+pub(crate) async fn start(
+    state: &AppState,
+    claims: &AccessClaims,
+    permit: Option<&RepositoryWrite>,
+    repository: Uuid,
+    connection: Uuid,
+    key: Option<Uuid>,
+) -> Result<SyncRun, ApiError> {
+    let sync_store = store(state)?;
+    let (access, _) = authorize(&sync_store, &state.git.root, repository, claims, true, false).await?;
+    if !state.config.git_sync.enabled {
+        return Err(Error::Unavailable("Исполнитель синхронизации отключён оператором").into());
+    }
+    let _lease = writable_lease(state, repository, permit).await?;
+    Ok(sync_store
+        .enqueue_at(
+            repository,
+            connection,
+            "manual",
+            Some((require_operation_key(key)?, access)),
+        )
+        .await?)
+}
+
+fn schedule_defaults(state: &AppState) -> Schedule {
+    Schedule {
+        interval_seconds: state.config.git_sync.interval_seconds,
+        on_change: state.config.git_sync.on_change,
+    }
+}
+fn schedule_administrator(claims: &AccessClaims) -> Result<Access, Error> {
+    let access = access(claims);
+    if !access.can_manage_schedule() || claims.token_id.is_some() {
+        return Err(Error::Forbidden);
+    }
+    Ok(access)
+}
+pub(crate) async fn get_schedule(
+    state: &AppState,
+    claims: &AccessClaims,
+) -> Result<ScheduleState, ApiError> {
+    schedule_administrator(claims)?;
+    Ok(store(state)?.read_schedule(schedule_defaults(state)).await?)
+}
+
+pub(crate) async fn save_schedule(
+    state: &AppState,
+    claims: &AccessClaims,
+    key: Option<Uuid>,
+    input: SaveSchedule,
+) -> Result<ScheduleState, ApiError> {
+    let access = schedule_administrator(claims)?;
+    let sync_store = store(state)?;
+    let defaults = schedule_defaults(state);
+    app::save_schedule(&sync_store, require_operation_key(key)?, access, input, defaults).await?;
+    // A replay confirms its original command. The form displays the current policy.
+    Ok(sync_store.read_schedule(defaults).await?)
+}
+
+fn access(claims: &AccessClaims) -> Access {
     let role = Role::parse(&claims.role).unwrap_or(Role::Viewer);
     Access {
         actor_id: claims.sub,

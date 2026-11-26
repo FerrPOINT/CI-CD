@@ -186,7 +186,7 @@ Header и содержит только локальную навигацию. �
 | Список соединений и настройки репозитория | `frontend/src/features/repository-sync/index.ts`, маршруты в `frontend/src/app/router.tsx` |
 | HTTP запросы и типы экрана | `frontend/src/features/repository-sync/index.ts` и `frontend/src/api/schema.d.ts` |
 | Маршруты и DTO | `backend/src/api/repository_sync_routes.rs`, схема `openapi/openapi.yaml` |
-| Область видимости, список соединений, история запусков и refs | `backend/src/execution/repository_sync.rs` |
+| Допуск, чтение, сохранение и проверка подключения, запуск и расписание | `backend/src/execution/repository_sync.rs` |
 | Прикладные операции и планирование ссылок | `backend/app/src/repository_sync.rs` и `backend/domain/src/repository_sync.rs` |
 | Хранилище, Git-транспорт и управление worker | `backend/infra/src/repository_sync.rs`, `backend/infra/src/sync_git.rs`, `backend/src/repository_sync_worker.rs` |
 | Основные проверки | `frontend/src/features/repository-sync/` и `backend/tests/support/repository_sync*.rs` |
@@ -195,8 +195,11 @@ HTTP собирает вход синхронизации и вызывает о
 сверяет подтверждённый набор репозиториев в том же снимке, в котором читаются
 страница и счётчик. История проверяет принадлежность репозитория выбранной
 области в снимке вместе с чтением запусков. Карточка соединения использует
-метаданные, полученные при допуске. Worker ведёт lease, журнал Git-действий
-и восстановление исхода по данным хранилища.
+метаданные, полученные при допуске. Владелец проверки подключения держит
+блокировку каталога и Git до завершения процесса. При истечении допуска он
+отменяет проверку и дожидается выхода процесса перед освобождением блокировок.
+Сохранение настроек и ручной запуск используют тот же допуск на запись.
+Worker ведёт lease, журнал Git-действий и восстановление по данным хранилища.
 
 ### Ревью pull request
 
