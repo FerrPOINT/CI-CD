@@ -559,7 +559,7 @@ pub(crate) async fn register(
         .fetch_one(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
-    crate::api::projects_routes::enroll_default_agents(&state,&mut tx,project,repository,Some(&identity)).await?;
+    crate::execution::project_membership::enroll_default_agents(&state.config.sdlc_workspace,&mut tx,project,repository,Some(&identity)).await?;
     let operation = enqueue(
         &state,
         &mut tx,

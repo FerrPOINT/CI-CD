@@ -1,5 +1,7 @@
 //! PostgreSQL projections for projects and their list visibility.
 
+pub mod memberships;
+
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{FromRow, PgPool};

@@ -863,8 +863,8 @@ pub(crate) async fn connect_delivery(
     if affected != 1 {
         return Err(ApiError::conflict("delivery_repository_already_bound"));
     }
-    crate::api::projects_routes::enroll_default_agents(
-        &state,
+    crate::execution::project_membership::enroll_default_agents(
+        &state.config.sdlc_workspace,
         &mut tx,
         project,
         id,
