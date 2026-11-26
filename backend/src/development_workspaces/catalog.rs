@@ -712,8 +712,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        SourceRepository, TargetChoice, checkout_sources, delivery_environment, runtime_path,
-        valid_clone_url, validate_adoption, validate_developer_checks, validate_recipe,
+        SourceRepository, TargetChoice, checkout_sources, delivery_environment,
+        require_accepted_recipes, runtime_path, valid_clone_url, validate_adoption,
+        validate_developer_checks, validate_recipe,
     };
     use serde_json::{json, Value};
     use std::path::Path;
