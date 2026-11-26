@@ -711,7 +711,7 @@ pub(super) async fn verify(
         "obsolete header is not common admission"
     );
     assert_eq!(
-        http.post(format!("{origin}/git/{other_name}/git-upload-pack"))
+        http.post(format!("{origin}/git/{other_public}/git-upload-pack"))
             .bearer_auth("pdlc_pat_fixture_product_roles")
             .header("content-type", "application/x-git-upload-pack-request")
             .body("0000")
