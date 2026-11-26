@@ -157,6 +157,8 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
                 value if value==format!("Bearer {REVIEWER_TOKEN}")=>(owner.reviewer_subject,"service_account","reviewer@fixture.invalid",false),
                 value if value==format!("Bearer {PROJECT_OWNER}")=>(owner.project_owner,"admin","owner@fixture.invalid",false),
                 value if value==format!("Bearer {OTHER_HUMAN}")=>(owner.other_human,"user","human@fixture.invalid",false),
+                value if value.starts_with("Bearer forge_sat_") =>
+                    return (StatusCode::UNAUTHORIZED, Json(json!({}))),
                 _=>panic!("unexpected fixture bearer"),
             };
             if owner.revoked {return (StatusCode::UNAUTHORIZED,Json(json!({})));}

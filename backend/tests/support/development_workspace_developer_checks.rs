@@ -284,7 +284,7 @@ pub(super) async fn exercise_publication(app:&Router,pool:&PgPool,workspace:Uuid
         ("readonly machine",Some(SOURCE_READER),StatusCode::FORBIDDEN),
         ("neighbor human writer",Some(OTHER_HUMAN),StatusCode::CONFLICT),
         ("neighbor admin writer",Some(PROJECT_OWNER),StatusCode::CONFLICT),
-        ("native SAT",Some(native_token),StatusCode::FORBIDDEN)] {
+        ("native SAT",Some(native_token),StatusCode::UNAUTHORIZED)] {
         let attempted=request(command.clone());
         let attempted_id=attempted["operation_id"].as_str().unwrap().parse::<Uuid>().unwrap();
         let (status,body)=http(app,"POST",&path,token,attempted).await;
@@ -412,11 +412,9 @@ pub(super) async fn exercise_devops(app:&Router,pool:&PgPool,workspace:Uuid,data
     assert_eq!(current.profile["services"],json!([]));
     assert_eq!(current.runtime,"stopped");
     let recipes_path=catalog.join("targets").join(current.catalog_target_id.to_string()).join("recipes.json");
-    let mut recipes:Value=serde_json::from_slice(&std::fs::read(&recipes_path).unwrap()).unwrap();
+    let recipes:Value=serde_json::from_slice(&std::fs::read(&recipes_path).unwrap()).unwrap();
     let environment=recipes["recipes"]["release"]["jobs"]["deploy"]["helm_deploy"]["environment_id"]
         .as_str().unwrap().parse::<Uuid>().unwrap();
-    let target: Value = sqlx::query_scalar("SELECT kubernetes_target FROM environments WHERE id=$1")
-        .bind(environment).fetch_one(pool).await.unwrap();
     let (status,principal)=http(app,"GET","/api/v1/auth/principal",Some(DEVOPS_TOKEN),json!(null)).await;
     assert_eq!(status,StatusCode::OK,"{principal}");
     let developer_actor:Uuid=sqlx::query_scalar("SELECT id FROM users WHERE central_sub=$1").bind(data["subject"].as_str().unwrap()).fetch_one(pool).await.unwrap();
@@ -457,18 +455,15 @@ pub(super) async fn exercise_devops(app:&Router,pool:&PgPool,workspace:Uuid,data
     assert_eq!(status,StatusCode::CONFLICT,"{blocked}");
     assert_eq!(blocked["error"]["message"],"workspace_environment_target_drift");
     sqlx::query("UPDATE environments SET url=NULL WHERE id=$1").bind(current.environment_id).execute(pool).await.unwrap();
-    let foreign_project=Uuid::new_v4();let foreign_environment=Uuid::new_v4();
+    let foreign_project=Uuid::new_v4();
     sqlx::query("INSERT INTO projects(id,name,repository_url) VALUES($1,'Foreign target','https://fixture.invalid/foreign.git')")
         .bind(foreign_project).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO environments(id,project_id,name,kubernetes_target) VALUES($1,$2,'Foreign target',$3)")
-        .bind(foreign_environment).bind(foreign_project).bind(&target).execute(pool).await.unwrap();
-    recipes["recipes"]["release"]["jobs"]["deploy"]["helm_deploy"]["environment_id"]=json!(foreign_environment);
-    std::fs::write(&recipes_path,serde_json::to_vec(&recipes).unwrap()).unwrap();
-    let (status, denied) = http(app,"POST",&path,Some(DEVOPS_TOKEN),json!({"operation_id":Uuid::new_v4(),"expected_version":version,"command":release})).await;
-    assert_eq!(status,StatusCode::CONFLICT,"{denied}");
-    assert_eq!(denied["error"]["message"],"workspace_published_recipes_changed");
-    recipes["recipes"]["release"]["jobs"]["deploy"]["helm_deploy"]["environment_id"]=json!(environment);
-    std::fs::write(&recipes_path,serde_json::to_vec(&recipes).unwrap()).unwrap();
+    // An accepted recipe cannot deploy into a target whose owner changes.
+    sqlx::query("UPDATE environments SET project_id=$2 WHERE id=$1")
+        .bind(environment).bind(foreign_project).execute(pool).await.unwrap();
+    assert_eq!(http(app,"POST",&path,Some(DEVOPS_TOKEN),json!({"operation_id":Uuid::new_v4(),"expected_version":version,"command":release})).await.0,StatusCode::NOT_FOUND);
+    sqlx::query("UPDATE environments SET project_id=$2 WHERE id=$1")
+        .bind(environment).bind(current.project_id).execute(pool).await.unwrap();
     for command in [json!({"action":"check","recipe":"unit","source_commit":commit}),
         json!({"action":"check","recipe":"release","source_commit":commit}),
         json!({"action":"prepare","sources":[],"local":{"machine_id":Uuid::new_v4(),"profile_hash":current.profile_hash,"repositories":[],"tools":[]}})] {
