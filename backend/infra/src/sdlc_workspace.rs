@@ -2,8 +2,50 @@ use chrono::{DateTime, Utc};
 use cicd_domain::sdlc_workspace::{
     TaskWorkspaceIntent, WorkspaceOperationReceipt, WorkspaceOperationRequest,
 };
-use sqlx::{PgConnection, Row};
+use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
+
+pub async fn begin_candidate_snapshot(
+    pool: &PgPool,
+) -> Result<Transaction<'_, Postgres>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+pub async fn lock_operation_project(
+    conn: &mut PgConnection,
+    project: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar("SELECT id FROM projects WHERE id=$1 FOR UPDATE")
+        .bind(project)
+        .fetch_optional(conn)
+        .await
+}
+
+pub async fn operation_key_taken(
+    conn: &mut PgConnection,
+    project: Uuid,
+    key: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sdlc_workspace_operations WHERE project_id=$1 AND operation_key=$2)")
+        .bind(project)
+        .bind(key)
+        .fetch_one(conn)
+        .await
+}
+
+pub async fn lock_repository_name(
+    conn: &mut PgConnection,
+    repository: Uuid,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT name FROM repositories WHERE id=$1 FOR SHARE")
+        .bind(repository)
+        .fetch_optional(conn)
+        .await
+}
 
 pub async fn lock_machine_token(
     conn: &mut PgConnection,

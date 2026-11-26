@@ -488,7 +488,7 @@ async fn delivery_pg_retained_variables_current_child_lock_and_http_denial_witho
         let state = Arc::new(AppState { pool: Some(pool.clone()), namespace_admission_pool: None,
             auth_secret: Some("synthetic-delivery-signing".into()), git: config.git.to_git_config(), config,
             running_jobs: None, rate_limiter: Arc::new(crate::rate_limit::RateLimiter::default()) });
-        let app = sdlc_workspace::routes().with_state(state).layer(Extension(identity.clone()));
+        let app = crate::api::sdlc_workspace::routes().with_state(state).layer(Extension(identity.clone()));
         let command = &variables.forge_task_delivery.command;
         let path = format!("/api/v1/projects/{}/sdlc/workspace-operations/{}/delivery-operations", context.project_id, command.workspace_operation_key);
         let request = || Request::post(&path).header("content-type", "application/json").body(Body::from(serde_json::to_string(command).unwrap())).unwrap();

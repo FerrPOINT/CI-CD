@@ -109,7 +109,7 @@ impl Binding {
         original: &WorkspaceOperationReceipt,
     ) -> Result<(), ApiError> {
         self.validate(context)?;
-        sdlc_workspace::verify_lookup(original, &self.command.original)?;
+        workspace_operations::verify_lookup(original, &self.command.original)?;
         let source = &original.request;
         let current = &context.intent;
         let a = &source.binding;
@@ -426,27 +426,8 @@ pub(crate) async fn workspace(
         .await
         .map_err(ApiError::internal)?;
     let session = Session::load(state, &mut tx, identity, project, key).await?;
-    sdlc_workspace::verify_lookup(&session.original, expected)?;
-    let lease =
-        ledger::lease_observation(&mut tx, project, session.original.request.lease_id, false)
-            .await
-            .map_err(ApiError::internal)?;
-    let request = &session.original.request;
-    let result = WorkspaceOperationReadback {
-        reconciliation_needed: lease.as_ref().is_none_or(|l| {
-            l.generation != request.workspace_generation
-                || l.current_generation != l.generation
-                || l.attempt_id != request.attempt_id
-                || !l.acknowledged
-                || l.source_commit.as_deref() != Some(&request.source_commit)
-                || (l.expired || l.status != "active") && !l.completion_received
-        }),
-        lease_status: lease.as_ref().map(|v| v.status.clone()),
-        lease_expires_at: lease.as_ref().map(|v| v.expires_at),
-        expired: lease.as_ref().is_none_or(|v| v.expired),
-        current_generation: lease.as_ref().map(|v| v.current_generation),
-        receipt: session.original.clone(),
-    };
+    workspace_operations::verify_lookup(&session.original, expected)?;
+    let result = workspace_operations::observe_receipt(&mut tx, session.original.clone()).await?;
     let permit = session.refresh(state, &mut tx).await?;
     tx.commit().await.map_err(ApiError::internal)?;
     permit.check().map_err(|_| ApiError::forbidden())?;
@@ -465,9 +446,14 @@ pub(crate) async fn candidate_read(
         .await
         .map_err(ApiError::internal)?;
     let session = Session::load(state, &mut tx, identity, project, key).await?;
-    sdlc_workspace::verify_lookup(&session.original, expected)?;
-    let value =
-        sdlc_workspace::candidate_evidence_on(state, &mut tx, session.original.clone()).await?;
+    workspace_operations::verify_lookup(&session.original, expected)?;
+    let value = crate::candidate_evidence::observe(
+        &state.git.root,
+        &state.config.artifacts.root,
+        &mut tx,
+        session.original.clone(),
+    )
+    .await?;
     session.binding.candidate(&value)?;
     let permit = session.refresh(state, &mut tx).await?;
     tx.commit().await.map_err(ApiError::internal)?;
@@ -539,8 +525,13 @@ pub(super) async fn candidate_on(
     session: &Session,
     policy_sha: String,
 ) -> Result<VerifiedCandidate, ApiError> {
-    let evidence =
-        sdlc_workspace::candidate_evidence_on(state, conn, session.original.clone()).await?;
+    let evidence = crate::candidate_evidence::observe(
+        &state.git.root,
+        &state.config.artifacts.root,
+        conn,
+        session.original.clone(),
+    )
+    .await?;
     session.binding.candidate(&evidence)?;
     candidate_from_evidence(state, conn, &session.binding.command, policy_sha, evidence)
         .await
@@ -561,7 +552,7 @@ pub(crate) async fn readback(
         .await
         .map_err(ApiError::internal)?;
     let session = Session::load(state, &mut tx, identity, project, key).await?;
-    sdlc_workspace::verify_lookup(&session.original, expected)?;
+    workspace_operations::verify_lookup(&session.original, expected)?;
     if session.binding.command.operation_key != delivery_key {
         return Err(ApiError::forbidden());
     }

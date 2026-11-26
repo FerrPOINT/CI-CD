@@ -388,6 +388,20 @@ unit-тестами.
 `scoped_api_tokens_limit_project_routes_and_soft_revoke` и
 `service_account_tokens_authenticate_as_machine_principal`.
 
+### Квитанция рабочего окружения и свидетельства кандидата
+
+`backend/src/api/sdlc_workspace.rs` разбирает HTTP и передаёт запрос
+в `backend/src/execution/workspace_operations.rs`. Прикладной модуль
+проверяет исходный ключ, полномочия и наблюдение lease. Из него и из
+делегированной доставки используется одна проверка необходимости
+reconciliation. SQL и начало снимка с repeatable read принадлежат
+`backend/infra/src/sdlc_workspace.rs`.
+
+`backend/src/candidate_evidence.rs` проверяет поколение lease, точный
+commit, рецепт, подтверждения jobs и байты артефактов. HTTP, доставка и
+DevOps вызывают этот модуль после проверки исходной квитанции. Доставка
+сохраняет собственную финальную проверку полномочий перед выдачей ответа.
+
 ### Учётные данные Forge
 
 `backend/src/api/auth_routes.rs` извлекает данные входа и выставляет cookies.

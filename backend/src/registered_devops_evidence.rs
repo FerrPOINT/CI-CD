@@ -1,6 +1,7 @@
 //! Namespace R observations for the first DevOps publication, never dispatch admission.
 use crate::{
-    api::{ApiError, AppState, sdlc_workspace},
+    api::{ApiError, AppState},
+    execution::workspace_operations,
     delegated_credentials::{StoredCredential, digest},
     registered_source::{RepositoryQuery, VerifiedSource},
     store::sdlc_workspace::{self as ledger, TaskPipelineJournal},
@@ -167,7 +168,7 @@ fn retained_matches(
     {
         return Err(ApiError::conflict("devops_retained_source_mismatch"));
     }
-    sdlc_workspace::verify_lookup(receipt, &query.lookup())
+    workspace_operations::verify_lookup(receipt, &query.lookup())
 }
 
 fn candidate_matches(candidate: &CandidateEvidenceReadback, query: &EvidenceQuery) -> bool {
@@ -242,9 +243,14 @@ pub async fn readback(
         .map_err(|_| unavailable())?
         .ok_or_else(ApiError::not_found)?;
     retained_matches(&record, &receipt, &query, repository)?;
-    let candidate = sdlc_workspace::candidate_evidence_on(&state, &mut tx, receipt)
-        .await
-        .map_err(|_| unavailable())?;
+    let candidate = crate::candidate_evidence::observe(
+        &state.git.root,
+        &state.config.artifacts.root,
+        &mut tx,
+        receipt,
+    )
+    .await
+    .map_err(|_| unavailable())?;
     if !candidate_matches(&candidate, &query) {
         return Err(ApiError::conflict("devops_candidate_unverified"));
     }

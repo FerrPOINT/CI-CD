@@ -11,8 +11,8 @@ pub mod postgres;
 mod probes;
 pub(crate) mod tracker;
 use crate::{
-    api::{AppState, sdlc_workspace},
-    execution::task_pipeline::authorize_machine,
+    api::AppState,
+    execution::{task_pipeline::authorize_machine, workspace_operations},
     store::sdlc_workspace as ledger,
 };
 use anyhow::{Context, ensure};
@@ -660,22 +660,22 @@ async fn candidate(
     command: &DeliveryCommand,
     policy_sha256: String,
 ) -> anyhow::Result<Option<VerifiedCandidate>> {
-    let evidence = sdlc_workspace::get_candidate_evidence(
-        State(state.clone()),
-        Some(Extension(claims)),
-        None,
-        ApiPath((project, command.workspace_operation_key.clone())),
-        Query(command.original.clone()),
-    )
-    .await
-    .map_err(|_| anyhow::anyhow!("owner candidate observation rejected"))?
-    .0;
-    let mut conn = state
+    let pool = state
         .pool
         .as_ref()
-        .context("owner database unavailable")?
-        .acquire()
-        .await?;
+        .context("owner candidate observation rejected")?;
+    let evidence = workspace_operations::read_candidate(
+        pool,
+        &state.config,
+        &state.git.root,
+        &claims,
+        project,
+        &command.workspace_operation_key,
+        &command.original,
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("owner candidate observation rejected"))?;
+    let mut conn = pool.acquire().await?;
     candidate_from_evidence(&state, &mut conn, command, policy_sha256, evidence).await
 }
 
@@ -826,7 +826,7 @@ pub async fn local_command(
     )
     .await?
     .context("original workspace operation unavailable")?;
-    sdlc_workspace::verify_lookup(&original, &command.original)
+    workspace_operations::verify_lookup(&original, &command.original)
         .map_err(|_| anyhow::anyhow!("original operation binding mismatch"))?;
     let target = configured_target(&state, project, !read_only)?;
     let result = if read_only {
@@ -890,7 +890,7 @@ pub(crate) async fn execute_task_delivery(
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::not_found_named("workspace operation"))?;
-    sdlc_workspace::verify_lookup(&original, &command.original)?;
+    workspace_operations::verify_lookup(&original, &command.original)?;
     authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:read")
     .await?;
     let fence = command
@@ -992,7 +992,7 @@ pub(crate) async fn get_local_delivery(
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::not_found_named("workspace operation"))?;
-    sdlc_workspace::verify_lookup(&original, &expected)?;
+    workspace_operations::verify_lookup(&original, &expected)?;
     if delivery_key.is_empty()
         || delivery_key.len() > 128
         || !delivery_key

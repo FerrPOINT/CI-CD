@@ -8,3 +8,4 @@ pub(crate) mod project_membership;
 pub(crate) mod projects;
 pub mod publication;
 pub(crate) mod task_pipeline;
+pub(crate) mod workspace_operations;

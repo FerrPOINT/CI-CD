@@ -298,7 +298,7 @@ pub async fn local_command(
     )
     .await?
     .context("original workspace operation unavailable")?;
-    sdlc_workspace::verify_lookup(&original, &command.original)
+    workspace_operations::verify_lookup(&original, &command.original)
         .map_err(|_| anyhow::anyhow!("original binding mismatch"))?;
     let root = PathBuf::from(std::env::var("CICD_LOCAL_PG_ROOT")?);
     ensure!(root.is_absolute(), "isolated absolute root required");
