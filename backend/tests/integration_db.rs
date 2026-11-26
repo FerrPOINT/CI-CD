@@ -4656,15 +4656,15 @@ async fn manual_job_start_materializes_queue_row() {
     assert_eq!(initially_queued, 0);
 
     let app = authenticated_app(pool.clone()).await;
-    let response = app
-        .oneshot(
-            Request::post(format!("/api/v1/jobs/{job_id}/start"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    let start = || {
+        Request::post(format!("/api/v1/jobs/{job_id}/start"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (first, second) = tokio::join!(app.clone().oneshot(start()), app.oneshot(start()));
+    let mut statuses = [first.unwrap().status(), second.unwrap().status()];
+    statuses.sort_by_key(StatusCode::as_u16);
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
 
     let (manual, queue_state, queue_completed_at): (
         bool,

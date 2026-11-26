@@ -1,5 +1,6 @@
 //! Pipeline persistence shared by the ordinary and delegated routes.
 
+pub mod job_control;
 pub mod trigger;
 use chrono::{DateTime, Utc};
 use serde::Serialize;

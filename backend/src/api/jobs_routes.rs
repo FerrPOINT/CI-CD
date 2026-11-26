@@ -2,6 +2,7 @@
 
 use cicd_infra::pipelines::Job;
 use super::{ApiError, ApiResult, AppState, pool};
+use crate::execution::job_control;
 use crate::store::{active_or_latest_attempt_id, append_job_log};
 use axum::Json;
 use axum::extract::{Path, State};
@@ -26,108 +27,14 @@ pub(crate) async fn change_job_status(
     Path(job_id): Path<Uuid>,
     Json(input): Json<ChangeStatus>,
 ) -> ApiResult<Job> {
-    let pool = pool(&state)?;
-    // The same reservation -> pipeline order as retry/cancel. Metadata does
-    // not authorize declaring an accepted physical execution complete.
-    let running = match &state.running_jobs {
-        Some(jobs) => Some(jobs.lock().await),
-        None => None,
-    };
-    if running
-        .as_ref()
-        .is_some_and(|jobs| jobs.contains_key(&job_id))
-    {
-        return Err(ApiError::conflict(
-            "embedded execution has not released its reservation",
-        ));
-    }
-    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
-    let pipeline: Uuid = sqlx::query_scalar(
-        "SELECT s.pipeline_id FROM jobs j JOIN stages s ON s.id=j.stage_id WHERE j.id=$1",
-    )
-    .bind(job_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(ApiError::internal)?
-    .ok_or_else(ApiError::not_found)?;
-    let parent: String = sqlx::query_scalar("SELECT status FROM pipelines WHERE id=$1 FOR UPDATE")
-        .bind(pipeline)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
-    if !matches!(parent.as_str(), "queued" | "running") {
-        return Err(ApiError::conflict(
-            "pipeline is terminal; use its retry command",
-        ));
-    }
-    ensure_manual_job_idle(&mut tx, job_id).await?;
-    // Queue claims take q before updating j. Freeze publication of a new
-    // lease, then recheck: a claim may have committed while this lock waited.
-    sqlx::query("SELECT id FROM job_queue WHERE job_id=$1 ORDER BY id FOR UPDATE")
-        .bind(job_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
-    ensure_manual_job_idle(&mut tx, job_id).await?;
-    let job = sqlx::query_as::<_, Job>("SELECT id, stage_id, name, image, command, required_tags, required_secrets, artifact_paths, position, status, started_at, finished_at FROM jobs WHERE id = $1 FOR UPDATE")
-        .bind(job_id).fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
-    JobStatus::try_from(job.status.as_str())
-        .map_err(ApiError::bad_request)?
-        .transition_to(input.status)
-        .map_err(|error| ApiError::conflict(error.to_string()))?;
-    let attempt = crate::store::open_attempt_id_on(&mut tx, job_id, "manual_status")
-        .await
-        .map_err(attempt_lookup_error)?;
-    let terminal = matches!(
+    let job = job_control::change_status(
+        pool(&state)?,
+        state.running_jobs.as_ref(),
+        job_id,
         input.status,
-        JobStatus::Success | JobStatus::Failed | JobStatus::Canceled
-    );
-    sqlx::query("UPDATE execution_attempts SET status=$2, started_at=CASE WHEN $2='running' THEN COALESCE(started_at,now()) ELSE started_at END, finished_at=CASE WHEN $3 THEN now() ELSE finished_at END WHERE id=$1")
-        .bind(attempt).bind(input.status.as_str()).bind(terminal).execute(&mut *tx).await.map_err(ApiError::internal)?;
-    let updated = sqlx::query_as::<_, Job>("UPDATE jobs SET status = $2, started_at = CASE WHEN $2 = 'running' THEN COALESCE(started_at,now()) ELSE started_at END, finished_at = CASE WHEN $3 THEN now() ELSE finished_at END WHERE id = $1 RETURNING id, stage_id, name, image, command, required_tags, required_secrets, artifact_paths, position, status, started_at, finished_at")
-        .bind(job_id).bind(input.status.as_str()).bind(terminal).fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
-    if terminal {
-        crate::store::close_job_queue_for_attempt_tx(&mut tx, attempt, input.status.as_str())
-            .await
-            .map_err(ApiError::internal)?;
-    }
-    crate::execution::pipeline_status::refresh_locked(&mut tx, updated.stage_id)
-        .await
-        .map_err(ApiError::internal)?;
-    tx.commit().await.map_err(ApiError::internal)?;
-    crate::dispatch_signal::notify_runner_work_available();
-    Ok(Json(updated))
-}
-
-async fn ensure_manual_job_idle(connection: &mut PgConnection, job: Uuid) -> Result<(), ApiError> {
-    let unconfirmed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM job_leases WHERE job_id=$1 AND (lease_status='active' OR (runner_id IS NOT NULL AND acknowledged_at IS NOT NULL AND completion_received_at IS NULL) OR (runner_id IS NULL AND lease_status IN ('canceled','expired') AND completion_received_at IS NULL)))")
-        .bind(job).fetch_one(&mut *connection).await.map_err(ApiError::internal)?;
-    if unconfirmed {
-        return Err(ApiError::conflict(
-            "execution termination is not confirmed; use execution controls",
-        ));
-    }
-    let embedded: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT attempt_id FROM job_leases WHERE job_id=$1 AND runner_id IS NULL",
     )
-    .bind(job)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(ApiError::internal)?;
-    for attempt in embedded {
-        if crate::execution::kubernetes::retry_unconfirmed(
-            std::path::Path::new("/workspaces"),
-            attempt,
-        )
-        .map_err(|_| ApiError::conflict("Kubernetes custody unavailable"))?
-            || crate::runner_docker::retry_unconfirmed(job, attempt)
-                .await
-                .map_err(|_| ApiError::conflict("embedded custody unavailable"))?
-        {
-            return Err(ApiError::conflict("execution recovery is unconfirmed"));
-        }
-    }
-    Ok(())
+    .await?;
+    Ok(Json(job))
 }
 
 #[utoipa::path(post, path="/api/v1/pipelines/{pipeline_id}/cancel", tag="pipelines", params(("pipeline_id"=Uuid, Path)), responses((status=200, body=CanceledPipelineResult), (status=404), (status=409)))]
@@ -433,22 +340,13 @@ pub(crate) async fn retry_job(
         None => None,
     };
     let mut tx = pool.begin().await.map_err(ApiError::internal)?;
-    let pipeline = sqlx::query_scalar::<_, Uuid>(
-        "SELECT s.pipeline_id FROM jobs j JOIN stages s ON s.id=j.stage_id WHERE j.id=$1",
-    )
-    .bind(job_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(ApiError::internal)?
-    .ok_or_else(ApiError::not_found)?;
+    let pipeline = job_control::pipeline_for_job(&mut tx, job_id).await?;
     sqlx::query("SELECT id FROM pipelines WHERE id=$1 FOR UPDATE")
         .bind(pipeline)
         .execute(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
-    let job = sqlx::query_as::<_, Job>("SELECT id, stage_id, name, image, command, required_tags, required_secrets, artifact_paths, position, status, started_at, finished_at FROM jobs WHERE id = $1 FOR UPDATE")
-        .bind(job_id)
-        .fetch_optional(&mut *tx)
+    let job = cicd_infra::pipelines::job_control::lock_job(&mut tx, job_id)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(ApiError::not_found)?;
@@ -516,69 +414,7 @@ pub(crate) async fn start_manual_job(
     State(state): State<Arc<AppState>>,
     Path(job_id): Path<Uuid>,
 ) -> ApiResult<ManualJobStartResult> {
-    if crate::central_auth::application_policy_required()? {
-        return start_manual_job_admitted(&state, job_id).await;
-    }
-    let pool = pool(&state)?;
-    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
-    let pipeline: Uuid = sqlx::query_scalar(
-        "SELECT s.pipeline_id FROM jobs j JOIN stages s ON s.id=j.stage_id WHERE j.id=$1",
-    )
-    .bind(job_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(ApiError::internal)?
-    .ok_or_else(ApiError::not_found)?;
-    let parent: String = sqlx::query_scalar("SELECT status FROM pipelines WHERE id=$1 FOR UPDATE")
-        .bind(pipeline)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
-    if !matches!(parent.as_str(), "queued" | "running") {
-        return Err(ApiError::conflict("pipeline is not active"));
-    }
-    // Use the same queue-before-job order as status changes and queue claims.
-    sqlx::query("SELECT id FROM job_queue WHERE job_id=$1 ORDER BY id FOR UPDATE")
-        .bind(job_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
-    let manual_job: Option<(bool, String)> =
-        sqlx::query_as("SELECT manual,status FROM jobs WHERE id=$1 FOR UPDATE")
-            .bind(job_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(ApiError::internal)?;
-    match manual_job {
-        Some((true, status)) if status == "queued" => {}
-        Some((true, _)) => return Err(ApiError::conflict("manual job is not waiting")),
-        Some((false, _)) => return Err(ApiError::conflict("job is not manual")),
-        None => return Err(ApiError::not_found()),
-    }
-    let _ = crate::pipeline_authority::retry_origin(&mut tx, pipeline).await?;
-    let attempt: Uuid = sqlx::query_scalar(
-        "SELECT id FROM execution_attempts WHERE job_id=$1 AND status='queued' ORDER BY attempt_no DESC LIMIT 1 FOR UPDATE",
-    )
-    .bind(job_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(ApiError::internal)?
-    .ok_or_else(|| ApiError::conflict("manual job has no queued attempt"))?;
-    sqlx::query("UPDATE jobs SET manual=false WHERE id=$1")
-        .bind(job_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
-    if crate::store::enqueue_job_attempt_tx(&mut tx, job_id, attempt)
-        .await
-        .map_err(ApiError::internal)?
-        != 1
-    {
-        return Err(ApiError::conflict("manual job dispatch was not confirmed"));
-    }
-    tx.commit().await.map_err(ApiError::internal)?;
-    crate::dispatch_signal::notify_runner_work_available();
-    crate::metrics::PIPELINES_CREATED_TOTAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    job_control::start_manual(state.pool.as_ref(), job_id).await?;
     Ok(Json(ManualJobStartResult { started: true }))
 }
 
@@ -879,58 +715,53 @@ impl LogPageParams {
     }
 }
 
-async fn start_manual_job_admitted(state: &AppState, job: Uuid) -> ApiResult<ManualJobStartResult> {
-    let pool = pool(state)?;
-    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
-    let pipeline: Uuid = sqlx::query_scalar(
-        "SELECT s.pipeline_id FROM jobs j JOIN stages s ON s.id=j.stage_id WHERE j.id=$1",
-    )
-    .bind(job)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(ApiError::internal)?
-    .ok_or_else(ApiError::not_found)?;
-    sqlx::query("SELECT id FROM pipelines WHERE id=$1 FOR UPDATE")
-        .bind(pipeline)
-        .execute(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
-    let row: Option<(bool, String)> =
-        sqlx::query_as("SELECT manual,status FROM jobs WHERE id=$1 FOR UPDATE")
-            .bind(job)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(ApiError::internal)?;
-    if !matches!(row,Some((true,ref state)) if state=="queued") {
-        return Err(ApiError::conflict("job is not a waiting manual job"));
-    }
-    let _ = crate::pipeline_authority::retry_origin(&mut tx, pipeline).await?;
-    sqlx::query("UPDATE job_queue SET state='canceled',completed_at=clock_timestamp(),updated_at=clock_timestamp() WHERE job_id=$1 AND state='queued'").bind(job).execute(&mut *tx).await.map_err(ApiError::internal)?;
-    sqlx::query("UPDATE execution_attempts SET status='canceled',finished_at=clock_timestamp() WHERE job_id=$1 AND status='queued'").bind(job).execute(&mut *tx).await.map_err(ApiError::internal)?;
-    let attempt = Uuid::new_v4();
-    sqlx::query("INSERT INTO execution_attempts(id,job_id,attempt_no,status,trigger) SELECT $1,$2,COALESCE(MAX(attempt_no),0)+1,'queued','manual' FROM execution_attempts WHERE job_id=$2").bind(attempt).bind(job).execute(&mut *tx).await.map_err(ApiError::internal)?;
-    crate::pipeline_authority::record_retry(&mut tx, pipeline, attempt).await?;
-    sqlx::query("UPDATE jobs SET manual=false WHERE id=$1")
-        .bind(job)
-        .execute(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
-    if crate::store::enqueue_job_attempt_tx(&mut tx, job, attempt)
-        .await
-        .map_err(ApiError::internal)?
-        != 1
-    {
-        return Err(ApiError::conflict("pipeline is not active"));
-    }
-    tx.commit().await.map_err(ApiError::internal)?;
-    crate::dispatch_signal::notify_runner_work_available();
-    crate::metrics::PIPELINES_CREATED_TOTAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    Ok(Json(ManualJobStartResult { started: true }))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{
+        Router,
+        body::Body,
+        http::{Request, StatusCode},
+        routing::post,
+    };
+    use std::collections::HashMap;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn status_command_checks_embedded_reservation_before_storage() {
+        let config = crate::config::RuntimeConfig::test_default();
+        let pool = PgPool::connect_lazy("postgres://test@localhost/test").unwrap();
+        pool.close().await;
+        let job = Uuid::new_v4();
+        let running = Arc::new(tokio::sync::Mutex::new(HashMap::from([(job, 0)])));
+        let router = Router::new()
+            .route("/api/v1/jobs/{job_id}/status", post(change_job_status))
+            .with_state(Arc::new(AppState {
+                pool: Some(pool),
+                namespace_admission_pool: None,
+                auth_secret: None,
+                git: config.git.to_git_config(),
+                config,
+                running_jobs: Some(running),
+                rate_limiter: Arc::new(crate::rate_limit::RateLimiter::default()),
+            }));
+        for (job, status) in [
+            (job, StatusCode::CONFLICT),
+            (Uuid::new_v4(), StatusCode::INTERNAL_SERVER_ERROR),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::post(format!("/api/v1/jobs/{job}/status"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"status":"canceled"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status);
+        }
+    }
 
     #[test]
     fn log_page_params_bound_input_before_storage() {
