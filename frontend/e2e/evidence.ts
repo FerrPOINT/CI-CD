@@ -92,7 +92,7 @@ export async function waitForEvidence(request: APIRequestContext): Promise<Evide
           ?? jobs.find(candidate => candidate.artifact_paths.length > 0)
         if (!job) continue
 
-        const artifacts = await apiGet<Artifact[]>(request, `/jobs/${job.id}/artifacts`)
+        const { items: artifacts } = await apiGet<{ items: Artifact[]; total: number }>(request, `/jobs/${job.id}/artifacts`)
         if (artifacts.some(artifact => artifact.name === expectedArtifactName)) {
           return { project, pipeline: detail.pipeline, job, artifacts }
         }

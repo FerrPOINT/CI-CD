@@ -36,7 +36,7 @@ function mount(section: 'secrets' | 'schedules') {
         })
       const id = path.includes(first) ? first : second
       if (section === 'secrets' && url.searchParams.has('exact_key'))
-        return Response.json([])
+        return Response.json({ items: [], total: 0 })
       const body =
         section === 'secrets'
           ? [
@@ -58,7 +58,7 @@ function mount(section: 'secrets' | 'schedules') {
                 created_at: now,
               },
             ]
-      return new Response(JSON.stringify(method === 'GET' ? body : body[0]), {
+      return new Response(JSON.stringify(method === 'GET' ? { items: body, total: body.length } : body[0]), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       })

@@ -4377,6 +4377,127 @@ export interface components {
         };
         /** @enum {string} */
         ResourceKind: "tracker_project" | "wiki_space" | "git_group";
+        ResourcePage_Artifact: {
+            items: {
+                /** Format: uuid */
+                attempt_id?: string | null;
+                content_type: string;
+                /** Format: date-time */
+                created_at: string;
+                /** Format: date-time */
+                expires_at: string;
+                /** Format: uuid */
+                id: string;
+                /** Format: uuid */
+                job_id: string;
+                name: string;
+                /** Format: date-time */
+                purged_at?: string | null;
+                sha256?: string | null;
+                /** Format: int64 */
+                size_bytes: number;
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
+        ResourcePage_Deployment: {
+            items: {
+                /** Format: int64 */
+                approval_count: number;
+                approval_required: boolean;
+                approval_state: string;
+                /** Format: date-time */
+                created_at: string;
+                /** Format: uuid */
+                environment_id: string;
+                git_ref: string;
+                /** Format: uuid */
+                id: string;
+                /** Format: uuid */
+                pipeline_id?: string | null;
+                /** Format: int32 */
+                required_approvals: number;
+                /** Format: uuid */
+                rollback_of_id?: string | null;
+                runtime_phase?: string | null;
+                runtime_receipt?: unknown;
+                /** Format: uuid */
+                source_pipeline_id?: string | null;
+                status: string;
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
+        ResourcePage_Environment: {
+            items: {
+                /** Format: date-time */
+                created_at: string;
+                /** Format: uuid */
+                id: string;
+                kubernetes_target?: null | components["schemas"]["KubernetesTarget"];
+                name: string;
+                /** Format: uuid */
+                project_id: string;
+                protected: boolean;
+                purpose: string;
+                /** Format: int32 */
+                required_approvals: number;
+                status: string;
+                url?: string | null;
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
+        ResourcePage_Runner: {
+            items: {
+                /** Format: date-time */
+                created_at: string;
+                /** Format: uuid */
+                id: string;
+                /** Format: date-time */
+                last_seen_at?: string | null;
+                name: string;
+                status: string;
+                tags: string[];
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
+        ResourcePage_Schedule: {
+            items: {
+                /** Format: date-time */
+                created_at: string;
+                cron: string;
+                enabled: boolean;
+                git_ref: string;
+                /** Format: uuid */
+                id: string;
+                last_fire_error?: string | null;
+                /** Format: date-time */
+                last_fired_at?: string | null;
+                /** Format: date-time */
+                next_fire_at?: string | null;
+                /** Format: uuid */
+                project_id: string;
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
+        ResourcePage_SecretMetadata: {
+            items: {
+                /** Format: date-time */
+                created_at: string;
+                /** Format: uuid */
+                id: string;
+                key: string;
+                /** Format: uuid */
+                project_id: string;
+                /** Format: date-time */
+                updated_at: string;
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
         ResourceRef: {
             /** Format: uuid */
             instance_id: string;
@@ -7200,7 +7321,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Deployment"][];
+                    "application/json": components["schemas"]["ResourcePage_Deployment"];
                 };
             };
             400: {
@@ -7435,7 +7556,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Artifact"][];
+                    "application/json": components["schemas"]["ResourcePage_Artifact"];
                 };
             };
             400: {
@@ -8532,7 +8653,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Environment"][];
+                    "application/json": components["schemas"]["ResourcePage_Environment"];
                 };
             };
             400: {
@@ -9251,7 +9372,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Schedule"][];
+                    "application/json": components["schemas"]["ResourcePage_Schedule"];
                 };
             };
             400: {
@@ -9671,7 +9792,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SecretMetadata"][];
+                    "application/json": components["schemas"]["ResourcePage_SecretMetadata"];
                 };
             };
             400: {
@@ -11316,7 +11437,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Runner"][];
+                    "application/json": components["schemas"]["ResourcePage_Runner"];
                 };
             };
             400: {

@@ -18,12 +18,18 @@ import { transportViewSelection } from "@pdlc/ui/lib";
 import type { components } from "@/api/schema";
 import { ExecutionList } from "@/widgets/execution-list";
 
-import type { Runner } from "@/api/types";
+import type { ResourcePage, Runner } from "@/api/types";
 export function DashboardPage() {
   const view = useViewSearch();
   const runners = useQuery({
-    queryKey: ["runners"],
-    queryFn: ({ signal }) => api<Runner[]>("/runners", { signal }),
+    queryKey: ["runners", "overview"],
+    queryFn: async ({ signal }) => {
+      const [all, online] = await Promise.all([
+        api<ResourcePage<Runner>>("/runners?limit=1", { signal }),
+        api<ResourcePage<Runner>>("/runners?limit=1&status=online", { signal }),
+      ]);
+      return { total: all.total, online: online.total };
+    },
   });
   const summary = useQuery({
     queryKey: ["workspace-summary", view],
@@ -85,12 +91,7 @@ export function DashboardPage() {
             ) : (
               <ResourceListDescription asChild>
                 <p>
-                Онлайн:{" "}
-                {
-                  runners.data.filter((runner) => runner.status === "online")
-                    .length
-                }{" "}
-                / {runners.data.length}
+                  Онлайн: {runners.data.online} / {runners.data.total}
               </p>
               </ResourceListDescription>
             )}

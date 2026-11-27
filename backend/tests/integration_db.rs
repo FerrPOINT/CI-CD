@@ -317,7 +317,7 @@ async fn manual_runner_inventory_cannot_publish_a_heartbeat() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let listed = response_json(response).await;
-    let unchanged = listed
+    let unchanged = listed["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -353,7 +353,8 @@ async fn runner_list_applies_search_and_status_before_limit_and_offset() {
         ).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let body = response_json(response).await;
-        let items = body.as_array().unwrap();
+        assert_eq!(body["total"], 2);
+        let items = body["items"].as_array().unwrap();
         assert_eq!(items.len(), usize::from(expected.is_some()));
         assert_eq!(items.first().and_then(|row| row["name"].as_str()), expected);
     }
@@ -4081,8 +4082,9 @@ async fn artifact_retention_expires_download_and_purges_file() {
     assert_eq!(response.status(), StatusCode::OK);
     let listed = response_json(response).await;
     let artifact_id_text = artifact_id.to_string();
-    assert_eq!(listed[0]["id"].as_str(), Some(artifact_id_text.as_str()));
-    assert!(listed[0]["purged_at"].as_str().is_some());
+    assert_eq!(listed["total"], 1);
+    assert_eq!(listed["items"][0]["id"].as_str(), Some(artifact_id_text.as_str()));
+    assert!(listed["items"][0]["purged_at"].as_str().is_some());
 
     fixture_cleanup::projects(&pool).await;
     let _ = std::fs::remove_dir_all(&artifact_root);
@@ -9879,7 +9881,7 @@ async fn migration_catalog_accepts_historical_data_and_rejects_missing_versions(
         .unwrap();
     assert_eq!(deployments.status(), StatusCode::OK);
     assert_eq!(
-        response_json(deployments).await[0]["id"],
+        response_json(deployments).await["items"][0]["id"],
         deployment.to_string()
     );
     migration_catalog_cleanup(pool, admin, schema).await;
@@ -10576,7 +10578,7 @@ async fn deployment_approval_states_match_environment_history() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let rows = response_json(response).await;
-        for row in rows.as_array().unwrap() {
+        for row in rows["items"].as_array().unwrap() {
             canonical.insert(
                 row["id"].as_str().unwrap().to_owned(),
                 row["approval_state"].as_str().unwrap().to_owned(),
@@ -10728,8 +10730,9 @@ async fn deployment_maintenance_follows_owned_execution_and_preserves_manual_his
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let rows = response_json(response).await;
-    assert_eq!(rows.as_array().unwrap().len(), expected.len());
-    for row in rows.as_array().unwrap() {
+    assert_eq!(rows["total"].as_u64(), Some(expected.len() as u64));
+    assert_eq!(rows["items"].as_array().unwrap().len(), expected.len());
+    for row in rows["items"].as_array().unwrap() {
         assert_eq!(
             row["status"].as_str().unwrap(),
             expected[row["id"].as_str().unwrap()]

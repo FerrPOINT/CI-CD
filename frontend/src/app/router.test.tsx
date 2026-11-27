@@ -337,7 +337,7 @@ function mockFetch(
       ],
     });
   if (path === "/projects") return json([project]);
-  if (path === `/projects/${projectId}/pipelines`) return json([pipeline]);
+  if (path === `/projects/${projectId}/pipelines`) return json({ items: [pipeline], total: 1 });
   if (path === `/pipelines/${pipelineId}`) {
     return json({
       pipeline,
@@ -487,7 +487,7 @@ function mockFetch(
     ], total: 1 });
   }
   if (path === "/runners") {
-    return json([
+    return json({ items: [
       {
         id: "runner-1",
         name: "linux-runner-1",
@@ -496,10 +496,10 @@ function mockFetch(
         last_seen_at: now,
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/projects/${projectId}/secrets`) {
-    return json([
+    return json({ items: [
       {
         id: "secret-1",
         project_id: projectId,
@@ -507,7 +507,7 @@ function mockFetch(
         created_at: now,
         updated_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === "/users") {
     return json([
@@ -533,7 +533,7 @@ function mockFetch(
     ]);
   }
   if (path === `/jobs/${jobId}/artifacts`) {
-    return json([
+    return json({ items: [
       {
         id: "66666666-6666-4666-8666-666666666666",
         job_id: jobId,
@@ -546,10 +546,10 @@ function mockFetch(
         expires_at: "2026-09-30T12:00:00Z",
         purged_at: null,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/projects/${projectId}/environments`) {
-    return json([
+    return json({ items: [
       {
         id: environmentId,
         project_id: projectId,
@@ -560,10 +560,10 @@ function mockFetch(
         required_approvals: 1,
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/environments/${environmentId}/deployments`) {
-    return json([
+    return json({ items: [
       {
         id: "deploy-1",
         environment_id: environmentId,
@@ -577,10 +577,10 @@ function mockFetch(
         required_approvals: 1,
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/projects/${projectId}/schedules`) {
-    return json([
+    return json({ items: [
       {
         id: "schedule-1",
         project_id: projectId,
@@ -592,7 +592,7 @@ function mockFetch(
         last_fire_error: null,
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/projects/${projectId}/webhooks`) {
     return json({

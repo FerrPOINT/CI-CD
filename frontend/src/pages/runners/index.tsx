@@ -202,111 +202,118 @@ export function RunnersPage() {
             />
           </div>
         </div>
-        <div ref={ref} className="flex flex-col gap-3" style={{ minHeight }}>
-          <QueryState
-            data={list.first}
-            isLoading={list.pending}
-            error={list.error}
-            errorMessage={t("runners.loadError")}
-            isEmpty={(page) =>
-              !hasFilters && page.items.length === 0 && list.offset === 0
-            }
-            empty={{ title: t("runners.empty") }}
-            onRetry={list.retry}
+        <div ref={ref} className="flex flex-col gap-3" style={{ height: minHeight }}>
+          <div
+            data-page-viewport
+            className={list.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}
           >
-            {() => (
-              <>
-                <p className="text-xs text-text-muted">
-                  {t("runners.shown", {
-                    count: visibleRunners.length,
-                  })}
-                </p>
-                {visibleRunners.length === 0 ? (
-                  <div role="status">
-                    <EmptyState message={t("runners.noMatches")} />
-                  </div>
-                ) : (
-                  <ResourceList asChild>
-                    <ul>
-                      {visibleRunners.map((runner) => {
-                        const tags = runner.tags.join(", ");
-                        return (
-                          <ResourceListRow asChild key={runner.id}>
-                            <li className="flex min-w-0 items-center gap-2">
-                              <Server
-                                className="h-4 w-4 shrink-0 text-accent"
-                                aria-hidden
-                              />
-                              <div className="min-w-0 flex-1">
-                                <ResourceListTitle asChild className="truncate">
-                                  <p title={runner.name}>{runner.name}</p>
-                                </ResourceListTitle>
-                                <ResourceListDescription
-                                  asChild
-                                  className="truncate"
+            <QueryState
+              data={list.first}
+              isLoading={list.pending}
+              error={list.error}
+              errorMessage={t("runners.loadError")}
+              isEmpty={(page) =>
+                !hasFilters && page.items.length === 0 && list.offset === 0
+              }
+              empty={{ title: t("runners.empty") }}
+              onRetry={list.retry}
+            >
+              {() => (
+                <>
+                  <p className="text-xs text-text-muted">
+                    {t("runners.shown", {
+                      count: visibleRunners.length,
+                    })}
+                  </p>
+                  {visibleRunners.length === 0 ? (
+                    <div role="status">
+                      <EmptyState message={t("runners.noMatches")} />
+                    </div>
+                  ) : (
+                    <ResourceList asChild>
+                      <ul data-page-rows>
+                        {visibleRunners.map((runner) => {
+                          const tags = runner.tags.join(", ");
+                          return (
+                            <ResourceListRow asChild key={runner.id}>
+                              <li className="flex min-w-0 items-center gap-2">
+                                <Server
+                                  className="h-4 w-4 shrink-0 text-accent"
+                                  aria-hidden
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <ResourceListTitle asChild className="truncate">
+                                    <p title={runner.name}>{runner.name}</p>
+                                  </ResourceListTitle>
+                                  <ResourceListDescription
+                                    asChild
+                                    className="truncate"
+                                  >
+                                    <p title={tags || undefined}>
+                                      {tags || t("runners.noTags")}
+                                    </p>
+                                  </ResourceListDescription>
+                                  <ResourceListDescription
+                                    asChild
+                                    className="truncate"
+                                  >
+                                    <p>
+                                      {t("runners.lastSeen")}:{" "}
+                                      {runner.last_seen_at
+                                        ? new Date(
+                                            runner.last_seen_at,
+                                          ).toLocaleString(undefined, {
+                                            dateStyle: "short",
+                                            timeStyle: "short",
+                                          })
+                                        : t("runners.neverSeen")}
+                                    </p>
+                                  </ResourceListDescription>
+                                </div>
+                                <Badge
+                                  appearance="dot"
+                                  tone={runnerTone(runner.status)}
+                                  className="shrink-0"
                                 >
-                                  <p title={tags || undefined}>
-                                    {tags || t("runners.noTags")}
-                                  </p>
-                                </ResourceListDescription>
-                                <ResourceListDescription
-                                  asChild
-                                  className="truncate"
+                                  {t(`runners.status_${runner.status}`)}
+                                </Badge>
+                                <Button
+                                  size="icon"
+                                  variant="destructive-outline"
+                                  type="button"
+                                  aria-label={t("runners.deleteRunner", {
+                                    name: runner.name,
+                                  })}
+                                  title={t("runners.deleteRunner", {
+                                    name: runner.name,
+                                  })}
+                                  disabled={deleteRunner.isPending}
+                                  className="shrink-0"
+                                  onClick={() => setPendingDelete(runner)}
                                 >
-                                  <p>
-                                    {t("runners.lastSeen")}:{" "}
-                                    {runner.last_seen_at
-                                      ? new Date(
-                                          runner.last_seen_at,
-                                        ).toLocaleString(undefined, {
-                                          dateStyle: "short",
-                                          timeStyle: "short",
-                                        })
-                                      : t("runners.neverSeen")}
-                                  </p>
-                                </ResourceListDescription>
-                              </div>
-                              <Badge
-                                appearance="dot"
-                                tone={runnerTone(runner.status)}
-                                className="shrink-0"
-                              >
-                                {t(`runners.status_${runner.status}`)}
-                              </Badge>
-                              <Button
-                                size="icon"
-                                variant="destructive-outline"
-                                type="button"
-                                aria-label={t("runners.deleteRunner", {
-                                  name: runner.name,
-                                })}
-                                title={t("runners.deleteRunner", {
-                                  name: runner.name,
-                                })}
-                                disabled={deleteRunner.isPending}
-                                className="shrink-0"
-                                onClick={() => setPendingDelete(runner)}
-                              >
-                                <Trash2 className="h-4 w-4" aria-hidden />
-                              </Button>
-                            </li>
-                          </ResourceListRow>
-                        );
-                      })}
-                    </ul>
-                  </ResourceList>
-                )}
-                <AdaptivePageNavigation
-                  className="mt-auto pt-3"
-                  hideSinglePage
-                  {...list.navigation}
-                  label={t("runners.pages")}
-                  previousLabel={t("runners.previous")}
-                  nextLabel={t("runners.next")}
-                />
-              </>
-            )}
-          </QueryState>
+                                  <Trash2 className="h-4 w-4" aria-hidden />
+                                </Button>
+                              </li>
+                            </ResourceListRow>
+                          );
+                        })}
+                      </ul>
+                    </ResourceList>
+                  )}
+                </>
+              )}
+            </QueryState>
+          </div>
+          {list.first && (
+            <AdaptivePageNavigation
+              className="mt-auto pt-3"
+              hideSinglePage
+              {...list.navigation}
+              label={t("runners.pages")}
+              previousLabel={t("runners.previous")}
+              nextLabel={t("runners.next")}
+            />
+          )}
         </div>
       </section>
 

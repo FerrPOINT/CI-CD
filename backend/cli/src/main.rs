@@ -1266,11 +1266,13 @@ async fn list_resource_rows(api: &ApiClient, path: &str) -> anyhow::Result<Value
         let page = api
             .json(api.get(path)?.query(&[("limit", limit), ("offset", rows.len())]))
             .await?;
-        let page = page.as_array().ok_or_else(|| anyhow::anyhow!("Expected a resource list"))?;
-        rows.extend_from_slice(page);
-        if page.len() < limit {
+        let items = page["items"].as_array().ok_or_else(|| anyhow::anyhow!("Expected resource page items"))?;
+        let total = page["total"].as_u64().ok_or_else(|| anyhow::anyhow!("Expected resource page total"))?;
+        rows.extend_from_slice(items);
+        if rows.len() as u64 >= total {
             return Ok(Value::Array(rows));
         }
+        anyhow::ensure!(!items.is_empty(), "Resource page ended before the reported total");
     }
 }
 

@@ -141,6 +141,11 @@ export interface CreatePullRequestInput {
 
 // --- Platform: runners / secrets / artifacts / environments / schedules / webhooks / reports / audit / users / tokens ---
 
+export interface ResourcePage<T> {
+  items: T[]
+  total: number
+}
+
 export type RunnerStatus = 'online' | 'offline' | 'paused'
 
 export interface Runner {

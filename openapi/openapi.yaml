@@ -2427,9 +2427,7 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/Deployment'
+                $ref: '#/components/schemas/ResourcePage_Deployment'
         '400':
           description: ''
     post:
@@ -2661,9 +2659,7 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/Artifact'
+                $ref: '#/components/schemas/ResourcePage_Artifact'
         '400':
           description: ''
     post:
@@ -3764,9 +3760,7 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/Environment'
+                $ref: '#/components/schemas/ResourcePage_Environment'
         '400':
           description: ''
     post:
@@ -4502,9 +4496,7 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/Schedule'
+                $ref: '#/components/schemas/ResourcePage_Schedule'
         '400':
           description: ''
     post:
@@ -4882,9 +4874,7 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/SecretMetadata'
+                $ref: '#/components/schemas/ResourcePage_SecretMetadata'
         '400':
           description: ''
     post:
@@ -6353,9 +6343,7 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/Runner'
+                $ref: '#/components/schemas/ResourcePage_Runner'
         '400':
           description: ''
     post:
@@ -11639,6 +11627,302 @@ components:
       - tracker_project
       - wiki_space
       - git_group
+    ResourcePage_Artifact:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - job_id
+            - name
+            - content_type
+            - size_bytes
+            - created_at
+            - expires_at
+            properties:
+              attempt_id:
+                type:
+                - string
+                - 'null'
+                format: uuid
+              content_type:
+                type: string
+              created_at:
+                type: string
+                format: date-time
+              expires_at:
+                type: string
+                format: date-time
+              id:
+                type: string
+                format: uuid
+              job_id:
+                type: string
+                format: uuid
+              name:
+                type: string
+              purged_at:
+                type:
+                - string
+                - 'null'
+                format: date-time
+              sha256:
+                type:
+                - string
+                - 'null'
+              size_bytes:
+                type: integer
+                format: int64
+        total:
+          type: integer
+          format: int64
+    ResourcePage_Deployment:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - environment_id
+            - git_ref
+            - status
+            - approval_required
+            - approval_state
+            - approval_count
+            - required_approvals
+            - created_at
+            properties:
+              approval_count:
+                type: integer
+                format: int64
+              approval_required:
+                type: boolean
+              approval_state:
+                type: string
+              created_at:
+                type: string
+                format: date-time
+              environment_id:
+                type: string
+                format: uuid
+              git_ref:
+                type: string
+              id:
+                type: string
+                format: uuid
+              pipeline_id:
+                type:
+                - string
+                - 'null'
+                format: uuid
+              required_approvals:
+                type: integer
+                format: int32
+              rollback_of_id:
+                type:
+                - string
+                - 'null'
+                format: uuid
+              runtime_phase:
+                type:
+                - string
+                - 'null'
+              runtime_receipt: {}
+              source_pipeline_id:
+                type:
+                - string
+                - 'null'
+                format: uuid
+              status:
+                type: string
+        total:
+          type: integer
+          format: int64
+    ResourcePage_Environment:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - project_id
+            - name
+            - status
+            - purpose
+            - protected
+            - required_approvals
+            - created_at
+            properties:
+              created_at:
+                type: string
+                format: date-time
+              id:
+                type: string
+                format: uuid
+              kubernetes_target:
+                oneOf:
+                - type: 'null'
+                - $ref: '#/components/schemas/KubernetesTarget'
+              name:
+                type: string
+              project_id:
+                type: string
+                format: uuid
+              protected:
+                type: boolean
+              purpose:
+                type: string
+              required_approvals:
+                type: integer
+                format: int32
+              status:
+                type: string
+              url:
+                type:
+                - string
+                - 'null'
+        total:
+          type: integer
+          format: int64
+    ResourcePage_Runner:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - name
+            - tags
+            - status
+            - created_at
+            properties:
+              created_at:
+                type: string
+                format: date-time
+              id:
+                type: string
+                format: uuid
+              last_seen_at:
+                type:
+                - string
+                - 'null'
+                format: date-time
+              name:
+                type: string
+              status:
+                type: string
+              tags:
+                type: array
+                items:
+                  type: string
+        total:
+          type: integer
+          format: int64
+    ResourcePage_Schedule:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - project_id
+            - cron
+            - git_ref
+            - enabled
+            - created_at
+            properties:
+              created_at:
+                type: string
+                format: date-time
+              cron:
+                type: string
+              enabled:
+                type: boolean
+              git_ref:
+                type: string
+              id:
+                type: string
+                format: uuid
+              last_fire_error:
+                type:
+                - string
+                - 'null'
+              last_fired_at:
+                type:
+                - string
+                - 'null'
+                format: date-time
+              next_fire_at:
+                type:
+                - string
+                - 'null'
+                format: date-time
+              project_id:
+                type: string
+                format: uuid
+        total:
+          type: integer
+          format: int64
+    ResourcePage_SecretMetadata:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - project_id
+            - key
+            - created_at
+            - updated_at
+            properties:
+              created_at:
+                type: string
+                format: date-time
+              id:
+                type: string
+                format: uuid
+              key:
+                type: string
+              project_id:
+                type: string
+                format: uuid
+              updated_at:
+                type: string
+                format: date-time
+        total:
+          type: integer
+          format: int64
     ResourceRef:
       type: object
       required:

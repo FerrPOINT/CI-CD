@@ -19,7 +19,7 @@ export function fixtureResourcePage<Row>(
   )
   const items = matches.slice(anchor, anchor + size)
   return {
-    first: state.isLoading || state.error ? undefined : { items },
+    first: state.isLoading || state.error ? undefined : { items, total: matches.length },
     pending: state.isLoading,
     error: state.error,
     items,
@@ -28,7 +28,8 @@ export function fixtureResourcePage<Row>(
     navigation: {
       mobile: false,
       page: anchor / size + 1,
-      hasNext: anchor + size < matches.length,
+      pageCount: Math.max(1, Math.ceil(matches.length / size)),
+      numbered: true,
       onPageChange: (page: number) => onOffsetChange((page - 1) * size),
       loadMore: () => {},
     },

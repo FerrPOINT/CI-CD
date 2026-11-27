@@ -39,6 +39,7 @@ import type {
   PullRequestStatus,
   RequeuedOutboxDelivery,
   Repository,
+  ResourcePage,
   Runner,
   Schedule,
   SecretMetadata,
@@ -499,28 +500,20 @@ function usePlatformResults<T extends { id: string }>(
 ) {
   const { search, status, anchor, onOffsetChange, parameters } = options;
   const q = search.trim();
-  const { ref, minHeight, ...results } = useOffsetResults({
+  return useOffsetResults({
     key: [...key, q, status, parameters],
     anchor,
     rowHeight,
+    measureRows: true,
     enabled,
     onOffsetChange,
     refetchInterval,
-    load: async (size, offset, signal) => {
-      const query = new URLSearchParams({ limit: String(size + 1), offset: String(offset), q, ...parameters });
+    load: (size, offset, signal) => {
+      const query = new URLSearchParams({ limit: String(size), offset: String(offset), q, ...parameters });
       if (status && status !== 'all') query.set('status', status);
-      const items = await api<T[]>(`${path}?${query}`, { signal });
-      return { items: items.slice(0, size), hasNext: items.length > size };
+      return api<ResourcePage<T>>(`${path}?${query}`, { signal });
     },
   });
-
-  useEffect(() => {
-    if (!results.navigation.mobile && results.first && results.first.items.length === 0 && results.offset > 0) {
-      onOffsetChange(Math.max(0, results.offset - results.size));
-    }
-  }, [onOffsetChange, results.first, results.navigation.mobile, results.offset, results.size]);
-
-  return { ref, minHeight, ...results };
 }
 
 export function useRunners(options: ResourceListOptions) {
@@ -553,8 +546,8 @@ export function useSecretKey(projectId: string | undefined, key: string, enabled
     queryKey: [...PLATFORM_KEYS.secrets(projectId ?? ''), 'key', key, sessionRevision()],
     queryFn: async ({ signal }) => {
       const params = new URLSearchParams({ exact_key: key, limit: '1' });
-      const rows = await api<SecretMetadata[]>(`/projects/${projectId}/secrets?${params}`, { signal });
-      return rows.length > 0;
+      const page = await api<ResourcePage<SecretMetadata>>(`/projects/${projectId}/secrets?${params}`, { signal });
+      return page.total > 0;
     },
     enabled: Boolean(projectId && key && enabled),
     retry: false,
@@ -597,8 +590,8 @@ export function useSelectedEnvironment(projectId: string | undefined, id: string
     queryKey: [...PLATFORM_KEYS.environments(projectId ?? ''), 'selected', id, sessionRevision()],
     queryFn: async ({ signal }) => {
       const params = new URLSearchParams({ id: id!, limit: '1' });
-      const [selected] = await api<Environment[]>(`/projects/${projectId}/environments?${params}`, { signal });
-      return selected ?? null;
+      const { items } = await api<ResourcePage<Environment>>(`/projects/${projectId}/environments?${params}`, { signal });
+      return items[0] ?? null;
     },
     enabled: Boolean(projectId && id && enabled),
   });
@@ -643,8 +636,8 @@ export function useConfirmedDeployment(environmentId: string) {
   return useQuery({
     queryKey: [...PLATFORM_KEYS.deployments(environmentId), 'confirmed', sessionRevision()],
     queryFn: async ({ signal }) => {
-      const [latest] = await api<Deployment[]>(`/environments/${environmentId}/deployments?limit=1&confirmed=true`, { signal });
-      return latest ?? null;
+      const { items } = await api<ResourcePage<Deployment>>(`/environments/${environmentId}/deployments?limit=1&confirmed=true`, { signal });
+      return items[0] ?? null;
     },
   });
 }

@@ -1684,6 +1684,23 @@ curl -sS "http://127.0.0.1:22801/api/v1/pipelines/$(printf '%s' "$PIPELINE" | jq
 
 > **Security note:** auth/RBAC enforcement включается только при непустом `CICD_AUTH_SECRET`. Без него все endpoints ниже работают в trusted-network режиме; с ним применяются JWT/PAT, scoped PAT, session-bound access invalidation, refresh cookie + CSRF для browser flow, session-family reuse revocation, route roles и project memberships для project-owned ресурсов. Tenant isolation, service-account tokens и scoped Git credentials ещё target.
 
+### Страницы ресурсов
+
+GET списков раннеров, секретов, артефактов, окружений, деплоев окружения
+и расписаний возвращает объект `{items, total}`. Параметры `limit` и `offset`
+задают порцию, `q` задаёт поиск. `total` содержит число записей в области
+текущего маршрута с учётом всех фильтров. Итог сохраняется для смещения за
+границей выдачи. Порция и итог читаются из одного снимка PostgreSQL.
+
+| Список | Дополнительные фильтры |
+| --- | --- |
+| Раннеры | `status` |
+| Секреты | `exact_key` |
+| Артефакты | `status` |
+| Окружения | `status`, `id`, `exclude_workspace_targets` |
+| Деплои окружения | `confirmed` |
+| Расписания | Поиск по выражению cron и Git ref через `q` |
+
 ### Runners
 
 | Метод | Путь | Назначение |
@@ -2058,7 +2075,7 @@ retry возвращают `409` без новой attempt/queue. Умерший
 
 | Метод | Путь | Body / результат |
 |---|---|---|
-| GET | `/runners` | Список `{id,name,tags,status,last_seen_at,created_at}` |
+| GET | `/runners` | Страница раннеров `{items,total}` |
 | POST | `/runners` | `{name, tags?}` → инвентарная запись со `status=offline`, `last_seen_at=null` до первого heartbeat |
 | DELETE | `/runners/{runner_id}` | Удаляет registry-запись |
 

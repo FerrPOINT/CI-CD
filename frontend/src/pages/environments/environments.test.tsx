@@ -153,13 +153,14 @@ function resourcePage<Row extends ListRow>(rows: Row[], params: URLSearchParams)
   const q = params.get('q')?.toLowerCase() ?? '';
   const status = params.get('status');
   const id = params.get('id');
-  return rows.filter((row) =>
+  const matches = rows.filter((row) =>
     (!id || row.id === id) &&
     (!status || row.status === status) &&
     (params.get('exclude_workspace_targets') !== 'true' || row.purpose !== 'workspace_target') &&
     (params.get('confirmed') !== 'true' || Boolean(row.runtime_receipt?.receipt)) &&
     `${row.name ?? ''} ${row.git_ref ?? ''} ${row.url ?? ''}`.toLowerCase().includes(q)
-  ).slice(offset, offset + limit);
+  );
+  return { items: matches.slice(offset, offset + limit), total: matches.length };
 }
 
 function json(value: unknown): Promise<Response> {
