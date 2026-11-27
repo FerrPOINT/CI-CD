@@ -307,11 +307,18 @@ async fn run_inner(
     let mut guard = running.lock().await;
     if !retained
         && (!image_build_attempt_active(pool, lease).await?
-            || !authorize_embedded_dispatch(pool, lease, RunnerMode::Kubernetes)
-                .await
-                .map_err(ApiError::internal)?
             || until.is_some_and(|v| std::time::Instant::now() >= v))
     {
+        return Ok(ExecutionOutcome::Held);
+    }
+    if !retained
+        && !authorize_embedded_dispatch(pool, lease, RunnerMode::Kubernetes, None)
+            .await
+            .map_err(ApiError::internal)?
+    {
+        return Ok(ExecutionOutcome::Finished);
+    }
+    if !retained && until.is_some_and(|v| std::time::Instant::now() >= v) {
         return Ok(ExecutionOutcome::Held);
     }
     guard.insert(job.id, reservation);

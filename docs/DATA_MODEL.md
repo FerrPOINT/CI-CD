@@ -795,6 +795,7 @@ Durable ledger владения execution attempt. Текущий MVP испол
 | `acknowledged_at` | TIMESTAMPTZ | NULL | — | Время успешного ack |
 | `cancel_requested_at` | TIMESTAMPTZ | NULL | — | Сохранённый запрос остановки исполнения. Embedded runner подтверждает итог в `completion_received_at` после остановки или проверки отсутствия запуска. |
 | `embedded_dispatch` | TEXT | NULL | — | `pending` до допуска, затем `docker`, `kubernetes` или `host`. NULL у внешних и исторических leases. |
+| `host_process` | JSONB | NULL | — | Идентичность группы Linux для локального режима `host`. Включает boot ID, PID namespace и PGID. |
 | `runner_protocol_version` | INTEGER | NULL | — | Версия runner protocol, выдавшего lease |
 
 **CHECK constraints:** active lease не имеет `completed_at`/`terminal_status`; terminal lease обязан иметь `completed_at`.

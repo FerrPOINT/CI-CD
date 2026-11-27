@@ -28,6 +28,9 @@ mod image_build_admission_tests;
 #[path = "runner_kubernetes.rs"]
 mod kubernetes;
 
+#[path = "runner_host.rs"]
+pub(crate) mod host;
+
 #[cfg(all(test, feature = "integration"))]
 #[path = "runner_image_build_terminal_tests.rs"]
 mod image_build_terminal_tests;
@@ -518,6 +521,7 @@ pub(crate) async fn authorize_embedded_dispatch(
     pool: &PgPool,
     lease: &EmbeddedJobLease,
     mode: RunnerMode,
+    host_process: Option<&host::HostIdentity>,
 ) -> Result<bool, sqlx::Error> {
     let mode = match mode {
         RunnerMode::Docker => "docker",
@@ -525,7 +529,7 @@ pub(crate) async fn authorize_embedded_dispatch(
         RunnerMode::HostShell => "host",
     };
     let updated = sqlx::query(
-        "UPDATE job_leases SET embedded_dispatch=$4
+        "UPDATE job_leases SET embedded_dispatch=$4, host_process=$5
          WHERE id=$1 AND attempt_id=$2 AND generation=$3 AND lease_status='active'
            AND lease_expires_at > clock_timestamp()
            AND embedded_dispatch='pending' AND cancel_requested_at IS NULL",
@@ -534,6 +538,7 @@ pub(crate) async fn authorize_embedded_dispatch(
     .bind(lease.attempt_id)
     .bind(lease.generation)
     .bind(mode)
+    .bind(host_process.map(sqlx::types::Json))
     .execute(pool)
     .await?;
     Ok(updated.rows_affected() == 1)
@@ -573,20 +578,59 @@ async fn reconcile_undispatched_cancellations(
             }
             Ok(false) => {}
         }
-        sqlx::query(
-            "UPDATE job_leases SET lease_status='canceled',terminal_status='canceled',
-             completed_at=COALESCE(completed_at,now()),
-             acknowledged_at=COALESCE(acknowledged_at,now()),
-             completion_received_at=COALESCE(completion_received_at,now())
-             WHERE id=$1 AND job_id=$2 AND attempt_id=$3 AND runner_id IS NULL
-                AND lease_status='active' AND cancel_requested_at IS NOT NULL
-                AND embedded_dispatch='pending'",
-        )
-        .bind(lease)
-        .bind(job)
-        .bind(attempt)
-        .execute(pool)
-        .await?;
+        confirm_embedded_cancellation(pool, lease, job, attempt, "pending").await?;
+    }
+    Ok(())
+}
+
+async fn confirm_embedded_cancellation(
+    pool: &PgPool,
+    lease: Uuid,
+    job: Uuid,
+    attempt: Uuid,
+    dispatch: &str,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE job_leases SET lease_status='canceled',terminal_status='canceled',
+         completed_at=COALESCE(completed_at,now()),
+         acknowledged_at=COALESCE(acknowledged_at,now()),
+         completion_received_at=COALESCE(completion_received_at,now())
+         WHERE id=$1 AND job_id=$2 AND attempt_id=$3 AND runner_id IS NULL
+           AND lease_status IN ('active','canceled') AND cancel_requested_at IS NOT NULL
+           AND embedded_dispatch=$4 AND completion_received_at IS NULL",
+    )
+    .bind(lease)
+    .bind(job)
+    .bind(attempt)
+    .bind(dispatch)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+async fn reconcile_host_cancellations(
+    pool: &PgPool,
+    running: &RunningJobs,
+) -> Result<(), sqlx::Error> {
+    let pending: Vec<(Uuid, Uuid, Uuid, sqlx::types::Json<host::HostIdentity>)> = sqlx::query_as(
+        "SELECT id,job_id,attempt_id,host_process FROM job_leases
+         WHERE embedded_dispatch='host' AND cancel_requested_at IS NOT NULL
+           AND lease_status IN ('active','canceled') AND completion_received_at IS NULL",
+    )
+    .fetch_all(pool)
+    .await?;
+    for (lease, job, attempt, identity) in pending {
+        match identity.stopped() {
+            Ok(true) => {
+                if confirm_embedded_cancellation(pool, lease, job, attempt, "host").await? {
+                    release_recovered_reservation(running, job, attempt).await;
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%job, %attempt, %error, "host termination readback unavailable");
+            }
+        }
     }
     Ok(())
 }
@@ -1444,7 +1488,7 @@ async fn run_job_inner(
         .await
         {
             Ok(Some(remote)) => Some(remote),
-            Ok(None) => return Ok(ExecutionOutcome::Held),
+            Ok(None) => return Ok(ExecutionOutcome::Finished),
             Err(_) if deployment.is_some() => return Ok(ExecutionOutcome::Held),
             Err(error) => {
                 return Err(ApiError::bad_request(mask_secrets(
@@ -1587,12 +1631,22 @@ async fn run_job_inner(
     if task_until.is_some_and(|until| std::time::Instant::now() >= until) {
         return Ok(ExecutionOutcome::Held);
     }
+    let mut host_process = if config.mode == RunnerMode::HostShell {
+        Some(host::HostProcess::prepare(&mut child).map_err(|err| ApiError::internal(err.into()))?)
+    } else {
+        None
+    };
     if remote_job.is_none()
-        && !authorize_embedded_dispatch(&pool, &lease, config.mode)
+        && !authorize_embedded_dispatch(
+            &pool,
+            &lease,
+            config.mode,
+            host_process.as_ref().map(host::HostProcess::identity),
+        )
             .await
             .map_err(ApiError::internal)?
     {
-        return Ok(ExecutionOutcome::Held);
+        return Ok(ExecutionOutcome::Finished);
     }
     if task_until.is_some_and(|until| std::time::Instant::now() >= until) {
         return Ok(ExecutionOutcome::Held);
@@ -1704,6 +1758,9 @@ async fn run_job_inner(
             if confirmed_process_exit(child.wait().await, job_id, attempt_id).is_none() {
                 return Ok(ExecutionOutcome::Held);
             }
+            if let Some(process) = &mut host_process {
+                process.stop().await.map_err(|err| ApiError::internal(err.into()))?;
+            }
             if let Some(build) = &image_build {
                 let _ = build.complete(crate::runner_image_build::BuildExit::TimedOut).await;
                 append_attempt_log(&pool, job_id, attempt_id,
@@ -1763,6 +1820,9 @@ async fn run_job_inner(
         }
         return Ok(ExecutionOutcome::Held);
     };
+    if let Some(process) = &mut host_process {
+        process.stop().await.map_err(|err| ApiError::internal(err.into()))?;
+    }
     if canceled || embedded_cancellation_requested(&pool, &lease).await? {
         if let Some(build) = &image_build {
             let _ = build
@@ -2636,6 +2696,7 @@ async fn reconcile_runtime_state_with_config(
 
     if let Some(running) = running {
         reconcile_undispatched_cancellations(pool, config, running).await?;
+        reconcile_host_cancellations(pool, running).await?;
     }
     crate::platform::reconcile_deployment_results(pool, running).await?;
     Ok(())

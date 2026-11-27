@@ -1250,6 +1250,7 @@ impl RemoteJob {
                 pool,
                 lease,
                 crate::config::RunnerMode::Docker,
+                None,
             )
             .await
             .map_err(io::Error::other)?
