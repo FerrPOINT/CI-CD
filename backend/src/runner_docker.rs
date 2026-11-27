@@ -1884,6 +1884,7 @@ async fn reconcile_at(
                 Some("prepared" | "execution-started" | "execution-stopped" | "cleanup-required")
             ) || journal["project"] != project
                 || journal["daemon_id"].as_str().is_none_or(str::is_empty)
+                || journal["owner"].as_str().is_none_or(str::is_empty)
                 || journal["stopped"].as_bool().is_none()
                 || journal["manifest"].as_str() != manifest_path.to_str()
                 || manifest["name"] != project
@@ -1919,8 +1920,9 @@ async fn reconcile_at(
         let client = Client::from_env().map_err(sqlx::Error::Io)?;
         client.verify().await.map_err(sqlx::Error::Io)?;
         if journal["daemon_id"] != client.daemon_id {
-            tracing::warn!(job_id = %id, attempt_id = %attempt, "Compose recovery endpoint differs; attempt held");
-            continue;
+            return Err(sqlx::Error::Io(invalid(
+                "journal endpoint ownership differs",
+            )));
         }
         let deployment_witness =
             crate::runner_image_build::workspace_deploy::read_observation(&directory)
@@ -2468,11 +2470,17 @@ mod tests {
             serde_json::to_vec(&manifest).unwrap(),
         )
         .unwrap();
+        let without_owner = serde_json::to_vec(&json!({
+            "phase": "prepared",
+            "stopped": false,
+            "daemon_id": "daemon",
+            "project": manifest["name"],
+            "manifest": directory.join("compose.json"),
+        }))
+        .unwrap();
+        std::fs::write(&journal, &without_owner).unwrap();
         reconcile_at(root.path(), &pool, None).await.unwrap();
-        assert_eq!(
-            std::fs::read(journal).unwrap(),
-            br#"{"phase":"prepared","stopped":false}"#,
-        );
+        assert_eq!(std::fs::read(journal).unwrap(), without_owner);
     }
 
     #[tokio::test]
