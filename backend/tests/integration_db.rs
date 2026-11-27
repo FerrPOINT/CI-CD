@@ -5060,8 +5060,8 @@ async fn cancel_pipeline_marks_open_attempts_canceled() {
     .expect("insert running attempt");
     sqlx::query(
         "INSERT INTO job_leases \
-         (id, job_id, attempt_id, runner_name, lease_status, generation, lease_expires_at) \
-         VALUES ($1, $2, $3, 'embedded', 'active', 1, now() + interval '10 minutes')",
+         (id, job_id, attempt_id, runner_name, lease_status, generation, lease_expires_at, embedded_dispatch) \
+         VALUES ($1, $2, $3, 'embedded', 'active', 1, now() + interval '10 minutes', 'docker')",
     )
     .bind(running_lease_id)
     .bind(running_job_id)
@@ -5257,6 +5257,54 @@ async fn cancel_pipeline_marks_open_attempts_canceled() {
     .await
     .expect("count canceled queue rows");
     assert_eq!(canceled_queue_rows, 2);
+
+    // A replacement without the original executor may confirm only a lease
+    // whose dispatch was never authorized.
+    let pending_lease_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO job_leases
+         (id, job_id, attempt_id, runner_name, generation, lease_expires_at, cancel_requested_at, embedded_dispatch)
+         VALUES ($1,$2,$3,'embedded',1,now(),now(),'pending')",
+    )
+    .bind(pending_lease_id)
+    .bind(queued_job_id)
+    .bind(queued_attempt_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut config =
+        cicd::runner::RuntimeRunnerConfig::from_config(&cicd::config::RuntimeConfig::test_default());
+    config.mode = cicd::config::RunnerMode::HostShell;
+    let worker = tokio::spawn(cicd::runner::supervisor_loop_with_config(
+        pool.clone(),
+        Default::default(),
+        config,
+    ));
+    let confirmed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let done = sqlx::query_scalar::<_, bool>(
+                "SELECT lease_status='canceled' AND completion_received_at IS NOT NULL
+                 FROM job_leases WHERE id=$1",
+            )
+            .bind(pending_lease_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if done {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    worker.abort();
+    let _ = worker.await;
+    assert!(confirmed.is_ok(), "never-authorized dispatch was not closed");
+    assert_eq!(
+        state().await[4]["completion_received_at"],
+        serde_json::Value::Null,
+        "Docker dispatch must still wait for native stop proof"
+    );
 
     fixture_cleanup::projects(&pool).await;
 }

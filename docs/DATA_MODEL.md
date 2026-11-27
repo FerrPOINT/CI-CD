@@ -151,6 +151,12 @@ reservation → pipeline → jobs. Слоты других jobs сохраняю
 остаётся активным до наблюдения остановки или подтверждения отсутствия запуска.
 Восстановление читает существующий журнал адаптера и записывает подтверждение
 в `completion_received_at`.
+Embedded lease создаётся с `embedded_dispatch='pending'`. До первого эффекта
+адаптер записывает свой режим в ту же lease одним условным UPDATE. Принятая
+отмена блокирует UPDATE и запуск. После допуска остановку подтверждает
+исходный адаптер с журналом этой попытки. Отсутствие журнала в другом режиме
+или на новом томе не подтверждает остановку. Для старых leases с NULL допуск
+считается неизвестным.
 
 Docker создаёт job-контейнер без запуска и передаёт точный ID команде запуска.
 При остановке адаптер удаляет остановленный job-контейнер по этому ID, чтобы
@@ -788,6 +794,7 @@ Durable ledger владения execution attempt. Текущий MVP испол
 | `ack_deadline` | TIMESTAMPTZ | NULL | — | Deadline подтверждения lease external runner-ом |
 | `acknowledged_at` | TIMESTAMPTZ | NULL | — | Время успешного ack |
 | `cancel_requested_at` | TIMESTAMPTZ | NULL | — | Сохранённый запрос остановки исполнения. Embedded runner подтверждает итог в `completion_received_at` после остановки или проверки отсутствия запуска. |
+| `embedded_dispatch` | TEXT | NULL | — | `pending` до допуска, затем `docker`, `kubernetes` или `host`. NULL у внешних и исторических leases. |
 | `runner_protocol_version` | INTEGER | NULL | — | Версия runner protocol, выдавшего lease |
 
 **CHECK constraints:** active lease не имеет `completed_at`/`terminal_status`; terminal lease обязан иметь `completed_at`.

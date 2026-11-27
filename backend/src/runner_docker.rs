@@ -1136,36 +1136,37 @@ fn deployment_containers(
 }
 
 impl RemoteJob {
-    pub(crate) async fn prepare(id: Uuid, attempt: Uuid, workspace: &Path) -> io::Result<Self> {
-        Self::prepare_inner(id, attempt, workspace, None).await
-    }
-
-    pub(crate) async fn prepare_deployment(
+    pub(crate) async fn prepare(
         id: Uuid,
-        attempt: Uuid,
+        lease: &crate::runner::EmbeddedJobLease,
         workspace: &Path,
-        deployment: &crate::runner_image_build::workspace_deploy::PreparedDeployment,
+        deployment: Option<&crate::runner_image_build::workspace_deploy::PreparedDeployment>,
         pool: &sqlx::PgPool,
         config: &crate::runner::RuntimeRunnerConfig,
-    ) -> io::Result<Self> {
+    ) -> io::Result<Option<Self>> {
+        let preparation = Self::prepare_inner(id, lease, workspace, deployment, pool);
+        let Some(deployment) = deployment else {
+            return preparation.await;
+        };
         let until = deployment
             .effect_deadline(pool, config)
             .await
             .map_err(|_| invalid("task preparation authority unavailable"))?;
-        tokio::time::timeout_at(
-            tokio::time::Instant::from_std(until),
-            Self::prepare_inner(id, attempt, workspace, Some(deployment)),
-        )
-        .await
-        .map_err(|_| invalid("deployment preparation outcome unknown; original journal retained"))?
+        tokio::time::timeout_at(tokio::time::Instant::from_std(until), preparation)
+            .await
+            .map_err(|_| {
+                invalid("deployment preparation outcome unknown; original journal retained")
+            })?
     }
 
     async fn prepare_inner(
         id: Uuid,
-        attempt: Uuid,
+        lease: &crate::runner::EmbeddedJobLease,
         workspace: &Path,
         deployment: Option<&crate::runner_image_build::workspace_deploy::PreparedDeployment>,
-    ) -> io::Result<Self> {
+        pool: &sqlx::PgPool,
+    ) -> io::Result<Option<Self>> {
+        let attempt = lease.attempt_id;
         let client = Client::from_env()?;
         client.verify().await?;
         shared_sources(&client).await?;
@@ -1245,6 +1246,16 @@ impl RemoteJob {
                 }
             }
             job.save_manifest().await?;
+            if !crate::runner::authorize_embedded_dispatch(
+                pool,
+                lease,
+                crate::config::RunnerMode::Docker,
+            )
+            .await
+            .map_err(io::Error::other)?
+            {
+                return Ok(false);
+            }
             job.compose(&["up", "-d", "--no-build", "--pull", "never", "transfer"])
                 .await?;
             let parent = workspace
@@ -1269,11 +1280,10 @@ impl RemoteJob {
                     "/cache",
                 ])
                 .await?;
-            Ok::<_, io::Error>(())
+            Ok::<_, io::Error>(true)
         }
         .await;
-        prepared?;
-        Ok(job)
+        Ok(prepared?.then_some(job))
     }
 
     async fn initialize_data_volumes(

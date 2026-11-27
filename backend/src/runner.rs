@@ -49,9 +49,9 @@ pub enum ExecutionReservation {
 }
 
 #[derive(Debug)]
-struct EmbeddedJobLease {
+pub(crate) struct EmbeddedJobLease {
     id: Uuid,
-    attempt_id: Uuid,
+    pub(crate) attempt_id: Uuid,
     generation: i64,
 }
 
@@ -337,7 +337,8 @@ async fn claim_embedded_job_lease(
                 runner_name,
                 lease_status,
                 generation,
-                lease_expires_at
+                lease_expires_at,
+                embedded_dispatch
             )
             SELECT
                 $2,
@@ -346,7 +347,8 @@ async fn claim_embedded_job_lease(
                 'embedded',
                 'active',
                 next_generation.generation,
-                now() + ((q.lease_ttl_seconds + 60) * interval '1 second')
+                now() + ((q.lease_ttl_seconds + 60) * interval '1 second'),
+                'pending'
             FROM queue_row q
             CROSS JOIN claimed_attempt
             CROSS JOIN next_generation
@@ -512,17 +514,40 @@ async fn wait_for_embedded_cancellation(pool: &PgPool, lease: &EmbeddedJobLease)
     }
 }
 
-async fn reconcile_cancellations_without_native_custody(
+pub(crate) async fn authorize_embedded_dispatch(
+    pool: &PgPool,
+    lease: &EmbeddedJobLease,
+    mode: RunnerMode,
+) -> Result<bool, sqlx::Error> {
+    let mode = match mode {
+        RunnerMode::Docker => "docker",
+        RunnerMode::Kubernetes => "kubernetes",
+        RunnerMode::HostShell => "host",
+    };
+    let updated = sqlx::query(
+        "UPDATE job_leases SET embedded_dispatch=$4
+         WHERE id=$1 AND attempt_id=$2 AND generation=$3 AND lease_status='active'
+           AND lease_expires_at > clock_timestamp()
+           AND embedded_dispatch='pending' AND cancel_requested_at IS NULL",
+    )
+    .bind(lease.id)
+    .bind(lease.attempt_id)
+    .bind(lease.generation)
+    .bind(mode)
+    .execute(pool)
+    .await?;
+    Ok(updated.rows_affected() == 1)
+}
+
+async fn reconcile_undispatched_cancellations(
     pool: &PgPool,
     config: &RuntimeRunnerConfig,
     running: &RunningJobs,
 ) -> Result<(), sqlx::Error> {
-    if config.mode == RunnerMode::HostShell {
-        return Ok(());
-    }
     let pending: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
         "SELECT id,job_id,attempt_id FROM job_leases WHERE runner_id IS NULL AND runner_name='embedded'
-         AND lease_token_hash IS NULL AND lease_status='active' AND cancel_requested_at IS NOT NULL",
+          AND lease_token_hash IS NULL AND lease_status='active' AND cancel_requested_at IS NOT NULL
+          AND embedded_dispatch='pending'",
     )
     .fetch_all(pool)
     .await?;
@@ -530,15 +555,15 @@ async fn reconcile_cancellations_without_native_custody(
         if running.lock().await.contains_key(&job) {
             continue;
         }
-        // Both adapters record protected custody before sending a native
-        // effect. If custody remains, its adapter still owns confirmation.
+        // Pending means the lease fenced every native effect. Let the adapter
+        // close any prepared journal before releasing the cancellation.
         let held = match config.mode {
             RunnerMode::Docker => crate::runner_docker::retry_unconfirmed(job, attempt).await,
             RunnerMode::Kubernetes => {
                 crate::execution::kubernetes::retry_unconfirmed(&workspace_root(config), attempt)
                     .map_err(std::io::Error::other)
             }
-            RunnerMode::HostShell => unreachable!(),
+            RunnerMode::HostShell => Ok(false),
         };
         match held {
             Ok(true) => continue,
@@ -554,7 +579,8 @@ async fn reconcile_cancellations_without_native_custody(
              acknowledged_at=COALESCE(acknowledged_at,now()),
              completion_received_at=COALESCE(completion_received_at,now())
              WHERE id=$1 AND job_id=$2 AND attempt_id=$3 AND runner_id IS NULL
-               AND lease_status='active' AND cancel_requested_at IS NOT NULL",
+                AND lease_status='active' AND cancel_requested_at IS NOT NULL
+                AND embedded_dispatch='pending'",
         )
         .bind(lease)
         .bind(job)
@@ -1407,25 +1433,26 @@ async fn run_job_inner(
     };
 
     let mut remote_job = if image_build.is_none() && config.mode == RunnerMode::Docker {
-        Some(if let Some(deployment) = &deployment {
-            match crate::runner_docker::RemoteJob::prepare_deployment(
-                job_id, attempt_id, &workspace, deployment, &pool, config,
-            )
-            .await
-            {
-                Ok(remote) => remote,
-                Err(_) => return Ok(ExecutionOutcome::Held),
+        match crate::runner_docker::RemoteJob::prepare(
+            job_id,
+            &lease,
+            &workspace,
+            deployment.as_ref(),
+            &pool,
+            config,
+        )
+        .await
+        {
+            Ok(Some(remote)) => Some(remote),
+            Ok(None) => return Ok(ExecutionOutcome::Held),
+            Err(_) if deployment.is_some() => return Ok(ExecutionOutcome::Held),
+            Err(error) => {
+                return Err(ApiError::bad_request(mask_secrets(
+                    &format!("runner: isolated Docker preparation failed: {error}"),
+                    &masks,
+                )));
             }
-        } else {
-            crate::runner_docker::RemoteJob::prepare(job_id, attempt_id, &workspace)
-                .await
-                .map_err(|error| {
-                    ApiError::bad_request(mask_secrets(
-                        &format!("runner: isolated Docker preparation failed: {error}"),
-                        &masks,
-                    ))
-                })?
-        })
+        }
     } else {
         None
     };
@@ -1556,6 +1583,16 @@ async fn run_job_inner(
             config.keep_workspace,
         )
         .await);
+    }
+    if task_until.is_some_and(|until| std::time::Instant::now() >= until) {
+        return Ok(ExecutionOutcome::Held);
+    }
+    if remote_job.is_none()
+        && !authorize_embedded_dispatch(&pool, &lease, config.mode)
+            .await
+            .map_err(ApiError::internal)?
+    {
+        return Ok(ExecutionOutcome::Held);
     }
     if task_until.is_some_and(|until| std::time::Instant::now() >= until) {
         return Ok(ExecutionOutcome::Held);
@@ -2598,7 +2635,7 @@ async fn reconcile_runtime_state_with_config(
     }
 
     if let Some(running) = running {
-        reconcile_cancellations_without_native_custody(pool, config, running).await?;
+        reconcile_undispatched_cancellations(pool, config, running).await?;
     }
     crate::platform::reconcile_deployment_results(pool, running).await?;
     Ok(())
