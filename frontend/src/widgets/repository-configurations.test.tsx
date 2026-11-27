@@ -71,6 +71,9 @@ it("keeps management forms closed until requested and shows the single page", as
   await mount();
   await screen.findByText("Build");
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual([
+    expect.stringMatching(/^\/catalog\/repositories\/repo\/delivery-configs\?limit=\d+&offset=0&search=$/),
+  ]);
   const navigation = screen.getByRole("navigation", { name: "Страницы CI-конфигураций" });
   expect(navigation).toHaveTextContent("Страница 1 из 1");
   expect(screen.getByRole("button", { name: "Далее" })).toBeDisabled();

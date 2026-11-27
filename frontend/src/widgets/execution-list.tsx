@@ -77,6 +77,7 @@ export function ExecutionList({
     key: ["executions", namespace?.registry_instance_id, namespace?.namespace_id, repositoryId, deployment, query.toString(), view, preview],
     anchor: offset,
     rowHeight: 76,
+    measureRows: !preview,
     rowLimit: preview ? 5 : 100,
     load: (limit, offset, signal) => {
       const page = new URLSearchParams(query);
@@ -88,12 +89,12 @@ export function ExecutionList({
     },
     retainOnRefreshFailure: !view,
     isActive: (row) => ["queued", "running", "pending"].includes(row.status),
-    onOffsetChange: (offset) => setParams((current) => {
+    onOffsetChange: (offset, replace) => setParams((current) => {
       const next = new URLSearchParams(current);
       if (offset) next.set("offset", String(offset));
       else next.delete("offset");
       return next;
-    }),
+    }, { replace }),
   });
   const emptyConfigurations = useQuery({
     queryKey: [
@@ -276,7 +277,11 @@ export function ExecutionList({
           />
         </DialogContent>
       </Dialog>
-      <div ref={resultsRef} className="flex flex-col gap-3" style={{ minHeight: preview ? undefined : minHeight }}>
+      <div ref={resultsRef} className="flex flex-col gap-3" style={{ height: preview ? undefined : minHeight }}>
+      <div
+        data-page-viewport={!preview || undefined}
+        className={preview || list.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}
+      >
       {(list.unavailable || list.refreshError) && (
         <Notice
           role="alert"
@@ -307,7 +312,7 @@ export function ExecutionList({
           <>
             {!!list.items.length && (
               <ResourceList asChild variant="bordered" density="comfortable">
-                <ul>
+                <ul data-page-rows={!preview || undefined}>
                   {list.items.map((row) => {
                     const target = deployment
                       ? `/delivery-configs/${row.configuration_id}/environments?environment_id=${row.environment_id}&deployment_id=${row.id}`
@@ -459,18 +464,20 @@ export function ExecutionList({
                 action={!preview ? emptyAction : undefined}
               />
             )}
-            {!preview && (
-              <AdaptivePageNavigation
-                className="mt-auto"
-                {...list.navigation}
-                label="Страницы запусков"
-                previousLabel="Назад"
-                nextLabel="Далее"
-                hideSinglePage
-              />
-            )}
           </>
         )
+      )}
+      </div>
+      {!preview && display && (list.total > 0 || list.navigation.mobile) && (
+        <AdaptivePageNavigation
+          className="shrink-0"
+          {...list.navigation}
+          compact
+          summary={`Найдено ${list.total}`}
+          label={deployment ? "Страницы деплоев" : "Страницы пайплайнов"}
+          previousLabel="Назад"
+          nextLabel="Далее"
+        />
       )}
       </div>
     </section>

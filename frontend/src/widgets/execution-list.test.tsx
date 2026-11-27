@@ -30,14 +30,21 @@ function HistoryProbe() {
     </>
   );
 }
-function mount(deployment = false, suffix = "", preview = false, scoped = true) {
+function mount(
+  deployment = false,
+  suffix = "",
+  preview = false,
+  scoped = true,
+  previousEntry?: string,
+) {
+  const start = scoped ? initial : initial.replace("view_projects=none&", "");
   render(
     <QueryClientProvider
       client={
         new QueryClient({ defaultOptions: { queries: { retry: false } } })
       }
     >
-      <MemoryRouter initialEntries={[(scoped ? initial : initial.replace("view_projects=none&", "")) + suffix]}>
+      <MemoryRouter initialEntries={previousEntry ? [previousEntry, start + suffix] : [start + suffix]}>
         <HistoryProbe />
         <ExecutionList
           namespace={namespace}
@@ -192,6 +199,34 @@ it("overview preview requests five rows and omits filters and pagination", async
   expect(
     screen.queryByRole("button", { name: "Далее" }),
   ).not.toBeInTheDocument();
+});
+
+it("replaces an expired page in history and keeps the execution filters", async () => {
+  vi.mocked(api).mockImplementation(async (path) => {
+    const offset = Number(new URL(path, "http://localhost").searchParams.get("offset"));
+    return {
+      total: 24,
+      items: path.includes("/pipelines?") && offset < 24 ? [{
+        namespace,
+        id: `run-${offset}`,
+        repository_id: "repo",
+        repository_name: "project/api",
+        configuration_id: "config",
+        configuration_name: "Build",
+        status: "success",
+        git_ref: "main",
+        created_at: "2026-10-10T00:00:00Z",
+      }] : [],
+    };
+  });
+  mount(false, "&status=success&offset=999", false, true, initial + "&git_ref=previous");
+  await screen.findByRole("link", { name: /Пайплайн #run-/ });
+  const location = screen.getByTestId("location");
+  expect(location).toHaveTextContent("status=success");
+  expect(location).toHaveTextContent("offset=23");
+  expect(screen.getByRole("navigation", { name: "Страницы пайплайнов" })).toHaveTextContent("Найдено 24");
+  fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
+  await waitFor(() => expect(location).toHaveTextContent("git_ref=previous"));
 });
 
 it.each([

@@ -1,5 +1,6 @@
 import { RequireAdministrator } from "@pdlc/ui/auth";
 import { useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ResourceListDescription,
@@ -24,7 +25,7 @@ import {
   Notice,
   TextLink,
 } from "@pdlc/ui/ui";
-import { useSessionCommand } from "@pdlc/ui/lib";
+import { useSessionCommand, useViewSearch } from "@pdlc/ui/lib";
 import { api, ApiError } from "@/api/client";
 import { catalogErrorMessage } from "@/api/catalog-errors";
 import { listConfigurations, type Configuration } from "@/api/workspaces";
@@ -50,15 +51,28 @@ function AdministrativeRepositoryConfigurations({
   writable: boolean;
 }) {
   const { session } = useAuth();
-  const [offset, setOffset] = useState(0);
+  const journal = useSessionCommand<Command>(
+    `forge:config:${session?.subject}:${repositoryId}`,
+  );
+  const [management, setManagement] = useState<
+    "create" | "attach" | "push" | null
+  >(() => (journal.command ? "create" : null));
+  const [params, setParams] = useSearchParams();
+  const view = useViewSearch();
+  const requestedOffset = Number(params.get("offset"));
   const { ref: listRef, minHeight, ...configs } = useOffsetResults({
-    key: ["delivery-configurations", repositoryId],
-    anchor: offset,
+    key: ["delivery-configurations", repositoryId, view],
+    anchor: Number.isSafeInteger(requestedOffset) ? Math.max(0, requestedOffset) : 0,
     rowHeight: 72,
     measureRows: true,
-    onOffsetChange: setOffset,
+    onOffsetChange: (offset, replace) => setParams((current) => {
+      const next = new URLSearchParams(current);
+      if (offset) next.set("offset", String(offset));
+      else next.delete("offset");
+      return next;
+    }, { replace }),
     load: (limit, offset, signal) =>
-      listConfigurations(repositoryId, limit, offset, "", "", signal),
+      listConfigurations(repositoryId, limit, offset, "", view, signal),
   });
   const [unboundOffset, setUnboundOffset] = useState(0);
   const [unboundSearch, setUnboundSearch] = useState("");
@@ -69,6 +83,7 @@ function AdministrativeRepositoryConfigurations({
       unboundOffset,
       unboundSearch,
     ],
+    enabled: writable && management === "attach",
     queryFn: ({ signal }) =>
       listConfigurations(
         undefined,
@@ -85,30 +100,26 @@ function AdministrativeRepositoryConfigurations({
   const [choiceOffset, setChoiceOffset] = useState(0);
   const choices = useQuery({
     queryKey: ["push-config-choices", repositoryId, search, choiceOffset],
+    enabled: writable && management === "push",
     queryFn: ({ signal }) =>
       listConfigurations(repositoryId, 50, choiceOffset, search, "", signal),
   });
   const push = useQuery({
     queryKey: ["push-config", repositoryId],
+    enabled: writable && management === "push",
     queryFn: ({ signal }) =>
       api<components["schemas"]["PushConfig"]>(
         `/catalog/repositories/${repositoryId}/push-config`,
         { signal },
       ),
   });
-  const journal = useSessionCommand<Command>(
-    `forge:config:${session?.subject}:${repositoryId}`,
-  );
-  const [management, setManagement] = useState<
-    "create" | "attach" | "push" | null
-  >(() => (journal.command ? "create" : null));
   const cache = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const selectedPush = pushDraft ?? push.data?.configuration_id ?? "";
   const selected = useQuery({
     queryKey: ["delivery-config-label", selectedPush],
-    enabled: !!selectedPush,
+    enabled: writable && management === "push" && !!selectedPush,
     queryFn: ({ signal }) =>
       api<Configuration>(`/delivery-configurations/${selectedPush}`, {
         signal,
@@ -116,7 +127,7 @@ function AdministrativeRepositoryConfigurations({
   });
   const selectedAttach = useQuery({
     queryKey: ["delivery-config-label", attachConfiguration],
-    enabled: !!attachConfiguration,
+    enabled: writable && management === "attach" && !!attachConfiguration,
     queryFn: ({ signal }) =>
       api<Configuration>(`/delivery-configurations/${attachConfiguration}`, {
         signal,
@@ -232,7 +243,16 @@ function AdministrativeRepositoryConfigurations({
           {configs.pending ? (
             <LoadingState message="Загружаем конфигурации…" />
           ) : configs.unavailable ? (
-            <Notice role="alert" tone="danger" appearance="inline">
+            <Notice
+              role="alert"
+              tone="danger"
+              appearance="inline"
+              actions={
+                <Button type="button" variant="outline" onClick={configs.retry}>
+                  Повторить
+                </Button>
+              }
+            >
               Конфигурации недоступны.
             </Notice>
           ) : (

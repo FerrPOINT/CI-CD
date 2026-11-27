@@ -90,10 +90,11 @@ export function useOffsetResults<
   const pageCount = total === undefined ? undefined : Math.max(1, Math.ceil(total / size));
   const lastOffset = pageCount === undefined ? undefined : (pageCount - 1) * size;
   useEffect(() => {
-    if (!mobile && lastOffset !== undefined && offset > lastOffset) {
-      onOffsetChange(lastOffset, true);
+    if (!mobile && total !== undefined && lastOffset !== undefined && offset > lastOffset) {
+      // Keep the last record visible when the measured page size changes.
+      onOffsetChange(Math.max(0, total - 1), true);
     }
-  }, [lastOffset, mobile, offset, onOffsetChange]);
+  }, [lastOffset, mobile, offset, onOffsetChange, total]);
   const items: Page["items"] = Array.from(
     new Map(
       pages.flatMap((page) => page.items).map((item) => [item.id, item]),
