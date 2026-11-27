@@ -1,14 +1,11 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useInfiniteQuery } from "@tanstack/react-query";
 import {
   Button,
   ResourceListDescription,
   EmptyState,
   ResourceListTitle,
   AdaptivePageNavigation,
-  usePageCapacity,
-  alignPageOffset,
   PageHeader,
   Input,
   ProjectAvatar,
@@ -18,62 +15,41 @@ import {
   LoadingState,
   ErrorState,
 } from "@pdlc/ui/ui";
-import { transportViewSelection, withNamespaceLocation } from "@pdlc/ui/lib";
-import { useViewSearch } from "@pdlc/ui/lib";
-import { ApiError, api } from "@/api/client";
-import { sessionRevision } from "@/api/auth";
+import { transportViewSelection, useViewSearch, withNamespaceLocation } from "@pdlc/ui/lib";
+import { api } from "@/api/client";
 import type { components } from "@/api/schema";
-import { workspaceLocation, workspacePath } from "@/api/workspaces";
+import { workspaceKey, workspaceLocation, workspacePath } from "@/api/workspaces";
+import { useOffsetResults } from "@/shared/lib/offset-results";
 import { WorkspaceLinks } from "@/widgets/workspace-links";
 export function SpacesPage() {
   const { t } = useTranslation();
   const [search, setSearch] = useState("");
   const view = useViewSearch();
-  const { ref: resultsRef, size, height, mobile, ready } = usePageCapacity(72, 100);
   const [page, setPage] = useState({ view, offset: 0 });
-  const offset = alignPageOffset(page.view === view ? page.offset : 0, size);
   const setOffset = (offset: number) => setPage({ view, offset });
-  const currentPage = offset / size + 1;
-  const catalog = useInfiniteQuery({
-    queryKey: [
-      "workspace-spaces",
-      sessionRevision(),
-      view,
-      search,
-      mobile,
-      mobile ? 0 : offset,
-      mobile ? 0 : size,
-    ],
-    enabled: ready,
-    initialPageParam: mobile ? 0 : offset,
-    queryFn: ({ pageParam, signal }) =>
-      api<components["schemas"]["WorkspaceSpacePage"]>(
+  const { ref: resultsRef, minHeight, ...catalog } = useOffsetResults({
+    key: ["workspace-spaces", "catalog", view, search],
+    anchor: page.view === view ? page.offset : 0,
+    rowHeight: 72,
+    measureRows: true,
+    onOffsetChange: setOffset,
+    load: async (limit, offset, signal) => {
+      const result = await api<components["schemas"]["WorkspaceSpacePage"]>(
         transportViewSelection(
-          `/workspace-spaces?limit=${size}&offset=${pageParam}&search=${encodeURIComponent(search)}`,
+          `/workspace-spaces?limit=${limit}&offset=${offset}&search=${encodeURIComponent(search)}`,
           view,
         ),
         { signal },
-      ),
-    getNextPageParam: (last, _pages, pageOffset) => {
-      const next = pageOffset + last.items.length;
-      return next > pageOffset && next < last.total ? next : undefined;
+      );
+      return {
+        ...result,
+        items: result.items.map((space) => ({
+          ...space,
+          id: workspaceKey(workspaceLocation(space)),
+        })),
+      };
     },
   });
-  const loadMoreError =
-    catalog.isFetchNextPageError &&
-    catalog.error instanceof ApiError &&
-    (catalog.error.kind === "network" || catalog.error.status >= 500);
-  const unavailable = catalog.isError && !loadMoreError;
-  const pending = catalog.isPending || (!mobile && catalog.isFetching);
-  const pages = unavailable || pending ? [] : (catalog.data?.pages ?? []);
-  const spaces = Array.from(
-    new Map(
-      pages
-        .flatMap((data) => data.items)
-        .map((space) => [workspacePath(workspaceLocation(space)), space]),
-    ).values(),
-  );
-  const total = pages[0]?.total ?? 0;
   return (
     <div className="space-y-5">
       <PageHeader
@@ -97,23 +73,27 @@ export function SpacesPage() {
       <div
         ref={resultsRef}
         className="flex flex-col"
-        style={{ minHeight: mobile ? undefined : height }}
+        style={{ height: minHeight }}
       >
-        {pending ? (
+        <div
+          data-page-viewport
+          className={catalog.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}
+        >
+        {catalog.pending ? (
           <LoadingState message="Загружаем пространства…" />
-        ) : unavailable ? (
+        ) : catalog.unavailable ? (
           <ErrorState
             message="Каталог пространств недоступен"
-            onRetry={() => void catalog.refetch()}
+            onRetry={catalog.retry}
           />
         ) : (
           <>
             <ResourceList asChild variant="bordered" density="comfortable">
-              <ul>
-                {spaces.map((space) => (
+              <ul data-page-rows={catalog.items.length > 0 || undefined}>
+                {catalog.items.map((space) => (
                   <ResourceListRow
                     asChild
-                    key={workspacePath(workspaceLocation(space))}
+                    key={space.id}
                   >
                     <li className="flex flex-wrap items-center gap-3">
                       <Link
@@ -179,34 +159,23 @@ export function SpacesPage() {
                 ))}
               </ul>
             </ResourceList>
-            {spaces.length === 0 && (
+            {catalog.items.length === 0 && (
               <EmptyState message="В каталоге Forge пока нет пространств." />
             )}
           </>
         )}
-        <div className="mt-auto">
+        </div>
+        {catalog.first && (catalog.total > 0 || catalog.navigation.mobile) && (
           <AdaptivePageNavigation
-            mobile={mobile}
-            page={mobile ? pages.length : currentPage}
-            hasNext={catalog.hasNextPage}
-            pending={catalog.isFetching}
-            loadMore={() => void catalog.fetchNextPage()}
-            loadMoreError={loadMoreError}
-            onPageChange={(nextPage) =>
-              setOffset((nextPage - 1) * size)
-            }
+            {...catalog.navigation}
+            className="shrink-0"
+            compact
             label="Страницы пространств"
             previousLabel="Назад"
             nextLabel="Далее"
-            summary={
-              pending
-                ? "Загрузка…"
-                : unavailable
-                  ? "Число пространств недоступно"
-                  : `Показано ${spaces.length} из ${total}`
-            }
+            summary={`Найдено ${catalog.total}`}
           />
-        </div>
+        )}
       </div>
     </div>
   );

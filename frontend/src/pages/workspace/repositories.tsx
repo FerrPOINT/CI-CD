@@ -55,13 +55,13 @@ export function WorkspaceRepositories({
       ? requestedOffset
       : 0;
   const search = params.get("repository_search") ?? "";
-  function setOffset(value: number) {
+  function setOffset(value: number, replace?: boolean) {
     setParams((current) => {
       const next = new URLSearchParams(current);
       if (value) next.set("repository_offset", String(value));
       else next.delete("repository_offset");
       return next;
-    });
+    }, { replace });
   }
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -193,7 +193,16 @@ export function WorkspaceRepositories({
           {repositories.pending ? (
             <LoadingState message="Загружаем репозитории…" />
           ) : repositories.unavailable ? (
-            <Notice role="alert" tone="danger" appearance="inline">
+            <Notice
+              role="alert"
+              tone="danger"
+              appearance="inline"
+              actions={
+                <Button type="button" variant="outline" onClick={repositories.retry}>
+                  Повторить
+                </Button>
+              }
+            >
               Каталог репозиториев недоступен.
             </Notice>
           ) : (

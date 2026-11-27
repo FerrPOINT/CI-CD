@@ -127,6 +127,7 @@ export function RepositoriesPage() {
             {...catalog.navigation}
             className="shrink-0"
             compact
+            summary={`Найдено ${catalog.total}`}
             label="Страницы репозиториев"
             previousLabel="Назад"
             nextLabel="Далее"
