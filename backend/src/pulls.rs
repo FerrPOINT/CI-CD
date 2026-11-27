@@ -362,12 +362,24 @@ pub struct CompareParams {
 
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct DiffResult {
-    pub from: String,
-    pub to: String,
+    pub head: String,
     pub merge_base: String,
-    pub files: Vec<DiffFile>,
+    pub total: usize,
+    pub additions: u64,
+    pub deletions: u64,
+    pub has_text: bool,
     pub patch: String,
     pub patch_truncated: bool,
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct CompareFilesParams {
+    pub base: String,
+    pub head: String,
+    #[param(minimum = 1, maximum = 200)]
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -438,9 +450,9 @@ async fn read_patch(
     merge_base: &str,
     to: &str,
 ) -> Result<(String, bool), ApiError> {
-    let mut child = tokio::process::Command::new("git")
-        .arg(format!("--git-dir={}", path.display()))
-        .args(["diff", "--no-renames", merge_base, to])
+    let mut child = GitRead::Pinned(path)
+        .command()
+        .args(["diff", "--no-renames", "--no-ext-diff", merge_base, to, "--"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -484,69 +496,92 @@ pub async fn compare_refs(
     Query(params): Query<CompareParams>,
 ) -> Result<Json<DiffResult>, ApiError> {
     let path = resolve_repo_path(&state, &repo).await?;
-    let from = &params.from;
-    let to = &params.to;
-
-    // merge-base
-    let mb_output = tokio::process::Command::new("git")
-        .arg(format!("--git-dir={}", path.display()))
-        .args(["merge-base", from, to])
+    let git = GitRead::Pinned(&path);
+    let from = comparison_commit(git, &params.from).await?;
+    let head = comparison_commit(git, &params.to).await?;
+    let output = git
+        .command()
+        .args(["merge-base", &from, &head])
         .output()
         .await
         .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
-    if !mb_output.status.success() {
-        return Err(ApiError::bad_request(
-            String::from_utf8_lossy(&mb_output.stderr).to_string(),
-        ));
+    if !output.status.success() {
+        return Err(ApiError::bad_request("References have no common ancestor"));
     }
-    let merge_base = String::from_utf8_lossy(&mb_output.stdout)
-        .trim()
-        .to_string();
+    let merge_base = String::from_utf8_lossy(&output.stdout).trim().to_owned();
 
-    // NUL-delimited outputs with rename detection disabled share exact paths.
-    let stat_output = tokio::process::Command::new("git")
-        .arg(format!("--git-dir={}", path.display()))
-        .args(["diff", "--numstat", "--no-renames", "-z", &merge_base, to])
-        .output()
-        .await
-        .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
-    if !stat_output.status.success() {
-        return Err(ApiError::bad_request("git diff --numstat failed"));
-    }
-    let status_output = tokio::process::Command::new("git")
-        .arg(format!("--git-dir={}", path.display()))
-        .args([
-            "diff",
-            "--name-status",
-            "--no-renames",
-            "-z",
-            &merge_base,
-            to,
-        ])
-        .output()
-        .await
-        .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
-    if !status_output.status.success() {
-        return Err(ApiError::bad_request("git diff --name-status failed"));
-    }
-    let files =
-        parse_diff_files(&stat_output.stdout, &status_output.stdout).map_err(|message| {
-            ApiError::internal(sqlx::Error::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                message,
-            )))
-        })?;
-
-    let (patch, patch_truncated) = read_patch(&path, &merge_base, to).await?;
-
+    let (files, (patch, patch_truncated)) = tokio::try_join!(
+        read_diff_files(git, &merge_base, &head),
+        read_patch(&path, &merge_base, &head),
+    )?;
     Ok(Json(DiffResult {
-        from: from.clone(),
-        to: to.clone(),
+        head,
         merge_base,
-        files,
+        total: files.len(),
+        additions: files.iter().map(|file| u64::from(file.additions)).sum(),
+        deletions: files.iter().map(|file| u64::from(file.deletions)).sum(),
+        has_text: files.iter().any(|file| !file.binary),
         patch,
         patch_truncated,
     }))
+}
+
+async fn comparison_commit(git: GitRead<'_>, revision: &str) -> Result<String, ApiError> {
+    resolve_revision(git, &format!("{revision}^{{commit}}"))
+        .await?
+        .ok_or_else(|| ApiError::bad_request("Invalid comparison reference"))
+}
+
+async fn read_diff_files(
+    git: GitRead<'_>,
+    base: &str,
+    head: &str,
+) -> Result<Vec<DiffFile>, ApiError> {
+    let read = |format| async move {
+        git.command()
+            .args(["diff", format, "--no-renames", "--no-ext-diff", "-z", base, head, "--"])
+            .output()
+            .await
+            .map_err(|error| ApiError::internal(sqlx::Error::Io(error)))
+    };
+    let (stat, statuses) = tokio::try_join!(read("--numstat"), read("--name-status"))?;
+    if !stat.status.success() || !statuses.status.success() {
+        return Err(ApiError::bad_request("Could not list changed files"));
+    }
+    parse_diff_files(&stat.stdout, &statuses.stdout).map_err(|message| {
+        ApiError::internal(sqlx::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            message,
+        )))
+    })
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos/{repo}/compare/files",
+    tag = "repos",
+    params(CompareFilesParams, ("repo" = String, Path, description = "Repository name")),
+    responses((status = 200, body = GitPage<DiffFile>), (status = 400), (status = 404)),
+)]
+pub async fn compare_files(
+    State(state): State<std::sync::Arc<AppState>>,
+    AxumPath(repo): AxumPath<String>,
+    Query(params): Query<CompareFilesParams>,
+) -> Result<Json<GitPage<DiffFile>>, ApiError> {
+    let path = resolve_repo_path(&state, &repo).await?;
+    let git = GitRead::Pinned(&path);
+    let (base, head) = tokio::try_join!(
+        comparison_commit(git, &params.base),
+        comparison_commit(git, &params.head),
+    )?;
+    if base != params.base || head != params.head {
+        return Err(ApiError::bad_request("Compare files requires full commit IDs"));
+    }
+    let limit = params.limit.unwrap_or(50).clamp(1, MAX_REF_LIMIT);
+    let files = read_diff_files(git, &base, &head).await?;
+    let total = files.len();
+    let items = files.into_iter().skip(params.offset.unwrap_or(0)).take(limit).collect();
+    Ok(Json(GitPage { items, total }))
 }
 
 // ─── pull requests ───

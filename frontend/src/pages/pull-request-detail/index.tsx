@@ -1,13 +1,9 @@
-import { InlineCode, ContentSection } from "@pdlc/ui/ui";
+import { InlineCode } from "@pdlc/ui/ui";
 import {
   ActionGroup,
-  ResourceListDescription,
   Prose,
   ResourceStateView,
   NamespaceLink as Link,
-  ResourceList,
-  ResourceListRow,
-  DiffBlock,
   Button,
   InitialsAvatar as UserAvatar,
   TextLink,
@@ -20,7 +16,6 @@ import {
   CardContent,
   DescriptionItem,
   LoadingState,
-  EmptyState,
   Notice,
 } from "@pdlc/ui/ui";
 import { useParams, useSearchParams } from "react-router";
@@ -38,6 +33,7 @@ import type { PullRequestStatus } from "@/api/types";
 import { formatDate } from "@/shared/lib/format";
 import { QueryState } from "@/shared/ui/query-state";
 import { PullRequestActions } from "@/pages/pull-requests/actions";
+import { RepositoryComparison } from "@/widgets/repository-comparison";
 import { PullComments } from "./comments";
 
 const statusTones = {
@@ -202,86 +198,9 @@ export function PullRequestDetailPage() {
               ? diffErrorValue.message
               : String(diffErrorValue)}
           </Notice>
-        ) : !comparison || comparison.files.length === 0 ? (
-          <EmptyState message={t("compare.noChanges")} />
-        ) : (
-          <>
-            <ContentSection asChild dividers="both" density="compact">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                <span className="text-text-muted">
-                  {t("compare.mergeBase")}:{" "}
-                </span>
-                <InlineCode className="break-all">
-                  {comparison.merge_base}
-                </InlineCode>
-                {comparison.files.some((file) => !file.binary) ? (
-                  <>
-                    <span className="text-success">
-                      +
-                      {comparison.files.reduce(
-                        (sum, file) => sum + file.additions,
-                        0,
-                      )}
-                    </span>
-                    <span className="text-danger">
-                      −
-                      {comparison.files.reduce(
-                        (sum, file) => sum + file.deletions,
-                        0,
-                      )}
-                    </span>
-                  </>
-                ) : null}
-              </div>
-            </ContentSection>
-            <div>
-              <SectionHeader title={t("compare.filesChanged")} />
-              <ResourceList asChild variant="bordered">
-                <ul className="mt-3 overflow-hidden">
-                  {comparison.files.map((file) => (
-                    <ResourceListRow asChild key={file.path}>
-                      <li className="flex items-center gap-3 text-sm">
-                        <FileDiff
-                          className="h-4 w-4 text-text-muted"
-                          aria-hidden
-                        />
-                        <code className="flex-1 truncate">{file.path}</code>
-                        {file.binary ? (
-                          <ResourceListDescription asChild>
-                            <span>{t("compare.binaryFile")}</span>
-                          </ResourceListDescription>
-                        ) : (
-                          <>
-                            <span className="text-success">
-                              +{file.additions}
-                            </span>
-                            <span className="text-danger">
-                              −{file.deletions}
-                            </span>
-                          </>
-                        )}
-                      </li>
-                    </ResourceListRow>
-                  ))}
-                </ul>
-              </ResourceList>
-            </div>
-            {comparison.patch.trim() && (
-              <>
-                <SectionHeader title={t("compare.patch")} />
-                <DiffBlock
-                  patch={comparison.patch}
-                  aria-label={t("compare.patch")}
-                  notice={
-                    comparison.patch_truncated
-                      ? t("compare.patchTruncated")
-                      : undefined
-                  }
-                />
-              </>
-            )}
-          </>
-        )}
+        ) : comparison ? (
+          <RepositoryComparison repository={repo} comparison={comparison} />
+        ) : null}
       </div>
     );
   }

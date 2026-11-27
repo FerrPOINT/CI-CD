@@ -71,12 +71,12 @@ const job = {
 };
 
 const comparison = {
-  from: "main",
-  to: "feature/route-smoke",
-  merge_base: "abc0000abc0000abc0000abc0000abc0000abc0",
-  files: [
-    { path: "src/main.rs", status: "modified", additions: 12, deletions: 3 },
-  ],
+  head: "b".repeat(40),
+  merge_base: "a".repeat(40),
+  total: 1,
+  has_text: true,
+  additions: 12,
+  deletions: 3,
   patch:
     "diff --git a/src/main.rs b/src/main.rs\n@@ -1 +1 @@\n-route smoke old\n+route smoke new\n",
   patch_truncated: false,
@@ -440,6 +440,12 @@ function mockFetch(
     ], total: 1 });
   }
   if (path === `/repos/${repoName}/compare`) return json(comparison);
+  if (path === `/repos/${repoName}/compare/files`) {
+    return json({
+      items: [{ path: "src/main.rs", status: "modified", additions: 12, deletions: 3, binary: false }],
+      total: 1,
+    });
+  }
   if (path === `/repos/${repoName}/pulls`) {
     return json({ items: [pullRequest], total: 1 });
   }

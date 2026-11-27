@@ -302,14 +302,26 @@ export function usePullReviewContext(repositoryId: string | null | undefined, nu
 
 export function useRepositoryComparison(repo: string | undefined, from: string, to: string) {
   return useQuery({
-    queryKey: KEYS.comparison(repo ?? '', from, to),
-    queryFn: () => {
+    queryKey: [...KEYS.comparison(repo ?? '', from, to), sessionRevision()],
+    queryFn: ({ signal }) => {
       const params = new URLSearchParams({ from, to })
-      return api<Comparison>(`/repos/${repositoryPath(repo ?? '')}/compare?${params}`)
+      return api<Comparison>(`/repos/${repositoryPath(repo ?? '')}/compare?${params}`, { signal })
     },
     enabled: Boolean(repo && from && to),
     retry: apiRetry,
   })
+}
+
+export async function readComparisonFiles(
+  repo: string, comparison: Comparison, limit: number, offset: number, signal: AbortSignal,
+) {
+  const params = new URLSearchParams({
+    base: comparison.merge_base, head: comparison.head, limit: String(limit), offset: String(offset),
+  })
+  const page = await api<components['schemas']['GitPage_DiffFile']>(
+    `/repos/${repositoryPath(repo)}/compare/files?${params}`, { signal },
+  )
+  return { ...page, items: page.items.map((file) => ({ ...file, id: file.path })) }
 }
 
 export function listPullRequests(

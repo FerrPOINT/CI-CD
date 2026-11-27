@@ -13,13 +13,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { toast } from "@pdlc/ui/ui";
 import { PullRequestsPage } from "./index";
 import { PullRequestDetailPage } from "@/pages/pull-request-detail";
-import type { PullRequest } from "@/api/types";
+import type { ChangedFile, PullRequest } from "@/api/types";
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   detail: vi.fn(),
   refs: vi.fn(),
   comparison: vi.fn(),
+  files: vi.fn(),
   create: vi.fn(),
   action: vi.fn(),
   refetchList: vi.fn(),
@@ -54,6 +55,7 @@ vi.mock("@/api/hooks", () => ({
   usePullRequest: mocks.detail,
   useRepositoryRefs: mocks.refs,
   useRepositoryComparison: mocks.comparison,
+  readComparisonFiles: mocks.files,
   usePullReviewContext: () => ({ data: { base_sha: "a".repeat(40), head_sha: "b".repeat(40) } }),
   useCreatePullRequest: () => ({ mutate: mocks.create, isPending: false }),
   usePullRequestAction: () => ({ mutate: mocks.action, isPending: false }),
@@ -100,6 +102,7 @@ function setup(
     detail?: Error;
     diff?: Error;
     comparison?: unknown;
+    files?: ChangedFile[];
   } = {},
 ) {
   vi.stubGlobal('innerHeight', 1640);
@@ -159,6 +162,8 @@ function setup(
     error: null,
     refetch: mocks.refetchRefs,
   });
+  const files = options.files ?? [];
+  mocks.files.mockResolvedValue({ items: files.map((file) => ({ ...file, id: file.path })), total: files.length });
   mocks.comparison.mockReturnValue({
     data: options.comparison ?? null,
     isLoading: false,
@@ -495,56 +500,63 @@ describe("pull request workflow", () => {
     );
   });
 
-  it("loads the PR diff using branch refs when a tag has the same short name", () => {
+  it("loads the PR diff using branch refs when a tag has the same short name", async () => {
     setup([pullRequest(1)], "/repositories/platform/pulls/1?view=diff", {
       comparison: {
-        from: "refs/heads/main",
-        to: "refs/heads/feature/1",
-        merge_base: "base",
+        head: "b".repeat(40),
+        merge_base: "a".repeat(40),
         patch: "+actual branch change",
         patch_truncated: false,
-        files: [
-          {
-            path: "source.txt",
-            status: "modified",
-            additions: 1,
-            deletions: 0,
-          },
-        ],
+        total: 1,
+        additions: 1,
+        deletions: 0,
+        has_text: true,
       },
+      files: [
+        {
+          path: "source.txt",
+          status: "modified",
+          additions: 1,
+          deletions: 0,
+          binary: false,
+        },
+      ],
     });
     expect(mocks.comparison).toHaveBeenCalledWith(
       "platform",
       "a".repeat(40),
       "b".repeat(40),
     );
-    expect(screen.getByText("source.txt")).toBeInTheDocument();
+    expect(await screen.findByText("source.txt")).toBeInTheDocument();
     expect(screen.getByLabelText("compare.patch")).toHaveTextContent(
       "+actual branch change",
     );
   });
 
-  it("labels binary changes instead of presenting invented line counts", () => {
+  it("labels binary changes instead of presenting invented line counts", async () => {
     setup([pullRequest(1)], "/repositories/platform/pulls/1?view=diff", {
       comparison: {
-        from: "main",
-        to: "feature/1",
-        merge_base: "abc123",
+        head: "b".repeat(40),
+        merge_base: "a".repeat(40),
         patch: "+bounded change",
         patch_truncated: true,
-        files: [
-          {
-            path: "assets/screenshot.png",
-            status: "modified",
-            additions: 0,
-            deletions: 0,
-            binary: true,
-          },
-        ],
+        total: 1,
+        additions: 0,
+        deletions: 0,
+        has_text: false,
       },
+      files: [
+        {
+          path: "assets/screenshot.png",
+          status: "modified",
+          additions: 0,
+          deletions: 0,
+          binary: true,
+        },
+      ],
     });
 
-    const file = screen.getByText("assets/screenshot.png").closest("li");
+    const file = (await screen.findByText("assets/screenshot.png")).closest("li");
     expect(file).toHaveTextContent("compare.binaryFile");
     expect(screen.queryByText("+0")).not.toBeInTheDocument();
     expect(screen.queryByText("−0")).not.toBeInTheDocument();

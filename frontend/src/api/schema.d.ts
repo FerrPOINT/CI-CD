@@ -1823,6 +1823,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/repos/{repo}/compare/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["compare_files"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/repos/{repo}/pulls": {
         parameters: {
             query?: never;
@@ -3402,12 +3418,16 @@ export interface components {
             status: string;
         };
         DiffResult: {
-            files: components["schemas"]["DiffFile"][];
-            from: string;
+            /** Format: int64 */
+            additions: number;
+            /** Format: int64 */
+            deletions: number;
+            has_text: boolean;
+            head: string;
             merge_base: string;
             patch: string;
             patch_truncated: boolean;
-            to: string;
+            total: number;
         };
         /** @enum {string} */
         DiffSide: "old" | "new";
@@ -3473,6 +3493,18 @@ export interface components {
                 message: string;
                 sha: string;
                 short_sha: string;
+            }[];
+            total: number;
+        };
+        GitPage_DiffFile: {
+            items: {
+                /** Format: int32 */
+                additions: number;
+                binary: boolean;
+                /** Format: int32 */
+                deletions: number;
+                path: string;
+                status: string;
             }[];
             total: number;
         };
@@ -10017,6 +10049,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DiffResult"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    compare_files: {
+        parameters: {
+            query: {
+                base: string;
+                head: string;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Repository name */
+                repo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitPage_DiffFile"];
                 };
             };
             400: {

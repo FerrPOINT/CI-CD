@@ -180,6 +180,8 @@
     "binaryFile": "Binary file",
     "mergeBase": "Merge base",
     "filesChanged": "Files changed",
+    "filePages": "Changed-file pages",
+    "filesError": "Could not load changed files",
     "path": "Path",
     "status": "Status",
     "patch": "Patch",

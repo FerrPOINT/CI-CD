@@ -361,6 +361,7 @@ pub(crate) fn repository_read_route(method: &axum::http::Method, route: &str) ->
                 | "/api/v1/repos/{repo}/tags"
                 | "/api/v1/repos/{repo}/commits"
                 | "/api/v1/repos/{repo}/compare"
+                | "/api/v1/repos/{repo}/compare/files"
                 | "/api/v1/repos/{repo}/task"
                 | "/api/v1/repos/{repo}/pulls"
                 | "/api/v1/repos/{repo}/pulls/{number}"

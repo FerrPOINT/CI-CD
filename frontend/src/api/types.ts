@@ -59,23 +59,8 @@ export interface BlobContent {
 export type Release = components['schemas']['Release']
 
 export type ChangeStatus = 'added' | 'modified' | 'deleted'
-
-export interface ChangedFile {
-  path: string
-  status: ChangeStatus
-  additions: number
-  deletions: number
-  binary: boolean
-}
-
-export interface Comparison {
-  from: string
-  to: string
-  merge_base: string
-  files: ChangedFile[]
-  patch: string
-  patch_truncated: boolean
-}
+export type ChangedFile = components['schemas']['DiffFile']
+export type Comparison = components['schemas']['DiffResult']
 
 export type PullRequestStatus = 'open' | 'closed' | 'merged'
 export type PullRequestAction = 'merge' | 'close' | 'reopen'

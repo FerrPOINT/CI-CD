@@ -5053,6 +5053,52 @@ paths:
           description: ''
         '404':
           description: ''
+  /api/v1/repos/{repo}/compare/files:
+    get:
+      tags:
+      - repos
+      operationId: compare_files
+      parameters:
+      - name: base
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: head
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+      - name: repo
+        in: path
+        description: Repository name
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GitPage_DiffFile'
+        '400':
+          description: ''
+        '404':
+          description: ''
   /api/v1/repos/{repo}/pulls:
     get:
       tags:
@@ -9222,18 +9268,26 @@ components:
     DiffResult:
       type: object
       required:
-      - from
-      - to
+      - head
       - merge_base
-      - files
+      - total
+      - additions
+      - deletions
+      - has_text
       - patch
       - patch_truncated
       properties:
-        files:
-          type: array
-          items:
-            $ref: '#/components/schemas/DiffFile'
-        from:
+        additions:
+          type: integer
+          format: int64
+          minimum: 0
+        deletions:
+          type: integer
+          format: int64
+          minimum: 0
+        has_text:
+          type: boolean
+        head:
           type: string
         merge_base:
           type: string
@@ -9241,8 +9295,9 @@ components:
           type: string
         patch_truncated:
           type: boolean
-        to:
-          type: string
+        total:
+          type: integer
+          minimum: 0
     DiffSide:
       type: string
       enum:
@@ -9413,6 +9468,40 @@ components:
               sha:
                 type: string
               short_sha:
+                type: string
+        total:
+          type: integer
+          minimum: 0
+    GitPage_DiffFile:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - path
+            - status
+            - additions
+            - deletions
+            - binary
+            properties:
+              additions:
+                type: integer
+                format: int32
+                minimum: 0
+              binary:
+                type: boolean
+              deletions:
+                type: integer
+                format: int32
+                minimum: 0
+              path:
+                type: string
+              status:
                 type: string
         total:
           type: integer
