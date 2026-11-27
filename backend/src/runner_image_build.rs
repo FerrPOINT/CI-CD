@@ -358,7 +358,8 @@ pub(crate) async fn observe_cancellation(
         entries.next().is_none(),
         "multiple Buildx references for one attempt"
     );
-    let local: serde_json::Value = serde_json::from_slice(&read_private(&entry.path(), 8192)?)?;
+    // Buildx writes a 0644 record inside its 0700 reference directory.
+    let local: serde_json::Value = serde_json::from_slice(&read_owned(&entry.path(), 8192, false)?)?;
     let context = context_path(&directory, &intent.spec);
     ensure!(
         local["LocalPath"].as_str() == context.to_str()
