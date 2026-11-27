@@ -62,17 +62,6 @@ describe('central browser session', () => {
   })
 })
 
-it('retires pending response ownership without changing the central account or credentials', async () => {
-  const { acceptSso, currentSession, rotateSessionAccess, sessionRevision } = await import('./auth')
-  const original = acceptSso('private-access', Date.now() + 60_000, 'Human', 'human-id')
-  const revision = sessionRevision()
-  const next = rotateSessionAccess()
-  expect(next).toEqual(original)
-  expect(sessionRevision()).toBe(revision + 1)
-  expect(currentSession()).toBe(next)
-  expect(JSON.stringify(localStorage)).not.toContain('private-access')
-})
-
 it('advances the token expiry within the same session authority', async () => {
   const { acceptSso, renewSession, sessionRevision } = await import('./auth')
   const now = Date.now()

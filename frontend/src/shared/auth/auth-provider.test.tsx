@@ -1,15 +1,12 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import {
-  act,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
-import { MemoryRouter, Routes, Route } from "react-router";
 import { useState } from "react";
-import { AuthProvider, useAuth, ssoConfig } from "./auth-provider";
-import { ProtectedRoute } from "./protected-route";
+import { AuthProvider, useAuth } from "./auth-provider";
 
 const authMod = vi.hoisted(() => ({
   currentSession: vi.fn<() => unknown>(() => null),
@@ -22,15 +19,9 @@ const authMod = vi.hoisted(() => ({
   clearSession: vi.fn(),
   sessionRevision: vi.fn(() => 0),
   renewSession: vi.fn(),
-  rotateSessionAccess: vi.fn(),
 }));
 
 vi.mock("@/api/auth", () => authMod);
-// Auth restoration is tested independently of the owner-window wire.
-vi.mock("./space-admission-boundary", () => ({
-  SpaceAdmissionBoundary: ({ children }: { children: React.ReactNode }) =>
-    children,
-}));
 
 const sso = vi.hoisted(() => ({ endSso: vi.fn(), restoreSso: vi.fn() }));
 vi.mock("@pdlc/ui/sso", async (importOriginal) => ({
@@ -57,13 +48,6 @@ describe("AuthProvider", () => {
     authMod.clearSession.mockImplementation(() => {
       revision++;
       authMod.currentSession.mockReturnValue(null);
-    });
-    authMod.rotateSessionAccess.mockImplementation(() => {
-      const current = authMod.currentSession();
-      if (current) revision++;
-      const next = current ? { ...(current as Record<string, unknown>) } : null;
-      authMod.currentSession.mockReturnValue(next);
-      return next;
     });
     authMod.acceptSso.mockImplementation((token, expiresAt, username) => {
       revision++;
@@ -97,7 +81,7 @@ describe("AuthProvider", () => {
     );
   });
 
-  it("uses the transport revision to retire private state and keeps it through token renewal", () => {
+  it("keeps the transport revision and local draft through token renewal", () => {
     const first = liveSession();
     authMod.currentSession.mockReturnValue(first);
     authMod.renewSession.mockImplementation((previous, replacement) => {
@@ -107,35 +91,26 @@ describe("AuthProvider", () => {
       return session;
     });
     function PrivateForm() {
-      const { accessVersion, replaceSession, retireAccess, session } = useAuth();
+      const { replaceSession, session } = useAuth();
       const [draft, setDraft] = useState("");
       return (
         <>
-          <output aria-label="Revision">{accessVersion}</output>
           <input aria-label="Draft" value={draft} onChange={event => setDraft(event.target.value)} />
           <button onClick={() => replaceSession(session!.access_token, {
             accessToken: "new", expiresAt: Date.now() + 60_000, subject,
             email: "user@example.test", name: "User", returnTo: "/",
           })}>Renew</button>
-          <button onClick={() => retireAccess(accessVersion - 1)}>Stale retirement</button>
-          <button onClick={() => retireAccess(accessVersion)}>Retire</button>
         </>
       );
     }
     render(<AuthProvider><PrivateForm /></AuthProvider>);
     const revision = authMod.sessionRevision();
-    expect(screen.getByLabelText("Revision")).toHaveTextContent(String(revision));
     const draft = screen.getByRole("textbox", { name: "Draft" });
     fireEvent.change(draft, { target: { value: "Current work" } });
     fireEvent.click(screen.getByRole("button", { name: "Renew" }));
-    fireEvent.click(screen.getByRole("button", { name: "Stale retirement" }));
     expect(authMod.sessionRevision()).toBe(revision);
     expect(screen.getByRole("textbox", { name: "Draft" })).toBe(draft);
     expect(draft).toHaveValue("Current work");
-    fireEvent.click(screen.getByRole("button", { name: /^Retire$/ }));
-    expect(authMod.sessionRevision()).toBe(revision + 1);
-    expect(screen.getByLabelText("Revision")).toHaveTextContent(String(revision + 1));
-    expect(screen.getByRole("textbox", { name: "Draft" })).toHaveValue("");
   });
 
   it("requires central login after a hard reload", async () => {
@@ -239,107 +214,3 @@ function liveSession() {
     expires_at: Math.floor(Date.now() / 1000) + 300,
   };
 }
-function proof(applications = ["ci-cd"], revision = 1) {
-  const now = Date.now();
-  return {
-    schema_version: 1,
-    issuer: ssoConfig.issuer,
-    subject,
-    role: "user",
-    applications,
-    revision,
-    enforced: true,
-    observed_at: new Date(now).toISOString(),
-    expires_at: new Date(now + 30000).toISOString(),
-  };
-}
-function protectedView() {
-  return render(
-    <MemoryRouter initialEntries={["/secret"]}>
-      <AuthProvider>
-        <Routes>
-          <Route element={<ProtectedRoute />}>
-            <Route path="/secret" element={<div>secret-content</div>} />
-          </Route>
-          <Route path="/login" element={<div>login-page</div>} />
-        </Routes>
-      </AuthProvider>
-    </MemoryRouter>,
-  );
-}
-describe("ProtectedRoute", () => {
-  afterEach(() => vi.unstubAllEnvs());
-  beforeEach(() => {
-    vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "true");
-    vi.clearAllMocks();
-    authMod.currentSession.mockReturnValue(null);
-  });
-
-  it("renders children with a central session and current assigned application", async () => {
-    authMod.currentSession.mockReturnValue(liveSession());
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => Response.json(proof())),
-    );
-    render(
-      <MemoryRouter initialEntries={["/secret"]}>
-        <AuthProvider>
-          <Routes>
-            <Route element={<ProtectedRoute />}>
-              <Route path="/secret" element={<div>secret-content</div>} />
-            </Route>
-          </Routes>
-        </AuthProvider>
-      </MemoryRouter>,
-    );
-    await waitFor(() =>
-      expect(screen.getByText("secret-content")).toBeInTheDocument(),
-    );
-  });
-
-  it("does not loop through SSO when the application is absent", async () => {
-    authMod.currentSession.mockReturnValue(liveSession());
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => Response.json(proof([]))),
-    );
-    protectedView();
-    expect(await screen.findByText("Нет доступа")).toBeInTheDocument();
-    expect(screen.queryByText("secret-content")).not.toBeInTheDocument();
-    expect(screen.queryByText("login-page")).not.toBeInTheDocument();
-  });
-  it("retires the same-token work screen after owner revocation", async () => {
-    authMod.currentSession.mockReturnValue(liveSession());
-    let current = proof();
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => Response.json(current)),
-    );
-    protectedView();
-    await screen.findByText("secret-content");
-    current = proof([], 2);
-    act(() => window.dispatchEvent(new Event("focus")));
-    await waitFor(() =>
-      expect(screen.queryByText("secret-content")).not.toBeInTheDocument(),
-    );
-    expect(screen.getByText("Нет доступа")).toBeInTheDocument();
-  });
-  it("redirects to /login when anonymous", async () => {
-    render(
-      <MemoryRouter initialEntries={["/secret"]}>
-        <AuthProvider>
-          <Routes>
-            <Route element={<ProtectedRoute />}>
-              <Route path="/secret" element={<div>secret-content</div>} />
-            </Route>
-            <Route path="/login" element={<div>login-page</div>} />
-          </Routes>
-        </AuthProvider>
-      </MemoryRouter>,
-    );
-    await waitFor(() =>
-      expect(screen.getByText("login-page")).toBeInTheDocument(),
-    );
-    expect(screen.queryByText("secret-content")).not.toBeInTheDocument();
-  });
-});
