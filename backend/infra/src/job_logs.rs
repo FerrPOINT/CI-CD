@@ -123,7 +123,7 @@ pub async fn page(
         "WHERE job_id = $1 AND attempt_id = $2 AND sequence {operator} $3
            AND ($4::TEXT IS NULL OR message ILIKE $4 ESCAPE '\\')",
     );
-    let search_pattern = search.map(like_contains_pattern);
+    let search_pattern = search.map(crate::literal_search_pattern);
     let mut items: Vec<JobLog> = sqlx::query_as(&format!(
         "SELECT id, job_id, attempt_id, sequence, message, created_at FROM job_logs
          {predicate} ORDER BY sequence {order} LIMIT $5",
@@ -163,27 +163,4 @@ pub async fn page(
         total,
         has_more_before,
     })
-}
-
-fn like_contains_pattern(value: &str) -> String {
-    let mut pattern = String::with_capacity(value.len() + 2);
-    pattern.push('%');
-    for ch in value.chars() {
-        if matches!(ch, '%' | '_' | '\\') {
-            pattern.push('\\');
-        }
-        pattern.push(ch);
-    }
-    pattern.push('%');
-    pattern
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn search_treats_wildcards_and_backslashes_as_literal_text() {
-        assert_eq!(like_contains_pattern(r"100%_ok\done"), r"%100\%\_ok\\done%");
-    }
 }

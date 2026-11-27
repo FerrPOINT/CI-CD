@@ -39,7 +39,7 @@ pub async fn page(
     action: Option<&str>,
     query: Option<&str>,
 ) -> Result<AuditLogPage, sqlx::Error> {
-    let pattern = query.map(literal_search_pattern);
+    let pattern = query.map(crate::literal_search_pattern);
     let search_pattern = pattern.as_deref();
     let (items, total, actions) = tokio::try_join!(
         audit_log_items(pool, limit, offset, action, search_pattern),
@@ -53,19 +53,6 @@ pub async fn page(
         offset: i64::from(offset),
         actions,
     })
-}
-
-fn literal_search_pattern(value: &str) -> String {
-    let mut pattern = String::with_capacity(value.len() + 2);
-    pattern.push('%');
-    for ch in value.chars() {
-        if matches!(ch, '%' | '_' | '\\') {
-            pattern.push('\\');
-        }
-        pattern.push(ch);
-    }
-    pattern.push('%');
-    pattern
 }
 
 const FILTER: &str = "WHERE ($1::text IS NULL OR action = $1) \
@@ -158,17 +145,4 @@ pub async fn record_group_attachment(
     .execute(db)
     .await?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::literal_search_pattern;
-
-    #[test]
-    fn literal_search_escapes_wildcards_and_backslash() {
-        assert_eq!(
-            literal_search_pattern(r"actor_%\name"),
-            r"%actor\_\%\\name%"
-        );
-    }
 }

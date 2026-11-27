@@ -21,6 +21,25 @@ pub mod secrets;
 pub mod sync_git;
 pub mod workspace_spaces;
 
+fn literal_search_pattern(value: &str) -> String {
+    let mut pattern = String::with_capacity(value.len() + 2);
+    pattern.push('%');
+    for ch in value.chars() {
+        if matches!(ch, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(ch);
+    }
+    pattern.push('%');
+    pattern
+}
+
+#[cfg(test)]
+#[test]
+fn literal_search_escapes_wildcards_and_backslash() {
+    assert_eq!(literal_search_pattern(r"100%_ok\done"), r"%100\%\_ok\\done%");
+}
+
 pub async fn read_snapshot(pool: &PgPool) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
