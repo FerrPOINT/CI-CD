@@ -1210,19 +1210,18 @@ impl RemoteJob {
             std::collections::BTreeMap::new()
         };
         apply_cgroup_parent(&mut manifest, client.cgroup_parent.as_deref())?;
-        let job = Self {
+        let mut job = Self {
             client,
             helper,
             project,
             directory,
             manifest,
-            active: true,
+            active: false,
             stopped: false,
             writes: Arc::default(),
             deployment_output: None,
             deployment_witness: None,
         };
-        job.record("prepared").await?;
         let prepared = async {
             if deployment.is_some() {
                 let names = bounded_image_read(
@@ -1246,6 +1245,9 @@ impl RemoteJob {
                 }
             }
             job.save_manifest().await?;
+            // Drop may publish cleanup-required only once the manifest exists.
+            job.active = true;
+            job.record("prepared").await?;
             if !crate::runner::authorize_embedded_dispatch(
                 pool,
                 lease,
@@ -1836,42 +1838,56 @@ pub(crate) async fn reconcile(
         std::env::var("CICD_RUNNER_WORKSPACE_ROOT").unwrap_or_else(|_| "/workspaces".into()),
     )
     .join(".compose-control");
+    reconcile_at(&root, pool, running).await
+}
+
+async fn reconcile_at(
+    root: &Path,
+    pool: &sqlx::PgPool,
+    running: Option<&crate::runner::RunningJobs>,
+) -> Result<(), sqlx::Error> {
     if !root.is_dir() {
         return Ok(());
     }
-    let entries = std::fs::read_dir(&root).map_err(sqlx::Error::Io)?;
+    let entries = std::fs::read_dir(root).map_err(sqlx::Error::Io)?;
     for entry in entries {
         let directory = entry.map_err(sqlx::Error::Io)?.path();
         if !directory.is_dir() || directory.is_symlink() {
             continue;
         }
-        let journal_path = directory.join("journal.json");
-        if !journal_path.is_file() {
-            continue;
+        let evidence = async {
+            let journal = match recovery_json(&directory.join("journal.json"), 64 * 1024).await {
+                Ok(journal) => journal,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let live_owner = journal["owner"].as_str().is_some_and(owner_alive);
+            if journal["phase"] == "cleaned"
+                || (live_owner && journal["phase"] != "cleanup-required")
+            {
+                return Ok(None);
+            }
+            let manifest = recovery_json(&directory.join("compose.json"), 1024 * 1024).await?;
+            let labels = &manifest["services"]["transfer"]["labels"];
+            let attempt = labels["sdlc.attempt"]
+                .as_str()
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .ok_or_else(|| invalid("journal attempt missing"))?;
+            let job = labels["sdlc.job"]
+                .as_str()
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .ok_or_else(|| invalid("journal job missing"))?;
+            Ok(Some((journal, manifest, attempt, job, live_owner)))
         }
-        let journal: Value =
-            serde_json::from_slice(&std::fs::read(&journal_path).map_err(sqlx::Error::Io)?)
-                .map_err(|_| sqlx::Error::Io(invalid("invalid protected Compose journal")))?;
-        if journal["phase"] == "cleaned" {
-            continue;
-        }
-        let live_owner = journal["owner"].as_str().is_some_and(owner_alive);
-        if live_owner && journal["phase"] != "cleanup-required" {
-            continue;
-        }
-        let manifest_path = directory.join("compose.json");
-        let manifest: Value =
-            serde_json::from_slice(&std::fs::read(&manifest_path).map_err(sqlx::Error::Io)?)
-                .map_err(|_| sqlx::Error::Io(invalid("invalid protected Compose manifest")))?;
-        let labels = &manifest["services"]["transfer"]["labels"];
-        let attempt = labels["sdlc.attempt"]
-            .as_str()
-            .and_then(|s| Uuid::parse_str(s).ok())
-            .ok_or_else(|| sqlx::Error::Io(invalid("journal attempt missing")))?;
-        let id = labels["sdlc.job"]
-            .as_str()
-            .and_then(|s| Uuid::parse_str(s).ok())
-            .ok_or_else(|| sqlx::Error::Io(invalid("journal job missing")))?;
+        .await;
+        let (journal, manifest, attempt, id, live_owner) = match evidence {
+            Ok(Some(evidence)) => evidence,
+            Ok(None) => continue,
+            Err(error) => {
+                tracing::warn!(path = %directory.display(), %error, "Compose recovery evidence unavailable; attempt held");
+                continue;
+            }
+        };
         let requested: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM job_leases WHERE attempt_id=$1 AND job_id=$2
              AND runner_id IS NULL AND runner_name='embedded' AND lease_token_hash IS NULL
@@ -2412,6 +2428,32 @@ mod tests {
         let (manifest, mut containers) = execution_fixture();
         containers[2]["Id"] = json!("short");
         assert!(execution_containers(&manifest, &containers).is_err());
+    }
+
+    #[tokio::test]
+    async fn incomplete_compose_recovery_does_not_block_dispatch() {
+        let root = tempfile::tempdir().unwrap();
+        let job = Uuid::new_v4();
+        let attempt = Uuid::new_v4();
+        let directory = root
+            .path()
+            .join(format!("sdlc-build-job-{}", attempt.simple()));
+        std::fs::create_dir(&directory).unwrap();
+        let journal = directory.join("journal.json");
+        std::fs::write(&journal, br#"{"phase":"prepared","stopped":false}"#).unwrap();
+        let pool = sqlx::PgPool::connect_lazy("postgres://unused@localhost/unused").unwrap();
+        pool.close().await;
+
+        reconcile_at(root.path(), &pool, None).await.unwrap();
+        assert!(
+            retry_unconfirmed_at(root.path(), job, attempt, "daemon", "control")
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read(journal).unwrap(),
+            br#"{"phase":"prepared","stopped":false}"#,
+        );
     }
 
     #[tokio::test]
