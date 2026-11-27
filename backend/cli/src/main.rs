@@ -989,7 +989,7 @@ async fn qualified_repository_pr_commands_send_the_repository_as_one_segment() {
     let list = Cli::parse_from(["cicd", "pr", "list", "--repo", "team/shop"]);
     let response = execute(&api, list.command).await.unwrap();
     assert_eq!(response["method"], "GET");
-    assert_eq!(response["path"], "/api/v1/repos/team%2Fshop/pulls/page");
+    assert_eq!(response["path"], "/api/v1/repos/team%2Fshop/pulls");
 
     let close = Cli::parse_from([
         "cicd",

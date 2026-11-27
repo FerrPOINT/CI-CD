@@ -367,7 +367,7 @@ cicd-cli artifact download --id <artifact-id> --output result.zip --overwrite
 | repository list/create/delete | GET/POST `/repositories`; DELETE `/repositories/{name}` | name/visibility; workflows |
 | repository refs/tags/tree/commits | GET `/repos/{repo}/refs`, `/tags`, `/tree`, `/commits` | Порция `items` и итог `total` по выбранному списку и его фильтрам |
 | repository blob/compare | GET `/repos/{repo}/blob`, `/compare` | Содержимое файла и сравнение ссылок |
-| pr list/get/create/merge/close/reopen | GET `/repos/{repo}/pulls/page`, `/{number}`; POST `/pulls`, `/{number}/action` | branch/title/description/stdin; workflows |
+| pr list/get/create/merge/close/reopen | GET `/repos/{repo}/pulls`, `/{number}`; POST `/pulls`, `/{number}/action` | branch/title/description/stdin; workflows |
 | environment → deployment → approve/reject → rollback | существующие `/environments`, `/deployments` и actions | protected environment, approval count/state; cli_real_api и серверные deployment tests |
 | secret set / artifact download | существующие secrets/artifacts endpoints | stdin, credential redaction, atomic/no clobber; workflows |
 

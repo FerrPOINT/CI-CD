@@ -363,7 +363,6 @@ pub(crate) fn repository_read_route(method: &axum::http::Method, route: &str) ->
                 | "/api/v1/repos/{repo}/compare"
                 | "/api/v1/repos/{repo}/task"
                 | "/api/v1/repos/{repo}/pulls"
-                | "/api/v1/repos/{repo}/pulls/page"
                 | "/api/v1/repos/{repo}/pulls/{number}"
                 | "/api/v1/catalog/repositories/{id}/pulls"
                 | "/api/v1/catalog/repositories/{id}/pulls/{number}"

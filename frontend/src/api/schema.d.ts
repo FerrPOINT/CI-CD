@@ -1855,22 +1855,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/repos/{repo}/pulls/page": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["list_pull_request_page"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/repos/{repo}/pulls/{number}": {
         parameters: {
             query?: never;
@@ -4483,6 +4467,36 @@ export interface components {
             /** Format: int64 */
             total: number;
         };
+        ResourcePage_PullRequest: {
+            items: {
+                /** Format: date-time */
+                created_at: string;
+                created_by: string;
+                description: string;
+                /** Format: uuid */
+                id: string;
+                merge_commit_sha?: string | null;
+                /** Format: date-time */
+                merged_at?: string | null;
+                /** Format: int32 */
+                number: number;
+                /** Format: uuid */
+                primary_task_id?: string | null;
+                /** Format: uuid */
+                primary_tracker_instance_id?: string | null;
+                /** Format: uuid */
+                repository_id?: string | null;
+                repository_name: string;
+                source_branch: string;
+                status: string;
+                target_branch: string;
+                title: string;
+                /** Format: date-time */
+                updated_at: string;
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
         ResourcePage_Runner: {
             items: {
                 /** Format: date-time */
@@ -6305,7 +6319,12 @@ export interface operations {
     };
     forge_repository_catalog_pulls: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+                status?: "open" | "closed" | "merged";
+                search?: string;
+            };
             header?: never;
             path: {
                 id: string;
@@ -6319,7 +6338,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PullRequest"][];
+                    "application/json": components["schemas"]["ResourcePage_PullRequest"];
                 };
             };
         };
@@ -10038,7 +10057,12 @@ export interface operations {
     };
     list_pull_requests: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+                status?: "open" | "closed" | "merged";
+                search?: string;
+            };
             header?: never;
             path: {
                 /** @description Repository name */
@@ -10053,8 +10077,14 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PullRequest"][];
+                    "application/json": components["schemas"]["ResourcePage_PullRequest"];
                 };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             404: {
                 headers: {
@@ -10086,39 +10116,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PullRequest"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    list_pull_request_page: {
-        parameters: {
-            query?: {
-                limit?: number;
-                offset?: number;
-                status?: "open" | "closed" | "merged";
-                search?: string;
-            };
-            header?: never;
-            path: {
-                /** @description Repository name */
-                repo: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PullRequestPage"];
                 };
             };
             400: {

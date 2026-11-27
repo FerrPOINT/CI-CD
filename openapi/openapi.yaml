@@ -1095,6 +1095,38 @@ paths:
       - pulls
       operationId: forge_repository_catalog_pulls
       parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 20
+          maximum: 100
+          minimum: 1
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 0
+          minimum: 0
+      - name: status
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - open
+          - closed
+          - merged
+      - name: search
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
       - name: id
         in: path
         required: true
@@ -1107,9 +1139,7 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/PullRequest'
+                $ref: '#/components/schemas/ResourcePage_PullRequest'
     post:
       tags:
       - pulls
@@ -5036,55 +5066,6 @@ paths:
       - pulls
       operationId: list_pull_requests
       parameters:
-      - name: repo
-        in: path
-        description: Repository name
-        required: true
-        schema:
-          type: string
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/PullRequest'
-        '404':
-          description: ''
-    post:
-      tags:
-      - pulls
-      operationId: create_pull_request
-      parameters:
-      - name: repo
-        in: path
-        description: Repository name
-        required: true
-        schema:
-          type: string
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CreatePullRequest'
-        required: true
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/PullRequest'
-        '400':
-          description: ''
-  /api/v1/repos/{repo}/pulls/page:
-    get:
-      tags:
-      - pulls
-      operationId: list_pull_request_page
-      parameters:
       - name: limit
         in: query
         required: false
@@ -5129,7 +5110,35 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PullRequestPage'
+                $ref: '#/components/schemas/ResourcePage_PullRequest'
+        '400':
+          description: ''
+        '404':
+          description: ''
+    post:
+      tags:
+      - pulls
+      operationId: create_pull_request
+      parameters:
+      - name: repo
+        in: path
+        description: Repository name
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePullRequest'
+        required: true
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PullRequest'
         '400':
           description: ''
   /api/v1/repos/{repo}/pulls/{number}:
@@ -11858,6 +11867,82 @@ components:
                 type: string
               subscription_id:
                 type: string
+        total:
+          type: integer
+          format: int64
+    ResourcePage_PullRequest:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - repository_name
+            - number
+            - title
+            - description
+            - source_branch
+            - target_branch
+            - status
+            - created_by
+            - created_at
+            - updated_at
+            properties:
+              created_at:
+                type: string
+                format: date-time
+              created_by:
+                type: string
+              description:
+                type: string
+              id:
+                type: string
+                format: uuid
+              merge_commit_sha:
+                type:
+                - string
+                - 'null'
+              merged_at:
+                type:
+                - string
+                - 'null'
+                format: date-time
+              number:
+                type: integer
+                format: int32
+              primary_task_id:
+                type:
+                - string
+                - 'null'
+                format: uuid
+              primary_tracker_instance_id:
+                type:
+                - string
+                - 'null'
+                format: uuid
+              repository_id:
+                type:
+                - string
+                - 'null'
+                format: uuid
+              repository_name:
+                type: string
+              source_branch:
+                type: string
+              status:
+                type: string
+              target_branch:
+                type: string
+              title:
+                type: string
+              updated_at:
+                type: string
+                format: date-time
         total:
           type: integer
           format: int64

@@ -1114,12 +1114,6 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     ),
     work(
         GET,
-        "/api/v1/repos/{repo}/pulls/page",
-        Action::Read,
-        Role::Viewer,
-    ),
-    work(
-        GET,
         "/api/v1/repos/{repo}/pulls/{number}",
         Action::Read,
         Role::Viewer,

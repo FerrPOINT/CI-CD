@@ -6,12 +6,13 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, PgPool};
+use sqlx::{Arguments, FromRow, PgPool, postgres::PgArguments};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
 use crate::api::{ApiError, AppState};
+use crate::platform::{ResourcePage, read_resource_page, resource_arguments};
 pub use crate::space_admission::RepositoryWrite;
 use crate::space_admission::require_write;
 
@@ -666,87 +667,40 @@ pub struct CreatePullRequest {
     get,
     path = "/api/v1/repos/{repo}/pulls",
     tag = "pulls",
-    params(("repo" = String, Path, description = "Repository name")),
-    responses((status = 200, body = [PullRequest]), (status = 404)),
-)]
-pub async fn list_pull_requests(
-    State(state): State<std::sync::Arc<AppState>>,
-    AxumPath(repo): AxumPath<String>,
-) -> Result<Json<Vec<PullRequest>>, ApiError> {
-    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let repo = crate::repository_catalog::resolve_hosted(pool, &repo)
-        .await?
-        .storage;
-    Ok(Json(list_for_repository(pool, &repo).await?))
-}
-
-pub(crate) async fn list_for_repository(
-    pool: &PgPool,
-    repo: &str,
-) -> Result<Vec<PullRequest>, ApiError> {
-    let prs = sqlx::query_as::<_, PullRequest>(
-        "SELECT id, repository_id, repository_name, number, title, description, source_branch, target_branch, status, created_by, created_at, updated_at, merged_at, merge_commit_sha, primary_tracker_instance_id, primary_task_id \
-         FROM pull_requests WHERE repository_name = $1 ORDER BY number DESC",
-    )
-    .bind(&repo)
-    .fetch_all(pool)
-    .await
-    .map_err(ApiError::internal)?;
-    Ok(prs)
-}
-
-#[utoipa::path(
-    get,
-    path = "/api/v1/repos/{repo}/pulls/page",
-    tag = "pulls",
     params(PullRequestListParams, ("repo" = String, Path, description = "Repository name")),
-    responses((status = 200, body = PullRequestPage), (status = 400)),
+    responses((status = 200, body = ResourcePage<PullRequest>), (status = 400), (status = 404)),
 )]
-pub async fn list_pull_request_page(
+pub(crate) async fn list_pull_requests(
     State(state): State<std::sync::Arc<AppState>>,
     AxumPath(repo): AxumPath<String>,
     Query(params): Query<PullRequestListParams>,
-) -> Result<Json<PullRequestPage>, ApiError> {
+) -> Result<Json<ResourcePage<PullRequest>>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let repo = crate::repository_catalog::resolve_hosted(pool, &repo)
         .await?
         .storage;
+    page_for_repository(pool, &repo, params).await
+}
+
+pub(crate) async fn page_for_repository(
+    pool: &PgPool,
+    repo: &str,
+    params: PullRequestListParams,
+) -> Result<Json<ResourcePage<PullRequest>>, ApiError> {
     let params = params.normalize()?;
-    let total = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM pull_requests \
+    let filter = "FROM pull_requests \
          WHERE repository_name = $1 \
            AND ($2::text IS NULL OR status = $2) \
-           AND ($3::text IS NULL OR POSITION(LOWER($3::text) IN LOWER(CONCAT_WS(' ', number::text, title, source_branch, target_branch, created_by))) > 0)",
+           AND ($3::text IS NULL OR POSITION(LOWER($3::text) IN LOWER(CONCAT_WS(' ', number::text, title, source_branch, target_branch, created_by))) > 0)";
+    read_resource_page(
+        pool,
+        filter,
+        &format!("SELECT id, repository_id, repository_name, number, title, description, source_branch, target_branch, status, created_by, created_at, updated_at, merged_at, merge_commit_sha, primary_tracker_instance_id, primary_task_id {filter} ORDER BY number DESC"),
+        resource_arguments!(repo, params.status.as_deref(), params.search.as_deref()),
+        i64::from(params.limit),
+        i64::from(params.offset),
     )
-    .bind(&repo)
-    .bind(params.status.as_deref())
-    .bind(params.search.as_deref())
-    .fetch_one(pool)
     .await
-    .map_err(ApiError::internal)?;
-    let prs = sqlx::query_as::<_, PullRequest>(
-        "SELECT id, repository_id, repository_name, number, title, description, source_branch, target_branch, status, created_by, created_at, updated_at, merged_at, merge_commit_sha, primary_tracker_instance_id, primary_task_id \
-         FROM pull_requests \
-         WHERE repository_name = $1 \
-           AND ($2::text IS NULL OR status = $2) \
-           AND ($3::text IS NULL OR POSITION(LOWER($3::text) IN LOWER(CONCAT_WS(' ', number::text, title, source_branch, target_branch, created_by))) > 0) \
-         ORDER BY number DESC \
-         LIMIT $4 OFFSET $5",
-    )
-    .bind(&repo)
-    .bind(params.status.as_deref())
-    .bind(params.search.as_deref())
-    .bind(i64::from(params.limit))
-    .bind(i64::from(params.offset))
-    .fetch_all(pool)
-    .await
-    .map_err(ApiError::internal)?;
-    Ok(Json(PullRequestPage {
-        items: prs,
-        total,
-        limit: params.limit,
-        offset: params.offset,
-    }))
 }
 
 #[utoipa::path(

@@ -455,7 +455,7 @@ pub async fn execute(api: &ApiClient, command: WorkCommand) -> Result<Value> {
             PrCommand::List { repo, page, status } => {
                 let mut pairs = page.pairs();
                 pairs.push(("status", status));
-                api.json(api.get_segments(&["repos", &repo, "pulls", "page"], &pairs)?)
+                api.json(api.get_segments(&["repos", &repo, "pulls"], &pairs)?)
                     .await
             }
             PrCommand::Get { repo, number } => {

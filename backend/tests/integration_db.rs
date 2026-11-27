@@ -9565,7 +9565,7 @@ async fn pull_requests_are_paged_filtered_and_readable_by_number() {
     }
 
     let app = authenticated_app(pool).await;
-    let legacy = app
+    let default_page = app
         .clone()
         .oneshot(
             Request::get(format!("/api/v1/repos/{repository_name}/pulls"))
@@ -9574,14 +9574,16 @@ async fn pull_requests_are_paged_filtered_and_readable_by_number() {
         )
         .await
         .unwrap();
-    assert_eq!(legacy.status(), StatusCode::OK);
-    assert_eq!(response_json(legacy).await.as_array().unwrap().len(), 25);
+    assert_eq!(default_page.status(), StatusCode::OK);
+    let default_page = response_json(default_page).await;
+    assert_eq!(default_page["total"], 25);
+    assert_eq!(default_page["items"].as_array().unwrap().len(), 20);
 
     let page = app
         .clone()
         .oneshot(
             Request::get(format!(
-                "/api/v1/repos/{repository_name}/pulls/page?limit=5&offset=5&status=open"
+                "/api/v1/repos/{repository_name}/pulls?limit=5&offset=5&status=open"
             ))
             .body(Body::empty())
             .unwrap(),
@@ -9591,8 +9593,6 @@ async fn pull_requests_are_paged_filtered_and_readable_by_number() {
     assert_eq!(page.status(), StatusCode::OK);
     let page = response_json(page).await;
     assert_eq!(page["total"], 20);
-    assert_eq!(page["limit"], 5);
-    assert_eq!(page["offset"], 5);
     assert_eq!(page["items"].as_array().unwrap().len(), 5);
     assert_eq!(page["items"][0]["number"], 18);
 
@@ -9600,7 +9600,7 @@ async fn pull_requests_are_paged_filtered_and_readable_by_number() {
         .clone()
         .oneshot(
             Request::get(format!(
-                "/api/v1/repos/{repository_name}/pulls/page?search=RELEASE"
+                "/api/v1/repos/{repository_name}/pulls?search=RELEASE"
             ))
             .body(Body::empty())
             .unwrap(),
@@ -9628,7 +9628,7 @@ async fn pull_requests_are_paged_filtered_and_readable_by_number() {
     let invalid = app
         .oneshot(
             Request::get(format!(
-                "/api/v1/repos/{repository_name}/pulls/page?status=draft"
+                "/api/v1/repos/{repository_name}/pulls?status=draft"
             ))
             .body(Body::empty())
             .unwrap(),

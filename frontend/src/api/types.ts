@@ -122,13 +122,6 @@ export interface PullRequest {
   merge_commit_sha: string | null
 }
 
-export interface PullRequestPage {
-  items: PullRequest[]
-  total: number
-  limit: number
-  offset: number
-}
-
 export interface CreatePullRequestInput {
   primary_task: { tracker_instance_id: string; task_id: string }
   repository_name: string

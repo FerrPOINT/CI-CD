@@ -441,11 +441,10 @@ function mockFetch(
     ], total: 1 });
   }
   if (path === `/repos/${repoName}/compare`) return json(comparison);
-  if (path === `/repos/${repoName}/pulls/page`) {
-    return json({ items: [pullRequest], total: 1, limit: 20, offset: 0 });
+  if (path === `/repos/${repoName}/pulls`) {
+    return json({ items: [pullRequest], total: 1 });
   }
   if (path === `/repos/${repoName}/pulls/7`) return json(pullRequest);
-  if (path === `/repos/${repoName}/pulls`) return json([pullRequest]);
   if (path === `/repos/${repoName}/tree`) {
     return json({ items: [
       {

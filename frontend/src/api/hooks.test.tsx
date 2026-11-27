@@ -158,7 +158,7 @@ describe('pull request queries', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     clientMocks.api.mockImplementation((path: string) => Promise.resolve(
-      path.includes('/pulls/page')
+      path.includes('/pulls?')
         ? { items: [], total: 0, limit: 25, offset: 50 }
         : { id: 'pr-7', number: 7 },
     ))
@@ -174,7 +174,7 @@ describe('pull request queries', () => {
 
     await waitFor(() => expect(clientMocks.api).toHaveBeenCalledTimes(2))
     expect(clientMocks.api).toHaveBeenCalledWith(
-      '/repos/platform%20core/pulls/page?limit=25&offset=50&status=closed&search=release+branch',
+      '/repos/platform%20core/pulls?limit=25&offset=50&status=closed&search=release+branch',
       { signal: expect.any(AbortSignal) },
     )
     expect(clientMocks.api).toHaveBeenCalledWith('/repos/platform%20core/pulls/7')

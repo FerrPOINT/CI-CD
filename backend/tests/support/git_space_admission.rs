@@ -311,12 +311,13 @@ async fn verify_repository_reads(
         )
         .await;
         let list = repository_read(http, origin, &format!("{prefix}/pulls"), 200).await;
-        assert_eq!(list.as_array().unwrap().len(), 1);
-        assert_eq!(list[0]["title"], "Allowed review");
+        assert_eq!(list["total"], 1);
+        assert_eq!(list["items"].as_array().unwrap().len(), 1);
+        assert_eq!(list["items"][0]["title"], "Allowed review");
         let page = repository_read(
             http,
             origin,
-            &format!("{prefix}/pulls/page?limit=1&offset=1"),
+            &format!("{prefix}/pulls?limit=1&offset=1"),
             200,
         )
         .await;
@@ -336,7 +337,8 @@ async fn verify_repository_reads(
             200,
         )
         .await;
-        assert_eq!(list.as_array().unwrap().len(), 1);
+        assert_eq!(list["total"], 1);
+        assert_eq!(list["items"].as_array().unwrap().len(), 1);
         let detail = repository_read(
             http,
             origin,
@@ -913,7 +915,7 @@ pub(super) async fn verify(
     )
     .await;
     assert_eq!(
-        reviews[0]["title"], "Hidden review",
+        reviews["items"][0]["title"], "Hidden review",
         "all admits the legitimate neighboring Space"
     );
     let future = SpaceRef {

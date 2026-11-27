@@ -1,5 +1,6 @@
 import { useApplicationAccess } from "@pdlc/ui/auth";
 import {
+  AdaptivePageNavigation,
   EmptyState,
   CardContent,
   Card,
@@ -20,8 +21,11 @@ import {
   ErrorState,
   Notice,
   TextLink,
+  ResourceList,
+  ResourceListRow,
 } from "@pdlc/ui/ui";
-import { useState, type FormEvent } from "react";
+import { useCallback, useState, type FormEvent } from "react";
+import { useTranslation } from "react-i18next";
 
 import { useParams, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -32,13 +36,16 @@ import { RepositoryConfigurations } from "@/widgets/repository-configurations";
 import { RepositoryBrowserPage } from "@/pages/repository-browser";
 import { ExecutionList } from "@/widgets/execution-list";
 import { useWorkspace, workspacePath } from "@/api/workspaces";
+import type { ResourcePage } from "@/api/types";
+import { useOffsetResults } from "@/shared/lib/offset-results";
 
 import type { components } from "@/api/schema";
 import { useNamespaceRef } from "@/widgets/namespace-context";
 export function CatalogRepositoryPage() {
+  const { t } = useTranslation();
   const { id } = useParams();
   const canAdmin = useApplicationAccess()?.permits([], true) === true;
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const intent =
     params.get("task_id") && params.get("tracker_instance_id")
       ? `?${new URLSearchParams({ task_id: params.get("task_id")!, tracker_instance_id: params.get("tracker_instance_id")! })}`
@@ -81,19 +88,31 @@ export function CatalogRepositoryPage() {
   });
   const repo = repository.data;
   const project = useWorkspace(repo?.namespace ?? ref);
-  const pulls = useQuery({
-    queryKey: [
-      "catalog-pulls",
-      ref?.registry_instance_id,
-      ref?.namespace_id,
-      id,
-    ],
-    enabled: repo?.kind === "hosted" && repo.ready,
-    queryFn: ({ signal }) =>
-      api<components["schemas"]["PullRequest"][]>(
-        `/catalog/repositories/${id}/pulls`,
-        { signal },
-      ),
+  const rawPullOffset = Number(params.get("pull_offset"));
+  const pullOffset = Number.isSafeInteger(rawPullOffset) && rawPullOffset >= 0 && rawPullOffset <= 0xffffffff
+    ? rawPullOffset
+    : 0;
+  const changePullOffset = useCallback((offset: number, replace = false) => {
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      if (offset) next.set("pull_offset", String(offset));
+      else next.delete("pull_offset");
+      return next;
+    }, { replace });
+  }, [setParams]);
+  const { ref: pullListRef, minHeight: pullListHeight, ...pulls } = useOffsetResults({
+    key: ["catalog-pulls", ref?.registry_instance_id, ref?.namespace_id, id],
+    anchor: pullOffset,
+    enabled: repo?.kind === "hosted" && repo.ready && tab === "git",
+    rowHeight: 44,
+    measureRows: true,
+    load: (limit, offset, signal) => {
+      const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+      return api<ResourcePage<components["schemas"]["PullRequest"]>>(
+        `/catalog/repositories/${encodeURIComponent(id!)}/pulls?${query}`, { signal },
+      );
+    },
+    onOffsetChange: changePullOffset,
   });
   async function createPull(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -111,6 +130,7 @@ export function CatalogRepositoryPage() {
           description: "",
         }),
       });
+      changePullOffset(0, true);
       await cache.invalidateQueries({
         queryKey: [
           "catalog-pulls",
@@ -299,33 +319,50 @@ export function CatalogRepositoryPage() {
                 </>
               }
             />
-            {pulls.isPending ? (
-              <LoadingState message="Загружаем PR…" />
-            ) : pulls.isError ? (
-              <Notice role="alert" tone="danger" appearance="inline">
-                PR недоступны.
-              </Notice>
-            ) : pulls.data?.length === 0 ? (
-              <EmptyState message="PR пока нет." />
-            ) : (
-              pulls.data?.map((pr) => (
-                <TextLink asChild>
-                  <Link
-                    key={pr.id}
-                    className="block"
-                    to={withNamespaceLocation(
-                      `/catalog/repositories/${id}/pulls/${pr.number}${intent}`,
-                      ref,
-                    )}
-                  >
-                    #{pr.number} {pr.title} ·{" "}
-                    {{ open: "Открыт", closed: "Закрыт", merged: "Слит" }[
-                      pr.status
-                    ] ?? pr.status}
-                  </Link>
-                </TextLink>
-              ))
-            )}
+            <div ref={pullListRef} className="flex flex-col gap-3" style={{ height: pullListHeight }}>
+              <div data-page-viewport className={pulls.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}>
+                {pulls.pending ? (
+                  <LoadingState message="Загружаем PR…" />
+                ) : pulls.error ? (
+                  <Notice role="alert" tone="danger" appearance="inline">
+                    PR недоступны.
+                    <Button type="button" variant="outline" size="sm" onClick={pulls.retry}>{t("common.retry")}</Button>
+                  </Notice>
+                ) : pulls.items.length === 0 ? (
+                  <EmptyState message="PR пока нет." />
+                ) : (
+                  <ResourceList asChild>
+                    <ul data-page-rows>
+                      {pulls.items.map((pr) => (
+                        <ResourceListRow asChild key={pr.id}>
+                          <li>
+                            <TextLink asChild>
+                              <Link
+                                className="block"
+                                to={withNamespaceLocation(
+                                  `/catalog/repositories/${id}/pulls/${pr.number}${intent}`, ref,
+                                )}
+                              >
+                                #{pr.number} {pr.title} ·{" "}
+                                {{ open: "Открыт", closed: "Закрыт", merged: "Слит" }[pr.status] ?? pr.status}
+                              </Link>
+                            </TextLink>
+                          </li>
+                        </ResourceListRow>
+                      ))}
+                    </ul>
+                  </ResourceList>
+                )}
+              </div>
+              {pulls.first && (
+                <AdaptivePageNavigation
+                  className="shrink-0"
+                  label={t("pulls.pages")}
+                  {...pulls.navigation}
+                  hideSinglePage
+                />
+              )}
+            </div>
           </section>
         )}
         {repo.state === "active" &&

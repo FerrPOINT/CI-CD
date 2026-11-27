@@ -35,7 +35,6 @@ import type {
   ProjectReport,
   PullRequest,
   PullRequestAction,
-  PullRequestPage,
   PullRequestStatus,
   RequeuedOutboxDelivery,
   Repository,
@@ -325,7 +324,7 @@ export function listPullRequests(
   const params = new URLSearchParams({ limit: String(options.limit), offset: String(options.offset) })
   if (options.status) params.set('status', options.status)
   if (options.search?.trim()) params.set('search', options.search.trim())
-  return api<PullRequestPage>(`/repos/${repositoryPath(repo)}/pulls/page?${params}`, { signal })
+  return api<ResourcePage<PullRequest>>(`/repos/${repositoryPath(repo)}/pulls?${params}`, { signal })
 }
 
 export function usePullRequest(repo: string | undefined, number: number | undefined) {

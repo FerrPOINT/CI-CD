@@ -220,7 +220,7 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::development_workspaces::machine_git::callback,
         crate::pulls::list_refs, crate::pulls::list_tree, crate::pulls::get_blob,
         crate::pulls::list_tags, crate::pulls::list_commits, crate::pulls::compare_refs,
-        crate::pulls::list_pull_requests, crate::pulls::list_pull_request_page,
+        crate::pulls::list_pull_requests,
         crate::pulls::get_pull_request,
         crate::pulls::create_pull_request, crate::pulls::pr_action,
         crate::api::pipelines_routes::list_releases, crate::api::pipelines_routes::create_release,

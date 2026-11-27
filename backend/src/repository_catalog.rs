@@ -1,5 +1,7 @@
 //! One current public name resolves to the immutable catalog/storage identity.
 use crate::api::{ApiError, AppState};
+use crate::platform::ResourcePage;
+use crate::pulls::{PullRequest, PullRequestListParams};
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -975,19 +977,15 @@ async fn check_availability(state: &AppState, repository: &mut CatalogRepository
         }
     }
 }
-#[utoipa::path(get,operation_id="forge_repository_catalog_pulls",path="/api/v1/catalog/repositories/{id}/pulls",tag="pulls",params(("id"=Uuid,Path)),responses((status=200,body=Vec<crate::pulls::PullRequest>)))]
-pub async fn pulls(
+#[utoipa::path(get,operation_id="forge_repository_catalog_pulls",path="/api/v1/catalog/repositories/{id}/pulls",tag="pulls",params(PullRequestListParams,("id"=Uuid,Path)),responses((status=200,body=ResourcePage<PullRequest>)))]
+pub(crate) async fn pulls(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
-) -> Result<Json<Vec<crate::pulls::PullRequest>>, ApiError> {
-    let storage = storage_by_id(state.pool.as_ref().ok_or_else(ApiError::unavailable)?, id).await?;
-    Ok(Json(
-        crate::pulls::list_for_repository(
-            state.pool.as_ref().ok_or_else(ApiError::unavailable)?,
-            &storage,
-        )
-        .await?,
-    ))
+    Query(params): Query<PullRequestListParams>,
+) -> Result<Json<ResourcePage<PullRequest>>, ApiError> {
+    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
+    let storage = storage_by_id(pool, id).await?;
+    crate::pulls::page_for_repository(pool, &storage, params).await
 }
 #[utoipa::path(get,operation_id="forge_repository_catalog_pull",path="/api/v1/catalog/repositories/{id}/pulls/{number}",tag="pulls",params(("id"=Uuid,Path),("number"=i32,Path)),responses((status=200,body=crate::pulls::PullRequest)))]
 pub async fn pull(

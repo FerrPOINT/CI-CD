@@ -242,7 +242,9 @@ macro_rules! resource_arguments {
     }};
 }
 
-async fn read_resource_page<T>(
+pub(crate) use resource_arguments;
+
+pub(crate) async fn read_resource_page<T>(
     db: &PgPool,
     from_filter: &str,
     items_sql: &str,

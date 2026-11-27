@@ -2119,9 +2119,9 @@ attempt directory. Wire API не меняется, новый SDLC receipt endpo
 | GET | `/repos/{repo}/refs?limit=&offset=&search=&kind=` | `items` и точный `total` после поиска и фильтра по типу ссылки |
 | GET | `/repos/{repo}/commits?branch=&limit=&offset=` | Порция `items` и точный `total` истории выбранной ревизии |
 | GET | `/repos/{repo}/compare?from=&to=` | Merge-base для базового `from` и сравниваемого `to`, полные file stats (`status`, `additions`, `deletions`, `binary`) и unified patch от merge-base к `to`; patch ограничен 512 КиБ, усечение отмечает `patch_truncated` |
-| GET | `/repos/{repo}/pulls` | Legacy-список всех pull requests; сохранён для обратной совместимости |
+| GET | `/repos/{repo}/pulls?limit=&offset=&status=&search=` | Страница pull requests по имени репозитория |
+| GET | `/catalog/repositories/{id}/pulls?limit=&offset=&status=&search=` | Та же страница по идентификатору репозитория в каталоге |
 | POST | `/repos/{repo}/pulls` | Создание pull request |
-| GET | `/repos/{repo}/pulls/page?limit=&offset=&status=&search=` | Основной постраничный каталог; `status` принимает `open`, `closed`, `merged`, поиск охватывает номер, заголовок, ветки и автора |
 | GET | `/repos/{repo}/pulls/{number}` | Один pull request по номеру |
 | POST | `/repos/{repo}/pulls/{number}/action` | `{action:"merge"|"close"|"reopen"}`; повтор merge с сохранённым intent выполняет только exact-ref recovery, см. ADR-0038 |
 | GET | `/git/{repo}/info/refs?service=git-upload-pack` | Git Smart HTTP discovery |
@@ -2132,11 +2132,10 @@ Git Smart HTTP допускает unauthenticated read только для `repo
 
 После связывания с CI-конфигурацией direct receive не обновляет и не удаляет её default/protected branches. Только admin с проверенным JWT/PAT может впервые опубликовать один default ref в репозиторий без refs; custom hooks сохраняют право отказа. Service-account, developer, read-only и чужой project token не получают bootstrap. Все последующие изменения проходят прежний PR merge gate.
 
-`GET /repos/{repo}/pulls/page` использует `limit=20` и `offset=0` по умолчанию;
-`limit` должен находиться в диапазоне `1..100`. Пустые `status` и `search`
-игнорируются, поиск ограничен 200 символами и не зависит от регистра. Ответ
-содержит `items`, `total`, фактические `limit` и `offset`, поэтому UI не должен
-загружать весь каталог для локальной пагинации.
+Обе страницы по умолчанию используют `limit=20` и `offset=0`. Допустимый
+диапазон `limit` от 1 до 100. Фильтр `status` принимает `open`, `closed` и
+`merged`. Поиск по номеру, заголовку, веткам и автору ограничен 200 символами,
+игнорирует регистр. Ответ содержит `items` и точный `total` по тем же фильтрам.
 
 ### Internal Git hook
 
@@ -2236,7 +2235,6 @@ key и возвращает исходный pipeline с `"replayed": true`. У�
 | `/api/v1/repos/{repo}/commits` | Git repositories |
 | `/api/v1/repos/{repo}/compare` | Pull requests |
 | `/api/v1/repos/{repo}/pulls` | Pull requests |
-| `/api/v1/repos/{repo}/pulls/page` | Pull requests |
 | `/api/v1/repos/{repo}/pulls/{number}` | Pull requests |
 | `/api/v1/repos/{repo}/pulls/{number}/action` | Pull requests |
 | `/api/v1/repos/{repo}/refs` | Git repositories |
