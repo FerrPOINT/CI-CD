@@ -6105,6 +6105,7 @@ async fn unacknowledged_external_lease_is_requeued_after_ack_deadline() {
     .execute(&pool)
     .await
     .expect("insert pipeline");
+    seed_current_execution_plan(&pool, pipeline_id, "compile").await;
     sqlx::query(
         "INSERT INTO stages (id, pipeline_id, name, position, status) \
          VALUES ($1, $2, 'build', 0, 'running')",
