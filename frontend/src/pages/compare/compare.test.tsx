@@ -34,10 +34,13 @@ function setup(
     refetch: mocks.refetch,
   })
   mocks.refs.mockReturnValue({
-    data: [
-      { name: 'main', sha: 'a', target: '' },
-      { name: 'feature/cache', sha: 'b', target: '' },
-    ],
+    data: {
+      items: [
+        { name: 'main', sha: 'a', target: '' },
+        { name: 'feature/cache', sha: 'b', target: '' },
+      ],
+      total: 2,
+    },
     isLoading: false,
     error: options.refsError ?? null,
     refetch: mocks.refetchRefs,
@@ -61,7 +64,7 @@ describe('ComparePage', () => {
   it('starts without fabricated refs and waits for an explicit comparison', () => {
     setup()
     expect(mocks.refs).toHaveBeenCalledWith('platform', {
-      limit: 51,
+      limit: 50,
       search: '',
     })
     expect(screen.getByLabelText('compare.baseRef')).toHaveValue('')

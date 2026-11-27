@@ -73,12 +73,12 @@ function CreatePullRequestForm({
   const deferredTarget = useDebouncedValue(form.target_branch.trim());
   const sourceRefs = useRepositoryRefs(repo, {
     kind: "branch",
-    limit: 51,
+    limit: 50,
     search: deferredSource,
   });
   const targetRefs = useRepositoryRefs(repo, {
     kind: "branch",
-    limit: 51,
+    limit: 50,
     search: deferredTarget,
   });
   const refsLoading = sourceRefs.isLoading || targetRefs.isLoading;
@@ -174,10 +174,7 @@ function CreatePullRequestForm({
             <AutocompleteInput
               {...attrs}
               options={
-                sourceRefs.data
-                  ?.filter((ref) => ref.kind === "branch")
-                  .slice(0, 50)
-                  .map((ref) => ({ value: ref.name, label: ref.name })) ?? []
+                sourceRefs.data?.items.map((ref) => ({ value: ref.name, label: ref.name })) ?? []
               }
               className="font-mono"
               value={form.source_branch}
@@ -192,10 +189,7 @@ function CreatePullRequestForm({
             <AutocompleteInput
               {...attrs}
               options={
-                targetRefs.data
-                  ?.filter((ref) => ref.kind === "branch")
-                  .slice(0, 50)
-                  .map((ref) => ({ value: ref.name, label: ref.name })) ?? []
+                targetRefs.data?.items.map((ref) => ({ value: ref.name, label: ref.name })) ?? []
               }
               className="font-mono"
               value={form.target_branch}
@@ -225,8 +219,8 @@ function CreatePullRequestForm({
             {t("pulls.loadingRefs")}
           </Notice>
         )}
-        {((sourceRefs.data?.length ?? 0) > 50 ||
-          (targetRefs.data?.length ?? 0) > 50) && (
+        {((sourceRefs.data?.total ?? 0) > 50 ||
+          (targetRefs.data?.total ?? 0) > 50) && (
           <Notice
             role="status"
             tone="neutral"

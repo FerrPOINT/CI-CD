@@ -9,7 +9,6 @@ import { invalidateExecutionViews } from './execution-cache'
 import type {
   TreeEntry,
   BlobContent,
-  TagInfo,
   Release,
   TestReport,
 
@@ -43,7 +42,6 @@ import type {
   PullRequestStatus,
   RequeuedOutboxDelivery,
   Repository,
-  RepositoryRef,
   Runner,
   Schedule,
   SecretMetadata,
@@ -281,7 +279,7 @@ export function listRepositoryRefs(repo: string, options: { limit?: number; offs
     ...(search ? { search } : {}),
     ...(kind ? { kind } : {}),
   }).toString()
-  return api<RepositoryRef[]>(`/repos/${repositoryPath(repo)}/refs${params ? `?${params}` : '' }`, { signal })
+  return api<components['schemas']['GitPage_RefInfo']>(`/repos/${repositoryPath(repo)}/refs${params ? `?${params}` : '' }`, { signal })
 }
 
 export function useRepositoryRefs(repo: string | undefined, options: { limit?: number; offset?: number; search?: string; kind?: 'branch' | 'tag' | 'other' } = {}) {
@@ -374,7 +372,7 @@ export function listRepositoryTags(repo: string, options: { limit?: number; offs
     ...(options.offset != null ? { offset: String(options.offset) } : {}),
     ...(search ? { search } : {}),
   }).toString()
-  return api<TagInfo[]>(`/repos/${repositoryPath(repo)}/tags${params ? `?${params}` : '' }`, { signal })
+  return api<components['schemas']['GitPage_TagInfo']>(`/repos/${repositoryPath(repo)}/tags${params ? `?${params}` : '' }`, { signal })
 }
 
 export function useRepositoryTags(repo: string | undefined, options: { limit?: number; offset?: number; search?: string } = {}) {

@@ -56,12 +56,7 @@ export interface Repository {
   created_at: string
 }
 
-export interface RepositoryRef {
-  name: string
-  kind: 'branch' | 'tag' | 'other'
-  sha: string
-  target: string
-}
+export type RepositoryRef = components['schemas']['GitPage_RefInfo']['items'][number]
 
 export interface TreeEntry {
   path: string
@@ -78,12 +73,6 @@ export interface BlobContent {
   content: string
   binary: boolean
   truncated: boolean
-}
-
-export interface TagInfo {
-  name: string
-  sha: string
-  message: string
 }
 
 export type Release = components['schemas']['Release']

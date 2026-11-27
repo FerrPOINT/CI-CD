@@ -1192,15 +1192,15 @@ Tree/blob возвращают HTTP 404, если репозиторий, ref и
 Явный ref остаётся доступен независимо от настройки `HEAD`.
 Правила Smart HTTP описаны в [Git hosting](GIT_HOSTING.md#4-smart-http).
 
-`GET /repos/{repo}/refs` и `GET /repos/{repo}/tags` сохраняют legacy-форму полного
-array, когда paging/search параметры отсутствуют. Любой `limit`, `offset`,
-непустой `search` или `kind` включает bounded streaming mode: `limit` по
-умолчанию равен 100 и ограничен диапазоном `1..200`, `offset` по умолчанию 0,
-а `search` регистронезависимо проверяет короткое имя. Для `/refs` фильтр `kind`
-принимает `branch`, `tag` или `other`; branch/tag дополнительно ограничивают сам
-`git for-each-ref` соответствующим namespace. Dashboard запрашивает 101 запись,
-показывает 100 и использует лишнюю запись как признак следующей страницы;
-подсказки форм запрашивают максимум 51 запись и показывают 50.
+`GET /repos/{repo}/refs` и `GET /repos/{repo}/tags` возвращают
+`{"items":[...],"total":N}`. `limit` по умолчанию равен 100 и ограничен
+диапазоном `1..200`. `offset` по умолчанию равен 0. `search` проверяет
+короткое имя без учёта регистра. Для `/refs` фильтр `kind` принимает
+`branch`, `tag` или `other`. Итог учитывает фильтры и сохраняется, если
+`offset` вышел за конец списка. Ссылки упорядочены по полному имени.
+Теги упорядочены от новых к старым с сортировкой по имени при совпадении даты.
+Экран передаёт рассчитанный размер порции, подсказки форм запрашивают до 50
+совпадений и уточняют поиск по мере ввода.
 
 `tree` сохраняет legacy-массив без ограничения, если `limit`, `offset` и `search`
 не переданы. При наличии хотя бы одного параметра stdout `git ls-tree` читается
@@ -2103,7 +2103,7 @@ attempt directory. Wire API не меняется, новый SDLC receipt endpo
 |---|---|---|
 | GET/POST | `/repositories` | Список / создание bare repository (`{name}`) |
 | DELETE | `/repositories/{name}` | Удаление repository и bare storage |
-| GET | `/repos/{repo}/refs?limit=&offset=&search=&kind=` | Refs с `name`, `kind` (`branch`, `tag`, `other`), SHA и target; optional bounded page/search/kind filter |
+| GET | `/repos/{repo}/refs?limit=&offset=&search=&kind=` | `items` и точный `total` после поиска и фильтра по типу ссылки |
 | GET | `/repos/{repo}/commits?branch=&limit=&offset=` | Commit history; default limit 50, maximum 200; offset defaults to 0 |
 | GET | `/repos/{repo}/compare?from=&to=` | Merge-base для базового `from` и сравниваемого `to`, полные file stats (`status`, `additions`, `deletions`, `binary`) и unified patch от merge-base к `to`; patch ограничен 512 КиБ, усечение отмечает `patch_truncated` |
 | GET | `/repos/{repo}/pulls` | Legacy-список всех pull requests; сохранён для обратной совместимости |

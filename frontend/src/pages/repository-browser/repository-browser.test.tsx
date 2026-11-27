@@ -41,8 +41,8 @@ vi.mock("@/api/hooks", async () => {
     listRepositoryCommits: (...args: unknown[]) => readMock(mocks.commits, args),
     listRepositoryTree: (...args: unknown[]) => readMock(mocks.tree, args),
     listRepositoryRefs: (...args: unknown[]) =>
-      readMock(mocks.refs, args, "branch"),
-    listRepositoryTags: (...args: unknown[]) => readMock(mocks.tags, args),
+      readPageMock(mocks.refs, args),
+    listRepositoryTags: (...args: unknown[]) => readPageMock(mocks.tags, args),
     useRepositoryBlob: mocks.blob,
     useRepositoryTags: mocks.tags,
     useReleasePages: (repo: string, anchor: number, onOffsetChange: (offset: number) => void) =>
@@ -79,14 +79,25 @@ function result<T>(data: T, refetch = vi.fn()) {
 async function readMock(
   mock: typeof mocks.tree,
   args: unknown[],
-  kind?: string,
 ) {
   const result = mock(...args);
   if (result.error) throw result.error;
-  const rows = result.data?.items ?? result.data ?? [];
-  return kind
-    ? rows.filter((row: { kind: string }) => row.kind === kind)
-    : rows;
+  return result.data?.items ?? result.data ?? [];
+}
+
+async function readPageMock(mock: typeof mocks.tree, args: unknown[]) {
+  const result = mock(...args);
+  if (result.error) throw result.error;
+  const { offset, limit, kind, search } = args[1] as {
+    offset: number;
+    limit: number;
+    kind?: string;
+    search: string;
+  };
+  const rows = result.data.items.filter((row: { name: string; kind?: string }) =>
+    (!kind || row.kind === kind) && row.name.includes(search),
+  );
+  return { items: rows.slice(offset, offset + limit), total: rows.length };
 }
 
 function renderWithQueries(element: React.ReactNode) {
@@ -142,10 +153,13 @@ beforeEach(() => {
   vi.stubGlobal("innerHeight", 5280);
   mocks.refs.mockReturnValue(
     result(
-      [
-        { name: "main", kind: "branch", sha: "abc123456", target: "" },
-        { name: "v1", kind: "tag", sha: "def123456", target: "" },
-      ],
+      {
+        items: [
+          { name: "main", kind: "branch", sha: "abc123456", target: "" },
+          { name: "v1", kind: "tag", sha: "def123456", target: "" },
+        ],
+        total: 2,
+      },
       mocks.refetchRefs,
     ),
   );
@@ -166,7 +180,7 @@ beforeEach(() => {
   mocks.commits.mockReturnValue(
     result({ items: [], hasMore: false }, mocks.refetchCommits),
   );
-  mocks.tags.mockReturnValue(result([], mocks.refetchTags));
+  mocks.tags.mockReturnValue(result({ items: [], total: 0 }, mocks.refetchTags));
   mocks.releases.mockReturnValue(result([]));
   mocks.createRelease.mockReturnValue({
     mutate: mocks.create,
@@ -520,7 +534,7 @@ describe("RepositoryBrowserPage", () => {
     await waitFor(() =>
       expect(mocks.refs).toHaveBeenLastCalledWith(
         "demo",
-        { kind: "branch", limit: 101, offset: 0, search: "" },
+        { kind: "branch", limit: 100, offset: 0, search: "" },
         expect.any(AbortSignal),
       ),
     );
@@ -548,45 +562,47 @@ describe("RepositoryBrowserPage", () => {
     );
   });
 
-  it("bounds branch pages, searches on the server, and resets the page", async () => {
+  it("opens the last branch page by number and resets the page for a new search", async () => {
     mocks.refs.mockReturnValue(
-      result(
-        Array.from({ length: 101 }, (_, index) => ({
+      result({
+        items: Array.from({ length: 201 }, (_, index) => ({
           name: `release/${String(index + 1).padStart(3, "0")}`,
           kind: "branch",
           sha: `sha-${index}`,
           target: "",
         })),
-      ),
+        total: 201,
+      }),
     );
     setup("/repositories/demo?tab=branches&refOffset=100&refSearch=release");
 
     await waitFor(() =>
       expect(mocks.refs).toHaveBeenLastCalledWith(
         "demo",
-        { kind: "branch", limit: 101, offset: 100, search: "release" },
+        { kind: "branch", limit: 100, offset: 100, search: "release" },
         expect.any(AbortSignal),
       ),
     );
     expect(
-      await screen.findByRole("button", { name: "release/100" }),
+      await screen.findByRole("button", { name: "release/101" }),
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "release/101" }),
+      screen.queryByRole("button", { name: "release/201" }),
     ).not.toBeInTheDocument();
     fireEvent.click(
       await screen.findByRole("button", {
-        name: "repositoryBrowser.nextRefPage",
+        name: "baseUi.page 3",
       }),
     );
     expect(screen.getByTestId("location")).toHaveTextContent("refOffset=200");
     await waitFor(() =>
       expect(mocks.refs).toHaveBeenLastCalledWith(
         "demo",
-        { kind: "branch", limit: 101, offset: 200, search: "release" },
+        { kind: "branch", limit: 100, offset: 200, search: "release" },
         expect.any(AbortSignal),
       ),
     );
+    expect(await screen.findByRole("button", { name: "release/201" })).toBeVisible();
 
     fireEvent.change(
       screen.getByRole("searchbox", { name: "repositoryBrowser.searchRefs" }),
@@ -604,7 +620,7 @@ describe("RepositoryBrowserPage", () => {
   it("uses bounded ref suggestions and opens a manually entered revision", () => {
     setup();
     expect(mocks.refs).toHaveBeenLastCalledWith("demo", {
-      limit: 51,
+      limit: 50,
       search: "",
     });
     fireEvent.change(screen.getByLabelText("repositoryBrowser.gitRef"), {
@@ -620,13 +636,13 @@ describe("RepositoryBrowserPage", () => {
 
   it("pages tags and opens the selected tag in the code tab", async () => {
     mocks.tags.mockReturnValue(
-      result([{ name: "v2.0.0", sha: "abc123456", message: "Version 2" }]),
+      result({ items: [{ name: "v2.0.0", sha: "abc123456", message: "Version 2" }], total: 1 }),
     );
     setup("/repositories/demo?tab=tags");
     await waitFor(() =>
       expect(mocks.tags).toHaveBeenLastCalledWith(
         "demo",
-        { limit: 101, offset: 0, search: "" },
+        { limit: 100, offset: 0, search: "" },
         expect.any(AbortSignal),
       ),
     );
@@ -811,11 +827,11 @@ describe("RepositoryBrowserPage", () => {
   it("preserves the form when the server detects a duplicate outside the loaded list", async () => {
     mocks.releases.mockReturnValue(result([{ ...release(), tag_name: "v3.0.0" }]));
     mocks.tags.mockReturnValue(
-      result([{ name: "v1.0.0", sha: "abc123456", message: "" }]),
+      result({ items: [{ name: "v1.0.0", sha: "abc123456", message: "" }], total: 1 }),
     );
     setup("/repositories/demo?tab=releases");
     expect(mocks.tags).toHaveBeenLastCalledWith("demo", {
-      limit: 51,
+      limit: 50,
       search: "",
     });
     const action = screen.getByRole("button", { name: "releases.create" });

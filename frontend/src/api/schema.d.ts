@@ -3529,6 +3529,23 @@ export interface components {
             group_id: string;
             slug: string;
         };
+        GitPage_RefInfo: {
+            items: {
+                kind: string;
+                name: string;
+                sha: string;
+                target: string;
+            }[];
+            total: number;
+        };
+        GitPage_TagInfo: {
+            items: {
+                message: string;
+                name: string;
+                sha: string;
+            }[];
+            total: number;
+        };
         GitPushEvent: {
             new_rev: string;
             ref_name: string;
@@ -10077,8 +10094,14 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RefInfo"][];
+                    "application/json": components["schemas"]["GitPage_RefInfo"];
                 };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             404: {
                 headers: {
@@ -10256,8 +10279,14 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TagInfo"][];
+                    "application/json": components["schemas"]["GitPage_TagInfo"];
                 };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

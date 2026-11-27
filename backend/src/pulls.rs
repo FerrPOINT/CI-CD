@@ -71,6 +71,12 @@ struct GitListPage<'a> {
     search: Option<&'a str>,
 }
 
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct GitPage<T> {
+    pub items: Vec<T>,
+    pub total: usize,
+}
+
 #[derive(Deserialize, utoipa::IntoParams)]
 pub struct RefsQuery {
     limit: Option<usize>,
@@ -80,18 +86,15 @@ pub struct RefsQuery {
 }
 
 impl RefsQuery {
-    fn page(&self) -> Result<Option<(GitListPage<'_>, Option<&str>)>, ApiError> {
+    fn page(&self) -> Result<(GitListPage<'_>, Option<&str>), ApiError> {
         let search = normalized_search(self.search.as_deref());
         let kind = normalized_search(self.kind.as_deref());
-        if self.limit.is_none() && self.offset.is_none() && search.is_none() && kind.is_none() {
-            return Ok(None);
-        }
         if kind.is_some_and(|value| !matches!(value, "branch" | "tag" | "other")) {
             return Err(ApiError::bad_request(
                 "ref kind must be branch, tag, or other",
             ));
         }
-        Ok(Some((
+        Ok((
             GitListPage {
                 limit: self
                     .limit
@@ -101,7 +104,7 @@ impl RefsQuery {
                 search,
             },
             kind,
-        )))
+        ))
     }
 }
 
@@ -114,47 +117,32 @@ fn normalized_search(value: Option<&str>) -> Option<&str> {
     path = "/api/v1/repos/{repo}/refs",
     tag = "repos",
     params(("repo" = String, Path, description = "Repository name"), ("limit" = Option<usize>, Query), ("offset" = Option<usize>, Query), ("search" = Option<String>, Query), ("kind" = Option<String>, Query)),
-    responses((status = 200, body = [RefInfo]), (status = 404)),
+    responses((status = 200, body = GitPage<RefInfo>), (status = 400), (status = 404)),
 )]
 pub async fn list_refs(
     State(state): State<std::sync::Arc<AppState>>,
     AxumPath(repo): AxumPath<String>,
     Query(params): Query<RefsQuery>,
-) -> Result<Json<Vec<RefInfo>>, ApiError> {
+) -> Result<Json<GitPage<RefInfo>>, ApiError> {
     let path = resolve_repo_path(&state, &repo).await?;
-    if let Some((page, kind)) = params.page()? {
-        return Ok(Json(read_refs_page(&path, page, kind).await?));
-    }
-    let output = tokio::process::Command::new("git")
-        .arg(format!("--git-dir={}", path.display()))
-        .args([
-            "for-each-ref",
-            "--format=%(refname) %(objectname) %(contents:subject)",
-        ])
-        .output()
-        .await
-        .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
-    if !output.status.success() {
-        return Err(ApiError::bad_request("git for-each-ref failed"));
-    }
-    let refs: Vec<RefInfo> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(parse_ref_line)
-        .collect();
-    Ok(Json(refs))
+    let (page, kind) = params.page()?;
+    Ok(Json(read_refs_page(&path, page, kind).await?))
 }
 
 async fn read_refs_page(
     path: &std::path::Path,
     page: GitListPage<'_>,
     kind: Option<&str>,
-) -> Result<Vec<RefInfo>, ApiError> {
+) -> Result<GitPage<RefInfo>, ApiError> {
     let pattern = match kind {
         Some("branch") => Some("refs/heads"),
         Some("tag") => Some("refs/tags"),
         _ => None,
     };
-    let mut arguments = vec!["--format=%(refname) %(objectname) %(contents:subject)"];
+    let mut arguments = vec![
+        "--sort=refname",
+        "--format=%(refname) %(objectname) %(contents:subject)",
+    ];
     if let Some(pattern) = pattern {
         arguments.push(pattern);
     }
@@ -187,12 +175,13 @@ async fn stream_for_each_ref<T, F>(
     arguments: &[&str],
     page: GitListPage<'_>,
     mut parse: F,
-) -> Result<Vec<T>, ApiError>
+) -> Result<GitPage<T>, ApiError>
 where
     F: FnMut(&str) -> Option<(String, T)>,
 {
     let search = page.search.map(str::to_lowercase);
     let mut child = tokio::process::Command::new("git")
+        .kill_on_drop(true)
         .arg(format!("--git-dir={}", path.display()))
         .arg("for-each-ref")
         .args(arguments)
@@ -207,9 +196,8 @@ where
     })?;
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
-    let mut seen = 0;
+    let mut total = 0;
     let mut items = Vec::with_capacity(page.limit);
-    let mut page_is_full = false;
 
     loop {
         line.clear();
@@ -229,30 +217,19 @@ where
         {
             continue;
         }
-        if seen < page.offset {
-            seen += 1;
-            continue;
+        if total >= page.offset && items.len() < page.limit {
+            items.push(item);
         }
-        seen += 1;
-        items.push(item);
-        if items.len() >= page.limit {
-            page_is_full = true;
-            break;
-        }
-    }
-    drop(reader);
-
-    if page_is_full {
-        let _ = child.start_kill();
+        total += 1;
     }
     let status = child
         .wait()
         .await
         .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
-    if !page_is_full && !status.success() {
+    if !status.success() {
         return Err(ApiError::bad_request("git for-each-ref failed"));
     }
-    Ok(items)
+    Ok(GitPage { items, total })
 }
 
 fn classify_ref(raw_ref: &str) -> (&str, &str) {
@@ -2060,63 +2037,38 @@ pub struct TagsQuery {
 }
 
 impl TagsQuery {
-    fn page(&self) -> Option<GitListPage<'_>> {
-        let search = normalized_search(self.search.as_deref());
-        if self.limit.is_none() && self.offset.is_none() && search.is_none() {
-            return None;
-        }
-        Some(GitListPage {
+    fn page(&self) -> GitListPage<'_> {
+        GitListPage {
             limit: self
                 .limit
                 .unwrap_or(DEFAULT_REF_LIMIT)
                 .clamp(1, MAX_REF_LIMIT),
             offset: self.offset.unwrap_or(0),
-            search,
-        })
+            search: normalized_search(self.search.as_deref()),
+        }
     }
 }
 
-#[utoipa::path(get, path = "/api/v1/repos/{repo}/tags", tag = "git", params(("repo" = String, Path), ("limit" = Option<usize>, Query), ("offset" = Option<usize>, Query), ("search" = Option<String>, Query)), responses((status = 200, body = [TagInfo])))]
+#[utoipa::path(get, path = "/api/v1/repos/{repo}/tags", tag = "git", params(("repo" = String, Path), ("limit" = Option<usize>, Query), ("offset" = Option<usize>, Query), ("search" = Option<String>, Query)), responses((status = 200, body = GitPage<TagInfo>), (status = 404)))]
 pub async fn list_tags(
     State(state): State<std::sync::Arc<AppState>>,
     AxumPath(repo): AxumPath<String>,
     Query(params): Query<TagsQuery>,
-) -> Result<Json<Vec<TagInfo>>, ApiError> {
+) -> Result<Json<GitPage<TagInfo>>, ApiError> {
     let path = resolve_repo_path(&state, &repo).await?;
-    if let Some(page) = params.page() {
-        return Ok(Json(read_tags_page(&path, page).await?));
-    }
-    let output = tokio::process::Command::new("git")
-        .arg(format!("--git-dir={}", path.display()))
-        .args([
-            "for-each-ref",
-            "--sort=-creatordate",
-            "--format=%(refname:short) %(objectname) %(contents:subject)",
-            "refs/tags",
-        ])
-        .output()
-        .await
-        .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
-    if !output.status.success() {
-        return Err(ApiError::bad_request("git for-each-ref failed"));
-    }
-    let tags: Vec<TagInfo> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(parse_tag_line)
-        .collect();
-    Ok(Json(tags))
+    Ok(Json(read_tags_page(&path, params.page()).await?))
 }
 
 async fn read_tags_page(
     path: &std::path::Path,
     page: GitListPage<'_>,
-) -> Result<Vec<TagInfo>, ApiError> {
+) -> Result<GitPage<TagInfo>, ApiError> {
     stream_for_each_ref(
         path,
         &[
             "--sort=refname",
             "--sort=-creatordate",
-            "--format=%(refname:short) %(objectname) %(contents:subject)",
+            "--format=%(refname:strip=2) %(objectname) %(contents:subject)",
             "refs/tags",
         ],
         page,
@@ -2240,13 +2192,17 @@ mod tests {
 
     #[test]
     fn ref_page_parameters_are_optional_bounded_and_validated() {
-        let legacy = RefsQuery {
+        let defaults = RefsQuery {
             limit: None,
             offset: None,
             search: Some("  ".to_string()),
             kind: None,
         };
-        assert!(legacy.page().expect("legacy params").is_none());
+        let (page, kind) = defaults.page().expect("default params");
+        assert_eq!(page.limit, 100);
+        assert_eq!(page.offset, 0);
+        assert_eq!(page.search, None);
+        assert_eq!(kind, None);
 
         let paged = RefsQuery {
             limit: Some(usize::MAX),
@@ -2254,7 +2210,7 @@ mod tests {
             search: Some("  release  ".to_string()),
             kind: Some("branch".to_string()),
         };
-        let (page, kind) = paged.page().expect("valid params").expect("bounded page");
+        let (page, kind) = paged.page().expect("valid params");
         assert_eq!(page.limit, MAX_REF_LIMIT);
         assert_eq!(page.offset, 25);
         assert_eq!(page.search, Some("release"));
@@ -2273,7 +2229,7 @@ mod tests {
             offset: None,
             search: None,
         };
-        assert_eq!(tags.page().expect("tag page").limit, 1);
+        assert_eq!(tags.page().limit, 1);
     }
 
     #[tokio::test]
@@ -2324,13 +2280,14 @@ mod tests {
         .await
         .expect("read branch page");
         assert_eq!(
-            branches
+            branches.items
                 .iter()
                 .map(|reference| reference.name.as_str())
                 .collect::<Vec<_>>(),
             ["feature/ref-0011", "feature/ref-0012", "primary"]
         );
-        assert!(branches.iter().all(|reference| reference.kind == "branch"));
+        assert_eq!(branches.total, 13);
+        assert!(branches.items.iter().all(|reference| reference.kind == "branch"));
 
         let matches = read_refs_page(
             &git_dir,
@@ -2343,7 +2300,18 @@ mod tests {
         )
         .await
         .expect("search branch page");
-        assert_eq!(matches.len(), 3);
+        assert_eq!(matches.items.len(), 3);
+        assert_eq!(matches.total, 3);
+
+        let beyond_search = read_refs_page(
+            &git_dir,
+            GitListPage { limit: 10, offset: 3, search: Some("REF-001") },
+            Some("branch"),
+        )
+        .await
+        .expect("search beyond the last branch");
+        assert!(beyond_search.items.is_empty());
+        assert_eq!(beyond_search.total, matches.total);
 
         let other = read_refs_page(
             &git_dir,
@@ -2356,8 +2324,10 @@ mod tests {
         )
         .await
         .expect("read other refs");
-        assert_eq!(other.len(), 1);
-        assert_eq!(other[0].name, "refs/notes/review");
+        assert_eq!(other.total, 1);
+        assert_eq!(other.items[0].name, "refs/notes/review");
+
+        run_git(&directory, &["update-ref", "refs/heads/v1.0.0002", "HEAD"]).await;
 
         let tags = read_tags_page(
             &git_dir,
@@ -2369,8 +2339,11 @@ mod tests {
         )
         .await
         .expect("read tag page");
-        assert_eq!(tags.len(), 3);
-        assert!(tags.iter().all(|tag| tag.name.starts_with("v1.0.")));
+        assert_eq!(tags.total, 5);
+        assert_eq!(
+            tags.items.iter().map(|tag| tag.name.as_str()).collect::<Vec<_>>(),
+            ["v1.0.0002", "v1.0.0003", "v1.0.0004"]
+        );
 
         let _ = tokio::fs::remove_dir_all(directory).await;
     }

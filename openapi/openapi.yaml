@@ -5314,9 +5314,9 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/RefInfo'
+                $ref: '#/components/schemas/GitPage_RefInfo'
+        '400':
+          description: ''
         '404':
           description: ''
   /api/v1/repos/{repo}/releases:
@@ -5490,9 +5490,9 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/TagInfo'
+                $ref: '#/components/schemas/GitPage_TagInfo'
+        '404':
+          description: ''
   /api/v1/repos/{repo}/task:
     get:
       tags:
@@ -9478,6 +9478,57 @@ components:
         slug:
           type: string
       additionalProperties: false
+    GitPage_RefInfo:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - name
+            - kind
+            - sha
+            - target
+            properties:
+              kind:
+                type: string
+              name:
+                type: string
+              sha:
+                type: string
+              target:
+                type: string
+        total:
+          type: integer
+          minimum: 0
+    GitPage_TagInfo:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - name
+            - sha
+            - message
+            properties:
+              message:
+                type: string
+              name:
+                type: string
+              sha:
+                type: string
+        total:
+          type: integer
+          minimum: 0
     GitPushEvent:
       type: object
       required:

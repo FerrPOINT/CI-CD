@@ -87,7 +87,7 @@ const browserTabs = [
   "tags",
   "releases",
 ] as const;
-const refSuggestionLimit = 51;
+const refSuggestionLimit = 50;
 
 function parentPath(path: string): string {
   return path.slice(0, path.lastIndexOf("/"));
@@ -109,6 +109,16 @@ function pageItems<T>(rows: T[], limit: number, keyOf: (row: T) => string) {
   return {
     items: rows.slice(0, limit).map((row) => ({ ...row, id: keyOf(row) })),
     hasNext: rows.length > limit,
+  };
+}
+
+function keyedPage<T>(
+  page: { items: T[]; total: number },
+  keyOf: (row: T) => string,
+) {
+  return {
+    items: page.items.map((row) => ({ ...row, id: keyOf(row) })),
+    total: page.total,
   };
 }
 
@@ -533,14 +543,15 @@ function BranchesList({
     key: ["repository-refs", repo, "branch", search],
     anchor: page,
     rowHeight: 52,
+    measureRows: true,
+    retry: false,
     load: async (limit, offset, signal) =>
-      pageItems(
+      keyedPage(
         await listRepositoryRefs(
           repo,
-          { kind: "branch", limit: limit + 1, offset, search },
+          { kind: "branch", limit, offset, search },
           signal,
         ),
-        limit,
         (row) => row.name,
       ),
     onOffsetChange: (offset) =>
@@ -555,61 +566,62 @@ function BranchesList({
           onNavigate({ refSearch: value || null, refOffset: null })
         }
       />
-      <div ref={ref} className="flex flex-col gap-3" style={{ minHeight }}>
-        <QueryState
-          data={results.pending ? undefined : results.items}
-          isLoading={results.pending}
-          error={results.error}
-          errorMessage={t("repositoryBrowser.branchesLoadError")}
-          onRetry={results.retry}
-          isEmpty={(items) => items.length === 0}
-          empty={{
-            title: search
-              ? t("repositoryBrowser.noBranchMatches")
-              : t("repositoryBrowser.noBranches"),
-          }}
-        >
-          {(items) => (
-            <ResourceList asChild variant="bordered">
-              <ul>
-                {items.map((ref) => (
-                  <ResourceListRow asChild key={ref.name}>
-                    <li className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-                      <Button
-                        variant="ghost"
-                        type="button"
-                        className="min-w-0 flex-1 text-left"
-                        onClick={() => onSelect(ref)}
-                      >
-                        <GitBranch
-                          className="h-4 w-4 shrink-0 text-accent"
-                          aria-hidden
-                        />
-                        <span className="break-all">{ref.name}</span>
-                      </Button>
-                      <ResourceListDescription asChild technical>
-                        <code>{ref.sha.slice(0, 7)}</code>
-                      </ResourceListDescription>
-                      {ref.target && (
-                        <ResourceListDescription
-                          asChild
-                          className="w-full break-words sm:w-auto sm:max-w-[40%] sm:truncate"
+      <div ref={ref} className="flex flex-col" style={{ height: minHeight }}>
+        <div data-page-viewport className="min-h-0 sm:flex-1 sm:overflow-auto">
+          <QueryState
+            data={results.pending ? undefined : results.items}
+            isLoading={results.pending}
+            error={results.error}
+            errorMessage={t("repositoryBrowser.branchesLoadError")}
+            onRetry={results.retry}
+            isEmpty={(items) => items.length === 0}
+            empty={{
+              title: search
+                ? t("repositoryBrowser.noBranchMatches")
+                : t("repositoryBrowser.noBranches"),
+            }}
+          >
+            {(items) => (
+              <ResourceList asChild variant="bordered">
+                <ul data-page-rows>
+                  {items.map((ref) => (
+                    <ResourceListRow asChild key={ref.name}>
+                      <li className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+                        <Button
+                          variant="ghost"
+                          type="button"
+                          className="min-w-0 flex-1 text-left"
+                          onClick={() => onSelect(ref)}
                         >
-                          <span>{ref.target}</span>
+                          <GitBranch
+                            className="h-4 w-4 shrink-0 text-accent"
+                            aria-hidden
+                          />
+                          <span className="break-all">{ref.name}</span>
+                        </Button>
+                        <ResourceListDescription asChild technical>
+                          <code>{ref.sha.slice(0, 7)}</code>
                         </ResourceListDescription>
-                      )}
-                    </li>
-                  </ResourceListRow>
-                ))}
-              </ul>
-            </ResourceList>
-          )}
-        </QueryState>
+                        {ref.target && (
+                          <ResourceListDescription
+                            asChild
+                            className="w-full break-words sm:w-auto sm:max-w-[40%] sm:truncate"
+                          >
+                            <span>{ref.target}</span>
+                          </ResourceListDescription>
+                        )}
+                      </li>
+                    </ResourceListRow>
+                  ))}
+                </ul>
+              </ResourceList>
+            )}
+          </QueryState>
+        </div>
         <AdaptivePageNavigation
           className="mt-auto pt-3"
           {...results.navigation}
           compact
-          hideSinglePage
           label={t("repositoryBrowser.refPagination")}
           previousLabel={t("repositoryBrowser.previousRefPage")}
           nextLabel={t("repositoryBrowser.nextRefPage")}
@@ -646,9 +658,7 @@ function CodeBrowser({
     search: deferredRef,
   });
   const refs =
-    refsQuery.data
-      ?.filter((ref) => ref.kind === "branch" || ref.kind === "tag")
-      .slice(0, refSuggestionLimit - 1) ?? [];
+    refsQuery.data?.items.filter((ref) => ref.kind === "branch" || ref.kind === "tag") ?? [];
   const refOptions = refs.map((ref) => ({
     value: `refs/${ref.kind === "branch" ? "heads" : "tags"}/${ref.name}`,
     label: `${ref.kind === "branch" ? t("repositoryBrowser.branches") : t("repositoryBrowser.tags")} / ${ref.name}`,
@@ -712,7 +722,7 @@ function CodeBrowser({
           {t("repositoryBrowser.loadingRefs")}
         </Notice>
       )}
-      {(refsQuery.data?.length ?? 0) > refSuggestionLimit - 1 && (
+      {(refsQuery.data?.total ?? 0) > refSuggestionLimit && (
         <Notice role="status" tone="warning" appearance="inline">
           {t("repositoryBrowser.refSuggestionsLimited")}
         </Notice>
@@ -1081,14 +1091,15 @@ function TagsList({
     key: ["repository-tags", repo, search],
     anchor: page,
     rowHeight: 52,
+    measureRows: true,
+    retry: false,
     load: async (limit, offset, signal) =>
-      pageItems(
+      keyedPage(
         await listRepositoryTags(
           repo,
-          { limit: limit + 1, offset, search },
+          { limit, offset, search },
           signal,
         ),
-        limit,
         (row) => row.name,
       ),
     onOffsetChange: (offset) =>
@@ -1103,61 +1114,62 @@ function TagsList({
           onNavigate({ refSearch: value || null, refOffset: null })
         }
       />
-      <div ref={ref} className="flex flex-col gap-3" style={{ minHeight }}>
-        <QueryState
-          data={results.pending ? undefined : results.items}
-          isLoading={results.pending}
-          error={results.error}
-          errorMessage={t("repositoryBrowser.tagsLoadError")}
-          onRetry={results.retry}
-          isEmpty={(items) => items.length === 0}
-          empty={{
-            title: search
-              ? t("repositoryBrowser.noTagMatches")
-              : t("repositoryBrowser.noTags"),
-          }}
-        >
-          {(items) => (
-            <ResourceList asChild variant="bordered">
-              <ul>
-                {items.map((tag) => (
-                  <ResourceListRow asChild key={tag.name}>
-                    <li className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                      <Button
-                        variant="ghost"
-                        type="button"
-                        className="min-w-0 flex-1 text-left"
-                        onClick={() => onSelect(tag)}
-                      >
-                        <Tag
-                          className="h-4 w-4 shrink-0 text-accent"
-                          aria-hidden
-                        />
-                        <span className="break-all">{tag.name}</span>
-                      </Button>
-                      <ResourceListDescription asChild technical>
-                        <code>{tag.sha.slice(0, 7)}</code>
-                      </ResourceListDescription>
-                      {tag.message && (
-                        <ResourceListDescription
-                          asChild
-                          className="w-full min-w-0 break-words sm:w-auto sm:max-w-[40%] sm:truncate"
+      <div ref={ref} className="flex flex-col" style={{ height: minHeight }}>
+        <div data-page-viewport className="min-h-0 sm:flex-1 sm:overflow-auto">
+          <QueryState
+            data={results.pending ? undefined : results.items}
+            isLoading={results.pending}
+            error={results.error}
+            errorMessage={t("repositoryBrowser.tagsLoadError")}
+            onRetry={results.retry}
+            isEmpty={(items) => items.length === 0}
+            empty={{
+              title: search
+                ? t("repositoryBrowser.noTagMatches")
+                : t("repositoryBrowser.noTags"),
+            }}
+          >
+            {(items) => (
+              <ResourceList asChild variant="bordered">
+                <ul data-page-rows>
+                  {items.map((tag) => (
+                    <ResourceListRow asChild key={tag.name}>
+                      <li className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                        <Button
+                          variant="ghost"
+                          type="button"
+                          className="min-w-0 flex-1 text-left"
+                          onClick={() => onSelect(tag)}
                         >
-                          <span>{tag.message}</span>
+                          <Tag
+                            className="h-4 w-4 shrink-0 text-accent"
+                            aria-hidden
+                          />
+                          <span className="break-all">{tag.name}</span>
+                        </Button>
+                        <ResourceListDescription asChild technical>
+                          <code>{tag.sha.slice(0, 7)}</code>
                         </ResourceListDescription>
-                      )}
-                    </li>
-                  </ResourceListRow>
-                ))}
-              </ul>
-            </ResourceList>
-          )}
-        </QueryState>
+                        {tag.message && (
+                          <ResourceListDescription
+                            asChild
+                            className="w-full min-w-0 break-words sm:w-auto sm:max-w-[40%] sm:truncate"
+                          >
+                            <span>{tag.message}</span>
+                          </ResourceListDescription>
+                        )}
+                      </li>
+                    </ResourceListRow>
+                  ))}
+                </ul>
+              </ResourceList>
+            )}
+          </QueryState>
+        </div>
         <AdaptivePageNavigation
           className="mt-auto pt-3"
           {...results.navigation}
           compact
-          hideSinglePage
           label={t("repositoryBrowser.refPagination")}
           previousLabel={t("repositoryBrowser.previousRefPage")}
           nextLabel={t("repositoryBrowser.nextRefPage")}
@@ -1391,9 +1403,7 @@ function ReleasesList({ repo }: { repo: string }) {
                   setTagError(null);
                 }}
                 options={
-                  tagsQuery.data
-                    ?.slice(0, refSuggestionLimit - 1)
-                    .map((tag) => ({ value: tag.name, label: tag.name })) ?? []
+                  tagsQuery.data?.items.map((tag) => ({ value: tag.name, label: tag.name })) ?? []
                 }
                 readOnly={!!editingTag}
                 aria-invalid={!!tagError}
@@ -1418,7 +1428,7 @@ function ReleasesList({ repo }: { repo: string }) {
                   {t("repositoryBrowser.loadingRefs")}
                 </Notice>
               )}
-              {(tagsQuery.data?.length ?? 0) > refSuggestionLimit - 1 && (
+              {(tagsQuery.data?.total ?? 0) > refSuggestionLimit && (
                 <Notice role="status" tone="warning" appearance="inline">
                   {t("repositoryBrowser.refSuggestionsLimited")}
                 </Notice>

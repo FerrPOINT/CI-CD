@@ -148,11 +148,13 @@ function setup(
     refetch: mocks.refetchDetail,
   }));
   mocks.refs.mockReturnValue({
-    data: [
-      { name: "main", kind: "branch", sha: "abc", target: "" },
-      { name: "feature/1", kind: "branch", sha: "def", target: "" },
-      { name: "v1.0.0", kind: "tag", sha: "fed", target: "" },
-    ],
+    data: {
+      items: [
+        { name: "main", kind: "branch", sha: "abc", target: "" },
+        { name: "feature/1", kind: "branch", sha: "def", target: "" },
+      ],
+      total: 2,
+    },
     isLoading: false,
     error: null,
     refetch: mocks.refetchRefs,
@@ -259,7 +261,7 @@ describe("pull request workflow", () => {
     const form = screen.getByRole("form", { name: "pulls.create" });
     expect(mocks.refs).toHaveBeenCalledWith("platform", {
       kind: "branch",
-      limit: 51,
+      limit: 50,
       search: "",
     });
     expect(
@@ -441,7 +443,7 @@ describe("pull request workflow", () => {
       refetch: mocks.refetchList,
     });
     mocks.refs.mockReturnValue({
-      data: [],
+      data: undefined,
       isLoading: false,
       error: new Error("Unavailable"),
       refetch: mocks.refetchRefs,

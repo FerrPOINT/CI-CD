@@ -268,11 +268,12 @@ async fn verify_repository_reads(
         let prefix = format!("/api/v1/repos/{path}");
         let refs = repository_read(http, origin, &format!("{prefix}/refs"), 200).await;
         assert!(
-            refs.as_array()
+            refs["items"].as_array()
                 .unwrap()
                 .iter()
                 .any(|r| r["name"] == "task/current")
         );
+        assert!(refs["total"].as_u64().unwrap() > 0);
         let tree = repository_read(
             http,
             origin,
@@ -289,7 +290,9 @@ async fn verify_repository_reads(
         )
         .await;
         assert_eq!(blob["content"], "original proof\n");
-        repository_read(http, origin, &format!("{prefix}/tags"), 200).await;
+        let tags = repository_read(http, origin, &format!("{prefix}/tags"), 200).await;
+        assert!(tags["items"].is_array());
+        assert!(tags["total"].is_number());
         let commits = repository_read(
             http,
             origin,

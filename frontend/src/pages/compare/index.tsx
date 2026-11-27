@@ -136,8 +136,8 @@ export function ComparePage() {
   const deferredTo = useDebouncedValue(to.trim());
   const sameRef = Boolean(from.trim() && from.trim() === to.trim());
   const canCompare = Boolean(fromParam && toParam && fromParam !== toParam);
-  const fromRefs = useRepositoryRefs(repo, { limit: 51, search: deferredFrom });
-  const toRefs = useRepositoryRefs(repo, { limit: 51, search: deferredTo });
+  const fromRefs = useRepositoryRefs(repo, { limit: 50, search: deferredFrom });
+  const toRefs = useRepositoryRefs(repo, { limit: 50, search: deferredTo });
   const {
     data: comparison,
     isLoading,
@@ -223,9 +223,7 @@ export function ComparePage() {
               id="compare-from"
               required
               options={
-                fromRefs.data
-                  ?.slice(0, 50)
-                  .map((ref) => ({ value: ref.name, label: ref.name })) ?? []
+                fromRefs.data?.items.map((ref) => ({ value: ref.name, label: ref.name })) ?? []
               }
               className="font-mono"
               value={from}
@@ -242,9 +240,7 @@ export function ComparePage() {
               id="compare-to"
               required
               options={
-                toRefs.data
-                  ?.slice(0, 50)
-                  .map((ref) => ({ value: ref.name, label: ref.name })) ?? []
+                toRefs.data?.items.map((ref) => ({ value: ref.name, label: ref.name })) ?? []
               }
               className="font-mono"
               value={to}
@@ -274,8 +270,8 @@ export function ComparePage() {
               {t("compare.loadingRefs")}
             </Notice>
           )}
-          {((fromRefs.data?.length ?? 0) > 50 ||
-            (toRefs.data?.length ?? 0) > 50) && (
+          {((fromRefs.data?.total ?? 0) > 50 ||
+            (toRefs.data?.total ?? 0) > 50) && (
             <Notice
               role="status"
               className="sm:col-span-4"
