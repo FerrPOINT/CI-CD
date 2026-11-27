@@ -748,11 +748,14 @@ fn job_log_events(
     })
 }
 
-#[utoipa::path(get, path="/api/v1/jobs/{job_id}/attempts", tag="jobs", params(("job_id"=Uuid, Path)), responses((status=200, body=[JobAttempt]), (status=404)))]
+#[utoipa::path(get, path="/api/v1/jobs/{job_id}/attempts", tag="jobs", params(("job_id"=Uuid, Path), crate::platform::ResourceListParams), responses((status=200, body=JobAttemptPage), (status=400), (status=404)))]
 pub(crate) async fn list_job_attempts(
     State(state): State<Arc<AppState>>,
     Path(job_id): Path<Uuid>,
-) -> ApiResult<Vec<JobAttempt>> {
+    axum::extract::Query(page): axum::extract::Query<crate::platform::ResourceListParams>,
+) -> ApiResult<JobAttemptPage> {
+    let (limit, offset, search) = page.bounds()?;
+    let search = search.trim_start_matches('#').trim();
     let pool = pool(&state)?;
     let job_exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM jobs WHERE id = $1)")
         .bind(job_id)
@@ -765,37 +768,52 @@ pub(crate) async fn list_job_attempts(
     let _ = active_or_latest_attempt_id(pool, job_id)
         .await
         .map_err(attempt_lookup_error)?;
-    let attempts = sqlx::query_as::<_, JobAttempt>(
-        "SELECT id, job_id, attempt_no, status, trigger, exit_code, error_tail, created_at, started_at, finished_at \
-         FROM execution_attempts WHERE job_id = $1 ORDER BY attempt_no DESC",
-    )
+    let mut tx = crate::workspace_spaces::view_snapshot(pool).await?;
+    let fields = "id, job_id, attempt_no, status, trigger, exit_code, error_tail, \
+                  created_at, started_at, finished_at";
+    let scope = "FROM execution_attempts WHERE job_id=$1 AND strpos(attempt_no::text,$2)>0";
+    let total = sqlx::query_scalar(&format!("SELECT count(*) {scope}"))
+        .bind(job_id)
+        .bind(search)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+    let items = sqlx::query_as::<_, JobAttempt>(&format!(
+        "SELECT {fields} {scope} ORDER BY attempt_no DESC LIMIT $3 OFFSET $4",
+    ))
     .bind(job_id)
-    .fetch_all(pool)
+    .bind(search)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
-    Ok(Json(attempts))
-}
-
-#[utoipa::path(get, path="/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs", tag="jobs", params(("job_id"=Uuid, Path), ("attempt_id"=Uuid, Path)), responses((status=200, body=[JobLog]), (status=404)))]
-pub(crate) async fn list_attempt_logs(
-    State(state): State<Arc<AppState>>,
-    Path((job_id, attempt_id)): Path<(Uuid, Uuid)>,
-) -> ApiResult<Vec<JobLog>> {
-    ensure_attempt_belongs_to_job(pool(&state)?, job_id, attempt_id).await?;
-    let logs = sqlx::query_as::<_, JobLog>(
-        "SELECT id, job_id, attempt_id, sequence, message, created_at \
-         FROM job_logs WHERE job_id = $1 AND attempt_id = $2 ORDER BY sequence",
-    )
+    let latest = sqlx::query_as::<_, JobAttempt>(&format!(
+        "SELECT {fields} FROM execution_attempts WHERE job_id=$1 ORDER BY attempt_no DESC LIMIT 1",
+    ))
     .bind(job_id)
-    .bind(attempt_id)
-    .fetch_all(pool(&state)?)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
-    Ok(Json(logs))
+    let latest_diagnostic = sqlx::query_scalar(
+        "SELECT error_tail FROM execution_attempts \
+         WHERE job_id=$1 AND error_tail<>'' ORDER BY attempt_no DESC LIMIT 1",
+    )
+    .bind(job_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
+    tx.commit().await.map_err(ApiError::internal)?;
+    Ok(Json(JobAttemptPage {
+        items,
+        total,
+        latest,
+        latest_diagnostic,
+    }))
 }
 
 #[utoipa::path(get, path="/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page", tag="jobs", params(("job_id"=Uuid, Path), ("attempt_id"=Uuid, Path), LogPageParams), responses((status=200, body=JobLogPage), (status=400), (status=404)))]
-/// Bounded page of logs for a concrete attempt. Preserves the legacy array endpoint.
+/// Bounded page of logs for a concrete attempt.
 pub(crate) async fn list_attempt_logs_page(
     State(state): State<Arc<AppState>>,
     Path((job_id, attempt_id)): Path<(Uuid, Uuid)>,
@@ -804,18 +822,6 @@ pub(crate) async fn list_attempt_logs_page(
     let db = pool(&state)?;
     ensure_attempt_belongs_to_job(db, job_id, attempt_id).await?;
     Ok(Json(log_page(db, job_id, attempt_id, params).await?))
-}
-
-#[utoipa::path(get, path="/api/v1/jobs/{job_id}/logs", tag="jobs", params(("job_id"=Uuid, Path)), responses((status=200, body=[JobLog])))]
-pub(crate) async fn list_logs(
-    State(state): State<Arc<AppState>>,
-    Path(job_id): Path<Uuid>,
-) -> ApiResult<Vec<JobLog>> {
-    let attempt_id = active_or_latest_attempt_id(pool(&state)?, job_id)
-        .await
-        .map_err(attempt_lookup_error)?;
-    let logs = sqlx::query_as::<_, JobLog>("SELECT id, job_id, attempt_id, sequence, message, created_at FROM job_logs WHERE job_id = $1 AND attempt_id = $2 ORDER BY sequence").bind(job_id).bind(attempt_id).fetch_all(pool(&state)?).await.map_err(ApiError::internal)?;
-    Ok(Json(logs))
 }
 
 #[utoipa::path(get, path="/api/v1/jobs/{job_id}/logs/page", tag="jobs", params(("job_id"=Uuid, Path), LogPageParams), responses((status=200, body=JobLogPage), (status=400), (status=404)))]
@@ -889,6 +895,7 @@ async fn log_page(
     let fetch_limit = limit + 1;
     let search_pattern = params.search_pattern()?;
     let pattern_ref = search_pattern.as_deref();
+    let mut tx = crate::workspace_spaces::view_snapshot(pool).await?;
 
     let (items, total, has_more_before): (Vec<JobLog>, i64, bool) =
         if let Some(before) = params.before_sequence()? {
@@ -905,7 +912,7 @@ async fn log_page(
             .bind(before)
             .bind(pattern_ref)
             .bind(fetch_limit)
-            .fetch_all(pool)
+            .fetch_all(&mut *tx)
             .await
             .map_err(ApiError::internal)?;
             let (total,): (i64,) = sqlx::query_as(
@@ -917,7 +924,7 @@ async fn log_page(
             .bind(attempt_id)
             .bind(before)
             .bind(pattern_ref)
-            .fetch_one(pool)
+            .fetch_one(&mut *tx)
             .await
             .map_err(ApiError::internal)?;
             let has_more = rows.len() as i64 > limit;
@@ -939,7 +946,7 @@ async fn log_page(
             .bind(after)
             .bind(pattern_ref)
             .bind(fetch_limit)
-            .fetch_all(pool)
+            .fetch_all(&mut *tx)
             .await
             .map_err(ApiError::internal)?;
             let (total,): (i64,) = sqlx::query_as(
@@ -951,7 +958,7 @@ async fn log_page(
             .bind(attempt_id)
             .bind(after)
             .bind(pattern_ref)
-            .fetch_one(pool)
+            .fetch_one(&mut *tx)
             .await
             .map_err(ApiError::internal)?;
             let mut rows = rows;
@@ -959,6 +966,7 @@ async fn log_page(
             (rows, total, false)
         };
 
+    tx.commit().await.map_err(ApiError::internal)?;
     let next_after = if has_more_before {
         items.first().map(|log| log.sequence)
     } else {
@@ -1017,6 +1025,14 @@ pub(crate) struct JobAttempt {
     created_at: DateTime<Utc>,
     started_at: Option<DateTime<Utc>>,
     finished_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct JobAttemptPage {
+    items: Vec<JobAttempt>,
+    total: i64,
+    latest: Option<JobAttempt>,
+    latest_diagnostic: Option<String>,
 }
 
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]

@@ -1215,10 +1215,7 @@ async fn job(api: &ApiClient, command: JobCommand) -> anyhow::Result<Value> {
             limit,
             q,
         } => {
-            let path = match attempt {
-                Some(a) => format!("/jobs/{id}/attempts/{a}/logs/page"),
-                None => format!("/jobs/{id}/logs/page"),
-            };
+            let path = job_log_page_path(&id, attempt.as_deref());
             api.json(api.get_query(
                 &path,
                 &[
@@ -1233,13 +1230,7 @@ async fn job(api: &ApiClient, command: JobCommand) -> anyhow::Result<Value> {
         JobCommand::Start { id } => set_job_status(api, &id, "running").await,
         JobCommand::Pass { id } => set_job_status(api, &id, "success").await,
         JobCommand::Fail { id } => set_job_status(api, &id, "failed").await,
-        JobCommand::Logs { id, attempt } => match attempt {
-            Some(attempt) => {
-                api.json(api.get(&format!("/jobs/{id}/attempts/{attempt}/logs"))?)
-                    .await
-            }
-            None => api.json(api.get(&format!("/jobs/{id}/logs"))?).await,
-        },
+        JobCommand::Logs { id, attempt } => job_log_snapshot(api, &id, attempt).await,
         JobCommand::Log { id, message } => {
             api.json(
                 api.post(&format!("/jobs/{id}/logs"))?
@@ -1247,7 +1238,52 @@ async fn job(api: &ApiClient, command: JobCommand) -> anyhow::Result<Value> {
             )
             .await
         }
-        JobCommand::Attempts { id } => api.json(api.get(&format!("/jobs/{id}/attempts"))?).await,
+        JobCommand::Attempts { id } => list_resource_rows(api, &format!("/jobs/{id}/attempts")).await,
+    }
+}
+
+fn job_log_page_path(job: &str, attempt: Option<&str>) -> String {
+    match attempt {
+        Some(attempt) => format!("/jobs/{job}/attempts/{attempt}/logs/page"),
+        None => format!("/jobs/{job}/logs/page"),
+    }
+}
+
+async fn job_log_snapshot(
+    api: &ApiClient,
+    job: &str,
+    mut attempt: Option<String>,
+) -> anyhow::Result<Value> {
+    let mut after = 0;
+    let mut snapshot_total = None;
+    let mut logs = Vec::new();
+    loop {
+        let path = job_log_page_path(job, attempt.as_deref());
+        let page = api
+            .json(api.get(&path)?.query(&[("after", after), ("limit", 200)]))
+            .await?;
+        let items = page["items"]
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("Expected log page items"))?;
+        let total = page["total"]
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or_else(|| anyhow::anyhow!("Expected log page total"))?;
+        // Keep the size and attempt from the first request while appends or retries continue.
+        let snapshot_size = *snapshot_total.get_or_insert(total);
+        logs.extend(items.iter().take(snapshot_size - logs.len()).cloned());
+        if logs.len() == snapshot_size {
+            return Ok(Value::Array(logs));
+        }
+        after = page["next_after"]
+            .as_i64()
+            .filter(|next| *next > after && !items.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Log page stopped before the snapshot was complete"))?;
+        if attempt.is_none() {
+            let attempt_id = items.first().and_then(|item| item["attempt_id"].as_str())
+                .ok_or_else(|| anyhow::anyhow!("Expected the snapshot attempt ID"))?;
+            attempt = Some(uuid::Uuid::parse_str(attempt_id)?.to_string());
+        }
     }
 }
 

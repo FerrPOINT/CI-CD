@@ -5,7 +5,7 @@ use super::{
     ApiError, ApiResult, AppState, IDEMPOTENCY_KEY_HEADER, PIPELINE_TRIGGER_SOURCE_API, PageParams,
     V1_PIPELINE_PLAN_PARSER_VERSION, pipeline_detail, pool,
 };
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue};
 use axum::{Extension, Json};
 use chrono::{DateTime, Utc};
@@ -2140,20 +2140,61 @@ pub(crate) struct TestReport {
     pub(crate) created_at: DateTime<Utc>,
 }
 
-#[utoipa::path(get, path="/api/v1/jobs/{job_id}/test-report", tag="jobs", params(("job_id"=Uuid, Path)), responses((status=200, body=[TestReport])))]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct TestReportSummary {
+    tests_total: i64,
+    tests_passed: i64,
+    tests_failed: i64,
+    tests_skipped: i64,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct TestReportPage {
+    items: Vec<TestReport>,
+    total: i64,
+    summary: TestReportSummary,
+}
+
+#[utoipa::path(get, path="/api/v1/jobs/{job_id}/test-report", tag="jobs", params(("job_id"=Uuid, Path), crate::platform::ResourceListParams), responses((status=200, body=TestReportPage), (status=400)))]
 pub(crate) async fn get_test_report(
     State(state): State<Arc<AppState>>,
     Path(job_id): Path<Uuid>,
-) -> ApiResult<Vec<TestReport>> {
-    let rows = sqlx::query_as::<_, TestReport>(
-        "SELECT id, job_id, suite_name, tests_total, tests_passed, tests_failed, tests_skipped, duration_ms, created_at \
-         FROM test_reports WHERE job_id = $1 ORDER BY suite_name",
-    )
+    Query(page): Query<crate::platform::ResourceListParams>,
+) -> ApiResult<TestReportPage> {
+    let (limit, offset, search) = page.bounds()?;
+    let mut tx = crate::workspace_spaces::view_snapshot(pool(&state)?).await?;
+    let scope = "FROM test_reports WHERE job_id=$1 AND strpos(lower(suite_name),lower($2))>0";
+    let (total, tests_total, tests_passed, tests_failed, tests_skipped) = sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(&format!(
+        "SELECT count(*),coalesce(sum(tests_total),0),coalesce(sum(tests_passed),0),\
+         coalesce(sum(tests_failed),0),coalesce(sum(tests_skipped),0) {scope}",
+    ))
     .bind(job_id)
-    .fetch_all(pool(&state)?)
+    .bind(search)
+    .fetch_one(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
-    Ok(Json(rows))
+    let items = sqlx::query_as::<_, TestReport>(&format!(
+        "SELECT id,job_id,suite_name,tests_total,tests_passed,tests_failed,tests_skipped,duration_ms,created_at \
+         {scope} ORDER BY suite_name,id LIMIT $3 OFFSET $4",
+    ))
+    .bind(job_id)
+    .bind(search)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
+    tx.commit().await.map_err(ApiError::internal)?;
+    Ok(Json(TestReportPage {
+        items,
+        total,
+        summary: TestReportSummary {
+            tests_total,
+            tests_passed,
+            tests_failed,
+            tests_skipped,
+        },
+    }))
 }
 
 /// Minimal JUnit XML parser: sums testsuite/testcase counts and failures.
@@ -2163,14 +2204,21 @@ pub(crate) async fn upload_test_report(
     Path(job_id): Path<Uuid>,
     Json(body): Json<String>,
 ) -> ApiResult<Vec<TestReport>> {
-    // Delete previous reports for the job (idempotent re-upload).
+    let suites = parse_junit(&body);
+    let mut tx = pool(&state)?.begin().await.map_err(ApiError::internal)?;
+    sqlx::query_scalar::<_, Uuid>("SELECT id FROM jobs WHERE id=$1 FOR UPDATE")
+        .bind(job_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(ApiError::not_found)?;
     sqlx::query("DELETE FROM test_reports WHERE job_id = $1")
         .bind(job_id)
-        .execute(pool(&state)?)
+        .execute(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
     let mut reports = Vec::new();
-    for suite in parse_junit(&body) {
+    for suite in suites {
         let row = sqlx::query_as::<_, TestReport>(
             "INSERT INTO test_reports (id, job_id, suite_name, tests_total, tests_passed, tests_failed, tests_skipped, duration_ms) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
@@ -2184,11 +2232,12 @@ pub(crate) async fn upload_test_report(
         .bind(suite.failed)
         .bind(suite.skipped)
         .bind(suite.duration_ms)
-        .fetch_one(pool(&state)?)
+        .fetch_one(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
         reports.push(row);
     }
+    tx.commit().await.map_err(ApiError::internal)?;
     Ok(Json(reports))
 }
 

@@ -9,7 +9,6 @@ import { invalidateExecutionViews } from './execution-cache'
 import type {
   BlobContent,
   Release,
-  TestReport,
 
   ApiToken,
   Artifact,
@@ -22,7 +21,6 @@ import type {
   DeploymentApproval,
   Environment,
   Job,
-  JobAttempt,
   JobLog,
   JobLogPage,
   NotificationConfig,
@@ -54,7 +52,6 @@ const KEYS = {
   pipeline: (id: string) => ['pipeline', id] as const,
   logs: (jobId: string) => ['logs', jobId] as const,
   attempts: (jobId: string) => ['attempts', jobId] as const,
-  attemptLogs: (jobId: string, attemptId: string) => ['logs', jobId, attemptId] as const,
   attemptLogPages: (jobId: string, attemptId: string, search: string) => ['logs', jobId, attemptId, 'page', search] as const,
   repositories: ['repositories'] as const,
   refs: (repo: string, limit: number | undefined, offset: number | undefined, search: string, kind: string) =>
@@ -66,7 +63,6 @@ const KEYS = {
   repositoryTags: (repo: string, limit: number | undefined, offset: number | undefined, search: string) =>
     ['repository-tags', repo, limit, offset, search] as const,
   releases: (repo: string) => ['releases', repo] as const,
-  testReport: (jobId: string) => ['test-report', jobId] as const,
 }
 
 export function useProjects() {
@@ -175,23 +171,22 @@ export function useUpdateJobStatus() {
   })
 }
 
-export function useJobAttempts(jobId: string | undefined, live = false) {
+export function useJobAttempts(
+  jobId: string | undefined,
+  { live = false, limit = 1, offset = 0, search = '' } = {},
+) {
+  const revision = sessionRevision()
   return useQuery({
-    queryKey: KEYS.attempts(jobId ?? ''),
-    queryFn: () => api<JobAttempt[]>(`/jobs/${jobId}/attempts`),
+    queryKey: [...KEYS.attempts(jobId ?? ''), revision, limit, offset, search],
+    queryFn: ({ signal }) => {
+      const params = new URLSearchParams({ limit: String(limit), offset: String(offset) })
+      if (search.trim()) params.set('q', search.trim())
+      return api<components['schemas']['JobAttemptPage']>(`/jobs/${jobId}/attempts?${params}`, { signal })
+    },
+    placeholderData: (previous, query) =>
+      query && query.queryKey[1] === jobId && query.queryKey[2] === revision ? previous : undefined,
     enabled: !!jobId,
     refetchInterval: live ? 3000 : false,
-  })
-}
-
-export function useJobLogs(jobId: string | undefined, attemptId?: string) {
-  return useQuery({
-    queryKey: attemptId ? KEYS.attemptLogs(jobId ?? '', attemptId) : KEYS.logs(jobId ?? ''),
-    queryFn: () =>
-      attemptId
-        ? api<JobLog[]>(`/jobs/${jobId}/attempts/${attemptId}/logs`)
-        : api<JobLog[]>(`/jobs/${jobId}/logs`),
-    enabled: !!jobId,
   })
 }
 
@@ -202,14 +197,14 @@ export function useJobLogPages(jobId: string | undefined, attemptId: string | un
     ? { before: LOG_TAIL_CURSOR }
     : { after: 0 }
   return useInfiniteQuery({
-    queryKey: KEYS.attemptLogPages(jobId ?? '', attemptId ?? '', q),
+    queryKey: [...KEYS.attemptLogPages(jobId ?? '', attemptId ?? '', q), sessionRevision()],
     initialPageParam,
-    queryFn: ({ pageParam }) => {
+    queryFn: ({ pageParam, signal }) => {
       const params = new URLSearchParams({ limit: String(LOG_PAGE_SIZE) })
       if ('before' in pageParam) params.set('before', String(pageParam.before))
       else params.set('after', String(pageParam.after))
       if (q) params.set('q', q)
-      return api<JobLogPage>(`/jobs/${jobId}/attempts/${attemptId}/logs/page?${params.toString()}`)
+      return api<JobLogPage>(`/jobs/${jobId}/attempts/${attemptId}/logs/page?${params.toString()}`, { signal })
     },
     getNextPageParam: (lastPage): JobLogPageCursor | undefined => {
       if (lastPage.next_after == null) return undefined
@@ -219,6 +214,7 @@ export function useJobLogPages(jobId: string | undefined, attemptId: string | un
       return { after: lastPage.next_after }
     },
     enabled: !!jobId && !!attemptId,
+    retry: false,
     refetchInterval: live ? 5000 : false,
   })
 }
@@ -424,12 +420,10 @@ export function useDeleteRelease(repo: string | undefined) {
   })
 }
 
-export function useTestReport(jobId: string | undefined) {
-  return useQuery({
-    queryKey: KEYS.testReport(jobId ?? ''),
-    queryFn: () => api<TestReport[]>(`/jobs/${jobId}/test-report`),
-    enabled: !!jobId,
-  })
+export function readTestReportPage(jobId: string, limit: number, offset: number, signal: AbortSignal) {
+  return api<components['schemas']['TestReportPage']>(
+    `/jobs/${jobId}/test-report?limit=${limit}&offset=${offset}`, { signal },
+  )
 }
 
 export function useCreatePullRequest(repo: string | undefined) {

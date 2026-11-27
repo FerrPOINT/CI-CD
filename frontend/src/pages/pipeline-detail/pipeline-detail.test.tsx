@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { sessionRevision } from "@/api/auth";
 import { PipelineDetailPage } from "./index";
 
 vi.mock("react-i18next", () => ({
@@ -121,24 +122,26 @@ function renderPipelineDetail(
           ],
         });
       }
-      if (url === `/api/v1/jobs/${jobId}/attempts`) {
-        return json([
-          {
-            id: attemptId,
-            job_id: jobId,
-            attempt_no: 1,
-            status: jobStatus,
-            trigger: "initial",
-            exit_code: null,
-            error_tail: attemptErrorTail,
-            created_at: now,
-            started_at: now,
-            finished_at: jobStatus === "failed" ? now : null,
-          },
-        ]);
+      if (url.startsWith(`/api/v1/jobs/${jobId}/attempts?`)) {
+        const latest = {
+          id: attemptId,
+          job_id: jobId,
+          attempt_no: 1,
+          status: jobStatus,
+          trigger: "initial",
+          exit_code: null,
+          error_tail: attemptErrorTail,
+          created_at: now,
+          started_at: now,
+          finished_at: jobStatus === "failed" ? now : null,
+        };
+        return json({ items: [latest], total: 1, latest, latest_diagnostic: attemptErrorTail });
       }
-      if (url === `/api/v1/jobs/${jobId}/test-report`) {
-        return json([]);
+      if (url.startsWith(`/api/v1/jobs/${jobId}/test-report?`)) {
+        return json({
+          items: [], total: 0,
+          summary: { tests_total: 0, tests_passed: 0, tests_failed: 0, tests_skipped: 0 },
+        });
       }
       if (url === `/api/v1/pipelines/${pipelineId}/cancel`) {
         return options.cancelResponse
@@ -332,7 +335,7 @@ describe("PipelineDetailPage logs", () => {
     expect(
       await screen.findByText("no compatible runner before queue timeout"),
     ).toBeInTheDocument();
-    expect(requests).toContain(`/api/v1/jobs/${jobId}/attempts`);
+    expect(requests).toContain(`/api/v1/jobs/${jobId}/attempts?limit=1&offset=0`);
   });
 
   it("keeps a reader in place when new live output arrives", async () => {
@@ -393,7 +396,7 @@ describe("PipelineDetailPage logs", () => {
     // The live transport updates the same cache while the older request is unresolved.
     type Page = { items: ReturnType<typeof logRow>[]; next_after: number | null; total: number; has_more_before: boolean };
     act(() => client.setQueryData<InfiniteData<Page>>(
-      ["logs", jobId, attemptId, "page", ""],
+      ["logs", jobId, attemptId, "page", "", sessionRevision()],
       (current) => current && {
         ...current,
         pages: current.pages.map((page, index) => index === 0

@@ -4279,7 +4279,7 @@ async fn job_retry_preserves_attempt_logs_and_appends_to_new_attempt() {
         .clone()
         .oneshot(
             Request::get(format!(
-                "/api/v1/jobs/{job_id}/attempts/{first_attempt_id}/logs"
+                "/api/v1/jobs/{job_id}/attempts/{first_attempt_id}/logs/page"
             ))
             .body(Body::empty())
             .unwrap(),
@@ -4288,20 +4288,23 @@ async fn job_retry_preserves_attempt_logs_and_appends_to_new_attempt() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let old_logs = response_json(response).await;
-    assert_eq!(old_logs.as_array().unwrap().len(), 1);
-    assert_eq!(old_logs[0]["message"], "old failure");
+    assert_eq!(old_logs["total"], 1);
+    assert_eq!(old_logs["items"].as_array().unwrap().len(), 1);
+    assert_eq!(old_logs["items"][0]["message"], "old failure");
 
     let response = app
         .clone()
         .oneshot(
-            Request::get(format!("/api/v1/jobs/{job_id}/logs"))
+            Request::get(format!("/api/v1/jobs/{job_id}/logs/page"))
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert!(response_json(response).await.as_array().unwrap().is_empty());
+    let newest_logs = response_json(response).await;
+    assert_eq!(newest_logs["total"], 0);
+    assert!(newest_logs["items"].as_array().unwrap().is_empty());
 
     let response = app
         .oneshot(

@@ -2741,51 +2741,43 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          maximum: 101
+          minimum: 1
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
       responses:
         '200':
           description: ''
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/JobAttempt'
-        '404':
+                $ref: '#/components/schemas/JobAttemptPage'
+        '400':
           description: ''
-  /api/v1/jobs/{job_id}/attempts/{attempt_id}/logs:
-    get:
-      tags:
-      - jobs
-      operationId: list_attempt_logs
-      parameters:
-      - name: job_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: attempt_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/JobLog'
         '404':
           description: ''
   /api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page:
     get:
       tags:
       - jobs
-      summary: Bounded page of logs for a concrete attempt. Preserves the legacy array endpoint.
+      summary: Bounded page of logs for a concrete attempt.
       operationId: list_attempt_logs_page
       parameters:
       - name: job_id
@@ -2849,26 +2841,6 @@ paths:
         '404':
           description: ''
   /api/v1/jobs/{job_id}/logs:
-    get:
-      tags:
-      - jobs
-      operationId: list_logs
-      parameters:
-      - name: job_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      responses:
-        '200':
-          description: ''
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/JobLog'
     post:
       tags:
       - jobs
@@ -3066,15 +3038,36 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          maximum: 101
+          minimum: 1
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
       responses:
         '200':
           description: ''
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/TestReport'
+                $ref: '#/components/schemas/TestReportPage'
+        '400':
+          description: ''
     post:
       tags:
       - jobs
@@ -9714,6 +9707,27 @@ components:
           type: string
         trigger:
           type: string
+    JobAttemptPage:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/JobAttempt'
+        latest:
+          oneOf:
+          - type: 'null'
+          - $ref: '#/components/schemas/JobAttempt'
+        latest_diagnostic:
+          type:
+          - string
+          - 'null'
+        total:
+          type: integer
+          format: int64
     JobLog:
       type: object
       required:
@@ -13406,6 +13420,42 @@ components:
         tests_total:
           type: integer
           format: int32
+    TestReportPage:
+      type: object
+      required:
+      - items
+      - total
+      - summary
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TestReport'
+        summary:
+          $ref: '#/components/schemas/TestReportSummary'
+        total:
+          type: integer
+          format: int64
+    TestReportSummary:
+      type: object
+      required:
+      - tests_total
+      - tests_passed
+      - tests_failed
+      - tests_skipped
+      properties:
+        tests_failed:
+          type: integer
+          format: int64
+        tests_passed:
+          type: integer
+          format: int64
+        tests_skipped:
+          type: integer
+          format: int64
+        tests_total:
+          type: integer
+          format: int64
     TokenPair:
       type: object
       required:

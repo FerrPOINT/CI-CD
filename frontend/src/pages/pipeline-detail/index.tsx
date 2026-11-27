@@ -13,6 +13,8 @@ import {
   LoadingState,
   EmptyState,
   TextLink,
+  AdaptivePageNavigation,
+  SearchableSelect,
 } from "@pdlc/ui/ui";
 import {
   DescriptionItem,
@@ -53,11 +55,12 @@ import {
   useAppendLog,
   useCancelPipeline,
   useRetryPipeline,
-  useTestReport,
+  readTestReportPage,
   useJobAttempts,
 } from "@/api/hooks";
+import { useOffsetResults } from "@/shared/lib/offset-results";
 
-import type { Job, TestReport } from "@/api/types";
+import type { Job, JobAttempt } from "@/api/types";
 
 import {
   ChevronRight,
@@ -302,6 +305,7 @@ export function PipelineDetailPage() {
                   }
                 />
                 <JobLogPanel
+                  key={selectedJob.id}
                   jobId={selectedJob.id}
                   live={
                     selectedJob.status === "queued" ||
@@ -314,7 +318,7 @@ export function PipelineDetailPage() {
             </Card>
           </div>
         )}
-        {selectedJob && <JobTestReportPanel jobId={selectedJob.id} />}
+        {selectedJob && <JobTestReportPanel key={selectedJob.id} jobId={selectedJob.id} />}
         <ConfirmDialog
           open={confirmCancel}
           onOpenChange={setConfirmCancel}
@@ -344,10 +348,7 @@ function JobCard({
   const { t } = useTranslation();
   const terminalJobId =
     job.status === "failed" || job.status === "canceled" ? job.id : undefined;
-  const { data: attempts = [] } = useJobAttempts(terminalJobId);
-  const latestDiagnostic = attempts.find(
-    (attempt) => attempt.error_tail,
-  )?.error_tail;
+  const latestDiagnostic = useJobAttempts(terminalJobId).data?.latest_diagnostic;
 
   return (
     <ResourceListRow>
@@ -528,19 +529,26 @@ function JobLogPanel({
   setLogMessage: (v: string) => void;
 }) {
   const { t } = useTranslation();
-  const attemptsQuery = useJobAttempts(jobId, live);
-  const attempts = useMemo(
-    () => attemptsQuery.data ?? [],
-    [attemptsQuery.data],
-  );
-  const [selectedAttemptId, setSelectedAttemptId] = useState<string | null>(
-    null,
-  );
+  const [attemptOffset, setAttemptOffset] = useState(0);
+  const [attemptSearch, setAttemptSearch] = useState("");
+  const [chosenAttempt, setChosenAttempt] = useState<JobAttempt>();
+  const attemptPageSize = 20;
+  const attemptsQuery = useJobAttempts(jobId, {
+    live,
+    limit: attemptPageSize,
+    offset: attemptOffset,
+    search: attemptSearch,
+  });
+  const attempts = attemptsQuery.isError ? undefined : attemptsQuery.data;
+  const latestAttempt = attempts?.latest;
+  const selectedAttempt = !chosenAttempt || chosenAttempt.id === latestAttempt?.id
+    ? latestAttempt
+    : attempts?.items.find((attempt) => attempt.id === chosenAttempt.id) ?? chosenAttempt;
+  const attemptLabel = (attempt: JobAttempt) =>
+    `${t("jobs.attempt")} #${attempt.attempt_no} · ${t(`pipelines.${attempt.status}`)}`;
   const [logSearch, setLogSearch] = useState("");
   const debouncedLogSearch = useDebouncedValue(logSearch, 300);
   const appliedLogSearch = debouncedLogSearch.trim();
-  const selectedAttempt =
-    attempts.find((a) => a.id === selectedAttemptId) ?? attempts[0];
   const logPages = useJobLogPages(
     jobId,
     selectedAttempt?.id,
@@ -570,21 +578,12 @@ function JobLogPanel({
   const nextLogsError = logPages.isFetchNextPageError;
   const refreshLogsError = logPages.isRefetchError && !nextLogsError;
   const appendLog = useAppendLog();
-  const activeAttemptId = attempts[0]?.id;
+  const activeAttemptId = latestAttempt?.id;
   const canAppend = !!selectedAttempt && selectedAttempt.id === activeAttemptId;
 
   useEffect(() => {
-    if (attempts.length === 0) {
-      setSelectedAttemptId(null);
-      return;
-    }
-    if (
-      !selectedAttemptId ||
-      !attempts.some((a) => a.id === selectedAttemptId)
-    ) {
-      setSelectedAttemptId(attempts[0].id);
-    }
-  }, [attempts, selectedAttemptId]);
+    if (latestAttempt) setChosenAttempt((current) => current ?? latestAttempt);
+  }, [latestAttempt]);
 
   useEffect(() => {
     followTailRef.current = tailMode;
@@ -675,25 +674,33 @@ function JobLogPanel({
           <span>{t("jobs.attemptsError")}</span>
         </Notice>
       )}
-      {attempts.length > 0 && (
+      {selectedAttempt && (
         <div className="space-y-2">
-          <div className="flex flex-wrap gap-2">
-            {attempts.map((attempt) => (
-              <Button
-                key={attempt.id}
-                type="button"
-                size="sm"
-                variant={
-                  attempt.id === selectedAttempt?.id ? "default" : "outline"
-                }
-
-                onClick={() => setSelectedAttemptId(attempt.id)}
-              >
-                {t("jobs.attempt")} #{attempt.attempt_no} ·{" "}
-                {t(`pipelines.${attempt.status}`)}
-              </Button>
-            ))}
-          </div>
+          <SearchableSelect
+            label={t("jobs.attempt")}
+            placeholder={t("jobs.attempt")}
+            allowEmpty={false}
+            value={selectedAttempt.id}
+            selectedLabel={attemptLabel(selectedAttempt)}
+            options={(attempts?.items ?? []).map((attempt) => ({
+              value: attempt.id,
+              label: attemptLabel(attempt),
+            }))}
+            search={attemptSearch}
+            onSearch={(value) => {
+              setAttemptSearch(value);
+              setAttemptOffset(0);
+            }}
+            offset={attemptOffset}
+            pageSize={attemptPageSize}
+            total={attempts?.total ?? 0}
+            onPage={setAttemptOffset}
+            loading={attemptsQuery.isFetching}
+            onChange={(id) => {
+              const choice = attempts?.items.find((attempt) => attempt.id === id);
+              if (choice) setChosenAttempt(choice);
+            }}
+          />
           {selectedAttempt && (
             <div className="grid gap-2 text-xs text-text-muted sm:grid-cols-2 lg:grid-cols-4">
               <span>
@@ -934,20 +941,22 @@ function JobLogPanel({
   );
 }
 
-function formatAttemptTime(value: string | null): string {
+function formatAttemptTime(value?: string | null): string {
   return value ? new Date(value).toLocaleString() : "-";
 }
 
 function JobTestReportPanel({ jobId }: { jobId: string }) {
   const { t } = useTranslation();
-  const {
-    data: reports = [],
-    isLoading,
-    isError,
-    refetch,
-  } = useTestReport(jobId);
-  if (isLoading) return null;
-  if (isError)
+  const [offset, setOffset] = useState(0);
+  const { ref, minHeight, ...report } = useOffsetResults({
+    key: ["test-report", jobId],
+    anchor: offset,
+    rowHeight: 46,
+    measureRows: true,
+    onOffsetChange: setOffset,
+    load: (limit, offset, signal) => readTestReportPage(jobId, limit, offset, signal),
+  });
+  if (report.unavailable)
     return (
       <Notice
         role="alert"
@@ -958,7 +967,7 @@ function JobTestReportPanel({ jobId }: { jobId: string }) {
             type="button"
             variant="outline"
 
-            onClick={() => void refetch()}
+            onClick={report.retry}
           >
             {t("common.retry")}
           </Button>
@@ -967,21 +976,8 @@ function JobTestReportPanel({ jobId }: { jobId: string }) {
         <span>{t("jobs.reportError")}</span>
       </Notice>
     );
-  if (reports.length === 0) return null;
-  const total = reports.reduce<{
-    total: number;
-    passed: number;
-    failed: number;
-    skipped: number;
-  }>(
-    (acc, r) => ({
-      total: acc.total + r.tests_total,
-      passed: acc.passed + r.tests_passed,
-      failed: acc.failed + r.tests_failed,
-      skipped: acc.skipped + r.tests_skipped,
-    }),
-    { total: 0, passed: 0, failed: 0, skipped: 0 },
-  );
+  if (report.first && !report.total) return null;
+  const summary = report.first?.summary;
   return (
     <Card>
       <CardContent>
@@ -989,13 +985,24 @@ function JobTestReportPanel({ jobId }: { jobId: string }) {
           title={
             <>
               <ClipboardCheck className="h-4 w-4 text-accent" />
-              {t("jobs.testReport", "Тест-отчёты")} — {selectedLabel(total)}
+              {t("jobs.testReport", "Тест-отчёты")}
+              {summary && ` — ${summary.tests_passed}/${summary.tests_total}`}
             </>
           }
         />
+        <div
+          ref={ref}
+          className="mt-3 flex flex-col gap-3 sm:max-h-[min(60dvh,40rem)]"
+          style={{ height: report.total > report.size ? minHeight : undefined }}
+        >
+        <div
+          data-page-viewport
+          className={report.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}
+        >
+        {report.pending && <LoadingState message={t("common.loading")} />}
         <ResourceList asChild>
-          <div className="mt-3 md:hidden">
-            {reports.map((r: TestReport) => (
+          <div className="sm:hidden" data-page-rows={report.items.length > 0 || undefined}>
+            {report.items.map((r) => (
               <ResourceListRow asChild key={r.id}>
                 <div className="text-sm">
                   <ResourceListTitle asChild>
@@ -1013,7 +1020,7 @@ function JobTestReportPanel({ jobId }: { jobId: string }) {
             ))}
           </div>
         </ResourceList>
-        <div className="mt-3 hidden md:block">
+        <div className="hidden sm:block">
           <Table>
             <TableHeader>
               <TableRow>
@@ -1025,8 +1032,8 @@ function JobTestReportPanel({ jobId }: { jobId: string }) {
                 <TableHead>{t("jobs.duration", "Время")}</TableHead>
               </TableRow>
             </TableHeader>
-            <TableBody>
-              {reports.map((r: TestReport) => (
+            <TableBody data-page-rows={report.items.length > 0 || undefined}>
+              {report.items.map((r) => (
                 <TableRow key={r.id}>
                   <TableCell className="font-medium">{r.suite_name}</TableCell>
                   <TableCell className="text-success">
@@ -1049,16 +1056,18 @@ function JobTestReportPanel({ jobId }: { jobId: string }) {
             </TableBody>
           </Table>
         </div>
+        </div>
+        {report.first && (
+          <AdaptivePageNavigation
+            {...report.navigation}
+            className="shrink-0"
+            compact
+            label={t("jobs.testReportPages", "Страницы тест-отчётов")}
+          />
+        )}
+        </div>
       </CardContent>
     </Card>
   );
 
-  function selectedLabel(sum: {
-    total: number;
-    passed: number;
-    failed: number;
-    skipped: number;
-  }): string {
-    return `${sum.passed}/${sum.total}`;
-  }
 }

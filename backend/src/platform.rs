@@ -217,7 +217,7 @@ pub(crate) struct ResourceListParams {
 }
 
 impl ResourceListParams {
-    fn bounds(&self) -> Result<(i64, i64, &str), ApiError> {
+    pub(crate) fn bounds(&self) -> Result<(i64, i64, &str), ApiError> {
         let limit = self.limit.unwrap_or(100);
         let offset = self.offset.unwrap_or(0);
         let search = self.q.as_deref().unwrap_or("").trim();

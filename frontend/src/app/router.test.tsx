@@ -364,20 +364,19 @@ function mockFetch(
     });
   }
   if (path === `/jobs/${jobId}/attempts`) {
-    return json([
-      {
-        id: attemptId,
-        job_id: jobId,
-        attempt_no: 1,
-        status: "running",
-        trigger: "initial",
-        exit_code: null,
-        error_tail: null,
-        created_at: now,
-        started_at: now,
-        finished_at: null,
-      },
-    ]);
+    const latest = {
+      id: attemptId,
+      job_id: jobId,
+      attempt_no: 1,
+      status: "running",
+      trigger: "initial",
+      exit_code: null,
+      error_tail: null,
+      created_at: now,
+      started_at: now,
+      finished_at: null,
+    };
+    return json({ items: [latest], total: 1, latest, latest_diagnostic: null });
   }
   if (path === `/jobs/${jobId}/attempts/${attemptId}/logs/page`) {
     return json({
@@ -395,19 +394,19 @@ function mockFetch(
     });
   }
   if (path === `/jobs/${jobId}/test-report`) {
-    return json([
-      {
+    const summary = { tests_total: 24, tests_passed: 24, tests_failed: 0, tests_skipped: 0 };
+    return json({
+      items: [{
         id: "test-report-1",
         job_id: jobId,
         suite_name: "unit",
-        tests_total: 24,
-        tests_passed: 24,
-        tests_failed: 0,
-        tests_skipped: 0,
+        ...summary,
         duration_ms: 1200,
         created_at: now,
-      },
-    ]);
+      }],
+      total: 1,
+      summary,
+    });
   }
   if (path === "/repositories") {
     return json([{ id: "repo-1", name: repoName, created_at: now }]);

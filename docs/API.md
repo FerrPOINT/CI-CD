@@ -1228,6 +1228,8 @@ Tree/blob возвращают HTTP 404, если репозиторий, ref и
 | GET | `/pipelines/{pipeline_id}/variables` | Сохранённые variables запуска |
 | GET/POST | `/jobs/{job_id}/test-report` | JUnit suite summaries / загрузка XML JSON-строкой |
 
+`GET /jobs/{job_id}/test-report` поддерживает `limit`, `offset` и поиск `q` по имени набора. Ответ содержит `items`, точное число наборов `total` и `summary` со счётчиками тестов по всей выборке. Запись JUnit заменяет наборы одного задания в одной транзакции.
+
 `POST /projects/{project_id}/pipelines` дополнительно принимает `{ "variables": { "deploy_env": "staging" } }`. Runner преобразует только в `CICD_VAR_DEPLOY_ENV`; исходные ключи не становятся произвольными process env. JUnit endpoint принимает JSON string с XML и сохраняет только имя suite, счётчики и длительность.
 
 
@@ -1238,9 +1240,7 @@ Tree/blob возвращают HTTP 404, если репозиторий, ref и
 | POST | `/jobs/{job_id}/status` | Смена статуса задачи |
 | POST | `/jobs/{job_id}/start` | Старт manual job |
 | GET | `/jobs/{job_id}/attempts` | История execution attempts задачи |
-| GET | `/jobs/{job_id}/attempts/{attempt_id}/logs` | Логи конкретной attempt |
 | GET | `/jobs/{job_id}/attempts/{attempt_id}/logs/page` | Ограниченная страница логов конкретной attempt |
-| GET | `/jobs/{job_id}/logs` | Логи текущей или последней attempt задачи |
 | GET | `/jobs/{job_id}/logs/page` | Ограниченная страница логов текущей или последней attempt |
 | GET | `/jobs/{job_id}/logs/stream` | SSE stream логов текущей/последней attempt |
 | POST | `/jobs/{job_id}/logs` | Добавление строки лога в текущую/последнюю attempt |
@@ -1316,77 +1316,22 @@ curl -sS -X POST http://127.0.0.1:22801/api/v1/jobs/$JOB_ID/status \
 
 #### GET /api/v1/jobs/{job_id}/attempts
 
-Возвращает attempts задачи в порядке `attempt_no DESC`. Каждая попытка хранит собственные timestamps, terminal result и diagnostics.
+Возвращает попытки задания от последней к первой. Параметры `limit` и `offset` задают порцию, `q` ищет по номеру попытки. Ответ содержит `items`, точный итог поиска `total`, последнюю попытку `latest` и последнюю доступную диагностику `latest_diagnostic`. Последние два поля относятся ко всему заданию. Каждая попытка сохраняет свои даты и результат.
 
-**Path params:**
-
-| Параметр | Тип | Описание |
-|---|---|---|
-| `job_id` | UUID | ID задачи |
-
-**Response 200:**
-```json
-[
-  {
-    "id": "attempt-uuid-2",
-    "job_id": "job-uuid-1",
-    "attempt_no": 2,
-    "status": "queued",
-    "trigger": "job_retry",
-    "exit_code": null,
-    "error_tail": null,
-    "created_at": "2026-08-31T10:00:00Z",
-    "started_at": null,
-    "finished_at": null
-  }
-]
-```
-
-#### GET /api/v1/jobs/{job_id}/attempts/{attempt_id}/logs
-
-Возвращает логи конкретной attempt, отсортированные по `sequence`. Если attempt не принадлежит job, возвращается `404`.
-
-**Response 200:**
-```json
-[
-  {
-    "id": 1,
-    "job_id": "job-uuid-1",
-    "attempt_id": "attempt-uuid-1",
-    "sequence": 1,
-    "message": "Starting checkout...",
-    "created_at": "2026-08-26T10:06:01Z"
-  },
-  {
-    "id": 2,
-    "job_id": "job-uuid-1",
-    "attempt_id": "attempt-uuid-1",
-    "sequence": 2,
-    "message": "Fetching remotes",
-    "created_at": "2026-08-26T10:06:02Z"
-  }
-]
-```
-
-**Errors:**
-- `503` — БД недоступна.
-- `500` — ошибка БД.
-
-**curl:**
 ```bash
-curl -sS http://127.0.0.1:22801/api/v1/jobs/$JOB_ID/attempts
-curl -sS http://127.0.0.1:22801/api/v1/jobs/$JOB_ID/attempts/$ATTEMPT_ID/logs
+curl -sS 'http://127.0.0.1:22801/api/v1/jobs/'"$JOB_ID"'/attempts?limit=20&offset=0'
 ```
 
 #### GET /api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page
 
-Ограниченная страница логов конкретной attempt. Endpoint сохраняет совместимость старого array response и используется UI для длинных логов.
+Страница журнала указанной попытки. Строки и точное количество записей в окне читаются из одного снимка базы. Для попытки другого задания ответ содержит HTTP 404.
 
 **Query params:**
 
 | Параметр | Тип | Default | Описание |
 |---|---|---:|---|
 | `after` | integer | `0` | Вернуть строки с `sequence > after` |
+| `before` | integer | — | Вернуть последние строки с `sequence < before` в порядке возрастания. Используется отдельно от `after`. |
 | `limit` | integer | `200` | Размер страницы, `1..200` |
 | `q` | string | — | Case-insensitive substring search по `message`, максимум 128 символов |
 
@@ -1403,24 +1348,17 @@ curl -sS http://127.0.0.1:22801/api/v1/jobs/$JOB_ID/attempts/$ATTEMPT_ID/logs
       "created_at": "2026-08-26T10:06:02Z"
     }
   ],
-  "next_after": null
+  "next_after": null,
+  "total": 1,
+  "has_more_before": false
 }
 ```
 
-Если есть следующая страница, `next_after` содержит `sequence` последней строки текущей страницы; следующий запрос передаёт это значение в `after`. Невалидные `after`, `limit` или слишком длинный `q` возвращают `400`.
+При чтении вперёд следующий запрос передаёт `next_after` в `after`. При чтении назад `has_more_before` сообщает о более ранних строках, а следующий запрос передаёт номер первой строки в `before`. Невалидные параметры возвращают `400`.
 
 **curl:**
 ```bash
 curl -sS 'http://127.0.0.1:22801/api/v1/jobs/'"$JOB_ID"'/attempts/'"$ATTEMPT_ID"'/logs/page?limit=200&after=0&q=error'
-```
-
-#### GET /api/v1/jobs/{job_id}/logs
-
-Совместимый shortcut: возвращает логи текущей open attempt (`queued`/`running`), а если open attempt нет — последней по `attempt_no`. Для полного retry history используйте endpoint-ы attempts выше.
-
-**curl:**
-```bash
-curl -sS http://127.0.0.1:22801/api/v1/jobs/$JOB_ID/logs
 ```
 
 #### GET /api/v1/jobs/{job_id}/logs/page
@@ -2052,7 +1990,7 @@ retry возвращают `409` без новой attempt/queue. Умерший
 Неполный/повреждённый journal, symlink или несовпадение owner scope также дают `409`.
 Штатный recovery подтверждает остановку и очистку; сам retry Docker не вызывает.
 
-История попыток хранится в `execution_attempts`. Логическая запись `jobs` остаётся текущей проекцией для pipeline/stage aggregation, а terminal evidence каждой попытки читается через `/jobs/{job_id}/attempts` и `/jobs/{job_id}/attempts/{attempt_id}/logs`; для длинных логов UI/API используют bounded `/logs/page`.
+История попыток хранится в `execution_attempts`. Логическая запись `jobs` служит текущей проекцией для pipeline и stage. Список попыток читается через `/jobs/{job_id}/attempts`, журнал попытки через `/jobs/{job_id}/attempts/{attempt_id}/logs/page`.
 
 Ошибки: `404` — ресурс не найден; `400/409` — недопустимая операция/состояние; `503` — БД недоступна.
 
@@ -2200,7 +2138,6 @@ key и возвращает исходный pipeline с `"replayed": true`. У�
 | `/api/v1/internal/git-push` | Git hooks |
 | `/api/v1/jobs/{job_id}/artifacts` | Artifacts |
 | `/api/v1/jobs/{job_id}/attempts` | Jobs |
-| `/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs` | Jobs |
 | `/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page` | Jobs |
 | `/api/v1/jobs/{job_id}/logs` | Jobs |
 | `/api/v1/jobs/{job_id}/logs/page` | Jobs |

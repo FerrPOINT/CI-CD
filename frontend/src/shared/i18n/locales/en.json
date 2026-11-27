@@ -254,6 +254,7 @@
     "logMessage": "Log message…",
     "append": "Append",
     "testReport": "Test reports",
+    "testReportPages": "Test report pages",
     "suite": "Suite",
     "total": "Total",
     "duration": "Duration",

@@ -794,7 +794,7 @@ Durable ledger владения execution attempt. Текущий MVP испол
 
 ## 6. job_logs
 
-Append-only логи выполнения задач. Логи принадлежат `attempt_id`, а `job_id` сохранён как совместимый lookup. `GET /jobs/{job_id}/logs` возвращает текущую или последнюю attempt; bounded page/search читается через `/jobs/{job_id}/logs/page` и `/jobs/{job_id}/attempts/{attempt_id}/logs/page`; полный retry history читается через `/jobs/{job_id}/attempts/{attempt_id}/logs`.
+Журнал выполнения пополняется построчно. Каждая запись принадлежит попытке `attempt_id`. `GET /jobs/{job_id}/logs/page` читает текущую или последнюю попытку, `GET /jobs/{job_id}/attempts/{attempt_id}/logs/page` читает указанную. Оба маршрута поддерживают курсоры и поиск по сообщению.
 
 ```
                        Table "public.job_logs"

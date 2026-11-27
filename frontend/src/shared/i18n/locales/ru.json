@@ -254,6 +254,7 @@
     "logMessage": "Строка лога…",
     "append": "Добавить",
     "testReport": "Тест-отчёты",
+    "testReportPages": "Страницы тест-отчётов",
     "suite": "Набор",
     "total": "Всего",
     "duration": "Время",

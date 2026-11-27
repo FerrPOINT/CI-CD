@@ -984,22 +984,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["list_attempt_logs"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page": {
         parameters: {
             query?: never;
@@ -1007,7 +991,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Bounded page of logs for a concrete attempt. Preserves the legacy array endpoint. */
+        /** Bounded page of logs for a concrete attempt. */
         get: operations["list_attempt_logs_page"];
         put?: never;
         post?: never;
@@ -1024,7 +1008,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["list_logs"];
+        get?: never;
         put?: never;
         post: operations["append_log"];
         delete?: never;
@@ -3599,6 +3583,13 @@ export interface components {
             status: string;
             trigger: string;
         };
+        JobAttemptPage: {
+            items: components["schemas"]["JobAttempt"][];
+            latest?: null | components["schemas"]["JobAttempt"];
+            latest_diagnostic?: string | null;
+            /** Format: int64 */
+            total: number;
+        };
         JobLog: {
             /** Format: uuid */
             attempt_id: string;
@@ -5094,6 +5085,22 @@ export interface components {
             /** Format: int32 */
             tests_skipped: number;
             /** Format: int32 */
+            tests_total: number;
+        };
+        TestReportPage: {
+            items: components["schemas"]["TestReport"][];
+            summary: components["schemas"]["TestReportSummary"];
+            /** Format: int64 */
+            total: number;
+        };
+        TestReportSummary: {
+            /** Format: int64 */
+            tests_failed: number;
+            /** Format: int64 */
+            tests_passed: number;
+            /** Format: int64 */
+            tests_skipped: number;
+            /** Format: int64 */
             tests_total: number;
         };
         TokenPair: {
@@ -7674,7 +7681,11 @@ export interface operations {
     };
     list_job_attempts: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+                q?: string;
+            };
             header?: never;
             path: {
                 job_id: string;
@@ -7688,36 +7699,14 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["JobAttempt"][];
+                    "application/json": components["schemas"]["JobAttemptPage"];
                 };
             };
-            404: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-        };
-    };
-    list_attempt_logs: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                job_id: string;
-                attempt_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["JobLog"][];
-                };
             };
             404: {
                 headers: {
@@ -7770,27 +7759,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-        };
-    };
-    list_logs: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                job_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["JobLog"][];
-                };
             };
         };
     };
@@ -8000,7 +7968,11 @@ export interface operations {
     };
     get_test_report: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+                q?: string;
+            };
             header?: never;
             path: {
                 job_id: string;
@@ -8014,8 +7986,14 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TestReport"][];
+                    "application/json": components["schemas"]["TestReportPage"];
                 };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

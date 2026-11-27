@@ -37,18 +37,7 @@ export interface JobLogPage {
   has_more_before: boolean
 }
 
-export interface JobAttempt {
-  id: string
-  job_id: string
-  attempt_no: number
-  status: Status
-  trigger: string
-  exit_code: number | null
-  error_tail: string | null
-  created_at: string
-  started_at: string | null
-  finished_at: string | null
-}
+export type JobAttempt = components['schemas']['JobAttempt']
 
 export interface Repository {
   id: string
@@ -68,18 +57,6 @@ export interface BlobContent {
 }
 
 export type Release = components['schemas']['Release']
-
-export interface TestReport {
-  id: string
-  job_id: string
-  suite_name: string
-  tests_total: number
-  tests_passed: number
-  tests_failed: number
-  tests_skipped: number
-  duration_ms: number | null
-  created_at: string
-}
 
 export type ChangeStatus = 'added' | 'modified' | 'deleted'
 

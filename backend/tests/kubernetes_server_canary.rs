@@ -830,13 +830,13 @@ async fn exercise(f: Arc<Fixture>) -> Result<Value> {
             let logs = f
                 .json(
                     Method::GET,
-                    &format!("/api/v1/jobs/{job}/logs"),
+                    &format!("/api/v1/jobs/{job}/logs/page"),
                     token,
                     Value::Null,
                 )
                 .await?;
             ensure!(
-                logs.to_string()
+                logs["items"].to_string()
                     .contains(&format!("main-canary:{}", f.input.operation_id)),
                 "actual job log missing"
             );
