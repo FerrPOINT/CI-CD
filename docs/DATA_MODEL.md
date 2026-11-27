@@ -143,19 +143,22 @@ entry публикуются одной транзакцией. Lease и оче�
 
 Embedded worker хранит in-process reservation до завершения подготовки,
 выполнения и cleanup. Retry захватывает этот же mutex перед DB-транзакцией
-и возвращает `409` для удерживаемой failed/canceled job, включая PID `0`.
+и возвращает `409` для удерживаемой failed/canceled job, включая подготовку
+до запуска.
 Mutex удерживается до commit; порядок соответствует cancellation:
 reservation → pipeline → jobs. Слоты других jobs сохраняются и не запрещают retry.
-После рестарта существующий Compose journal/reconciliation по-прежнему отвечает
-за подтверждение остановки перед dispatch; новая DB receipt-схема не вводится.
+Запрос отмены сохраняется в `job_leases.cancel_requested_at`. Embedded lease
+остаётся активным до наблюдения остановки или подтверждения отсутствия запуска.
+Восстановление читает существующий журнал адаптера и записывает подтверждение
+в `completion_received_at`.
 
 Перед retry API выбирает embedded `job_leases.attempt_id` только для своих
 failed/canceled jobs и читает их существующие protected Compose journals.
 Даже после рестарта API не добавляет attempt или queue entry до `cleaned` и
 `stopped=true`, сверяя job/attempt, daemon, control volume и manifest path.
 Повреждённое/неполное существующее evidence отклоняется с `409`; API не изменяет
-journal и не выполняет Docker-операции под DB locks. Отсутствие legacy/prelaunch
-каталога сохраняет совместимость. Новых таблиц, миграций и backfill нет.
+journal и не выполняет Docker-операции под DB locks. Незавершённая отмена
+блокирует новую попытку даже после перезапуска.
 
 PostgreSQL shadow source packet хранит отдельный filesystem journal:
 `forge/isolated-postgres-manifest/v1` связывает sealed candidate, exact image,

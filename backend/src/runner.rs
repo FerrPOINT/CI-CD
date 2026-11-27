@@ -34,9 +34,14 @@ mod image_build_terminal_tests;
 
 const RUNNER_RECONCILE_INTERVAL_SECONDS: u64 = 2;
 const RUNNER_STALE_OFFLINE_AFTER_SECONDS: i64 = 120;
-/// Job processes currently executed by the embedded runner.
-/// Maps job_id -> child process id; zero reserves preparation/cleanup.
-pub type RunningJobs = Arc<Mutex<HashMap<Uuid, u32>>>;
+/// Local reservations keep preparation and native custody fenced against retry.
+pub type RunningJobs = Arc<Mutex<HashMap<Uuid, ExecutionReservation>>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutionReservation {
+    Preparing,
+    Native { attempt: Uuid, child_pid: Option<u32> },
+}
 
 #[derive(Debug)]
 struct EmbeddedJobLease {
@@ -102,7 +107,7 @@ pub async fn run_job_with_config(
         if guard.contains_key(&job_id) {
             return;
         }
-        guard.insert(job_id, 0);
+        guard.insert(job_id, ExecutionReservation::Preparing);
     }
     let outcome = match run_job_inner(pool.clone(), job_id, running.clone(), &config).await {
         Ok(outcome) => outcome,
@@ -116,6 +121,25 @@ pub async fn run_job_with_config(
             }
             outcome
         }
+    };
+    // A canceled preparation can leave a protected journal, even though it
+    // never handed off a child. The durable lease keeps retry fenced while
+    // the supervisor reconciles the original custody.
+    let preparing = running.lock().await.get(&job_id) == Some(&ExecutionReservation::Preparing);
+    let outcome = if outcome == ExecutionOutcome::Held
+        && preparing
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM job_leases WHERE job_id=$1 AND runner_id IS NULL
+                 AND lease_status='active' AND cancel_requested_at IS NOT NULL)",
+        )
+        .bind(job_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap_or(false)
+    {
+        ExecutionOutcome::Finished
+    } else {
+        outcome
     };
     release_execution_reservation(&running, job_id, outcome).await;
 }
@@ -131,11 +155,25 @@ async fn execution_error_outcome(running: &RunningJobs, job_id: Uuid) -> Executi
         .lock()
         .await
         .get(&job_id)
-        .is_some_and(|pid| *pid != 0)
+        .is_some_and(|reservation| matches!(reservation, ExecutionReservation::Native { .. }))
     {
         ExecutionOutcome::Held
     } else {
         ExecutionOutcome::Finished
+    }
+}
+
+pub(crate) async fn release_recovered_reservation(
+    running: &RunningJobs,
+    job_id: Uuid,
+    attempt_id: Uuid,
+) {
+    let mut reserved = running.lock().await;
+    if matches!(
+        reserved.get(&job_id),
+        Some(ExecutionReservation::Native { attempt, .. }) if *attempt == attempt_id
+    ) {
+        reserved.remove(&job_id);
     }
 }
 
@@ -440,29 +478,83 @@ pub async fn complete_active_lease_for_job(
     Ok(result.rows_affected())
 }
 
-/// Kill a running job process: try Docker container stop by name, then
-/// SIGTERM and SIGKILL the child PID as fallback.
-pub(crate) async fn stop_embedded_job(job_id: Uuid, pid: u32) {
-    // Kubernetes workers observe cancellation in the durable ledger. Never signal a fake PID.
-    if pid == u32::MAX {
-        return;
-    }
-    let _ = tokio::time::timeout(
-        Duration::from_secs(15),
-        crate::runner_docker::stop_job(job_id),
+async fn embedded_cancellation_requested(
+    pool: &PgPool,
+    lease: &EmbeddedJobLease,
+) -> Result<bool, ApiError> {
+    sqlx::query_scalar(
+        "SELECT cancel_requested_at IS NOT NULL FROM job_leases
+         WHERE id=$1 AND attempt_id=$2 AND generation=$3 AND runner_id IS NULL",
     )
-    .await;
-    let _ = tokio::process::Command::new("kill")
-        .arg("-TERM")
-        .arg(pid.to_string())
-        .status()
-        .await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let _ = tokio::process::Command::new("kill")
-        .arg("-KILL")
-        .arg(pid.to_string())
-        .status()
-        .await;
+    .bind(lease.id)
+    .bind(lease.attempt_id)
+    .bind(lease.generation)
+    .fetch_one(pool)
+    .await
+    .map_err(ApiError::internal)
+}
+
+async fn wait_for_embedded_cancellation(
+    pool: &PgPool,
+    lease: &EmbeddedJobLease,
+) -> Result<(), ApiError> {
+    loop {
+        if embedded_cancellation_requested(pool, lease).await? {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_secs(RUNNER_RECONCILE_INTERVAL_SECONDS)).await;
+    }
+}
+
+async fn reconcile_cancellations_without_native_custody(
+    pool: &PgPool,
+    config: &RuntimeRunnerConfig,
+    running: &RunningJobs,
+) -> Result<(), sqlx::Error> {
+    if config.mode == RunnerMode::HostShell {
+        return Ok(());
+    }
+    let pending: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "SELECT id,job_id,attempt_id FROM job_leases WHERE runner_id IS NULL AND runner_name='embedded'
+         AND lease_token_hash IS NULL AND lease_status='active' AND cancel_requested_at IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await?;
+    for (lease, job, attempt) in pending {
+        if running.lock().await.contains_key(&job) {
+            continue;
+        }
+        // Both adapters record protected custody before sending a native
+        // effect. If custody remains, its adapter still owns confirmation.
+        let held = match config.mode {
+            RunnerMode::Docker => crate::runner_docker::retry_unconfirmed(job, attempt).await,
+            RunnerMode::Kubernetes => {
+                crate::execution::kubernetes::retry_unconfirmed(&workspace_root(config), attempt)
+                    .map_err(std::io::Error::other)
+            }
+            RunnerMode::HostShell => unreachable!(),
+        };
+        match held {
+            Ok(true) => continue,
+            Err(error) => {
+                tracing::warn!(%job, %attempt, %error, "cancellation custody unavailable");
+                continue;
+            }
+            Ok(false) => {}
+        }
+        sqlx::query(
+            "UPDATE job_leases SET lease_status='canceled',terminal_status='canceled',
+             completed_at=now(),completion_received_at=now()
+             WHERE id=$1 AND job_id=$2 AND attempt_id=$3 AND runner_id IS NULL
+               AND lease_status='active' AND cancel_requested_at IS NOT NULL",
+        )
+        .bind(lease)
+        .bind(job)
+        .bind(attempt)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
 }
 
 pub async fn reconcile_expired_leases(pool: &PgPool) -> Result<u64, sqlx::Error> {
@@ -474,6 +566,8 @@ pub async fn reconcile_expired_leases(pool: &PgPool) -> Result<u64, sqlx::Error>
                  terminal_status = CASE WHEN cancel_requested_at IS NOT NULL THEN 'canceled' ELSE 'failed' END, \
                  error_tail = COALESCE(error_tail, CASE WHEN cancel_requested_at IS NOT NULL THEN 'pipeline canceled' ELSE 'runner lease expired' END) \
              WHERE lease_status = 'active' AND lease_expires_at <= now() \
+               AND NOT (runner_id IS NULL AND runner_name='embedded' AND lease_token_hash IS NULL \
+                        AND cancel_requested_at IS NOT NULL) \
              RETURNING id AS lease_id, job_id, attempt_id, terminal_status \
          ), updated_attempts AS ( \
              UPDATE execution_attempts a \
@@ -1435,6 +1529,17 @@ async fn run_job_inner(
     }
     if !active {
         drop(guard);
+        if embedded_cancellation_requested(&pool, &lease).await? {
+            return finish_canceled_execution(
+                &pool,
+                job_id,
+                &lease,
+                owned_workspace,
+                remote_job.as_mut(),
+                config.keep_workspace,
+            )
+            .await;
+        }
         return Ok(finish_workspace_retention(
             &pool,
             &lease,
@@ -1509,9 +1614,13 @@ async fn run_job_inner(
         Err(error) => return Err(ApiError::internal(sqlx::Error::Io(error))),
     };
 
-    if let Some(pid) = child.id() {
-        guard.insert(job_id, pid);
-    }
+    guard.insert(
+        job_id,
+        ExecutionReservation::Native {
+            attempt: attempt_id,
+            child_pid: child.id(),
+        },
+    );
     drop(guard);
 
     let mut stdout_task = child.stdout.take().map(|stdout| {
@@ -1535,8 +1644,13 @@ async fn run_job_inner(
     let command_timeout = deployment_deadline.map_or(command_timeout, |until| {
         command_timeout.min(until.saturating_duration_since(std::time::Instant::now()))
     });
-    let exit_status = tokio::select! {
-        status = child.wait() => status,
+    let (exit_status, canceled) = tokio::select! {
+        status = child.wait() => (status, false),
+        requested = wait_for_embedded_cancellation(&pool, &lease) => {
+            requested?;
+            let _ = child.start_kill();
+            (child.wait().await, true)
+        }
         _ = tokio::time::sleep(command_timeout) => {
             let message = if deployment_deadline.is_some_and(|until|std::time::Instant::now()>=until) {
                 "runner: original deployment authority deadline reached; stopping owned services".to_owned()
@@ -1604,6 +1718,24 @@ async fn run_job_inner(
         }
         return Ok(ExecutionOutcome::Held);
     };
+    if canceled || embedded_cancellation_requested(&pool, &lease).await? {
+        if let Some(build) = &image_build {
+            let _ = build
+                .complete(crate::runner_image_build::BuildExit::Cancelled)
+                .await;
+            // A stopped CLI is not proof that a remote solver stopped.
+            return Ok(ExecutionOutcome::Held);
+        }
+        return finish_canceled_execution(
+            &pool,
+            job_id,
+            &lease,
+            owned_workspace,
+            remote_job.as_mut(),
+            config.keep_workspace,
+        )
+        .await;
+    }
     if let Some(remote) = &mut remote_job {
         let stopped = if let Some(deployment) = &deployment {
             remote.complete_deployment(deployment, exit_status).await
@@ -1897,6 +2029,25 @@ fn confirmed_process_exit(
             None
         }
     }
+}
+
+async fn finish_canceled_execution(
+    pool: &PgPool,
+    job_id: Uuid,
+    lease: &EmbeddedJobLease,
+    workspace: crate::runner_workspace::OwnedWorkspace,
+    mut remote_job: Option<&mut crate::runner_docker::RemoteJob>,
+    keep_workspace: bool,
+) -> Result<ExecutionOutcome, ApiError> {
+    if let Some(remote) = remote_job.as_mut()
+        && let Err(error) = remote.stop_execution().await
+    {
+        tracing::error!(%job_id, attempt_id = %lease.attempt_id, %error, "Compose cancellation unconfirmed");
+        return Ok(ExecutionOutcome::Held);
+    }
+    complete_embedded_job_lease(pool, lease.id, "canceled", None).await?;
+    refresh_stage(pool.clone(), job_id).await?;
+    Ok(finish_workspace_retention(pool, lease, workspace, remote_job, keep_workspace).await)
 }
 
 async fn finish_workspace_retention(
@@ -2395,8 +2546,9 @@ async fn reconcile_runtime_state_with_config(
     config: &RuntimeRunnerConfig,
     running: Option<&RunningJobs>,
 ) -> Result<(), sqlx::Error> {
+    crate::execution::job_control::reconcile_cancellations(pool, running).await?;
     if config.mode == RunnerMode::Docker {
-        crate::runner_docker::reconcile(pool).await?;
+        crate::runner_docker::reconcile(pool, running).await?;
     }
     let unacknowledged = reconcile_unacknowledged_leases(pool).await?;
     if unacknowledged > 0 {
@@ -2437,7 +2589,9 @@ async fn reconcile_runtime_state_with_config(
         );
     }
 
-    crate::execution::job_control::reconcile_cancellations(pool, running).await?;
+    if let Some(running) = running {
+        reconcile_cancellations_without_native_custody(pool, config, running).await?;
+    }
     crate::platform::reconcile_deployment_results(pool, running).await?;
     Ok(())
 }
@@ -2611,6 +2765,13 @@ fn shell_capture_command(command: &str) -> String {
 mod tests {
     use super::*;
 
+    fn native_reservation(attempt: Uuid) -> ExecutionReservation {
+        ExecutionReservation::Native {
+            attempt,
+            child_pid: None,
+        }
+    }
+
     #[tokio::test]
     async fn unconfirmed_embedded_outcome_keeps_pid_and_blocks_duplicate_execution() {
         let pool = sqlx::postgres::PgPoolOptions::new()
@@ -2619,11 +2780,15 @@ mod tests {
         pool.close().await;
         let job_id = Uuid::new_v4();
         let running = RunningJobs::default();
-        running.lock().await.insert(job_id, 42);
+        let reservation = native_reservation(Uuid::new_v4());
+        running.lock().await.insert(job_id, reservation);
 
         release_execution_reservation(&running, job_id, ExecutionOutcome::Held).await;
 
-        assert_eq!(running.lock().await.get(&job_id).copied(), Some(42));
+        assert_eq!(
+            running.lock().await.get(&job_id).copied(),
+            Some(reservation)
+        );
         run_job_with_config(
             pool,
             job_id,
@@ -2631,7 +2796,10 @@ mod tests {
             RuntimeRunnerConfig::from_config(&RuntimeConfig::test_default()),
         )
         .await;
-        assert_eq!(running.lock().await.get(&job_id).copied(), Some(42));
+        assert_eq!(
+            running.lock().await.get(&job_id).copied(),
+            Some(reservation)
+        );
     }
 
     #[tokio::test]
@@ -2639,13 +2807,20 @@ mod tests {
         let job_id = Uuid::new_v4();
         let neighbor = Uuid::new_v4();
         let running = RunningJobs::default();
-        running.lock().await.extend([(job_id, 42), (neighbor, 43)]);
+        let attempt = Uuid::new_v4();
+        let other = native_reservation(Uuid::new_v4());
+        running.lock().await.extend([
+            (job_id, native_reservation(attempt)),
+            (neighbor, other),
+        ]);
 
+        release_recovered_reservation(&running, job_id, Uuid::new_v4()).await;
+        assert!(running.lock().await.contains_key(&job_id));
         release_execution_reservation(&running, job_id, ExecutionOutcome::Finished).await;
 
         let guard = running.lock().await;
         assert!(!guard.contains_key(&job_id));
-        assert_eq!(guard.get(&neighbor).copied(), Some(43));
+        assert_eq!(guard.get(&neighbor).copied(), Some(other));
     }
 
     #[tokio::test]
@@ -2657,7 +2832,8 @@ mod tests {
         let job_id = Uuid::new_v4();
         let neighbor = Uuid::new_v4();
         let running = RunningJobs::default();
-        running.lock().await.insert(neighbor, 43);
+        let other = native_reservation(Uuid::new_v4());
+        running.lock().await.insert(neighbor, other);
 
         run_job_with_config(
             pool,
@@ -2669,28 +2845,35 @@ mod tests {
 
         let guard = running.lock().await;
         assert!(!guard.contains_key(&job_id));
-        assert_eq!(guard.get(&neighbor).copied(), Some(43));
+        assert_eq!(guard.get(&neighbor).copied(), Some(other));
     }
 
     #[tokio::test]
-    async fn held_execution_keeps_physical_identity_and_preparation_reservation() {
-        for pid in [0, 4242] {
+    async fn held_execution_keeps_native_custody_and_preparation_reservation() {
+        for reservation in [
+            ExecutionReservation::Preparing,
+            native_reservation(Uuid::new_v4()),
+        ] {
             let job = Uuid::new_v4();
             let neighbor = Uuid::new_v4();
-            let running = Arc::new(Mutex::new(HashMap::from([(job, pid), (neighbor, 77)])));
+            let other = native_reservation(Uuid::new_v4());
+            let running = Arc::new(Mutex::new(HashMap::from([
+                (job, reservation),
+                (neighbor, other),
+            ])));
             assert_eq!(
                 execution_error_outcome(&running, job).await,
-                if pid == 0 {
+                if reservation == ExecutionReservation::Preparing {
                     ExecutionOutcome::Finished
                 } else {
                     ExecutionOutcome::Held
                 }
             );
             release_execution_reservation(&running, job, ExecutionOutcome::Held).await;
-            assert_eq!(running.lock().await.get(&job), Some(&pid));
+            assert_eq!(running.lock().await.get(&job), Some(&reservation));
             release_execution_reservation(&running, job, ExecutionOutcome::Finished).await;
             assert!(!running.lock().await.contains_key(&job));
-            assert_eq!(running.lock().await.get(&neighbor), Some(&77));
+            assert_eq!(running.lock().await.get(&neighbor), Some(&other));
         }
     }
 

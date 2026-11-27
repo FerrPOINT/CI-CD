@@ -663,40 +663,6 @@ impl Client {
     }
 }
 
-pub(crate) async fn stop_job(job_id: Uuid) -> io::Result<()> {
-    let client = Client::from_env()?;
-    client.verify().await?;
-    let inspected: Value = serde_json::from_str(
-        &client
-            .run(&["inspect", &format!("forge-job-{job_id}")])
-            .await?,
-    )?;
-    let container = &inspected[0];
-    let labels = &container["Config"]["Labels"];
-    let attempt = labels["sdlc.attempt"]
-        .as_str()
-        .and_then(|s| Uuid::parse_str(s).ok())
-        .ok_or_else(|| invalid("job container has no valid attempt owner"))?;
-    if labels["sdlc.job"] != job_id.to_string()
-        || labels["com.docker.compose.project"] != format!("sdlc-build-job-{}", attempt.simple())
-        || labels["com.docker.compose.service"] != "job"
-        || labels["sdlc.purpose"] != "cicd-job"
-    {
-        return Err(invalid("refusing to stop a foreign job resource"));
-    }
-    client
-        .run(&[
-            "stop",
-            "-t",
-            "2",
-            container["Id"]
-                .as_str()
-                .ok_or_else(|| invalid("container ID missing"))?,
-        ])
-        .await?;
-    Ok(())
-}
-
 pub(crate) struct RemoteJob {
     client: Client,
     helper: String,
@@ -1839,7 +1805,10 @@ impl Drop for RemoteJob {
 }
 
 /// Reconcile persisted attempts before dispatch. Never replay an uncertain execution.
-pub(crate) async fn reconcile(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
+pub(crate) async fn reconcile(
+    pool: &sqlx::PgPool,
+    running: Option<&crate::runner::RunningJobs>,
+) -> Result<(), sqlx::Error> {
     let root = PathBuf::from(
         std::env::var("CICD_RUNNER_WORKSPACE_ROOT").unwrap_or_else(|_| "/workspaces".into()),
     )
@@ -1863,15 +1832,9 @@ pub(crate) async fn reconcile(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
         if journal["phase"] == "cleaned" {
             continue;
         }
-        if journal["owner"].as_str().is_some_and(owner_alive) {
-            if journal["phase"] != "cleanup-required" {
-                continue;
-            }
-            if journal["stopped"] != true {
-                return Err(sqlx::Error::Io(invalid(
-                    "live owner has unconfirmed execution; dispatch held",
-                )));
-            }
+        let live_owner = journal["owner"].as_str().is_some_and(owner_alive);
+        if live_owner && journal["phase"] != "cleanup-required" {
+            continue;
         }
         let manifest_path = directory.join("compose.json");
         let manifest: Value =
@@ -1886,6 +1849,21 @@ pub(crate) async fn reconcile(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
             .as_str()
             .and_then(|s| Uuid::parse_str(s).ok())
             .ok_or_else(|| sqlx::Error::Io(invalid("journal job missing")))?;
+        if live_owner && journal["stopped"] != true {
+            let requested: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM job_leases WHERE attempt_id=$1 AND job_id=$2
+                 AND runner_id IS NULL AND cancel_requested_at IS NOT NULL)",
+            )
+            .bind(attempt)
+            .bind(id)
+            .fetch_one(pool)
+            .await?;
+            if !requested {
+                return Err(sqlx::Error::Io(invalid(
+                    "live owner has unconfirmed execution; dispatch held",
+                )));
+            }
+        }
         let project = format!("sdlc-build-job-{}", attempt.simple());
         let client = Client::from_env().map_err(sqlx::Error::Io)?;
         client.verify().await.map_err(sqlx::Error::Io)?;
@@ -1927,7 +1905,14 @@ pub(crate) async fn reconcile(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
             .bind(attempt).bind(id).execute(&mut *tx).await?;
         let stage: Option<Uuid> = sqlx::query_scalar("UPDATE jobs SET status='failed', finished_at=COALESCE(finished_at,now()) WHERE id=$1 AND status IN ('queued','running') AND EXISTS (SELECT 1 FROM job_queue WHERE job_id=$1 AND attempt_id=$2) RETURNING stage_id")
             .bind(id).bind(attempt).fetch_optional(&mut *tx).await?;
-        sqlx::query("UPDATE job_leases SET lease_status='completed', terminal_status='failed', completed_at=COALESCE(completed_at,now()), error_tail=COALESCE(error_tail,'runner interrupted; explicit retry required') WHERE attempt_id=$1 AND job_id=$2 AND lease_status='active'")
+        sqlx::query("UPDATE job_leases SET
+            lease_status=CASE WHEN cancel_requested_at IS NULL AND lease_status='active' THEN 'completed' ELSE 'canceled' END,
+            terminal_status=CASE WHEN cancel_requested_at IS NULL AND lease_status='active' THEN 'failed' ELSE 'canceled' END,
+            completed_at=COALESCE(completed_at,now()),
+            completion_received_at=CASE WHEN cancel_requested_at IS NOT NULL OR lease_status='canceled'
+                THEN COALESCE(completion_received_at,now()) ELSE completion_received_at END,
+            error_tail=COALESCE(error_tail,'runner interrupted; explicit retry required')
+            WHERE attempt_id=$1 AND job_id=$2 AND runner_id IS NULL AND lease_status IN ('active','canceled')")
             .bind(attempt).bind(id).execute(&mut *tx).await?;
         sqlx::query("UPDATE job_queue SET state='completed', completed_at=COALESCE(completed_at,now()), updated_at=now() WHERE attempt_id=$1 AND state IN ('queued','leased')")
             .bind(attempt).execute(&mut *tx).await?;
@@ -1936,6 +1921,9 @@ pub(crate) async fn reconcile(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
             crate::execution::pipeline_status::refresh(pool, stage).await?;
         }
         job.cleanup(pool).await.map_err(sqlx::Error::Io)?;
+        if let Some(running) = running {
+            crate::runner::release_recovered_reservation(running, id, attempt).await;
+        }
         tracing::warn!(job_id=%id, attempt_id=%attempt, "interrupted Compose attempt reconciled without replay");
     }
     Ok(())

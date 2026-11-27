@@ -104,12 +104,21 @@ impl TaskPipeline {
                 }
             }
         }
+        use cicd::runner::ExecutionReservation::Native;
         let running = self.running.lock().await;
         anyhow::ensure!(
-            !running.values().any(|pid| *pid == 0),
+            running
+                .values()
+                .all(|entry| matches!(entry, Native { child_pid: Some(_), .. })),
             "owned preparation quiescence remains unknown"
         );
-        let pids: Vec<u32> = running.values().copied().collect();
+        let pids: Vec<u32> = running
+            .values()
+            .filter_map(|entry| match entry {
+                Native { child_pid, .. } => *child_pid,
+                _ => None,
+            })
+            .collect();
         drop(running);
         // Cancellation/panic drops production Child (kill_on_drop); observe actual exit too.
         tokio::time::timeout(StdDuration::from_secs(5), async {
@@ -634,7 +643,10 @@ async fn case(f: &TaskPipeline) {
         git(&workspace.join("workspace"), &["rev-parse", "HEAD"]),
         f.intent.source_commit
     );
-    while running.lock().await.get(&job).is_none_or(|pid| *pid == 0) {
+    while !matches!(
+        running.lock().await.get(&job),
+        Some(cicd::runner::ExecutionReservation::Native { child_pid: Some(_), .. })
+    ) {
         assert!(
             !f.worker.lock().await.as_ref().unwrap().is_finished(),
             "shell stopped before barrier release"

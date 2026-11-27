@@ -15,7 +15,7 @@ pub enum Cancellation {
 pub enum CancellationResult {
     Missing,
     Inactive,
-    Applied(Vec<Uuid>),
+    Applied,
 }
 
 pub async fn cancel_pipeline(
@@ -34,7 +34,7 @@ pub async fn cancel_pipeline(
     };
     let active = matches!(status.as_str(), "queued" | "running");
     let allowed = match cancellation {
-        Cancellation::Command => active,
+        Cancellation::Command => active || status == "canceled",
         Cancellation::Reconcile if active => {
             sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM deployments WHERE pipeline_id=$1
@@ -50,7 +50,11 @@ pub async fn cancel_pipeline(
         return Ok(CancellationResult::Inactive);
     }
 
-    let jobs = lock_cancellation_rows(&mut tx, pipeline).await?;
+    if matches!(cancellation, Cancellation::Command) && !active {
+        return Ok(CancellationResult::Applied);
+    }
+
+    lock_cancellation_rows(&mut tx, pipeline).await?;
     if active {
         sqlx::query("UPDATE pipelines SET status='canceled', finished_at=COALESCE(finished_at, now()) WHERE id=$1")
             .bind(pipeline)
@@ -59,13 +63,13 @@ pub async fn cancel_pipeline(
     }
     cancel_pipeline_execution(&mut tx, pipeline).await?;
     tx.commit().await?;
-    Ok(CancellationResult::Applied(jobs))
+    Ok(CancellationResult::Applied)
 }
 
 async fn lock_cancellation_rows(
     connection: &mut PgConnection,
     pipeline: Uuid,
-) -> Result<Vec<Uuid>, sqlx::Error> {
+) -> Result<(), sqlx::Error> {
     // A claim takes the queue first. Completion and recovery can already own
     // leases or attempts. Abort the whole command on a conflicting row lock.
     sqlx::query(
@@ -75,12 +79,12 @@ async fn lock_cancellation_rows(
     .bind(pipeline)
     .execute(&mut *connection)
     .await?;
-    let jobs = sqlx::query_scalar(
+    sqlx::query(
         "SELECT j.id FROM jobs j JOIN stages s ON s.id=j.stage_id
          WHERE s.pipeline_id=$1 FOR NO KEY UPDATE OF j NOWAIT",
     )
     .bind(pipeline)
-    .fetch_all(&mut *connection)
+    .execute(&mut *connection)
     .await?;
     sqlx::query(
         "SELECT a.id FROM execution_attempts a JOIN jobs j ON j.id=a.job_id
@@ -95,7 +99,7 @@ async fn lock_cancellation_rows(
         "SELECT l.id FROM job_leases l JOIN jobs j ON j.id=l.job_id
          JOIN stages s ON s.id=j.stage_id
          WHERE s.pipeline_id=$1 AND l.lease_status='active'
-           AND (l.cancel_requested_at IS NULL OR l.runner_id IS NULL OR l.lease_token_hash IS NULL)
+           AND l.cancel_requested_at IS NULL
          FOR NO KEY UPDATE OF l NOWAIT",
     )
     .bind(pipeline)
@@ -108,7 +112,7 @@ async fn lock_cancellation_rows(
     .bind(pipeline)
     .execute(connection)
     .await?;
-    Ok(jobs)
+    Ok(())
 }
 
 pub async fn cancellation_candidates(pool: &PgPool) -> Result<Vec<Uuid>, sqlx::Error> {
@@ -125,7 +129,7 @@ pub async fn cancellation_candidates(pool: &PgPool) -> Result<Vec<Uuid>, sqlx::E
                          j.status IN ('queued','running')
                          OR EXISTS(SELECT 1 FROM execution_attempts a WHERE a.job_id=j.id AND a.status IN ('queued','running'))
                          OR EXISTS(SELECT 1 FROM job_leases l WHERE l.job_id=j.id AND l.lease_status='active'
-                             AND (l.cancel_requested_at IS NULL OR l.runner_id IS NULL OR l.lease_token_hash IS NULL))
+                              AND l.cancel_requested_at IS NULL)
                      )
                  )
              ))
@@ -163,16 +167,13 @@ async fn cancel_pipeline_execution(
     .execute(&mut *connection)
     .await?;
 
-    let reason = "pipeline canceled";
-    // External runners retain their lease until they confirm termination.
+    // The runner retains custody until it confirms termination.
     sqlx::query(
         "UPDATE job_leases \
-         SET cancel_requested_at = COALESCE(cancel_requested_at, now()), \
-             error_tail = COALESCE(error_tail, $2) \
+         SET cancel_requested_at = now(), \
+             error_tail = COALESCE(error_tail, 'pipeline canceled') \
          WHERE lease_status = 'active' \
            AND cancel_requested_at IS NULL \
-           AND runner_id IS NOT NULL \
-           AND lease_token_hash IS NOT NULL \
            AND job_id IN ( \
              SELECT j.id \
              FROM jobs j \
@@ -181,26 +182,6 @@ async fn cancel_pipeline_execution(
            )",
     )
     .bind(pipeline)
-    .bind(reason)
-    .execute(&mut *connection)
-    .await?;
-    sqlx::query(
-        "UPDATE job_leases \
-         SET lease_status = 'canceled', \
-             completed_at = COALESCE(completed_at, now()), \
-             terminal_status = 'canceled', \
-             error_tail = COALESCE(error_tail, $2) \
-         WHERE lease_status = 'active' \
-           AND NOT (runner_id IS NOT NULL AND lease_token_hash IS NOT NULL) \
-           AND job_id IN ( \
-             SELECT j.id \
-             FROM jobs j \
-             JOIN stages s ON s.id = j.stage_id \
-             WHERE s.pipeline_id = $1 \
-           )",
-    )
-    .bind(pipeline)
-    .bind(reason)
     .execute(&mut *connection)
     .await?;
     sqlx::query(
@@ -247,7 +228,7 @@ pub async fn retire_queued_pipeline_attempts(
     Ok(())
 }
 
-pub async fn has_unconfirmed_external_retry_lease(
+pub async fn has_unconfirmed_retry_lease(
     connection: &mut PgConnection,
     pipeline: Uuid,
     job: Option<Uuid>,
@@ -255,8 +236,10 @@ pub async fn has_unconfirmed_external_retry_lease(
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM job_leases l JOIN jobs j ON j.id=l.job_id JOIN stages s ON s.id=j.stage_id \
          WHERE s.pipeline_id=$1 AND ($2::uuid IS NULL OR l.job_id=$2) \
-         AND l.runner_id IS NOT NULL AND l.lease_token_hash IS NOT NULL \
-         AND (l.lease_status='active' OR (l.acknowledged_at IS NOT NULL AND l.completion_received_at IS NULL)))",
+         AND ((l.runner_id IS NULL AND l.runner_name='embedded' AND l.lease_token_hash IS NULL \
+                AND l.lease_status='active' AND l.cancel_requested_at IS NOT NULL) \
+           OR (l.runner_id IS NOT NULL AND l.lease_token_hash IS NOT NULL AND \
+               (l.lease_status='active' OR (l.acknowledged_at IS NOT NULL AND l.completion_received_at IS NULL)))))",
     )
     .bind(pipeline)
     .bind(job)

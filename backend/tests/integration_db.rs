@@ -4608,10 +4608,20 @@ async fn retry_waits_for_embedded_execution_reservation_release() {
         } else {
             format!("/api/v1/pipelines/{pipeline}/retry")
         };
-        running.lock().await.insert(sibling, 5678);
-        // Zero covers preparation/cleanup; a PID covers running or unknown stop.
-        for pid in [0, 1234] {
-            running.lock().await.insert(job, pid);
+        use cicd::runner::ExecutionReservation;
+        let other = ExecutionReservation::Native {
+            attempt: Uuid::new_v4(),
+            child_pid: None,
+        };
+        running.lock().await.insert(sibling, other);
+        for reservation in [
+            ExecutionReservation::Preparing,
+            ExecutionReservation::Native {
+                attempt,
+                child_pid: None,
+            },
+        ] {
+            running.lock().await.insert(job, reservation);
             let response = app
                 .clone()
                 .oneshot(Request::post(&path).body(Body::empty()).unwrap())
@@ -4620,7 +4630,7 @@ async fn retry_waits_for_embedded_execution_reservation_release() {
             assert_eq!(
                 response.status(),
                 StatusCode::CONFLICT,
-                "{endpoint}: embedded reservation {pid} must block retry"
+                "{endpoint}: embedded reservation {reservation:?} must block retry"
             );
             let counts: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM execution_attempts WHERE job_id=$1),(SELECT count(*) FROM job_queue WHERE job_id=$1)")
                 .bind(job).fetch_one(&pool).await.expect("read retry effects");
@@ -4681,7 +4691,7 @@ async fn retry_waits_for_embedded_execution_reservation_release() {
         let counts: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM execution_attempts WHERE job_id=$1),(SELECT count(*) FROM job_queue WHERE job_id=$1 AND state='queued')")
             .bind(job).fetch_one(&pool).await.expect("read accepted retry effects");
         assert_eq!(counts, (2, 1));
-        assert_eq!(running.lock().await.get(&sibling), Some(&5678));
+        assert_eq!(running.lock().await.get(&sibling), Some(&other));
         let sibling_status: String = sqlx::query_scalar("SELECT status FROM jobs WHERE id=$1")
             .bind(sibling)
             .fetch_one(&pool)
@@ -5173,9 +5183,15 @@ async fn cancel_pipeline_marks_open_attempts_canceled() {
 
     let response = app.clone().oneshot(cancel()).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    let accepted = state().await;
     assert_eq!(
         app.oneshot(cancel()).await.unwrap().status(),
-        StatusCode::CONFLICT
+        StatusCode::OK
+    );
+    assert_eq!(
+        state().await,
+        accepted,
+        "a repeated cancel must be read-only"
     );
 
     let open_attempts: i64 = sqlx::query_scalar(
@@ -5210,20 +5226,25 @@ async fn cancel_pipeline_marks_open_attempts_canceled() {
     .expect("count canceled jobs");
     assert_eq!(canceled_jobs, 2);
 
-    let (lease_status, terminal_status, completed_at): (
-        String,
-        Option<String>,
-        Option<chrono::DateTime<chrono::Utc>>,
-    ) = sqlx::query_as(
-        "SELECT lease_status, terminal_status, completed_at FROM job_leases WHERE id = $1",
+    sqlx::query("UPDATE job_leases SET lease_expires_at=now() WHERE id=$1")
+        .bind(running_lease_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    cicd::runner::reconcile_expired_leases(&pool).await.unwrap();
+    let awaiting_native_stop: bool = sqlx::query_scalar(
+        "SELECT lease_status='active' AND cancel_requested_at IS NOT NULL
+           AND terminal_status IS NULL AND completed_at IS NULL AND completion_received_at IS NULL
+         FROM job_leases WHERE id=$1",
     )
     .bind(running_lease_id)
     .fetch_one(&pool)
     .await
-    .expect("fetch canceled lease");
-    assert_eq!(lease_status, "canceled");
-    assert_eq!(terminal_status.as_deref(), Some("canceled"));
-    assert!(completed_at.is_some());
+    .expect("fetch cancellation custody");
+    assert!(
+        awaiting_native_stop,
+        "lease expiry is not native stop proof"
+    );
 
     let canceled_queue_rows: i64 = sqlx::query_scalar(
         "SELECT count(*) \
@@ -11225,6 +11246,7 @@ async fn corrupted_binding_rejects_repository_configuration_writes() {
         app.clone().oneshot(create()).await.unwrap().status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
+
     sqlx::query("UPDATE forge_space_catalog SET command=$2 WHERE group_id=$1")
         .bind(group)
         .bind(serde_json::to_value(&command).unwrap())
@@ -11239,7 +11261,6 @@ async fn corrupted_binding_rejects_repository_configuration_writes() {
         StatusCode::OK
     );
 }
-
 
 #[tokio::test]
 async fn legacy_configuration_delete_preserves_history_and_allows_empty_configuration() {

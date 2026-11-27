@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::{
     pipeline_authority::{self, AuthorityError},
-    runner::RunningJobs,
+    runner::{ExecutionReservation, RunningJobs},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -192,7 +192,7 @@ pub(crate) async fn cancel_pipeline(
 ) -> Result<(), JobControlError> {
     for attempt in 1..=3 {
         match cancel(pool, running_jobs, pipeline, store::Cancellation::Command).await {
-            Ok(store::CancellationResult::Applied(_)) => return Ok(()),
+            Ok(store::CancellationResult::Applied) => return Ok(()),
             Ok(store::CancellationResult::Missing) => return Err(JobControlError::NotFound),
             Ok(store::CancellationResult::Inactive) => {
                 return Err(JobControlError::Conflict("pipeline is not active"));
@@ -232,20 +232,12 @@ async fn cancel(
     pipeline: Uuid,
     cancellation: store::Cancellation,
 ) -> Result<store::CancellationResult, sqlx::Error> {
-    // Keep embedded reservations until the workers finish cleanup.
-    let running = match running_jobs {
+    // Fence the commit against the local owner's final pre-spawn check.
+    let _running = match running_jobs {
         Some(jobs) => Some(jobs.lock().await),
         None => None,
     };
-    let result = store::cancel_pipeline(pool, pipeline, cancellation).await?;
-    if let (Some(running), store::CancellationResult::Applied(jobs)) = (&running, &result) {
-        for job in jobs {
-            if let Some(pid) = running.get(job).copied().filter(|pid| *pid != 0) {
-                crate::runner::stop_embedded_job(*job, pid).await;
-            }
-        }
-    }
-    Ok(result)
+    store::cancel_pipeline(pool, pipeline, cancellation).await
 }
 
 pub(crate) async fn retry_pipeline(
@@ -349,7 +341,7 @@ fn can_retry(status: &str) -> bool {
 
 fn ensure_retry_reservations_released<'a>(
     jobs: impl IntoIterator<Item = &'a Uuid>,
-    running: &HashMap<Uuid, u32>,
+    running: &HashMap<Uuid, ExecutionReservation>,
 ) -> Result<(), JobControlError> {
     if jobs.into_iter().any(|id| running.contains_key(id)) {
         return Err(JobControlError::Conflict(
@@ -365,9 +357,9 @@ async fn settle_retry_custody(
     job: Option<Uuid>,
     reason: &str,
 ) -> Result<(), JobControlError> {
-    if store::has_unconfirmed_external_retry_lease(connection, pipeline, job).await? {
+    if store::has_unconfirmed_retry_lease(connection, pipeline, job).await? {
         return Err(JobControlError::Conflict(
-            "previous external runner termination is unconfirmed",
+            "previous execution termination is unconfirmed",
         ));
     }
     let embedded = store::embedded_attempts_for_retry(connection, pipeline, job).await?;
@@ -407,7 +399,7 @@ mod tests {
     fn retry_rejects_a_reserved_target_including_preparation() {
         let reserved = Uuid::new_v4();
         let idle = Uuid::new_v4();
-        let running = HashMap::from([(reserved, 0)]);
+        let running = HashMap::from([(reserved, ExecutionReservation::Preparing)]);
         assert!(ensure_retry_reservations_released([&idle], &running).is_ok());
         let error = ensure_retry_reservations_released([&idle, &reserved], &running).unwrap_err();
         assert!(matches!(error, JobControlError::Conflict(_)));

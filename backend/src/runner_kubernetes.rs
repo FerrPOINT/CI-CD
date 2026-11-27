@@ -47,8 +47,12 @@ async fn run_inner(
     let root = workspace_root(config);
     let retained = crate::execution::kubernetes::retry_unconfirmed(&root, lease.attempt_id)
         .map_err(|_| ApiError::conflict("Kubernetes custody unavailable"))?;
+    let reservation = ExecutionReservation::Native {
+        attempt: lease.attempt_id,
+        child_pid: None,
+    };
     if retained {
-        running.lock().await.insert(job.id, u32::MAX);
+        running.lock().await.insert(job.id, reservation);
     }
     let kube = Config::from_env()
         .map_err(|_| ApiError::conflict("Kubernetes operator config unavailable"))?;
@@ -306,7 +310,7 @@ async fn run_inner(
     {
         return Ok(ExecutionOutcome::Held);
     }
-    guard.insert(job.id, u32::MAX);
+    guard.insert(job.id, reservation);
     drop(guard);
     if let Some(clock) = owner_clock {
         clock.require()?;
@@ -372,6 +376,10 @@ async fn run_inner(
         }
     }
     let terminal = terminal.expect("observed terminal");
+    if embedded_cancellation_requested(pool, lease).await? {
+        complete_embedded_job_lease(pool, lease.id, "canceled", None).await?;
+        return finish_terminated(pool, job, lease, workspace, &execution, config).await;
+    }
     if !execution.cancelled()
         && execution
             .stream_logs(|line| {
@@ -509,6 +517,17 @@ async fn run_inner(
         sqlx::query("UPDATE execution_attempts SET status=$2,finished_at=now(),exit_code=$3 WHERE id=$1 AND status='running'").bind(lease.attempt_id).bind(status).bind(terminal.exit_code).execute(pool).await.map_err(ApiError::internal)?;
         complete_embedded_job_lease(pool, lease.id, status, None).await?;
     }
+    finish_terminated(pool, job, lease, workspace, &execution, config).await
+}
+
+async fn finish_terminated(
+    pool: &PgPool,
+    job: &JobRow,
+    lease: &EmbeddedJobLease,
+    workspace: crate::runner_workspace::OwnedWorkspace,
+    execution: &Execution,
+    config: &RuntimeRunnerConfig,
+) -> Result<ExecutionOutcome, ApiError> {
     if !terminal_acknowledged(pool, job.id, lease)
         .await
         .map_err(ApiError::internal)?
@@ -712,7 +731,7 @@ pub(super) async fn reconcile_terminal(
             continue;
         };
         if job_status == "running" && attempt_status == "running" && lease_status == "active" {
-            running.lock().await.remove(&scope.job_id);
+            release_recovered_reservation(running, scope.job_id, scope.attempt_id).await;
             let pool = pool.clone();
             let running = running.clone();
             let config = config.clone();
@@ -733,18 +752,47 @@ pub(super) async fn reconcile_terminal(
             generation: scope.generation,
         };
         let ack = terminal_acknowledged(pool, scope.job_id, &lease).await?;
-        match execution.reconcile().await {
-            Ok(Some(_terminal))
+        let stopped = if job_status == "canceled"
+            && execution
+                .close_not_submitted()
+                .await
+                .is_ok_and(|closed| closed)
+        {
+            Ok(true)
+        } else {
+            execution
+                .reconcile()
+                .await
+                .map(|terminal| terminal.is_some())
+        };
+        match stopped {
+            Ok(true)
                 if job_status == attempt_status
                     && (matches!(job_status.as_str(), "failed" | "canceled")
                         || (job_status == "success" && ack)) =>
             {
                 // Actual exact-UID stop readback, not expiry alone, acknowledges this owner execution.
-                if !ack {
-                    let result=sqlx::query("UPDATE job_leases l SET lease_status=CASE WHEN $5='canceled' THEN 'canceled' ELSE 'completed' END,terminal_status=$5,completed_at=COALESCE(completed_at,now()),acknowledged_at=COALESCE(acknowledged_at,now()),completion_received_at=now() WHERE l.id=$1 AND l.job_id=$2 AND l.attempt_id=$3 AND l.generation=$4 AND l.runner_id IS NULL AND l.generation=(SELECT max(generation) FROM job_leases WHERE job_id=l.job_id) AND NOT EXISTS(SELECT 1 FROM job_leases other WHERE other.job_id=l.job_id AND other.id<>l.id AND other.lease_status='active')").bind(scope.lease_id).bind(scope.job_id).bind(scope.attempt_id).bind(scope.generation).bind(&job_status).execute(pool).await?;
-                    if result.rows_affected() != 1 {
-                        continue;
-                    }
+                let confirmation = sqlx::query(
+                    "UPDATE job_leases l
+                     SET lease_status=CASE WHEN $5='canceled' THEN 'canceled' ELSE 'completed' END,
+                         terminal_status=$5,completed_at=COALESCE(completed_at,now()),
+                         acknowledged_at=COALESCE(acknowledged_at,now()),
+                         completion_received_at=COALESCE(completion_received_at,now())
+                     WHERE l.id=$1 AND l.job_id=$2 AND l.attempt_id=$3 AND l.generation=$4
+                        AND l.runner_id IS NULL
+                        AND l.generation=(SELECT max(generation) FROM job_leases WHERE job_id=l.job_id)
+                        AND NOT EXISTS(SELECT 1 FROM job_leases other WHERE other.job_id=l.job_id
+                                       AND other.id<>l.id AND other.lease_status='active')",
+                )
+                .bind(scope.lease_id)
+                .bind(scope.job_id)
+                .bind(scope.attempt_id)
+                .bind(scope.generation)
+                .bind(&job_status)
+                .execute(pool)
+                .await?;
+                if confirmation.rows_affected() != 1 {
+                    continue;
                 }
                 refresh_stage(pool.clone(), scope.job_id)
                     .await
@@ -788,15 +836,15 @@ pub(super) async fn reconcile_terminal(
                 if !workspace_done || execution.finish_workspace_cleanup().is_err() {
                     continue;
                 }
-                running.lock().await.remove(&scope.job_id);
+                release_recovered_reservation(running, scope.job_id, scope.attempt_id).await;
             }
-            Ok(None) if matches!(job_status.as_str(), "failed" | "canceled") => {
+            Ok(false) if matches!(job_status.as_str(), "failed" | "canceled") => {
                 let _ = execution.cancel().await;
             }
             Err(_) => {
                 tracing::warn!(job_id = %scope.job_id, attempt_id = %scope.attempt_id, stage = "native-terminal-readback", "Kubernetes reconciliation held")
             }
-            Ok(Some(_)) => {
+            Ok(true) => {
                 tracing::warn!(job_id = %scope.job_id, attempt_id = %scope.attempt_id, stage = "embedded-terminal-authority", "Kubernetes reconciliation held")
             }
             _ => {}
