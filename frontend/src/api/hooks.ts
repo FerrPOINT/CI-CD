@@ -30,7 +30,6 @@ import type {
   NotificationEvent,
   OutboxDeliveryPage,
   OutboxDeliveryDetail,
-  Pipeline,
   PipelineDetail,
   Project,
   ProjectReport,
@@ -105,7 +104,7 @@ export function listPipelines(projectId: string, limit: number, offset: number, 
   const path = "/projects/" + encodeURIComponent(projectId) + "/pipelines?" + new URLSearchParams({
     limit: String(limit), offset: String(offset),
   });
-  return api<Pipeline[]>(transportViewSelection(path, view), { signal });
+  return api<components["schemas"]["PipelinePage"]>(transportViewSelection(path, view), { signal });
 }
 
 export function useCancelPipeline() {

@@ -1139,7 +1139,11 @@ async fn pipeline(api: &ApiClient, command: PipelineCommand) -> anyhow::Result<V
                     ("offset", offset.map(|value| value.to_string())),
                 ],
             )?;
-            api.json(request).await
+            let page = api.json(request).await?;
+            page.get("items")
+                .filter(|items| items.is_array())
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("Invalid pipeline page"))
         }
         PipelineCommand::Run {
             project,

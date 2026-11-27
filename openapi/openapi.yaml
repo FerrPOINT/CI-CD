@@ -4293,9 +4293,7 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/Pipeline'
+                $ref: '#/components/schemas/PipelinePage'
         '400':
           description: ''
         '403':
@@ -10704,6 +10702,19 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/StageDetail'
+    PipelinePage:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Pipeline'
+        total:
+          type: integer
+          format: int64
     PipelinePlan:
       type: object
       required:

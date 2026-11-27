@@ -4000,6 +4000,11 @@ export interface components {
             plan?: null | components["schemas"]["PipelinePlan"];
             stages: components["schemas"]["StageDetail"][];
         };
+        PipelinePage: {
+            items: components["schemas"]["Pipeline"][];
+            /** Format: int64 */
+            total: number;
+        };
         PipelinePlan: {
             config_sha256: string;
             config_source: string;
@@ -9017,7 +9022,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Pipeline"][];
+                    "application/json": components["schemas"]["PipelinePage"];
                 };
             };
             400: {

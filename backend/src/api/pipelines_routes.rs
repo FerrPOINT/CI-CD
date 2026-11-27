@@ -2280,21 +2280,27 @@ pub(crate) fn valid_project_role(role: &str) -> bool {
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
-pub(crate) struct PipelinePage {
+pub(crate) struct PipelineListQuery {
     limit: Option<i64>,
     offset: Option<i64>,
     view_spaces: Option<String>,
     view_projects: Option<String>,
 }
 
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct PipelinePage {
+    items: Vec<Pipeline>,
+    total: i64,
+}
+
 #[utoipa::path(get, path="/api/v1/projects/{project_id}/pipelines", tag="pipelines",
-    params(("project_id"=Uuid, Path), PipelinePage),
-    responses((status=200, body=[Pipeline]), (status=400), (status=403), (status=503)))]
+    params(("project_id"=Uuid, Path), PipelineListQuery),
+    responses((status=200, body=PipelinePage), (status=400), (status=403), (status=503)))]
 pub(crate) async fn list_pipelines(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
     identity: Option<Extension<super::authz_mw::VerifiedRequestIdentity>>,
-    axum::extract::Query(page): axum::extract::Query<PipelinePage>,
+    axum::extract::Query(page): axum::extract::Query<PipelineListQuery>,
 ) -> Result<axum::response::Response, ApiError> {
     use axum::response::IntoResponse;
     use crate::space_admission::view_repository_predicate;
@@ -2316,18 +2322,36 @@ pub(crate) async fn list_pipelines(
     };
     let admitted = catalog.as_ref().map_or((None, None), |read| read.view_bindings());
     let groups = catalog.as_ref().map(|read| read.groups.as_slice());
-    let predicate = view_repository_predicate(5, 6);
-    let pipelines = sqlx::query_as::<_, Pipeline>(&format!(
-        "SELECT x.id,x.project_id,x.git_ref,x.status,x.created_at,x.started_at,x.finished_at
-         FROM pipelines x JOIN projects p ON p.id=x.project_id
+    let predicate = view_repository_predicate(3, 4);
+    let filter = format!(
+        "FROM pipelines x JOIN projects p ON p.id=x.project_id
          LEFT JOIN repository_catalog r ON r.id=p.repository_id
-         WHERE x.project_id=$1 AND ($4::uuid[] IS NULL OR r.group_id=ANY($4)) AND {predicate}
-         ORDER BY x.created_at DESC,x.id DESC LIMIT $2 OFFSET $3"
+         WHERE x.project_id=$1 AND ($2::uuid[] IS NULL OR r.group_id=ANY($2)) AND {predicate}"
+    );
+    let mut tx = crate::workspace_spaces::view_snapshot(pool).await?;
+    let total = sqlx::query_scalar(&format!("SELECT count(*) {filter}"))
+        .bind(project_id)
+        .bind(groups)
+        .bind(admitted.0)
+        .bind(admitted.1)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+    let items = sqlx::query_as::<_, Pipeline>(&format!(
+        "SELECT x.id,x.project_id,x.git_ref,x.status,x.created_at,x.started_at,x.finished_at
+         {filter} ORDER BY x.created_at DESC,x.id DESC LIMIT $5 OFFSET $6"
     ))
-        .bind(project_id).bind(limit).bind(offset).bind(groups)
-        .bind(admitted.0).bind(admitted.1)
-        .fetch_all(pool).await.map_err(ApiError::internal)?;
-    let response = Json(pipelines).into_response();
+        .bind(project_id)
+        .bind(groups)
+        .bind(admitted.0)
+        .bind(admitted.1)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+    tx.commit().await.map_err(ApiError::internal)?;
+    let response = Json(PipelinePage { items, total }).into_response();
     match catalog {
         Some(catalog) => catalog.response(response),
         None => Ok(response),

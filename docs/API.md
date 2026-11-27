@@ -1039,7 +1039,10 @@ curl -sS -X DELETE http://127.0.0.1:22801/api/v1/projects/$PROJECT_ID
 
 #### GET /api/v1/projects/{project_id}/pipelines
 
-Возвращает пайплайны проекта, отсортированные по `created_at DESC`. Query params: `limit` и `offset`, лимит capped до 200.
+Возвращает страницу пайплайнов проекта и точный итог по текущей области доступа
+и выбранному представлению. Порядок `created_at DESC, id DESC`. Параметры `limit` и
+`offset` определяют порцию, предел `limit` равен 200. При смещении за концом
+списка `items` пуст, `total` сохраняет полный итог.
 
 **Path params:**
 
@@ -1049,17 +1052,20 @@ curl -sS -X DELETE http://127.0.0.1:22801/api/v1/projects/$PROJECT_ID
 
 **Response 200:**
 ```json
-[
-  {
-    "id": "a1b2c3d4-...",
-    "project_id": "550e8400-...",
-    "git_ref": "main",
-    "status": "queued",
-    "created_at": "2026-08-26T10:05:00Z",
-    "started_at": null,
-    "finished_at": null
-  }
-]
+{
+  "items": [
+    {
+      "id": "a1b2c3d4-...",
+      "project_id": "550e8400-...",
+      "git_ref": "main",
+      "status": "queued",
+      "created_at": "2026-08-26T10:05:00Z",
+      "started_at": null,
+      "finished_at": null
+    }
+  ],
+  "total": 1
+}
 ```
 
 **Errors:**
