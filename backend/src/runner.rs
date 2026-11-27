@@ -40,7 +40,12 @@ pub type RunningJobs = Arc<Mutex<HashMap<Uuid, ExecutionReservation>>>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExecutionReservation {
     Preparing,
-    Native { attempt: Uuid },
+    Native {
+        attempt: Uuid,
+        // Integration fixtures observe the exact local child during cleanup.
+        #[cfg(feature = "integration")]
+        child_pid: Option<u32>,
+    },
 }
 
 #[derive(Debug)]
@@ -1618,7 +1623,11 @@ async fn run_job_inner(
 
     guard.insert(
         job_id,
-        ExecutionReservation::Native { attempt: attempt_id },
+        ExecutionReservation::Native {
+            attempt: attempt_id,
+            #[cfg(feature = "integration")]
+            child_pid: child.id(),
+        },
     );
     drop(guard);
 
@@ -2765,7 +2774,11 @@ mod tests {
     use super::*;
 
     fn native_reservation(attempt: Uuid) -> ExecutionReservation {
-        ExecutionReservation::Native { attempt }
+        ExecutionReservation::Native {
+            attempt,
+            #[cfg(feature = "integration")]
+            child_pid: None,
+        }
     }
 
     #[tokio::test]
