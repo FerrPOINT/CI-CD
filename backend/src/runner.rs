@@ -544,7 +544,9 @@ async fn reconcile_cancellations_without_native_custody(
         }
         sqlx::query(
             "UPDATE job_leases SET lease_status='canceled',terminal_status='canceled',
-             completed_at=now(),completion_received_at=now()
+             completed_at=COALESCE(completed_at,now()),
+             acknowledged_at=COALESCE(acknowledged_at,now()),
+             completion_received_at=COALESCE(completion_received_at,now())
              WHERE id=$1 AND job_id=$2 AND attempt_id=$3 AND runner_id IS NULL
                AND lease_status='active' AND cancel_requested_at IS NOT NULL",
         )

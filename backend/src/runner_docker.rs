@@ -1926,6 +1926,8 @@ pub(crate) async fn reconcile(
             lease_status=CASE WHEN cancel_requested_at IS NULL AND lease_status='active' THEN 'completed' ELSE 'canceled' END,
             terminal_status=CASE WHEN cancel_requested_at IS NULL AND lease_status='active' THEN 'failed' ELSE 'canceled' END,
             completed_at=COALESCE(completed_at,now()),
+            acknowledged_at=CASE WHEN cancel_requested_at IS NOT NULL OR lease_status='canceled'
+                THEN COALESCE(acknowledged_at,now()) ELSE acknowledged_at END,
             completion_received_at=CASE WHEN cancel_requested_at IS NOT NULL OR lease_status='canceled'
                 THEN COALESCE(completion_received_at,now()) ELSE completion_received_at END,
             error_tail=COALESCE(error_tail,'runner interrupted; explicit retry required')
