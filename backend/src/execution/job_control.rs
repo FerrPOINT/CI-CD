@@ -68,11 +68,12 @@ pub(crate) async fn change_status(
             "pipeline is terminal; use its retry command",
         ));
     }
-    ensure_manual_job_idle(&mut tx, job_id).await?;
+    ensure_manual_lease_idle(&mut tx, job_id).await?;
     // Queue claims take q before updating j. Freeze publication of a new
     // lease, then recheck: a claim may have committed while this lock waited.
     store::lock_queue(&mut tx, job_id).await?;
-    ensure_manual_job_idle(&mut tx, job_id).await?;
+    ensure_manual_lease_idle(&mut tx, job_id).await?;
+    ensure_manual_native_idle(&mut tx, job_id).await?;
     let job = store::lock_job(&mut tx, job_id)
         .await?
         .ok_or(sqlx::Error::RowNotFound)?;
@@ -99,7 +100,7 @@ pub(crate) async fn change_status(
     Ok(updated)
 }
 
-async fn ensure_manual_job_idle(
+async fn ensure_manual_lease_idle(
     connection: &mut PgConnection,
     job: Uuid,
 ) -> Result<(), JobControlError> {
@@ -108,6 +109,13 @@ async fn ensure_manual_job_idle(
             "execution termination is not confirmed; use execution controls",
         ));
     }
+    Ok(())
+}
+
+async fn ensure_manual_native_idle(
+    connection: &mut PgConnection,
+    job: Uuid,
+) -> Result<(), JobControlError> {
     let embedded = store::embedded_attempts(connection, job).await?;
     for attempt in embedded {
         if crate::execution::kubernetes::retry_unconfirmed(
