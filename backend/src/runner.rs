@@ -499,13 +499,14 @@ async fn embedded_cancellation_requested(
     .map_err(ApiError::internal)
 }
 
-async fn wait_for_embedded_cancellation(
-    pool: &PgPool,
-    lease: &EmbeddedJobLease,
-) -> Result<(), ApiError> {
+async fn wait_for_embedded_cancellation(pool: &PgPool, lease: &EmbeddedJobLease) {
     loop {
-        if embedded_cancellation_requested(pool, lease).await? {
-            return Ok(());
+        match embedded_cancellation_requested(pool, lease).await {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(lease_id = %lease.id, ?error, "embedded cancellation read unavailable");
+            }
         }
         tokio::time::sleep(Duration::from_secs(RUNNER_RECONCILE_INTERVAL_SECONDS)).await;
     }
@@ -1654,8 +1655,7 @@ async fn run_job_inner(
     });
     let (exit_status, canceled) = tokio::select! {
         status = child.wait() => (status, false),
-        requested = wait_for_embedded_cancellation(&pool, &lease) => {
-            requested?;
+        () = wait_for_embedded_cancellation(&pool, &lease) => {
             let _ = child.start_kill();
             (child.wait().await, true)
         }
@@ -2772,6 +2772,33 @@ fn shell_capture_command(command: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn unavailable_cancellation_read_leaves_the_execution_waiting() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://qa:qa@127.0.0.1:1/unused")
+            .unwrap();
+        pool.close().await;
+        let lease = EmbeddedJobLease {
+            id: Uuid::new_v4(),
+            attempt_id: Uuid::new_v4(),
+            generation: 1,
+        };
+
+        assert!(
+            embedded_cancellation_requested(&pool, &lease)
+                .await
+                .is_err()
+        );
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(25),
+                wait_for_embedded_cancellation(&pool, &lease),
+            )
+            .await
+            .is_err()
+        );
+    }
 
     fn native_reservation(attempt: Uuid) -> ExecutionReservation {
         ExecutionReservation::Native {
