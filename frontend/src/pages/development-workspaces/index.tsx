@@ -128,13 +128,14 @@ export function DevelopmentWorkspacesPage() {
     key: keys.list(project),
     anchor: offset,
     rowHeight: 171,
+    measureRows: true,
     enabled: !!project && correctProject,
     load: (limit, at, signal) => service.list(project, limit, at, signal),
     refetchInterval: 10000,
-    onOffsetChange: (value) =>
-      select("development_workspace_offset", value ? String(value) : ""),
+    onOffsetChange: (value, replace) =>
+      select("development_workspace_offset", value ? String(value) : "", replace),
   });
-  function select(key: string, value: string) {
+  function select(key: string, value: string, replace = false) {
     setParams((current) => {
       const next = new URLSearchParams(current);
       if (value) next.set(key, value);
@@ -144,7 +145,7 @@ export function DevelopmentWorkspacesPage() {
         next.delete("development_workspace_offset");
       }
       return next;
-    });
+    }, { replace });
   }
   return (
     <section className="space-y-5" aria-label="Рабочие окружения">
@@ -210,15 +211,22 @@ export function DevelopmentWorkspacesPage() {
         <div
           ref={listRef}
           className="flex flex-col gap-3"
-          style={{ minHeight }}
+          style={{ height: minHeight }}
         >
+          <div
+            data-page-viewport
+            className={list.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}
+          >
           {list.pending && <LoadingState message="Загружаем окружения…" />}
           {list.unavailable && (
             <ErrorState message={message(list.error)} onRetry={list.retry} />
           )}
           {!list.pending && !list.unavailable && (
             <>
-              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+              <div
+                className="grid gap-3 md:grid-cols-2 xl:grid-cols-3"
+                data-page-rows={list.items.length > 0 || undefined}
+              >
                 {list.items.map((workspace) => (
                   <Card key={workspace.id}>
                     <CardContent className="space-y-3">
@@ -258,13 +266,17 @@ export function DevelopmentWorkspacesPage() {
                   создайте из опубликованного профиля.
                 </Notice>
               )}
-              <AdaptivePageNavigation
-                className="mt-auto"
-                label="Страницы окружений"
-                {...list.navigation}
-                hideSinglePage
-              />
             </>
+          )}
+          </div>
+          {list.first && (list.total > 0 || list.navigation.mobile) && (
+            <AdaptivePageNavigation
+              {...list.navigation}
+              className="shrink-0"
+              compact
+              summary={`Найдено ${list.total}`}
+              label="Страницы окружений"
+            />
           )}
         </div>
       )}
