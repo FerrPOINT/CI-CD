@@ -343,7 +343,10 @@ mod tests {
         let pool = PgPool::connect_lazy("postgres://test@localhost/test").unwrap();
         pool.close().await;
         let job = Uuid::new_v4();
-        let running = Arc::new(tokio::sync::Mutex::new(HashMap::from([(job, 0)])));
+        let running = Arc::new(tokio::sync::Mutex::new(HashMap::from([(
+            job,
+            crate::runner::ExecutionReservation::Preparing,
+        )])));
         let router = Router::new()
             .route("/api/v1/jobs/{job_id}/status", post(change_job_status))
             .with_state(Arc::new(AppState {
