@@ -605,12 +605,10 @@ function mockFetch(
         created_at: now,
       }],
       total: 1,
-      limit: Number(url.searchParams.get("limit")),
-      offset: Number(url.searchParams.get("offset")),
     });
   }
   if (path === `/projects/${projectId}/outbox-deliveries`) {
-    return json([
+    return json({ items: [
       {
         id: "delivery-1",
         project_id: projectId,
@@ -631,7 +629,7 @@ function mockFetch(
         last_error: "receiver returned 500",
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/projects/${projectId}/notifications`) {
     return json([
@@ -644,7 +642,7 @@ function mockFetch(
     ]);
   }
   if (path === `/projects/${projectId}/notification-events`) {
-    return json([
+    return json({ items: [
       {
         id: "notification-event-1",
         event_id: "event-1",
@@ -660,7 +658,7 @@ function mockFetch(
         last_error: null,
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/projects/${projectId}/reports/summary`) {
     return json({

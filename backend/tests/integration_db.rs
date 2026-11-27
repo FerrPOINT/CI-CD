@@ -7186,11 +7186,7 @@ async fn webhook_pages_keep_project_scope_and_stable_order() {
     expected.sort_unstable_by(|a, b| b.cmp(a));
 
     let app = authenticated_app(pool).await;
-    for (offset, expected_ids, has_next) in [
-        (0, &expected[..2], true),
-        (2, &expected[2..], false),
-        (4, &expected[..0], false),
-    ] {
+    for (offset, expected_ids) in [(0, &expected[..2]), (2, &expected[2..]), (4, &expected[..0])] {
         let response = app
             .clone()
             .oneshot(
@@ -7202,7 +7198,7 @@ async fn webhook_pages_keep_project_scope_and_stable_order() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let page = response_json(response).await;
-        assert_eq!(page["hasNext"], has_next);
+        assert_eq!(page["total"], 3);
         let items = page["items"].as_array().unwrap();
         assert_eq!(items.len(), expected_ids.len());
         for (item, id) in items.iter().zip(expected_ids) {
@@ -7288,8 +7284,10 @@ async fn in_app_notification_events_are_fanned_out_and_delivered() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let events = response_json(response).await;
-    assert_eq!(events.as_array().unwrap().len(), 1);
+    let page = response_json(response).await;
+    assert_eq!(page["total"], 1);
+    let events = page["items"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
     assert_eq!(events[0]["event_id"], event_id.to_string());
     assert_eq!(events[0]["channel"], "in_app");
     assert_eq!(events[0]["target"], "dashboard");
@@ -7305,14 +7303,20 @@ async fn in_app_notification_events_are_fanned_out_and_delivered() {
         .bind(next_pipeline).bind(project_id).execute(&pool).await.unwrap();
     let newer = cicd::outbox::emit_pipeline_event(&pool, project_id, next_pipeline, "pipeline.failed", "failed")
         .await.unwrap();
-    for (offset, expected) in [newer, event_id].into_iter().enumerate() {
+    for (offset, expected) in [Some(newer), Some(event_id), None].into_iter().enumerate() {
         let response = app.clone().oneshot(Request::get(format!(
             "/api/v1/projects/{project_id}/notification-events?limit=1&offset={offset}"
         )).body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let events = response_json(response).await;
-        assert_eq!(events.as_array().unwrap().len(), 1);
-        assert_eq!(events[0]["event_id"], expected.to_string());
+        let page = response_json(response).await;
+        assert_eq!(page["total"], 2);
+        let events = page["items"].as_array().unwrap();
+        if let Some(expected) = expected {
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0]["event_id"], expected.to_string());
+        } else {
+            assert!(events.is_empty());
+        }
     }
     fixture_cleanup::projects(&pool).await;
 }
@@ -7652,8 +7656,10 @@ async fn failed_outbox_delivery_records_attempt_and_can_be_requeued() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let deliveries = response_json(response).await;
-    assert_eq!(deliveries.as_array().unwrap().len(), 1);
+    let page = response_json(response).await;
+    assert_eq!(page["total"], 1);
+    let deliveries = page["items"].as_array().unwrap();
+    assert_eq!(deliveries.len(), 1);
     assert_eq!(deliveries[0]["id"], message_id.to_string());
     assert_eq!(deliveries[0]["status"], "failed");
     assert_eq!(deliveries[0]["attempts"], cicd::outbox::MAX_ATTEMPTS);
@@ -7663,7 +7669,7 @@ async fn failed_outbox_delivery_records_attempt_and_can_be_requeued() {
         .clone()
         .oneshot(
             Request::get(format!(
-                "/api/v1/projects/{project_id}/outbox-deliveries/page?status=failed&channel=notification&limit=1&offset=0"
+                "/api/v1/projects/{project_id}/outbox-deliveries?status=failed&channel=notification&limit=1&offset=1"
             ))
             .body(Body::empty())
             .unwrap(),
@@ -7673,11 +7679,7 @@ async fn failed_outbox_delivery_records_attempt_and_can_be_requeued() {
     assert_eq!(page.status(), StatusCode::OK);
     let page = response_json(page).await;
     assert_eq!(page["total"], 1);
-    assert_eq!(page["limit"], 1);
-    assert_eq!(page["offset"], 0);
-    assert_eq!(page["items"].as_array().unwrap().len(), 1);
-    assert_eq!(page["items"][0]["id"], message_id.to_string());
-    assert_eq!(page["items"][0]["status"], "failed");
+    assert!(page["items"].as_array().unwrap().is_empty());
 
     let detail = app
         .clone()
@@ -7742,14 +7744,15 @@ async fn failed_outbox_delivery_records_attempt_and_can_be_requeued() {
         .unwrap();
     assert_eq!(pending.status(), StatusCode::OK);
     let pending = response_json(pending).await;
-    assert_eq!(pending.as_array().unwrap().len(), 1);
-    assert_eq!(pending[0]["id"], replay_id.to_string());
+    assert_eq!(pending["total"], 1);
+    assert_eq!(pending["items"].as_array().unwrap().len(), 1);
+    assert_eq!(pending["items"][0]["id"], replay_id.to_string());
 
     let second_page = app
         .clone()
         .oneshot(
             Request::get(format!(
-                "/api/v1/projects/{project_id}/outbox-deliveries/page?limit=1&offset=1"
+                "/api/v1/projects/{project_id}/outbox-deliveries?limit=1&offset=1"
             ))
             .body(Body::empty())
             .unwrap(),

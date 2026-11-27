@@ -111,10 +111,6 @@ pub fn routes() -> Router<Arc<AppState>> {
             get(list_outbox_deliveries),
         )
         .route(
-            "/api/v1/projects/{project_id}/outbox-deliveries/page",
-            get(list_outbox_delivery_page),
-        )
-        .route(
             "/api/v1/outbox-deliveries/{delivery_id}",
             get(get_outbox_delivery),
         )
@@ -2189,33 +2185,23 @@ pub(crate) struct CreateWebhook {
     #[serde(default)]
     secret: Option<String>,
 }
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct WebhookPage {
-    items: Vec<Webhook>,
-    has_next: bool,
-}
-
-#[utoipa::path(get, path = "/api/v1/projects/{project_id}/webhooks", tag = "webhooks", params(("project_id" = Uuid, Path), PageParams), responses((status = 200, body = WebhookPage)))]
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/webhooks", tag = "webhooks", params(("project_id" = Uuid, Path), PageParams), responses((status = 200, body = ResourcePage<Webhook>)))]
 async fn list_webhooks(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
     Query(page): Query<PageParams>,
-) -> ApiResult<WebhookPage> {
+) -> ApiResult<ResourcePage<Webhook>> {
     let (limit, offset) = page.bounded();
-    let mut items = sqlx::query_as(
-        "SELECT id, project_id, url, events, enabled, created_at FROM webhooks
-         WHERE project_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
+    let filter = "FROM webhooks WHERE project_id = $1";
+    read_resource_page(
+        pool(&state)?,
+        filter,
+        &format!("SELECT id, project_id, url, events, enabled, created_at {filter} ORDER BY created_at DESC, id DESC"),
+        resource_arguments!(project_id),
+        limit,
+        offset,
     )
-    .bind(project_id)
-    .bind(limit + 1)
-    .bind(offset)
-    .fetch_all(pool(&state)?)
     .await
-    .map_err(ApiError::internal)?;
-    let has_next = items.len() > limit as usize;
-    items.truncate(limit as usize);
-    Ok(Json(WebhookPage { items, has_next }))
 }
 #[utoipa::path(post, path = "/api/v1/projects/{project_id}/webhooks", tag = "webhooks", request_body = CreateWebhook, params(("project_id" = Uuid, Path)), responses((status = 200, body = Webhook), (status = 400)))]
 async fn create_webhook(
@@ -2314,15 +2300,6 @@ pub(crate) struct OutboxDelivery {
     created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct OutboxDeliveryPage {
-    items: Vec<OutboxDelivery>,
-    total: i64,
-    #[schema(minimum = 1, maximum = 200)]
-    limit: u32,
-    offset: u32,
-}
-
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
 pub(crate) struct OutboxDeliveryAttempt {
     id: i64,
@@ -2349,65 +2326,35 @@ pub(crate) struct RequeuedOutboxDelivery {
     replay_of_id: Uuid,
 }
 
-#[utoipa::path(get, path = "/api/v1/projects/{project_id}/outbox-deliveries", tag = "outbox", params(("project_id" = Uuid, Path), OutboxDeliveriesParams), responses((status = 200, body = [OutboxDelivery]), (status = 400)))]
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/outbox-deliveries", tag = "outbox", params(("project_id" = Uuid, Path), OutboxDeliveriesParams), responses((status = 200, body = ResourcePage<OutboxDelivery>), (status = 400)))]
 pub(crate) async fn list_outbox_deliveries(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
     Query(params): Query<OutboxDeliveriesParams>,
-) -> ApiResult<Vec<OutboxDelivery>> {
+) -> ApiResult<ResourcePage<OutboxDelivery>> {
     let params = params.normalize()?;
-    Ok(Json(
-        project_outbox_deliveries(
-            pool(&state)?,
-            project_id,
-            params.limit,
-            params.offset,
-            params.status.as_deref(),
-            params.channel.as_deref(),
-        )
-        .await
-        .map_err(ApiError::internal)?,
-    ))
-}
-
-#[utoipa::path(
-    get,
-    path = "/api/v1/projects/{project_id}/outbox-deliveries/page",
-    tag = "outbox",
-    params(("project_id" = Uuid, Path), OutboxDeliveriesParams),
-    responses((status = 200, body = OutboxDeliveryPage), (status = 400)),
-)]
-pub(crate) async fn list_outbox_delivery_page(
-    State(state): State<Arc<AppState>>,
-    Path(project_id): Path<Uuid>,
-    Query(params): Query<OutboxDeliveriesParams>,
-) -> ApiResult<OutboxDeliveryPage> {
-    let db = pool(&state)?;
-    let params = params.normalize()?;
-    let total = project_outbox_delivery_count(
-        db,
-        project_id,
-        params.status.as_deref(),
-        params.channel.as_deref(),
+    let filter = "FROM ( \
+        SELECT m.id, m.project_id, m.event_id, m.replay_of_id, m.generation, \
+            m.subscription_id, m.channel, m.destination, e.event_type, e.aggregate_type, e.aggregate_id, \
+            CASE \
+                WHEN m.delivered_at IS NOT NULL THEN 'delivered' \
+                WHEN m.failed_at IS NOT NULL THEN 'failed' \
+                WHEN m.attempts > 0 THEN 'retry_scheduled' \
+                ELSE 'pending' \
+            END AS status, \
+            m.attempts, m.next_attempt_at, m.delivered_at, m.failed_at, m.last_error, m.created_at \
+        FROM outbox_messages m JOIN domain_events e ON e.id = m.event_id \
+        WHERE m.project_id = $1 AND ($2::text IS NULL OR m.channel = $2) \
+    ) deliveries WHERE $3::text IS NULL OR status = $3";
+    read_resource_page(
+        pool(&state)?,
+        filter,
+        &format!("SELECT * {filter} ORDER BY created_at DESC, id DESC"),
+        resource_arguments!(project_id, params.channel.as_deref(), params.status.as_deref()),
+        i64::from(params.limit),
+        i64::from(params.offset),
     )
     .await
-    .map_err(ApiError::internal)?;
-    let items = project_outbox_deliveries(
-        db,
-        project_id,
-        params.limit,
-        params.offset,
-        params.status.as_deref(),
-        params.channel.as_deref(),
-    )
-    .await
-    .map_err(ApiError::internal)?;
-    Ok(Json(OutboxDeliveryPage {
-        items,
-        total,
-        limit: params.limit,
-        offset: params.offset,
-    }))
 }
 
 #[utoipa::path(get, path = "/api/v1/outbox-deliveries/{delivery_id}", tag = "outbox", params(("delivery_id" = Uuid, Path)), responses((status = 200, body = OutboxDeliveryDetail), (status = 404)))]
@@ -2471,67 +2418,6 @@ fn optional_allowlisted(
     } else {
         Err(ApiError::bad_request("unsupported filter value"))
     }
-}
-
-async fn project_outbox_deliveries(
-    pool: &PgPool,
-    project_id: Uuid,
-    limit: u32,
-    offset: u32,
-    status: Option<&str>,
-    channel: Option<&str>,
-) -> Result<Vec<OutboxDelivery>, sqlx::Error> {
-    sqlx::query_as::<_, OutboxDelivery>(
-        "SELECT * FROM ( \
-            SELECT m.id, m.project_id, m.event_id, m.replay_of_id, m.generation, \
-                m.subscription_id, m.channel, m.destination, e.event_type, e.aggregate_type, e.aggregate_id, \
-                CASE \
-                    WHEN m.delivered_at IS NOT NULL THEN 'delivered' \
-                    WHEN m.failed_at IS NOT NULL THEN 'failed' \
-                    WHEN m.attempts > 0 THEN 'retry_scheduled' \
-                    ELSE 'pending' \
-                END AS status, \
-                m.attempts, m.next_attempt_at, m.delivered_at, m.failed_at, m.last_error, m.created_at \
-             FROM outbox_messages m \
-             JOIN domain_events e ON e.id = m.event_id \
-             WHERE m.project_id = $1 AND ($2::text IS NULL OR m.channel = $2) \
-         ) deliveries \
-         WHERE $3::text IS NULL OR status = $3 \
-         ORDER BY created_at DESC, id DESC LIMIT $4 OFFSET $5",
-    )
-    .bind(project_id)
-    .bind(channel)
-    .bind(status)
-    .bind(i64::from(limit))
-    .bind(i64::from(offset))
-    .fetch_all(pool)
-    .await
-}
-
-async fn project_outbox_delivery_count(
-    pool: &PgPool,
-    project_id: Uuid,
-    status: Option<&str>,
-    channel: Option<&str>,
-) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT COUNT(*) FROM ( \
-            SELECT CASE \
-                WHEN delivered_at IS NOT NULL THEN 'delivered' \
-                WHEN failed_at IS NOT NULL THEN 'failed' \
-                WHEN attempts > 0 THEN 'retry_scheduled' \
-                ELSE 'pending' \
-            END AS status \
-            FROM outbox_messages \
-            WHERE project_id = $1 AND ($2::text IS NULL OR channel = $2) \
-         ) deliveries \
-         WHERE $3::text IS NULL OR status = $3",
-    )
-    .bind(project_id)
-    .bind(channel)
-    .bind(status)
-    .fetch_one(pool)
-    .await
 }
 
 async fn outbox_delivery_by_id(
@@ -3034,18 +2920,23 @@ async fn replace_notifications(
     list_notifications(State(state), Path(project_id)).await
 }
 
-#[utoipa::path(get, path = "/api/v1/projects/{project_id}/notification-events", tag = "notifications", params(("project_id" = Uuid, Path), NotificationEventsParams), responses((status = 200, body = [NotificationEvent]), (status = 400)))]
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/notification-events", tag = "notifications", params(("project_id" = Uuid, Path), NotificationEventsParams), responses((status = 200, body = ResourcePage<NotificationEvent>), (status = 400)))]
 pub(crate) async fn list_notification_events(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
     Query(params): Query<NotificationEventsParams>,
-) -> ApiResult<Vec<NotificationEvent>> {
+) -> ApiResult<ResourcePage<NotificationEvent>> {
     let limit = params.bounded_limit()?;
-    Ok(Json(
-        recent_notification_events(pool(&state)?, project_id, limit, params.offset.unwrap_or(0))
-            .await
-            .map_err(ApiError::internal)?,
-    ))
+    let filter = "FROM outbox_messages WHERE channel = 'notification' AND destination = $1";
+    read_resource_page(
+        pool(&state)?,
+        filter,
+        &format!("{NOTIFICATION_EVENT_SELECT} {filter} ORDER BY created_at DESC, id DESC"),
+        resource_arguments!(crate::outbox::notification_destination(project_id)),
+        limit,
+        i64::from(params.offset.unwrap_or(0)),
+    )
+    .await
 }
 
 #[utoipa::path(get, path = "/api/v1/projects/{project_id}/notifications/stream", tag = "notifications", params(("project_id" = Uuid, Path)), responses((status = 200, description = "text/event-stream of project notification events")))]
@@ -3094,31 +2985,14 @@ pub(crate) async fn notification_stream(
     ))
 }
 
-async fn recent_notification_events(
-    pool: &PgPool,
-    project_id: Uuid,
-    limit: i64,
-    offset: u32,
-) -> Result<Vec<NotificationEvent>, sqlx::Error> {
-    sqlx::query_as::<_, NotificationEvent>(
-        "SELECT id, event_id, subscription_id, \
+const NOTIFICATION_EVENT_SELECT: &str = "SELECT id, event_id, subscription_id, \
             COALESCE(payload->>'channel', '') AS channel, \
             COALESCE(payload->>'target', '') AS target, \
             COALESCE(payload->>'event', '') AS event_type, \
             (payload->>'pipeline_id')::uuid AS pipeline_id, \
             COALESCE(payload->>'status', '') AS status, \
             COALESCE(payload->>'message', '') AS message, \
-            attempts, delivered_at, last_error, created_at \
-         FROM outbox_messages \
-         WHERE channel = 'notification' AND destination = $1 \
-         ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
-    )
-    .bind(crate::outbox::notification_destination(project_id))
-    .bind(limit)
-    .bind(i64::from(offset))
-    .fetch_all(pool)
-    .await
-}
+            attempts, delivered_at, last_error, created_at";
 
 async fn notification_events_after(
     pool: &PgPool,
@@ -3128,18 +3002,11 @@ async fn notification_events_after(
     limit: i64,
 ) -> Result<Vec<NotificationEvent>, sqlx::Error> {
     sqlx::query_as::<_, NotificationEvent>(
-        "SELECT id, event_id, subscription_id, \
-            COALESCE(payload->>'channel', '') AS channel, \
-            COALESCE(payload->>'target', '') AS target, \
-            COALESCE(payload->>'event', '') AS event_type, \
-            (payload->>'pipeline_id')::uuid AS pipeline_id, \
-            COALESCE(payload->>'status', '') AS status, \
-            COALESCE(payload->>'message', '') AS message, \
-            attempts, delivered_at, last_error, created_at \
+        &format!("{NOTIFICATION_EVENT_SELECT} \
          FROM outbox_messages \
          WHERE channel = 'notification' AND destination = $1 \
            AND (created_at, id) > ($2, $3) \
-         ORDER BY created_at ASC, id ASC LIMIT $4",
+         ORDER BY created_at ASC, id ASC LIMIT $4"),
     )
     .bind(crate::outbox::notification_destination(project_id))
     .bind(after_created_at)

@@ -549,7 +549,7 @@
     "next": "Вперёд"
   },
   "notifications": {
-    "title": "Уведомления",
+    "title": "События уведомлений",
     "capabilityTitle": "Каналы уведомлений",
     "capabilityDescription": "In-app и SSE-уведомления доставляются по финальным событиям pipeline. Email/Slack адаптеры остаются целевыми.",
     "add": "Добавить канал",

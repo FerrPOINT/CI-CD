@@ -247,7 +247,6 @@ export interface Schedule {
 }
 
 export type Webhook = components['schemas']['Webhook']
-export type WebhookPage = components['schemas']['WebhookPage']
 
 export interface NotificationConfig {
   id: string
@@ -280,7 +279,6 @@ export interface NotificationEvent {
 }
 
 export type OutboxDelivery = components['schemas']['OutboxDelivery']
-export type OutboxDeliveryPage = components['schemas']['OutboxDeliveryPage']
 export type OutboxDeliveryAttempt = components['schemas']['OutboxDeliveryAttempt']
 export type OutboxDeliveryDetail = components['schemas']['OutboxDeliveryDetail']
 export type RequeuedOutboxDelivery = components['schemas']['RequeuedOutboxDelivery']

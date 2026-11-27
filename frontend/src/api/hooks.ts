@@ -28,7 +28,7 @@ import type {
   NotificationConfig,
   NotificationInput,
   NotificationEvent,
-  OutboxDeliveryPage,
+  OutboxDelivery,
   OutboxDeliveryDetail,
   PipelineDetail,
   Project,
@@ -47,7 +47,6 @@ import type {
   User,
   UserInput,
   Webhook,
-  WebhookPage,
 } from './types'
 
 const KEYS = {
@@ -722,7 +721,7 @@ export function useDeleteSchedule() {
 
 export function listWebhooks(projectId: string, limit: number, offset: number, signal: AbortSignal) {
   const search = new URLSearchParams({ limit: String(limit), offset: String(offset) })
-  return api<WebhookPage>(
+  return api<ResourcePage<Webhook>>(
     `/projects/${encodeURIComponent(projectId)}/webhooks?${search}`, { signal },
   )
 }
@@ -748,7 +747,7 @@ export function listOutboxDeliveries(projectId: string, filters: { status?: stri
   const params = new URLSearchParams({ limit: String(filters.limit), offset: String(filters.offset) })
   if (filters.status) params.set('status', filters.status)
   if (filters.channel) params.set('channel', filters.channel)
-  return api<OutboxDeliveryPage>('/projects/' + encodeURIComponent(projectId) + '/outbox-deliveries/page?' + params, { signal })
+  return api<ResourcePage<OutboxDelivery>>(`/projects/${encodeURIComponent(projectId)}/outbox-deliveries?${params}`, { signal })
 }
 
 export function useOutboxDelivery(deliveryId: string | null | undefined) {
@@ -779,7 +778,7 @@ export function useNotifications(projectId: string | undefined) {
 }
 
 export function useNotificationEvents(
-  projectId: string | undefined, anchor: number, onOffsetChange: (offset: number) => void,
+  projectId: string | undefined, anchor: number, onOffsetChange: (offset: number, replace?: boolean) => void,
 ) {
   const qc = useQueryClient()
   const streamEnabled = browserNotificationStreamEnabled()
@@ -787,11 +786,11 @@ export function useNotificationEvents(
     key: PLATFORM_KEYS.notificationEvents(projectId ?? ''),
     anchor,
     rowHeight: 78,
-    rowLimit: 199,
-    load: async (size, offset, signal) => {
-      const params = new URLSearchParams({ limit: String(size + 1), offset: String(offset) })
-      const items = await api<NotificationEvent[]>(`/projects/${projectId}/notification-events?${params}`, { signal })
-      return { items: items.slice(0, size), hasNext: items.length > size }
+    rowLimit: 200,
+    measureRows: true,
+    load: (limit, offset, signal) => {
+      const params = new URLSearchParams({ limit: String(limit), offset: String(offset) })
+      return api<ResourcePage<NotificationEvent>>(`/projects/${encodeURIComponent(projectId!)}/notification-events?${params}`, { signal })
     },
     enabled: Boolean(projectId),
     refetchInterval: streamEnabled ? 10_000 : undefined,

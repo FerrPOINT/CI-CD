@@ -1778,7 +1778,7 @@ GET списков раннеров, секретов, артефактов, о�
 
 | Метод | Путь | Назначение |
 |---|---|---|
-| GET | `/projects/{project_id}/webhooks` | Список webhook-ов |
+| GET | `/projects/{project_id}/webhooks?limit=&offset=` | Подписки проекта с общим количеством, ответ `{items, total}` |
 | POST | `/projects/{project_id}/webhooks` | Создать (url, events[], enabled) |
 | DELETE | `/webhooks/{webhook_id}` | Удалить |
 
@@ -1788,12 +1788,11 @@ GET списков раннеров, секретов, артефактов, о�
 
 | Метод | Путь | Назначение |
 |---|---|---|
-| GET | `/projects/{project_id}/outbox-deliveries?limit=&offset=&status=&channel=` | Legacy-массив delivery rows проекта |
-| GET | `/projects/{project_id}/outbox-deliveries/page?limit=&offset=&status=&channel=` | Страница delivery rows с общим количеством |
+| GET | `/projects/{project_id}/outbox-deliveries?limit=&offset=&status=&channel=` | Страница доставок проекта с общим количеством |
 | GET | `/outbox-deliveries/{delivery_id}` | Delivery detail + попытки |
 | POST | `/outbox-deliveries/{delivery_id}/requeue` | Явно поставить failed delivery в повтор новой generation |
 
-Оба list endpoint используют `limit` `1..200` (default `50`), `offset >= 0` (default `0`) и stable ordering `created_at DESC, id DESC`. Фильтры allowlisted: `status=pending|retry_scheduled|delivered|failed`, `channel=webhook|notification|sse`. Legacy endpoint сохраняет ответ-массив для обратной совместимости; Dashboard использует `/page`, чтобы показывать точное число совпадений и постраничную навигацию.
+Список принимает `limit` от 1 до 200 (по умолчанию 50) и `offset` от 0 (по умолчанию 0). Сортировка по `created_at DESC, id DESC`. Допустимые фильтры перечислены в `status=pending|retry_scheduled|delivered|failed` и `channel=webhook|notification|sse`. Поле `total` содержит число доставок с этими фильтрами.
 
 **Paged response 200:**
 ```json
@@ -1801,41 +1800,27 @@ GET списков раннеров, секретов, артефактов, о�
   "items": [
     {
       "id": "delivery-uuid",
-      "status": "failed",
+      "project_id": "project-uuid",
+      "event_id": "event-uuid",
+      "replay_of_id": null,
+      "generation": 0,
+      "subscription_id": "webhook:...",
       "channel": "webhook",
+      "destination": "https://example.invalid/hook",
+      "event_type": "pipeline.failed",
+      "aggregate_type": "pipeline",
+      "aggregate_id": "pipeline-uuid",
+      "status": "failed",
+      "attempts": 8,
+      "next_attempt_at": "2026-08-31T12:00:00Z",
+      "delivered_at": null,
+      "failed_at": "2026-08-31T12:00:00Z",
+      "last_error": "http status 500",
       "created_at": "2026-08-31T11:58:00Z"
     }
   ],
-  "total": 43,
-  "limit": 20,
-  "offset": 20
+  "total": 43
 }
-```
-
-**Legacy response 200:**
-```json
-[
-  {
-    "id": "delivery-uuid",
-    "project_id": "project-uuid",
-    "event_id": "event-uuid",
-    "replay_of_id": null,
-    "generation": 0,
-    "subscription_id": "webhook:...",
-    "channel": "webhook",
-    "destination": "https://example.invalid/hook",
-    "event_type": "pipeline.failed",
-    "aggregate_type": "pipeline",
-    "aggregate_id": "pipeline-uuid",
-    "status": "failed",
-    "attempts": 8,
-    "next_attempt_at": "2026-08-31T12:00:00Z",
-    "delivered_at": null,
-    "failed_at": "2026-08-31T12:00:00Z",
-    "last_error": "http status 500",
-    "created_at": "2026-08-31T11:58:00Z"
-  }
-]
 ```
 
 `GET /outbox-deliveries/{delivery_id}` возвращает тот же delivery object и attempts в порядке `attempt_number DESC`. Attempts сохраняют номер, timestamps, outcome, optional HTTP status, safe error message и duration. Secret, request headers и response body не возвращаются.
@@ -1870,7 +1855,7 @@ GET списков раннеров, секретов, артефактов, о�
 |---|---|---|
 | GET | `/projects/{project_id}/notifications` | Список каналов уведомлений |
 | PUT | `/projects/{project_id}/notifications` | Предварительно проверить весь массив и атомарно заменить каналы: невалидный элемент даёт 400, при любой ошибке прежняя конфигурация сохраняется |
-| GET | `/projects/{project_id}/notification-events?limit=` | Последние local notification events проекта |
+| GET | `/projects/{project_id}/notification-events?limit=&offset=` | Локальные события уведомлений проекта, ответ `{items, total}` |
 | GET | `/projects/{project_id}/notifications/stream` | SSE stream новых local notification events |
 
 `in_app` и `sse` каналы — локальные: terminal pipeline events создают durable записи в `outbox_messages`, worker помечает их delivered локально, а Dashboard читает историю через `notification-events`. `limit` принимает `1..200`, default `50`.
@@ -2242,7 +2227,6 @@ key и возвращает исходный pipeline с `"replayed": true`. У�
 | `/api/v1/projects/{project_id}/notifications` | Notifications |
 | `/api/v1/projects/{project_id}/notifications/stream` | Notifications |
 | `/api/v1/projects/{project_id}/outbox-deliveries` | Outbox |
-| `/api/v1/projects/{project_id}/outbox-deliveries/page` | Outbox |
 | `/api/v1/projects/{project_id}/pipelines` | Pipelines |
 | `/api/v1/projects/{project_id}/reports/summary` | Reports |
 | `/api/v1/projects/{project_id}/schedules` | Schedules |

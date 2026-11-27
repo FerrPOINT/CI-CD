@@ -66,7 +66,7 @@ describe('notification event stream', () => {
       configurable: true,
       value: 'Mozilla/5.0',
     })
-    clientMocks.api.mockResolvedValue([])
+    clientMocks.api.mockResolvedValue({ items: [], total: 0 })
     clientMocks.authenticatedFetch.mockResolvedValue(new Response('expired', { status: 401 }))
   })
 

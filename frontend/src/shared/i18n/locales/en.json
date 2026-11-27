@@ -548,7 +548,7 @@
     "next": "Next"
   },
   "notifications": {
-    "title": "Notifications",
+    "title": "Notification events",
     "capabilityTitle": "Notification channels",
     "capabilityDescription": "In-app and SSE notifications are delivered from terminal pipeline events. Email and Slack adapters remain target.",
     "add": "Add channel",

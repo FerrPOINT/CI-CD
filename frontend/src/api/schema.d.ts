@@ -1565,22 +1565,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/projects/{project_id}/outbox-deliveries/page": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["list_outbox_delivery_page"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/projects/{project_id}/pipelines": {
         parameters: {
             query?: never;
@@ -3961,15 +3945,6 @@ export interface components {
             attempts: components["schemas"]["OutboxDeliveryAttempt"][];
             delivery: components["schemas"]["OutboxDelivery"];
         };
-        OutboxDeliveryPage: {
-            items: components["schemas"]["OutboxDelivery"][];
-            /** Format: int32 */
-            limit: number;
-            /** Format: int32 */
-            offset: number;
-            /** Format: int64 */
-            total: number;
-        };
         OwnerDeliverySelection: {
             action: components["schemas"]["OwnerDeliverySelectionAction"];
             artifact: components["schemas"]["CandidateArtifactEvidence"];
@@ -4448,6 +4423,66 @@ export interface components {
             /** Format: int64 */
             total: number;
         };
+        ResourcePage_NotificationEvent: {
+            items: {
+                /** Format: int32 */
+                attempts: number;
+                channel: string;
+                /** Format: date-time */
+                created_at: string;
+                /** Format: date-time */
+                delivered_at?: string | null;
+                /** Format: uuid */
+                event_id: string;
+                event_type: string;
+                /** Format: uuid */
+                id: string;
+                last_error?: string | null;
+                message: string;
+                /** Format: uuid */
+                pipeline_id: string;
+                status: string;
+                subscription_id: string;
+                target: string;
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
+        ResourcePage_OutboxDelivery: {
+            items: {
+                /** Format: uuid */
+                aggregate_id: string;
+                aggregate_type: string;
+                /** Format: int32 */
+                attempts: number;
+                channel: string;
+                /** Format: date-time */
+                created_at: string;
+                /** Format: date-time */
+                delivered_at?: string | null;
+                destination: string;
+                /** Format: uuid */
+                event_id: string;
+                event_type: string;
+                /** Format: date-time */
+                failed_at?: string | null;
+                /** Format: int32 */
+                generation: number;
+                /** Format: uuid */
+                id: string;
+                last_error?: string | null;
+                /** Format: date-time */
+                next_attempt_at: string;
+                /** Format: uuid */
+                project_id?: string | null;
+                /** Format: uuid */
+                replay_of_id?: string | null;
+                status: string;
+                subscription_id: string;
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
         ResourcePage_Runner: {
             items: {
                 /** Format: date-time */
@@ -4494,6 +4529,21 @@ export interface components {
                 project_id: string;
                 /** Format: date-time */
                 updated_at: string;
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
+        ResourcePage_Webhook: {
+            items: {
+                /** Format: date-time */
+                created_at: string;
+                enabled: boolean;
+                events: string[];
+                /** Format: uuid */
+                id: string;
+                /** Format: uuid */
+                project_id: string;
+                url: string;
             }[];
             /** Format: int64 */
             total: number;
@@ -5151,10 +5201,6 @@ export interface components {
             /** Format: uuid */
             project_id: string;
             url: string;
-        };
-        WebhookPage: {
-            hasNext: boolean;
-            items: components["schemas"]["Webhook"][];
         };
         /** @enum {string} */
         WorkspaceAccess: "read_only" | "read_write";
@@ -8811,7 +8857,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["NotificationEvent"][];
+                    "application/json": components["schemas"]["ResourcePage_NotificationEvent"];
                 };
             };
             400: {
@@ -9075,43 +9121,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OutboxDelivery"][];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    list_outbox_delivery_page: {
-        parameters: {
-            query?: {
-                /** @description Maximum number of recent deliveries to return. */
-                limit?: number | null;
-                /** @description Number of matching deliveries to skip. */
-                offset?: number;
-                /** @description Optional status filter: pending, retry_scheduled, delivered or failed. */
-                status?: string | null;
-                /** @description Optional channel filter: webhook, notification or sse. */
-                channel?: string | null;
-            };
-            header?: never;
-            path: {
-                project_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OutboxDeliveryPage"];
+                    "application/json": components["schemas"]["ResourcePage_OutboxDelivery"];
                 };
             };
             400: {
@@ -9855,7 +9865,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WebhookPage"];
+                    "application/json": components["schemas"]["ResourcePage_Webhook"];
                 };
             };
         };

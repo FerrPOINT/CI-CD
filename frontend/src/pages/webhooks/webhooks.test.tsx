@@ -1,6 +1,6 @@
 import { chooseValue } from '../../test/choice'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebhooksPage } from './index'
@@ -49,7 +49,7 @@ function LocationProbe() {
 }
 
 function renderWebhooksPage(requests: string[], options: {
-  initialView?: 'webhooks' | 'deliveries' | 'notifications'
+  initialView?: 'webhooks' | 'deliveries' | 'notifications' | 'notification-channels'
   failWebhookLoadOnce?: boolean
   failDeliveryLoadOnce?: boolean
   failDetailLoadOnce?: boolean
@@ -60,6 +60,7 @@ function renderWebhooksPage(requests: string[], options: {
   deliveryCount?: number
   webhookCount?: number
   notificationCount?: number
+  channelCount?: number
   initialSearch?: string
 } = {}) {
   let webhookReads = 0
@@ -87,7 +88,7 @@ function renderWebhooksPage(requests: string[], options: {
           enabled: true,
           created_at: '2026-08-31T12:00:00Z',
         })),
-        hasNext: offset + limit < count,
+        total: count,
       })
     }
     if (url === `/api/v1/webhooks/${webhookId}` && init?.method === 'DELETE') {
@@ -95,7 +96,7 @@ function renderWebhooksPage(requests: string[], options: {
       if (options.failDeleteOnce && deleteRequests === 1) return failure()
       return json({ deleted: webhookId })
     }
-    if (parsed.pathname === `/api/v1/projects/${projectId}/outbox-deliveries/page`) {
+    if (parsed.pathname === `/api/v1/projects/${projectId}/outbox-deliveries`) {
       deliveryReads++
       if (options.failDeliveryLoadOnce && deliveryReads === 1) return failure()
       const limit = Number(parsed.searchParams.get('limit') ?? 20)
@@ -105,7 +106,7 @@ function renderWebhooksPage(requests: string[], options: {
       const deliveries = Array.from({ length: options.deliveryCount ?? 1 }, (_, index) => deliveryFixture(index))
         .filter(delivery => !status || delivery.status === status)
         .filter(delivery => !channel || delivery.channel === channel)
-      return json({ items: deliveries.slice(offset, offset + limit), total: deliveries.length, limit, offset })
+      return json({ items: deliveries.slice(offset, offset + limit), total: deliveries.length })
     }
     if (url === `/api/v1/outbox-deliveries/${deliveryId}`) {
       detailReads++
@@ -158,9 +159,11 @@ function renderWebhooksPage(requests: string[], options: {
       if (options?.notificationGetError) {
         return Promise.resolve(new Response('unavailable', { status: 503 }))
       }
-      return json([{ id: 'n1', channel: 'in_app', target: 'dashboard', enabled: false,
+      return json(Array.from({ length: options.channelCount ?? 1 }, (_, index) => ({
+        id: `n${index + 1}`, channel: 'in_app', target: `dashboard-${index + 1}`, enabled: false,
         aggregation_window_secs: 120, quiet_start_min: 1320, quiet_end_min: 420,
-        quiet_action: 'drop', quiet_bypass_statuses: ['failed', 'canceled'] }])
+        quiet_action: 'drop', quiet_bypass_statuses: ['failed', 'canceled'],
+      })))
     }
     if (url.startsWith(`/api/v1/projects/${projectId}/notification-events?`)) {
       eventsReads++
@@ -169,7 +172,7 @@ function renderWebhooksPage(requests: string[], options: {
       const offset = Number(searchParams.get('offset'))
       const limit = Number(searchParams.get('limit'))
       const count = options.notificationCount ?? 1
-      return json(Array.from({ length: Math.max(0, Math.min(limit, count - offset)) }, (_, index) => ({
+      return json({ items: Array.from({ length: Math.max(0, Math.min(limit, count - offset)) }, (_, index) => ({
           id: `e${offset + index + 1}`,
           event_id: `de${offset + index + 1}`,
           subscription_id: 'notification:n1',
@@ -183,7 +186,7 @@ function renderWebhooksPage(requests: string[], options: {
           delivered_at: '2026-08-31T12:00:00Z',
           last_error: null,
           created_at: '2026-08-31T12:00:00Z',
-      })))
+      })), total: count })
     }
     return Promise.resolve(new Response('not found', { status: 404 }))
   }))
@@ -234,10 +237,10 @@ describe('WebhooksPage', () => {
     expect(await screen.findAllByText('Pipeline failed')).toHaveLength(2)
     expect(screen.getAllByText('in_app / dashboard')).toHaveLength(2)
     expect(screen.getAllByText('notifications.delivered')).toHaveLength(2)
-    expect(requests).toContain(`GET /api/v1/projects/${projectId}/notification-events?limit=21&offset=0`)
+    expect(requests).toContain(`GET /api/v1/projects/${projectId}/notification-events?limit=20&offset=0`)
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'deliveries.title' }), { button: 0 })
     expect(await screen.findAllByRole('button', { name: 'deliveries.openDetails' })).toHaveLength(2)
-    expect(requests).toContain(`GET /api/v1/projects/${projectId}/outbox-deliveries/page?limit=20&offset=0`)
+    expect(requests).toContain(`GET /api/v1/projects/${projectId}/outbox-deliveries?limit=20&offset=0`)
   })
 
   it('requests the next notification event page at the measured offset', async () => {
@@ -245,10 +248,10 @@ describe('WebhooksPage', () => {
     renderWebhooksPage(requests, { initialView: 'notifications', notificationCount: 23 })
     expect(await screen.findAllByText('Event 20')).toHaveLength(2)
     expect(screen.queryByText('Event 21')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'common.next' }))
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'notifications.eventsPages' })).getByText('2', { selector: 'button' }))
     expect(await screen.findAllByText('Event 21')).toHaveLength(2)
     expect(screen.queryByText('Event 20')).toBeNull()
-    expect(requests).toContain(`GET /api/v1/projects/${projectId}/notification-events?limit=21&offset=20`)
+    expect(requests).toContain(`GET /api/v1/projects/${projectId}/notification-events?limit=20&offset=20`)
     expect(screen.getByTestId('location')).toHaveTextContent('events_offset=20')
   })
 
@@ -257,7 +260,7 @@ describe('WebhooksPage', () => {
     renderWebhooksPage(requests, { webhookCount: 27 })
     expect(await screen.findAllByText('https://example.invalid/hooks/23')).toHaveLength(2)
     expect(screen.queryByText('https://example.invalid/hooks/24')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'common.next' }))
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'webhooks.title' })).getByText('2', { selector: 'button' }))
     expect(await screen.findAllByText('https://example.invalid/hooks/24')).toHaveLength(2)
     expect(screen.queryByText(webhookUrl)).toBeNull()
     expect(requests).toContain(`GET /api/v1/projects/${projectId}/webhooks?limit=23&offset=23`)
@@ -281,13 +284,13 @@ describe('WebhooksPage', () => {
     })
     const requests: string[] = []
     renderWebhooksPage(requests, { webhookCount: 27 })
-    expect(await screen.findAllByText('https://example.invalid/hooks/24')).toHaveLength(2)
-    expect(screen.queryByText('https://example.invalid/hooks/25')).toBeNull()
+    expect(await screen.findAllByText('https://example.invalid/hooks/20')).toHaveLength(2)
+    expect(screen.queryByText('https://example.invalid/hooks/21')).toBeNull()
     await waitFor(() => expect(reachBottom).toBeDefined())
     await act(async () => reachBottom?.())
-    expect(await screen.findAllByText('https://example.invalid/hooks/25')).toHaveLength(2)
+    expect(await screen.findAllByText('https://example.invalid/hooks/21')).toHaveLength(2)
     expect(screen.getAllByText(webhookUrl)).toHaveLength(2)
-    expect(requests).toContain(`GET /api/v1/projects/${projectId}/webhooks?limit=24&offset=24`)
+    expect(requests).toContain(`GET /api/v1/projects/${projectId}/webhooks?limit=20&offset=20`)
     expect(screen.queryByRole('button', { name: 'common.next' })).toBeNull()
   })
 
@@ -299,7 +302,7 @@ describe('WebhooksPage', () => {
     })
 
     await waitFor(() => expect(requests).toContain(
-      `GET /api/v1/projects/${projectId}/outbox-deliveries/page?limit=20&offset=20&status=failed&channel=notification`,
+      `GET /api/v1/projects/${projectId}/outbox-deliveries?limit=20&offset=20&status=failed&channel=notification`,
     ))
     expect(screen.getByTestId('location')).toHaveTextContent('?view=deliveries&offset=20&status=failed&channel=notification')
     expect(await screen.findByRole('combobox', { name: 'deliveries.statusFilter' })).toHaveAttribute('data-value', 'failed')
@@ -307,7 +310,7 @@ describe('WebhooksPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'deliveries.next' }))
     await waitFor(() => expect(requests).toContain(
-      `GET /api/v1/projects/${projectId}/outbox-deliveries/page?limit=20&offset=40&status=failed&channel=notification`,
+      `GET /api/v1/projects/${projectId}/outbox-deliveries?limit=20&offset=40&status=failed&channel=notification`,
     ))
     expect(screen.getByTestId('location')).toHaveTextContent('offset=40')
 
@@ -324,7 +327,7 @@ describe('WebhooksPage', () => {
     })
 
     await waitFor(() => expect(requests).toContain(
-      `GET /api/v1/projects/${projectId}/outbox-deliveries/page?limit=20&offset=0`,
+      `GET /api/v1/projects/${projectId}/outbox-deliveries?limit=20&offset=0`,
     ))
     expect(await screen.findAllByRole('button', { name: 'deliveries.openDetails' })).toHaveLength(2)
   })
@@ -370,6 +373,23 @@ describe('WebhooksPage', () => {
     expect(await screen.findByText('notifications.eventsFailed')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'common.retry' }))
     expect(await screen.findAllByText('Pipeline failed')).toHaveLength(2)
+  })
+
+  it('saves the complete channel editor independently of notification history', async () => {
+    const requests: string[] = []
+    const writes: string[] = []
+    renderWebhooksPage(requests, { initialView: 'notification-channels', channelCount: 2, writes })
+
+    fireEvent.change(await screen.findByDisplayValue('dashboard-1'), { target: { value: 'new-dashboard' } })
+    expect(screen.getByDisplayValue('dashboard-2')).toBeInTheDocument()
+    expect(requests.some((request) => request.includes('/notification-events?'))).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'common.save' }))
+
+    await waitFor(() => expect(writes).toHaveLength(1))
+    expect(JSON.parse(writes[0])).toEqual([
+      expect.objectContaining({ target: 'new-dashboard', enabled: false, quiet_bypass_statuses: ['failed', 'canceled'] }),
+      expect.objectContaining({ target: 'dashboard-2', enabled: false, quiet_bypass_statuses: ['failed', 'canceled'] }),
+    ])
   })
 
   it('keeps deletion confirmation open on failure and allows retry', async () => {
