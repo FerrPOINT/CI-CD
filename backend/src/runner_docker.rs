@@ -1541,23 +1541,29 @@ impl RemoteJob {
         }
         self.save_manifest().await?;
         self.compose(&["config", "--quiet"]).await?;
+        // Create without starting. The child can only start an already
+        // identified container, which cancellation can permanently fence.
+        self.compose(&[
+            "up",
+            "--no-start",
+            "--no-deps",
+            "--no-recreate",
+            "--no-build",
+            "job",
+        ])
+        .await?;
+        let containers = self.owned_resources().await?;
+        let job = execution_containers(&self.manifest, &containers)?
+            .into_iter()
+            .find(|container| container["Config"]["Labels"]["com.docker.compose.service"] == "job")
+            .filter(|container| container["State"]["Status"] == "created")
+            .ok_or_else(|| invalid("created job container is not confirmed"))?;
+        let id = job["Id"]
+            .as_str()
+            .ok_or_else(|| invalid("container ID missing"))?;
         self.record("execution-started").await?;
         let mut cmd = self.client.command();
-        cmd.args([
-            "compose",
-            "-p",
-            &self.project,
-            "-f",
-            self.directory.join("compose.json").to_str().unwrap(),
-            "run",
-            "--no-deps",
-            "-T",
-            "--name",
-            self.manifest["services"]["job"]["container_name"]
-                .as_str()
-                .unwrap(),
-            "job",
-        ]);
+        cmd.args(["start", "--attach", id]);
         Ok(cmd)
     }
     pub(crate) async fn copy_back(&self, workspace: &Path) -> io::Result<()> {
@@ -1701,6 +1707,12 @@ impl RemoteJob {
                 .as_str()
                 .ok_or_else(|| invalid("container ID missing"))?;
             self.client.run(&["stop", "-t", "2", id]).await?;
+            if container["Config"]["Labels"]["com.docker.compose.service"] == "job" {
+                // The daemon may still have an in-flight start from the old
+                // client. Removal without force succeeds only once the job
+                // is stopped and makes any late start of this ID powerless.
+                self.client.run(&["rm", id]).await?;
+            }
         }
         self.confirm_stopped().await
     }
@@ -1849,20 +1861,19 @@ pub(crate) async fn reconcile(
             .as_str()
             .and_then(|s| Uuid::parse_str(s).ok())
             .ok_or_else(|| sqlx::Error::Io(invalid("journal job missing")))?;
-        if live_owner && journal["stopped"] != true {
-            let requested: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM job_leases WHERE attempt_id=$1 AND job_id=$2
-                 AND runner_id IS NULL AND cancel_requested_at IS NOT NULL)",
-            )
-            .bind(attempt)
-            .bind(id)
-            .fetch_one(pool)
-            .await?;
-            if !requested {
-                return Err(sqlx::Error::Io(invalid(
-                    "live owner has unconfirmed execution; dispatch held",
-                )));
-            }
+        let requested: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM job_leases WHERE attempt_id=$1 AND job_id=$2
+             AND runner_id IS NULL AND runner_name='embedded' AND lease_token_hash IS NULL
+             AND cancel_requested_at IS NOT NULL)",
+        )
+        .bind(attempt)
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+        if live_owner && journal["stopped"] != true && !requested {
+            return Err(sqlx::Error::Io(invalid(
+                "live owner has unconfirmed execution; dispatch held",
+            )));
         }
         let project = format!("sdlc-build-job-{}", attempt.simple());
         let client = Client::from_env().map_err(sqlx::Error::Io)?;
@@ -1898,7 +1909,13 @@ pub(crate) async fn reconcile(
             deployment_witness,
         };
         // Fresh Engine termination precedes releasing the project's lease.
-        job.stop_execution().await.map_err(sqlx::Error::Io)?;
+        if let Err(error) = job.stop_execution().await {
+            if requested {
+                tracing::warn!(job_id=%id, attempt_id=%attempt, %error, "Compose cancellation still held");
+                continue;
+            }
+            return Err(sqlx::Error::Io(error));
+        }
         // Mark only the old attempt terminal; an explicit newer retry is untouched.
         let mut tx = pool.begin().await?;
         sqlx::query("UPDATE execution_attempts SET status='failed', finished_at=COALESCE(finished_at,now()), error_tail=COALESCE(error_tail,'runner interrupted; execution outcome uncertain; explicit retry required') WHERE id=$1 AND job_id=$2 AND status IN ('queued','running')")
@@ -1920,7 +1937,13 @@ pub(crate) async fn reconcile(
         if let Some(stage) = stage {
             crate::execution::pipeline_status::refresh(pool, stage).await?;
         }
-        job.cleanup(pool).await.map_err(sqlx::Error::Io)?;
+        if let Err(error) = job.cleanup(pool).await {
+            if requested {
+                tracing::warn!(job_id=%id, attempt_id=%attempt, %error, "Compose cancellation cleanup still held");
+                continue;
+            }
+            return Err(sqlx::Error::Io(error));
+        }
         if let Some(running) = running {
             crate::runner::release_recovered_reservation(running, id, attempt).await;
         }

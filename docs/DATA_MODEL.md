@@ -152,6 +152,11 @@ reservation → pipeline → jobs. Слоты других jobs сохраняю
 Восстановление читает существующий журнал адаптера и записывает подтверждение
 в `completion_received_at`.
 
+Docker создаёт job-контейнер без запуска и передаёт точный ID команде запуска.
+При остановке адаптер удаляет остановленный job-контейнер по этому ID, чтобы
+запрос запуска от прерванного клиента больше не мог выполниться. Сервисы
+деплоя и хранилище остаются под действующими правилами владения и очистки.
+
 Перед retry API выбирает embedded `job_leases.attempt_id` только для своих
 failed/canceled jobs и читает их существующие protected Compose journals.
 Даже после рестарта API не добавляет attempt или queue entry до `cleaned` и
@@ -782,7 +787,7 @@ Durable ledger владения execution attempt. Текущий MVP испол
 | `lease_token_hash` | TEXT | NULL | — | SHA-256 hash opaque lease token для external runner protocol |
 | `ack_deadline` | TIMESTAMPTZ | NULL | — | Deadline подтверждения lease external runner-ом |
 | `acknowledged_at` | TIMESTAMPTZ | NULL | — | Время успешного ack |
-| `cancel_requested_at` | TIMESTAMPTZ | NULL | — | Durable cancel control signal для external runner lease; embedded cancel закрывает lease сразу |
+| `cancel_requested_at` | TIMESTAMPTZ | NULL | — | Сохранённый запрос остановки исполнения. Embedded runner подтверждает итог в `completion_received_at` после остановки или проверки отсутствия запуска. |
 | `runner_protocol_version` | INTEGER | NULL | — | Версия runner protocol, выдавшего lease |
 
 **CHECK constraints:** active lease не имеет `completed_at`/`terminal_status`; terminal lease обязан иметь `completed_at`.
