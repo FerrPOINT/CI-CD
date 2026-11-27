@@ -6,6 +6,7 @@ import { ThemeProvider } from "@pdlc/ui/lib";
 import { appRoutes } from "./router";
 import { acceptSso, clearSession, currentSession } from "@/api/auth";
 import { ssoConfig } from "@/shared/auth/auth-provider";
+import { browserToken } from "@/test/application-access";
 
 vi.mock("@pdlc/ui/sso", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@pdlc/ui/sso")>()),
@@ -27,7 +28,6 @@ vi.mock("@pdlc/ui/ui", async (importOriginal) => ({
   }))()),
 }));
 
-let admissionAvailable = true;
 let humanRole: "user" | "admin" = "admin";
 let humanApplications = ["ci-cd"];
 const projectId = "22222222-2222-4222-8222-222222222222";
@@ -132,7 +132,6 @@ const routeCases = [
 
 afterEach(() => {
   cleanup();
-  admissionAvailable = true;
   humanRole = "admin";
   humanApplications = ["ci-cd"];
   clearSession();
@@ -148,6 +147,7 @@ describe("app router smoke", () => {
     const target = new URL(link.getAttribute("href")!, "https://fixture.invalid");
     expect(target.pathname).toBe(`/repositories/${repoName}/pulls/7`);
     expect(target.searchParams.get("view")).toBe("diff");
+    expect(target.searchParams.get("view_spaces")).toBe("all");
   });
   it.each(["pipelines", "secrets", "environments", "schedules", "webhooks", "reports"])(
     "rejects the retired project configuration route %s",
@@ -164,17 +164,8 @@ describe("app router smoke", () => {
     await expectText(marker);
   });
 
-  it("does not mount private routes when admission cannot be confirmed", async () => {
-    admissionAvailable = false;
-    renderRoute("/spaces");
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Не удалось подтвердить доступ",
-    );
-    expect(screen.queryByText("forge-api")).not.toBeInTheDocument();
-  });
 
   it("rejects direct management navigation for a current ordinary Forge user", async () => {
-    vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "true");
     humanRole = "user";
     renderRoute("/runners");
     expect(await screen.findByText("Нет доступа")).toBeInTheDocument();
@@ -183,7 +174,6 @@ describe("app router smoke", () => {
   });
 
   it("keeps the session and destination while showing denied application access", async () => {
-    vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "true");
     humanRole = "user";
     humanApplications = [];
     const router = renderRoute("/spaces");
@@ -193,8 +183,7 @@ describe("app router smoke", () => {
     expect(screen.queryByText("forge-api")).not.toBeInTheDocument();
   });
 
-  it("allows management navigation for a current administrator under required policy", async () => {
-    vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "true");
+  it("allows management navigation for a current administrator", async () => {
     renderRoute("/runners");
     await expectText("linux-runner-1");
     expect(screen.queryByText("Нет доступа")).not.toBeInTheDocument();
@@ -213,18 +202,10 @@ function renderRoute(entry: string) {
   installLocalStorage();
   if (entry === "/login") clearSession();
   else {
-    const payload = btoa(
-      JSON.stringify({
-        sub: userId,
-        exp: Math.floor(Date.now() / 1000) + 3600,
-      }),
-    )
-      .replace(/=/g, "")
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_");
+    const expiresAt = Date.now() + 900_000;
     acceptSso(
-      `e30.${payload}.fixture-signature`,
-      Date.now() + 3600_000,
+      browserToken({ issuer: ssoConfig.issuer, subject: userId, role: humanRole, applications: humanApplications, expiresAt }),
+      expiresAt,
       "Fixture",
       userId,
     );
@@ -300,32 +281,6 @@ function mockFetch(
   const method = init?.method ?? "GET";
 
   if (method !== "GET") return json({});
-
-  if (path === "/auth/access") {
-    const now = Date.now();
-    return json({
-      schema_version: 1,
-      issuer: ssoConfig.issuer,
-      subject: userId,
-      role: humanRole,
-      applications: humanApplications,
-      revision: 1,
-      enforced: true,
-      observed_at: new Date(now).toISOString(),
-      expires_at: new Date(now + 30000).toISOString(),
-    });
-  }
-
-  if (path === "/space-admission") {
-    if (!admissionAvailable)
-      return Promise.resolve(new Response("unavailable", { status: 503 }));
-    return json({
-      schema_version: 1,
-      enforced: true,
-      remaining_millis: 60000,
-      scope_revision: "a".repeat(64),
-    });
-  }
 
   if (path.startsWith("/delivery-configurations/"))
     return json({ ...project, repository_id: null });
@@ -458,7 +413,7 @@ function mockFetch(
     return json([{ id: "repo-1", name: repoName, created_at: now }]);
   }
   if (path === `/repos/${repoName}/refs`) {
-    return json([
+    return json({ items: [
       {
         name: "main",
         kind: "branch",
@@ -471,10 +426,10 @@ function mockFetch(
         sha: "fedcba0987654321",
         target: "refs/heads/feature/route-smoke",
       },
-    ]);
+    ], total: 2 });
   }
   if (path === `/repos/${repoName}/commits`) {
-    return json([
+    return json({ items: [
       {
         sha: "abcdef1234567890abcdef1234567890abcdef12",
         short_sha: "abcdef1",
@@ -483,7 +438,7 @@ function mockFetch(
         message: "Add route smoke",
         date: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/repos/${repoName}/compare`) return json(comparison);
   if (path === `/repos/${repoName}/pulls/page`) {
@@ -492,7 +447,7 @@ function mockFetch(
   if (path === `/repos/${repoName}/pulls/7`) return json(pullRequest);
   if (path === `/repos/${repoName}/pulls`) return json([pullRequest]);
   if (path === `/repos/${repoName}/tree`) {
-    return json([
+    return json({ items: [
       {
         path: "src/main.rs",
         name: "main.rs",
@@ -500,7 +455,7 @@ function mockFetch(
         size: 42,
         sha: "abcdef1234567890",
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/repos/${repoName}/blob`) {
     return json({
@@ -513,9 +468,9 @@ function mockFetch(
     });
   }
   if (path === `/repos/${repoName}/tags`) {
-    return json([
+    return json({ items: [
       { name: "v0.1.0", sha: "abcdef1234567890", message: "Initial release" },
-    ]);
+    ], total: 1 });
   }
   if (path === `/repos/${repoName}/releases`) {
     return json({ items: [

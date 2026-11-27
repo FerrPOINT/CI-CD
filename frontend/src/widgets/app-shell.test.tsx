@@ -83,7 +83,6 @@ function renderShell(path = "/") {
 }
 
 beforeEach(() => {
-  vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "true");
   workspaceRequest.mockReset();
   workspaceRequest.mockImplementation(async (path: string) => {
     if (path.startsWith("/view-spaces?")) return { spaces: [], total: 0 };

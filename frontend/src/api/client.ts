@@ -1,11 +1,11 @@
 import {
   createApiError,
   downloadBlob,
+  handleApiAuthFailure,
   type ApiErrorDetail as SharedApiErrorDetail,
 } from "@pdlc/ui/lib";
 import { currentSession, sessionRevision } from "./auth";
 import {
-  getPlatformProduct,
   capturePlatformPrivateState,
   guardPlatformPrivateResponse,
 } from "@pdlc/ui/platform";
@@ -55,7 +55,7 @@ export class ApiError extends Error {
 type TerminalAuthHandler = () => void;
 let terminalAuthHandler: TerminalAuthHandler | null = null;
 
-/** Register the app-level reaction to a terminal 401 (session expired). */
+/** Register the sign-in action for a denied browser request. */
 export function onTerminalAuthError(handler: TerminalAuthHandler): void {
   terminalAuthHandler = handler;
 }
@@ -154,11 +154,9 @@ export async function authenticatedFetch(
   const privateState = capturePlatformPrivateState();
   const response = await request(path, init, owner);
   requireAuthority(revision, privateState);
-  if (response.status === 401 && owner?.access_token === currentSession()?.access_token) {
-    const product = getPlatformProduct();
-    if (product) product.recheckAuthorization();
-    else terminalAuthHandler?.();
-  }
+  handleApiAuthFailure(response.status,
+    () => Boolean(owner) && owner?.access_token === currentSession()?.access_token,
+    () => terminalAuthHandler?.());
   return guardPlatformPrivateResponse(
     response,
     () => sessionRevision() === revision && privateState(),

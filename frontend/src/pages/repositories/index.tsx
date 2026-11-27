@@ -1,4 +1,4 @@
-import { useForgePermissions } from "@/shared/auth/application-policy";
+import { useApplicationAccess } from "@pdlc/ui/auth";
 import { useState } from "react";
 import {
   ResourceListDescription,
@@ -20,7 +20,7 @@ import { api } from "@/api/client";
 import type { components } from "@/api/schema";
 import { useOffsetResults } from "@/shared/lib/offset-results";
 export function RepositoriesPage() {
-  const canAdmin = useForgePermissions()?.permits([], true) === true;
+  const canAdmin = useApplicationAccess()?.permits([], true) === true;
   const view = useViewSearch();
   const [page, setPage] = useState({ view, offset: 0 });
   const offset = page.view === view ? page.offset : 0;
