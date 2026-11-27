@@ -5,7 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { alignPageOffset, usePageCapacity } from "@pdlc/ui/ui";
-import { ApiError, apiRetry } from "@/api/client";
+import { ApiError } from "@/api/client";
 import { sessionRevision } from "@/api/auth";
 
 interface OffsetPage<T> {
@@ -27,7 +27,6 @@ export function useOffsetResults<
   rowLimit = 100,
   isActive,
   retainOnRefreshFailure = false,
-  retry = apiRetry,
   onOffsetChange,
 }: {
   key: QueryKey;
@@ -40,7 +39,6 @@ export function useOffsetResults<
   rowLimit?: number;
   isActive?: (row: Page["items"][number]) => boolean;
   retainOnRefreshFailure?: boolean;
-  retry?: false | typeof apiRetry;
   onOffsetChange: (offset: number, replace?: boolean) => void;
 }) {
   const { ref, size, height, ready, mobile } = usePageCapacity(
@@ -64,7 +62,7 @@ export function useOffsetResults<
       mobile ? 0 : size,
     ],
     enabled: ready && enabled,
-    retry,
+    retry: false,
     refetchInterval: isActive
       ? (query) =>
           query.state.data?.pages.some((page) => page.items.some(isActive))

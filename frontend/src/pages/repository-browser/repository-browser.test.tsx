@@ -52,7 +52,6 @@ vi.mock("@/api/hooks", async () => {
         onOffsetChange,
         rowHeight: 84,
         measureRows: true,
-        retry: false,
         load: async (limit, offset, signal) => {
           const page = mocks.releases(repo, limit, offset, signal);
           if (page.error) throw page.error;

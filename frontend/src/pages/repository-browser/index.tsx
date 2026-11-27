@@ -329,7 +329,6 @@ function CommitsList({
     anchor: page,
     rowHeight: 64,
     measureRows: true,
-    retry: false,
     load: async (limit, offset, signal) =>
       keyedPage(
         await listRepositoryCommits(repo, gitRef, limit, offset, signal),
@@ -520,7 +519,6 @@ function BranchesList({
     anchor: page,
     rowHeight: 52,
     measureRows: true,
-    retry: false,
     load: async (limit, offset, signal) =>
       keyedPage(
         await listRepositoryRefs(
@@ -854,7 +852,6 @@ function TreeView({
     anchor: page,
     rowHeight: 52,
     measureRows: true,
-    retry: false,
     load: async (limit, offset, signal) =>
       keyedPage(
         await listRepositoryTree(
@@ -1067,7 +1064,6 @@ function TagsList({
     anchor: page,
     rowHeight: 52,
     measureRows: true,
-    retry: false,
     load: async (limit, offset, signal) =>
       keyedPage(
         await listRepositoryTags(

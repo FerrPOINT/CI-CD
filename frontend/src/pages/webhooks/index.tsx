@@ -91,7 +91,6 @@ export function WebhooksPage() {
     anchor: webhookOffset,
     enabled: Boolean(projectId) && view === "webhooks",
     rowHeight: 66,
-    retry: false,
     load: (limit, offset, signal) => listWebhooks(projectId!, limit, offset, signal),
     onOffsetChange: setWebhookOffset,
   });
@@ -408,7 +407,6 @@ function DeliveryHistorySection() {
       channel: channel === "all" ? undefined : channel,
     }, signal),
     refetchInterval: browserNotificationStreamEnabled() ? 10_000 : undefined,
-    retry: false,
     onOffsetChange: changeOffset,
   });
   const detail = useOutboxDelivery(selectedId);

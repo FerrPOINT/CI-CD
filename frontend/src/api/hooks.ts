@@ -393,7 +393,6 @@ export function useReleasePages(
     onOffsetChange,
     rowHeight: 84,
     measureRows: true,
-    retry: false,
     load: (limit, offset, signal) =>
       api<components['schemas']['ReleasePage']>(
         `/repos/${repositoryPath(repo)}/releases?limit=${limit}&offset=${offset}`,
@@ -506,7 +505,6 @@ function usePlatformResults<T extends { id: string }>(
     anchor,
     rowHeight,
     enabled,
-    retry: false,
     onOffsetChange,
     refetchInterval,
     load: async (size, offset, signal) => {
@@ -806,7 +804,6 @@ export function useNotificationEvents(
     enabled: Boolean(projectId),
     refetchInterval: streamEnabled ? 10_000 : undefined,
     retainOnRefreshFailure: true,
-    retry: false,
     onOffsetChange,
   })
   useEffect(() => {
