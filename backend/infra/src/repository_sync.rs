@@ -242,12 +242,20 @@ impl PgSyncStore {
         limit: i64,
         offset: i64,
     ) -> Result<(Vec<RefResult>, i64), Error> {
-        let total = sqlx::query_scalar("SELECT count(*) FROM repository_sync_refs WHERE run_id=$1")
-            .bind(run)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(db)?;
-        let values:Vec<serde_json::Value>=sqlx::query_scalar("SELECT to_jsonb(r) FROM repository_sync_refs r WHERE run_id=$1 ORDER BY ref_name LIMIT $2 OFFSET $3").bind(run).bind(limit.clamp(1,1000)).bind(offset.max(0)).fetch_all(&self.pool).await.map_err(db)?;
+        let (total, values): (i64, Vec<serde_json::Value>) = sqlx::query_as(
+            "SELECT
+                (SELECT count(*) FROM repository_sync_refs WHERE run_id=$1),
+                ARRAY(
+                    SELECT to_jsonb(r) FROM repository_sync_refs r
+                    WHERE run_id=$1 ORDER BY ref_name LIMIT $2 OFFSET $3
+                )",
+        )
+        .bind(run)
+        .bind(limit.clamp(1, 1000))
+        .bind(offset.max(0))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)?;
         Ok((
             values.into_iter().map(decode).collect::<Result<_, _>>()?,
             total,

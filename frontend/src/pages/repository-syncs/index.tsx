@@ -162,6 +162,7 @@ export function RepositorySyncsPage({
     anchor: offsetOf(params.get("offset")),
     enabled,
     rowHeight: 84,
+    measureRows: true,
     load: (limit, offset, signal) => {
       const page = new URLSearchParams(query);
       page.set("limit", String(limit));
@@ -170,7 +171,7 @@ export function RepositorySyncsPage({
     },
     refetchInterval: 5000,
     retainOnRefreshFailure: true,
-    onOffsetChange: (next) => update("offset", next ? String(next) : ""),
+    onOffsetChange: (next, replace) => update("offset", next ? String(next) : "", replace),
   });
   const availableQuery = new URLSearchParams({
     sync_available: "true",
@@ -188,13 +189,13 @@ export function RepositorySyncsPage({
         { signal },
       ),
   });
-  function update(key: string, value: string) {
+  function update(key: string, value: string, replace = key.endsWith("search")) {
     const next = new URLSearchParams(params);
     if (value) next.set(key, value);
     else next.delete(key);
     if (["search", "provider", "state"].includes(key)) next.delete("offset");
     if (key === "select_search") next.delete("select_offset");
-    setParams(next, { replace: key.endsWith("search") });
+    setParams(next, { replace });
   }
   const location = (
     id: string,
@@ -380,7 +381,11 @@ export function RepositorySyncsPage({
           />
         </div>
       </div>
-      <div ref={listRef} className="flex flex-col gap-3" style={{ minHeight: listHeight }}>
+      <div ref={listRef} className="flex flex-col gap-3" style={{ height: listHeight }}>
+      <div
+        data-page-viewport
+        className={list.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}
+      >
       {(list.unavailable || list.refreshError) && (
         <Notice
           role="alert"
@@ -420,7 +425,7 @@ export function RepositorySyncsPage({
                 ))}
               </TableRow>
             </TableHeader>
-            <TableBody>
+            <TableBody data-page-rows={list.items.length > 0 || undefined}>
               {list.items.map((connection) => (
                 <TableRow key={connection.id}>
                   <TableCell>
@@ -506,14 +511,17 @@ export function RepositorySyncsPage({
               }
             />
           )}
-          <AdaptivePageNavigation
-            label="Синхронизации репозиториев"
-            className="mt-auto"
-            {...list.navigation}
-            summary={syncRange(list)}
-
-          />
         </>
+      )}
+      </div>
+      {list.first && (
+        <AdaptivePageNavigation
+          {...list.navigation}
+          label="Синхронизации репозиториев"
+          className="shrink-0"
+          summary={syncRange(list)}
+          compact
+        />
       )}
       </div>
     </div>
@@ -1185,32 +1193,38 @@ function SyncHistory({
 }) {
   const cache = useQueryClient();
   const wasActive = useRef(active);
+  const refResults = useRef<HTMLElement>(null);
   const [params, setParams] = useSearchParams();
   const view = useViewSearch();
   const offset = offsetOf(params.get("runs_offset"));
   const runId = params.get("run_id") ?? "";
   const refsOffset = offsetOf(params.get("refs_offset"));
+  useEffect(() => {
+    if (runId) refResults.current?.scrollIntoView?.({ block: "start" });
+  }, [runId]);
   const { ref: runsRef, minHeight: runsHeight, ...runs } = useOffsetResults({
     key: ["sync-runs", repository, connectionId, view],
     anchor: offset,
     rowHeight: 66,
+    measureRows: true,
     load: (limit, at, signal) => repositorySync.runs(repository, limit, at, signal, connectionId, view),
     refetchInterval: active ? 3000 : undefined,
     retainOnRefreshFailure: !view,
-    onOffsetChange: (value) => update("runs_offset", String(value)),
+    onOffsetChange: (value, replace) => update("runs_offset", String(value), replace),
   });
   const { ref: refsRef, minHeight: refsHeight, ...refs } = useOffsetResults({
     key: ["sync-refs", repository, connectionId, runId],
     anchor: refsOffset,
     enabled: !!runId,
     rowHeight: 64,
+    measureRows: true,
     load: async (limit, at, signal) => {
       const page = await repositorySync.refs(repository, runId, limit, at, signal, connectionId);
       return { ...page, items: page.items.map((item) => ({ ...item, id: item.ref_name })) };
     },
     refetchInterval: active ? 3000 : undefined,
     retainOnRefreshFailure: true,
-    onOffsetChange: (value) => update("refs_offset", String(value)),
+    onOffsetChange: (value, replace) => update("refs_offset", String(value), replace),
   });
   useEffect(() => {
     if (wasActive.current && !active) {
@@ -1219,15 +1233,19 @@ function SyncHistory({
     }
     wasActive.current = active;
   }, [active, cache, repository]);
-  function update(key: string, value: string) {
+  function update(key: string, value: string, replace = false) {
     const next = new URLSearchParams(params);
     next.set(key, value);
     if (key === "run_id") next.delete("refs_offset");
-    setParams(next);
+    setParams(next, { replace });
   }
   return (
     <div className="space-y-4">
-      <div ref={runsRef} className="flex flex-col gap-3" style={{ minHeight: runsHeight }}>
+      <div ref={runsRef} className="flex flex-col gap-3" style={{ height: runsHeight }}>
+      <div
+        data-page-viewport
+        className={runs.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}
+      >
       {(runs.unavailable || runs.refreshError) && (
         <Notice
           role="alert"
@@ -1254,7 +1272,7 @@ function SyncHistory({
                 <TableHead>Подключение</TableHead>
               </TableRow>
             </TableHeader>
-            <TableBody>
+            <TableBody data-page-rows={runs.items.length > 0 || undefined}>
               {runs.items.map((run: SyncRun) => (
                 <TableRow key={run.id}>
                   <TableCell>
@@ -1285,14 +1303,31 @@ function SyncHistory({
               ))}
             </TableBody>
           </Table>
-          <AdaptivePageNavigation label="История синхронизации" className="mt-auto" {...runs.navigation} summary={syncRange(runs)} />
         </>
       )}
       </div>
+      {runs.first && (
+        <AdaptivePageNavigation
+          {...runs.navigation}
+          label="История синхронизации"
+          className="shrink-0"
+          summary={syncRange(runs)}
+          compact
+        />
+      )}
+      </div>
       {runId && (
-        <section className="space-y-3">
+        <section ref={refResults} className="scroll-mt-24 space-y-3">
           <SectionHeader title={<>Результаты веток и тегов</>} />
-          <div ref={refsRef} className="flex flex-col gap-3" style={{ minHeight: refsHeight }}>
+          <div
+            ref={refsRef}
+            className="flex flex-col gap-3 sm:max-h-[min(60dvh,40rem)]"
+            style={{ height: refsHeight }}
+          >
+          <div
+            data-page-viewport
+            className={refs.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}
+          >
           {(refs.unavailable || refs.refreshError) && (
             <Notice
               role="alert"
@@ -1323,7 +1358,7 @@ function SyncHistory({
                     <TableHead>Результат</TableHead>
                   </TableRow>
                 </TableHeader>
-                <TableBody>
+                <TableBody data-page-rows={refs.items.length > 0 || undefined}>
                   {refs.items.map((reference) => (
                     <TableRow key={reference.ref_name}>
                       <TableCell className="min-w-60 break-all">
@@ -1361,8 +1396,17 @@ function SyncHistory({
                   ))}
                 </TableBody>
               </Table>
-              <AdaptivePageNavigation label="Результаты веток и тегов" className="mt-auto" {...refs.navigation} summary={syncRange(refs)} />
             </>
+          )}
+          </div>
+          {refs.first && (
+            <AdaptivePageNavigation
+              {...refs.navigation}
+              label="Результаты веток и тегов"
+              className="shrink-0"
+              summary={syncRange(refs)}
+              compact
+            />
           )}
           </div>
         </section>
