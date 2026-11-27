@@ -40,7 +40,7 @@ pub type RunningJobs = Arc<Mutex<HashMap<Uuid, ExecutionReservation>>>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExecutionReservation {
     Preparing,
-    Native { attempt: Uuid, child_pid: Option<u32> },
+    Native { attempt: Uuid },
 }
 
 #[derive(Debug)]
@@ -1616,10 +1616,7 @@ async fn run_job_inner(
 
     guard.insert(
         job_id,
-        ExecutionReservation::Native {
-            attempt: attempt_id,
-            child_pid: child.id(),
-        },
+        ExecutionReservation::Native { attempt: attempt_id },
     );
     drop(guard);
 
@@ -2766,14 +2763,11 @@ mod tests {
     use super::*;
 
     fn native_reservation(attempt: Uuid) -> ExecutionReservation {
-        ExecutionReservation::Native {
-            attempt,
-            child_pid: None,
-        }
+        ExecutionReservation::Native { attempt }
     }
 
     #[tokio::test]
-    async fn unconfirmed_embedded_outcome_keeps_pid_and_blocks_duplicate_execution() {
+    async fn unconfirmed_embedded_outcome_keeps_reservation_and_blocks_duplicate_execution() {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://qa:qa@127.0.0.1:1/unused")
             .unwrap();

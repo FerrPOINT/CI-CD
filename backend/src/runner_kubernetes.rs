@@ -49,7 +49,6 @@ async fn run_inner(
         .map_err(|_| ApiError::conflict("Kubernetes custody unavailable"))?;
     let reservation = ExecutionReservation::Native {
         attempt: lease.attempt_id,
-        child_pid: None,
     };
     if retained {
         running.lock().await.insert(job.id, reservation);
