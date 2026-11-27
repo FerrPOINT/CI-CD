@@ -2611,7 +2611,7 @@ mod tests {
                 {"Name": "forge.image-build-request", "Value": "request"}
             ]
         });
-        let observed = |record| build_history_ended(record, "original", attempt, "request");
+        let observed = |record: &Value| build_history_ended(record, "original", attempt, "request");
         assert!(!observed(&history).unwrap());
         history["Status"] = json!("canceled");
         assert!(!observed(&history).unwrap());
