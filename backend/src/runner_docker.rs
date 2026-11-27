@@ -1867,7 +1867,8 @@ async fn reconcile_at(
             {
                 return Ok(None);
             }
-            let manifest = recovery_json(&directory.join("compose.json"), 1024 * 1024).await?;
+            let manifest_path = directory.join("compose.json");
+            let manifest = recovery_json(&manifest_path, 1024 * 1024).await?;
             let labels = &manifest["services"]["transfer"]["labels"];
             let attempt = labels["sdlc.attempt"]
                 .as_str()
@@ -1877,10 +1878,23 @@ async fn reconcile_at(
                 .as_str()
                 .and_then(|s| Uuid::parse_str(s).ok())
                 .ok_or_else(|| invalid("journal job missing"))?;
-            Ok(Some((journal, manifest, attempt, job, live_owner)))
+            let project = format!("sdlc-build-job-{}", attempt.simple());
+            if !matches!(
+                journal["phase"].as_str(),
+                Some("prepared" | "execution-started" | "execution-stopped" | "cleanup-required")
+            ) || journal["project"] != project
+                || journal["daemon_id"].as_str().is_none_or(str::is_empty)
+                || journal["stopped"].as_bool().is_none()
+                || journal["manifest"].as_str() != manifest_path.to_str()
+                || manifest["name"] != project
+                || directory.file_name().and_then(|n| n.to_str()) != Some(project.as_str())
+            {
+                return Err(invalid("journal project identity unavailable"));
+            }
+            Ok(Some((journal, manifest, project, attempt, job, live_owner)))
         }
         .await;
-        let (journal, manifest, attempt, id, live_owner) = match evidence {
+        let (journal, manifest, project, attempt, id, live_owner) = match evidence {
             Ok(Some(evidence)) => evidence,
             Ok(None) => continue,
             Err(error) => {
@@ -1902,17 +1916,11 @@ async fn reconcile_at(
                 "live owner has unconfirmed execution; dispatch held",
             )));
         }
-        let project = format!("sdlc-build-job-{}", attempt.simple());
         let client = Client::from_env().map_err(sqlx::Error::Io)?;
         client.verify().await.map_err(sqlx::Error::Io)?;
-        if journal["daemon_id"] != client.daemon_id
-            || journal["project"] != project
-            || manifest["name"] != project
-            || directory.file_name().and_then(|n| n.to_str()) != Some(project.as_str())
-        {
-            return Err(sqlx::Error::Io(invalid(
-                "journal endpoint/project ownership differs",
-            )));
+        if journal["daemon_id"] != client.daemon_id {
+            tracing::warn!(job_id = %id, attempt_id = %attempt, "Compose recovery endpoint differs; attempt held");
+            continue;
         }
         let deployment_witness =
             crate::runner_image_build::workspace_deploy::read_observation(&directory)
@@ -2450,6 +2458,17 @@ mod tests {
                 .await
                 .is_err()
         );
+        // A readable but incomplete journal is unsafe even with a manifest.
+        let manifest = json!({
+            "name": format!("sdlc-build-job-{}", attempt.simple()),
+            "services": {"transfer": {"labels": {"sdlc.job": job, "sdlc.attempt": attempt}}}
+        });
+        std::fs::write(
+            directory.join("compose.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        reconcile_at(root.path(), &pool, None).await.unwrap();
         assert_eq!(
             std::fs::read(journal).unwrap(),
             br#"{"phase":"prepared","stopped":false}"#,
