@@ -281,7 +281,8 @@ async fn verify_repository_reads(
             200,
         )
         .await;
-        assert!(tree.as_array().unwrap().iter().any(|r| r["name"] == "data"));
+        assert!(tree["items"].as_array().unwrap().iter().any(|r| r["name"] == "data"));
+        assert!(tree["total"].as_u64().unwrap() > 0);
         let blob = repository_read(
             http,
             origin,
@@ -300,7 +301,8 @@ async fn verify_repository_reads(
             200,
         )
         .await;
-        assert!(!commits.as_array().unwrap().is_empty());
+        assert!(!commits["items"].as_array().unwrap().is_empty());
+        assert!(commits["total"].as_u64().unwrap() > 0);
         repository_read(
             http,
             origin,

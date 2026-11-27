@@ -365,8 +365,8 @@ cicd-cli artifact download --id <artifact-id> --output result.zip --overwrite
 | job retry/play/start | POST `/jobs/{id}/retry`, `/start`; прежний status endpoint | attempts/manual, compatibility; workflows |
 | job logs-page | GET `/jobs/{id}/logs/page`, `/jobs/{id}/attempts/{attempt}/logs/page` | after/before/limit/q; workflows |
 | repository list/create/delete | GET/POST `/repositories`; DELETE `/repositories/{name}` | name/visibility; workflows |
-| repository refs/tags | GET `/repos/{repo}/refs`, `/tags` | Порция `items` и итог `total` по фильтрам |
-| repository tree/blob/commits/compare | GET `/repos/{repo}/tree`, `/blob`, `/commits`, `/compare` | ref/path, filters/pages; workflows |
+| repository refs/tags/tree/commits | GET `/repos/{repo}/refs`, `/tags`, `/tree`, `/commits` | Порция `items` и итог `total` по выбранному списку и его фильтрам |
+| repository blob/compare | GET `/repos/{repo}/blob`, `/compare` | Содержимое файла и сравнение ссылок |
 | pr list/get/create/merge/close/reopen | GET `/repos/{repo}/pulls/page`, `/{number}`; POST `/pulls`, `/{number}/action` | branch/title/description/stdin; workflows |
 | environment → deployment → approve/reject → rollback | существующие `/environments`, `/deployments` и actions | protected environment, approval count/state; cli_real_api и серверные deployment tests |
 | secret set / artifact download | существующие secrets/artifacts endpoints | stdin, credential redaction, atomic/no clobber; workflows |

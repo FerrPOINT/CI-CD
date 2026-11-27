@@ -5066,9 +5066,7 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/CommitInfo'
+                $ref: '#/components/schemas/GitPage_CommitInfo'
         '400':
           description: ''
         '404':
@@ -5560,9 +5558,7 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/TreeEntry'
+                $ref: '#/components/schemas/GitPage_TreeEntry'
         '404':
           description: Repository, ref or object not found
   /api/v1/repositories:
@@ -9478,6 +9474,39 @@ components:
         slug:
           type: string
       additionalProperties: false
+    GitPage_CommitInfo:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - sha
+            - short_sha
+            - author
+            - email
+            - message
+            - date
+            properties:
+              author:
+                type: string
+              date:
+                type: string
+              email:
+                type: string
+              message:
+                type: string
+              sha:
+                type: string
+              short_sha:
+                type: string
+        total:
+          type: integer
+          minimum: 0
     GitPage_RefInfo:
       type: object
       required:
@@ -9526,6 +9555,38 @@ components:
                 type: string
               sha:
                 type: string
+        total:
+          type: integer
+          minimum: 0
+    GitPage_TreeEntry:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - path
+            - name
+            - kind
+            - sha
+            properties:
+              kind:
+                type: string
+              name:
+                type: string
+              path:
+                type: string
+              sha:
+                type: string
+              size:
+                type:
+                - integer
+                - 'null'
+                format: int64
         total:
           type: integer
           minimum: 0

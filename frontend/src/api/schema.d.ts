@@ -3529,6 +3529,17 @@ export interface components {
             group_id: string;
             slug: string;
         };
+        GitPage_CommitInfo: {
+            items: {
+                author: string;
+                date: string;
+                email: string;
+                message: string;
+                sha: string;
+                short_sha: string;
+            }[];
+            total: number;
+        };
         GitPage_RefInfo: {
             items: {
                 kind: string;
@@ -3543,6 +3554,17 @@ export interface components {
                 message: string;
                 name: string;
                 sha: string;
+            }[];
+            total: number;
+        };
+        GitPage_TreeEntry: {
+            items: {
+                kind: string;
+                name: string;
+                path: string;
+                sha: string;
+                /** Format: int64 */
+                size?: number | null;
             }[];
             total: number;
         };
@@ -9849,7 +9871,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CommitInfo"][];
+                    "application/json": components["schemas"]["GitPage_CommitInfo"];
                 };
             };
             400: {
@@ -10335,7 +10357,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TreeEntry"][];
+                    "application/json": components["schemas"]["GitPage_TreeEntry"];
                 };
             };
             /** @description Repository, ref or object not found */

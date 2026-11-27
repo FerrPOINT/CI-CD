@@ -105,13 +105,6 @@ function parseOffset(value: string | null) {
     : 0;
 }
 
-function pageItems<T>(rows: T[], limit: number, keyOf: (row: T) => string) {
-  return {
-    items: rows.slice(0, limit).map((row) => ({ ...row, id: keyOf(row) })),
-    hasNext: rows.length > limit,
-  };
-}
-
 function keyedPage<T>(
   page: { items: T[]; total: number },
   keyOf: (row: T) => string,
@@ -335,30 +328,15 @@ function CommitsList({
     key: ["repository-commits", repo, gitRef],
     anchor: page,
     rowHeight: 64,
+    measureRows: true,
+    retry: false,
     load: async (limit, offset, signal) =>
-      pageItems(
-        await listRepositoryCommits(repo, gitRef, limit + 1, offset, signal),
-        limit,
+      keyedPage(
+        await listRepositoryCommits(repo, gitRef, limit, offset, signal),
         (row) => row.sha,
       ),
     onOffsetChange: onPageChange,
   });
-
-  useEffect(() => {
-    if (
-      results.offset > 0 &&
-      !results.pending &&
-      !results.error &&
-      !results.items.length
-    )
-      onPageChange(0, true);
-  }, [
-    onPageChange,
-    results.error,
-    results.items.length,
-    results.offset,
-    results.pending,
-  ]);
 
   if (results.error && results.offset > 0) {
     return (
@@ -397,74 +375,72 @@ function CommitsList({
   }
 
   return (
-    <div ref={ref} className="flex flex-col gap-3" style={{ minHeight }}>
-      <QueryState
-        data={results.pending ? undefined : results.items}
-        isLoading={results.pending}
-        error={results.error}
-        errorMessage={t("repositoryBrowser.commitsLoadError")}
-        onRetry={results.retry}
-        isEmpty={(items) => items.length === 0}
-        empty={{ title: t("repositoryBrowser.noCommits") }}
-      >
-        {(items) => (
-          <section
-            className="flex grow flex-col gap-3"
-            aria-busy={results.navigation.pending}
-          >
-            <ResourceList asChild variant="bordered">
-              <ul>
-                {items.map((commit) => (
-                  <ResourceListRow asChild key={commit.sha}>
-                    <li className="flex min-w-0 flex-col gap-1 text-sm sm:flex-row sm:items-center sm:gap-4">
-                      <ResourceListDescription asChild technical tone="accent">
-                        <code className="shrink-0">{commit.short_sha}</code>
-                      </ResourceListDescription>
-                      <ResourceListTitle
-                        asChild
-                        className="min-w-0 flex-1 break-words"
-                      >
-                        <span>{commit.message}</span>
-                      </ResourceListTitle>
-                      <ResourceListDescription
-                        asChild
-                        className="min-w-0 break-words"
-                      >
-                        <span>{commit.author}</span>
-                      </ResourceListDescription>
-                      <time
-                        className="shrink-0 text-xs text-text-muted"
-                        dateTime={commit.date}
-                      >
-                        {formatDate(commit.date, locale)}
-                      </time>
-                    </li>
-                  </ResourceListRow>
-                ))}
-              </ul>
-            </ResourceList>
-            {!results.error && (
-              <AdaptivePageNavigation
-                className="mt-auto pt-3"
-                {...results.navigation}
-                hideSinglePage
-                label={t("repositoryBrowser.commitPages")}
-                previousLabel={t("repositoryBrowser.previousCommits")}
-                nextLabel={t("repositoryBrowser.nextCommits")}
-
-                summary={t("repositoryBrowser.commitPage", {
-                  page: results.navigation.page,
-                })}
-              />
-            )}
-          </section>
-        )}
-      </QueryState>
+    <div ref={ref} className="flex flex-col" style={{ height: minHeight }}>
+      <div data-page-viewport className="min-h-0 sm:flex-1 sm:overflow-auto">
+        <QueryState
+          data={results.pending ? undefined : results.items}
+          isLoading={results.pending}
+          error={results.error}
+          errorMessage={t("repositoryBrowser.commitsLoadError")}
+          onRetry={results.retry}
+          isEmpty={(items) => items.length === 0}
+          empty={{ title: t("repositoryBrowser.noCommits") }}
+        >
+          {(items) => (
+            <section
+              className="flex grow flex-col gap-3"
+              aria-busy={results.navigation.pending}
+            >
+              <ResourceList asChild variant="bordered">
+                <ul data-page-rows>
+                  {items.map((commit) => (
+                    <ResourceListRow asChild key={commit.sha}>
+                      <li className="flex min-w-0 flex-col gap-1 text-sm sm:flex-row sm:items-center sm:gap-4">
+                        <ResourceListDescription asChild technical tone="accent">
+                          <code className="shrink-0">{commit.short_sha}</code>
+                        </ResourceListDescription>
+                        <ResourceListTitle
+                          asChild
+                          className="min-w-0 flex-1 break-words"
+                        >
+                          <span>{commit.message}</span>
+                        </ResourceListTitle>
+                        <ResourceListDescription
+                          asChild
+                          className="min-w-0 break-words"
+                        >
+                          <span>{commit.author}</span>
+                        </ResourceListDescription>
+                        <time
+                          className="shrink-0 text-xs text-text-muted"
+                          dateTime={commit.date}
+                        >
+                          {formatDate(commit.date, locale)}
+                        </time>
+                      </li>
+                    </ResourceListRow>
+                  ))}
+                </ul>
+              </ResourceList>
+            </section>
+          )}
+        </QueryState>
+      </div>
+      {results.total > 0 && (
+        <AdaptivePageNavigation
+          className="mt-auto pt-3"
+          {...results.navigation}
+          compact
+          label={t("repositoryBrowser.commitPages")}
+          previousLabel={t("repositoryBrowser.previousCommits")}
+          nextLabel={t("repositoryBrowser.nextCommits")}
+        />
+      )}
     </div>
   );
 }
 
-type NavigateParams = (changes: Record<string, string | null>) => void;
+type NavigateParams = (changes: Record<string, string | null>, options?: { replace?: boolean }) => void;
 
 function RefListSearch({
   search,
@@ -554,8 +530,8 @@ function BranchesList({
         ),
         (row) => row.name,
       ),
-    onOffsetChange: (offset) =>
-      onNavigate({ refOffset: offset ? String(offset) : null }),
+    onOffsetChange: (offset, replace) =>
+      onNavigate({ refOffset: offset ? String(offset) : null }, { replace }),
   });
 
   return (
@@ -877,20 +853,21 @@ function TreeView({
     key: ["repository-tree", repo, gitRef, dirPath, search],
     anchor: page,
     rowHeight: 52,
+    measureRows: true,
+    retry: false,
     load: async (limit, offset, signal) =>
-      pageItems(
+      keyedPage(
         await listRepositoryTree(
           repo,
           gitRef,
           dirPath,
-          { limit: limit + 1, offset, search },
+          { limit, offset, search },
           signal,
         ),
-        limit,
         (row) => row.path,
       ),
-    onOffsetChange: (offset) =>
-      onNavigate({ treeOffset: offset ? String(offset) : null }),
+    onOffsetChange: (offset, replace) =>
+      onNavigate({ treeOffset: offset ? String(offset) : null }, { replace }),
   });
   const crumbs = dirPath ? dirPath.split("/") : [];
 
@@ -981,90 +958,88 @@ function TreeView({
             </Button>
           )}
         </form>
-        <div ref={ref} className="flex flex-col gap-3" style={{ minHeight }}>
-          <QueryState
-            data={results.pending ? undefined : results.items}
-            isLoading={results.pending}
-            error={results.error}
-            errorMessage={t("repositoryBrowser.codeLoadError")}
-            onRetry={results.retry}
-            isEmpty={(items) => items.length === 0}
-            empty={{
-              title: search
-                ? t("repositoryBrowser.noTreeMatches")
-                : t("repositoryBrowser.emptyTree"),
-            }}
-          >
-            {(items) => (
-              <ResourceList asChild>
-                <ul>
-                  {items.map((entry) => (
-                    <li
-                      key={entry.path}
-                      className="flex min-w-0 items-center gap-2"
-                    >
-                      <ResourceListButton
-                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                        onClick={() =>
-                          onNavigate(
-                            entry.kind === "tree"
-                              ? {
-                                  dir: entry.path,
-                                  file: null,
-                                  treeOffset: null,
-                                  treeSearch: null,
-                                }
-                              : { file: entry.path },
-                          )
-                        }
+        <div ref={ref} className="flex flex-col" style={{ height: minHeight }}>
+          <div data-page-viewport className="min-h-0 sm:flex-1 sm:overflow-auto">
+            <QueryState
+              data={results.pending ? undefined : results.items}
+              isLoading={results.pending}
+              error={results.error}
+              errorMessage={t("repositoryBrowser.codeLoadError")}
+              onRetry={results.retry}
+              isEmpty={(items) => items.length === 0}
+              empty={{
+                title: search
+                  ? t("repositoryBrowser.noTreeMatches")
+                  : t("repositoryBrowser.emptyTree"),
+              }}
+            >
+              {(items) => (
+                <ResourceList asChild>
+                  <ul data-page-rows>
+                    {items.map((entry) => (
+                      <li
+                        key={entry.path}
+                        className="flex min-w-0 items-center gap-2"
                       >
-                        {entry.kind === "tree" ? (
-                          <Folder
-                            className="h-4 w-4 shrink-0 text-accent"
-                            aria-hidden
-                          />
-                        ) : (
-                          <FileText
-                            className="h-4 w-4 shrink-0 text-text-muted"
-                            aria-hidden
-                          />
-                        )}
-                        <ResourceListTitle asChild>
-                          <span className="min-w-0 break-all">
-                            {entry.name}
-                          </span>
-                        </ResourceListTitle>
-                      </ResourceListButton>
-                      <ResourceListDescription asChild technical>
-                        <code className="hidden shrink-0 pr-2 sm:inline">
-                          {entry.sha.slice(0, 7)}
-                        </code>
-                      </ResourceListDescription>
-                      {entry.size != null && (
-                        <ResourceListDescription asChild>
-                          <span className="hidden w-20 shrink-0 pr-2 text-right md:inline">
-                            {entry.size} B
-                          </span>
+                        <ResourceListButton
+                          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                          onClick={() =>
+                            onNavigate(
+                              entry.kind === "tree"
+                                ? {
+                                    dir: entry.path,
+                                    file: null,
+                                    treeOffset: null,
+                                    treeSearch: null,
+                                  }
+                                : { file: entry.path },
+                            )
+                          }
+                        >
+                          {entry.kind === "tree" ? (
+                            <Folder
+                              className="h-4 w-4 shrink-0 text-accent"
+                              aria-hidden
+                            />
+                          ) : (
+                            <FileText
+                              className="h-4 w-4 shrink-0 text-text-muted"
+                              aria-hidden
+                            />
+                          )}
+                          <ResourceListTitle asChild>
+                            <span className="min-w-0 break-all">
+                              {entry.name}
+                            </span>
+                          </ResourceListTitle>
+                        </ResourceListButton>
+                        <ResourceListDescription asChild technical>
+                          <code className="hidden shrink-0 pr-2 sm:inline">
+                            {entry.sha.slice(0, 7)}
+                          </code>
                         </ResourceListDescription>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </ResourceList>
-            )}
-          </QueryState>
-          {!results.error && (
+                        {entry.size != null && (
+                          <ResourceListDescription asChild>
+                            <span className="hidden w-20 shrink-0 pr-2 text-right md:inline">
+                              {entry.size} B
+                            </span>
+                          </ResourceListDescription>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </ResourceList>
+              )}
+            </QueryState>
+          </div>
+          {results.total > 0 && (
             <AdaptivePageNavigation
               className="mt-auto pt-3"
               {...results.navigation}
-              hideSinglePage
               label={t("repositoryBrowser.treePagination")}
               previousLabel={t("repositoryBrowser.previousTreePage")}
               nextLabel={t("repositoryBrowser.nextTreePage")}
               compact
-              summary={t("repositoryBrowser.treePage", {
-                page: results.navigation.page,
-              })}
             />
           )}
         </div>
@@ -1102,8 +1077,8 @@ function TagsList({
         ),
         (row) => row.name,
       ),
-    onOffsetChange: (offset) =>
-      onNavigate({ refOffset: offset ? String(offset) : null }),
+    onOffsetChange: (offset, replace) =>
+      onNavigate({ refOffset: offset ? String(offset) : null }, { replace }),
   });
 
   return (

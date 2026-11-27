@@ -247,13 +247,13 @@ fn classify_ref(raw_ref: &str) -> (&str, &str) {
     path = "/api/v1/repos/{repo}/commits",
     tag = "repos",
     params(CommitParams, ("repo" = String, Path, description = "Repository name")),
-    responses((status = 200, body = [CommitInfo]), (status = 400), (status = 404)),
+    responses((status = 200, body = GitPage<CommitInfo>), (status = 400), (status = 404)),
 )]
 pub async fn list_commits(
     State(state): State<std::sync::Arc<AppState>>,
     AxumPath(repo): AxumPath<String>,
     Query(params): Query<CommitParams>,
-) -> Result<Json<Vec<CommitInfo>>, ApiError> {
+) -> Result<Json<GitPage<CommitInfo>>, ApiError> {
     let path = resolve_repo_path(&state, &repo).await?;
     let (limit, offset) = params.page();
     let ref_spec = params.branch.unwrap_or_else(|| "HEAD".into());
@@ -265,17 +265,39 @@ async fn read_commits(
     ref_spec: &str,
     limit: u32,
     offset: u32,
-) -> Result<Vec<CommitInfo>, ApiError> {
+) -> Result<GitPage<CommitInfo>, ApiError> {
+    let source = GitRead::Browsing(path);
+    let commit = resolve_revision(source, &format!("{ref_spec}^{{commit}}"))
+        .await?
+        .ok_or_else(|| ApiError::bad_request("commit not found"))?;
+    let count = source
+        .command()
+        .args(["rev-list", "--count", &commit, "--"])
+        .output()
+        .await
+        .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
+    if !count.status.success() {
+        return Err(ApiError::bad_request("commit history unavailable"));
+    }
+    let total = String::from_utf8_lossy(&count.stdout)
+        .trim()
+        .parse::<usize>()
+        .map_err(|e| ApiError::internal(sqlx::Error::Protocol(format!("invalid commit count: {e}"))))?;
+    let size = total.saturating_sub(offset as usize).min(limit as usize);
+    if size == 0 {
+        return Ok(GitPage { items: Vec::new(), total });
+    }
     let max_count = format!("--max-count={limit}");
     let skip = format!("--skip={offset}");
-    let output = tokio::process::Command::new("git")
-        .arg(format!("--git-dir={}", path.display()))
+    let output = source
+        .command()
         .args([
             "log",
             &max_count,
             &skip,
             "--format=%H%n%an%n%ae%n%s%n%ci",
-            ref_spec,
+            &commit,
+            "--",
         ])
         .output()
         .await
@@ -285,7 +307,7 @@ async fn read_commits(
             String::from_utf8_lossy(&output.stderr).to_string(),
         ));
     }
-    let mut commits = Vec::new();
+    let mut commits = Vec::with_capacity(size);
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let lines: Vec<&str> = stdout.lines().collect();
     for chunk in lines.chunks(5) {
@@ -301,7 +323,12 @@ async fn read_commits(
             date: chunk[4].to_string(),
         });
     }
-    Ok(commits)
+    if commits.len() != size {
+        return Err(ApiError::internal(sqlx::Error::Protocol(
+            "commit history does not match its count".into(),
+        )));
+    }
+    Ok(GitPage { items: commits, total })
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -1641,12 +1668,12 @@ async fn resolve_repo_path(state: &AppState, raw: &str) -> Result<PathBuf, ApiEr
 
 // ---- Code browsing: tree + blob (P0 git-server parity) ----
 
-#[utoipa::path(get, path = "/api/v1/repos/{repo}/tree", tag = "git", params(("repo" = String, Path), ("ref" = Option<String>, Query), ("path" = Option<String>, Query), ("limit" = Option<usize>, Query), ("offset" = Option<usize>, Query), ("search" = Option<String>, Query)), responses((status = 200, body = [TreeEntry]), (status = 404, description = "Repository, ref or object not found")))]
+#[utoipa::path(get, path = "/api/v1/repos/{repo}/tree", tag = "git", params(("repo" = String, Path), ("ref" = Option<String>, Query), ("path" = Option<String>, Query), ("limit" = Option<usize>, Query), ("offset" = Option<usize>, Query), ("search" = Option<String>, Query)), responses((status = 200, body = GitPage<TreeEntry>), (status = 404, description = "Repository, ref or object not found")))]
 pub async fn list_tree(
     State(state): State<std::sync::Arc<AppState>>,
     AxumPath(repo): AxumPath<String>,
     axum::extract::Query(params): axum::extract::Query<TreeQuery>,
-) -> Result<Json<Vec<TreeEntry>>, ApiError> {
+) -> Result<Json<GitPage<TreeEntry>>, ApiError> {
     let path = resolve_repo_path(&state, &repo).await?;
     let git_ref = params
         .git_ref
@@ -1654,81 +1681,41 @@ pub async fn list_tree(
         .filter(|r| !r.is_empty())
         .unwrap_or("HEAD");
     let subpath = params.path.as_deref().unwrap_or("");
-    let spec = if subpath.is_empty() {
-        git_ref.to_string()
-    } else {
-        format!("{git_ref}:{subpath}")
-    };
-    let source = GitRead::Browsing(&path);
-    if let Some(page) = params.page() {
-        return Ok(Json(read_tree_page(source, &spec, subpath, page).await?));
-    }
-    let output = source
-        .command()
-        .args(["ls-tree", "-l", "-z", "--", &spec])
-        .output()
-        .await
-        .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        return Err(ApiError::not_found_named(format!(
-            "tree not found: {}",
-            err.trim()
-        )));
-    }
-    let entries: Vec<TreeEntry> = output
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter_map(|record| parse_tree_entry(record, subpath))
-        .collect();
-    Ok(Json(entries))
+    Ok(Json(
+        read_tree_page(GitRead::Browsing(&path), git_ref, subpath, params.page()).await?,
+    ))
 }
 
 const DEFAULT_TREE_LIMIT: usize = 100;
 const MAX_TREE_LIMIT: usize = 200;
 
-#[derive(Clone, Copy)]
-struct TreePage<'a> {
-    limit: usize,
-    offset: usize,
-    search: Option<&'a str>,
-}
-
 async fn read_tree_page(
     source: GitRead<'_>,
-    spec: &str,
+    git_ref: &str,
     subpath: &str,
-    page: TreePage<'_>,
-) -> Result<Vec<TreeEntry>, ApiError> {
+    page: GitListPage<'_>,
+) -> Result<GitPage<TreeEntry>, ApiError> {
+    let root = resolve_revision(source, &format!("{git_ref}^{{tree}}"))
+        .await?
+        .ok_or_else(|| ApiError::not_found_named("tree not found"))?;
+    let spec = if subpath.is_empty() {
+        root
+    } else {
+        format!("{root}:{subpath}")
+    };
     let search = page.search.map(str::to_lowercase);
-    let mut entries = Vec::with_capacity(page.limit);
-    let mut seen = 0;
-
-    let page_is_full = collect_tree_entries(
-        source,
-        spec,
-        subpath,
-        true,
-        search.as_deref(),
-        page,
-        &mut seen,
-        &mut entries,
-    )
-    .await?;
-    if !page_is_full {
-        collect_tree_entries(
-            source,
-            spec,
-            subpath,
-            false,
-            search.as_deref(),
-            page,
-            &mut seen,
-            &mut entries,
-        )
-        .await?;
+    let page = GitListPage {
+        search: search.as_deref(),
+        ..page
+    };
+    let mut result = GitPage {
+        items: Vec::with_capacity(page.limit),
+        total: 0,
+    };
+    for directories_only in [true, false] {
+        collect_tree_entries(source, &spec, subpath, directories_only, page, &mut result).await?;
     }
-    Ok(entries)
+    Ok(result)
 }
 
 #[derive(Clone, Copy)]
@@ -1751,23 +1738,31 @@ impl GitRead<'_> {
     }
 }
 
+async fn resolve_revision(source: GitRead<'_>, spec: &str) -> Result<Option<String>, ApiError> {
+    let result = source
+        .command()
+        .args(["rev-parse", "--verify", "--end-of-options", spec])
+        .output()
+        .await
+        .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
+    Ok(result
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&result.stdout).trim().to_owned()))
+}
+
 pub(crate) async fn read_committed_tree(
     repository: &std::path::Path,
     commit: &str,
     subpath: &str,
     limit: usize,
     offset: usize,
-) -> Result<Vec<TreeEntry>, ApiError> {
-    let spec = if subpath.is_empty() {
-        commit.to_owned()
-    } else {
-        format!("{commit}:{subpath}")
-    };
+) -> Result<GitPage<TreeEntry>, ApiError> {
     read_tree_page(
         GitRead::Pinned(repository),
-        &spec,
+        commit,
         subpath,
-        TreePage {
+        GitListPage {
             limit,
             offset,
             search: None,
@@ -1776,17 +1771,14 @@ pub(crate) async fn read_committed_tree(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn collect_tree_entries(
     source: GitRead<'_>,
     spec: &str,
     subpath: &str,
     directories_only: bool,
-    search: Option<&str>,
-    page: TreePage<'_>,
-    seen: &mut usize,
-    entries: &mut Vec<TreeEntry>,
-) -> Result<bool, ApiError> {
+    page: GitListPage<'_>,
+    result: &mut GitPage<TreeEntry>,
+) -> Result<(), ApiError> {
     let mut command = source.command();
     command.args(["ls-tree", "-l", "-z"]);
     if directories_only {
@@ -1805,7 +1797,6 @@ async fn collect_tree_entries(
     })?;
     let mut reader = BufReader::new(stdout);
     let mut record = Vec::new();
-    let mut stopped = false;
 
     loop {
         record.clear();
@@ -1822,36 +1813,25 @@ async fn collect_tree_entries(
         let Some(entry) = parse_tree_entry(&record, subpath) else {
             continue;
         };
-        if !directories_only && entry.kind == "tree" {
+        if (entry.kind == "tree") != directories_only {
             continue;
         }
-        if search.is_some_and(|needle| !entry.name.to_lowercase().contains(needle)) {
+        if page.search.is_some_and(|needle| !entry.name.to_lowercase().contains(needle)) {
             continue;
         }
-        if *seen < page.offset {
-            *seen += 1;
-            continue;
+        if result.total >= page.offset && result.items.len() < page.limit {
+            result.items.push(entry);
         }
-        *seen += 1;
-        entries.push(entry);
-        if entries.len() >= page.limit {
-            stopped = true;
-            break;
-        }
-    }
-    drop(reader);
-
-    if stopped {
-        let _ = child.start_kill();
+        result.total += 1;
     }
     let status = child
         .wait()
         .await
         .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
-    if !stopped && !status.success() {
+    if !status.success() {
         return Err(ApiError::not_found_named("tree not found"));
     }
-    Ok(stopped)
+    Ok(())
 }
 
 fn parse_tree_entry(record: &[u8], subpath: &str) -> Option<TreeEntry> {
@@ -1895,23 +1875,15 @@ pub struct TreeQuery {
 }
 
 impl TreeQuery {
-    fn page(&self) -> Option<TreePage<'_>> {
-        let search = self
-            .search
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        if self.limit.is_none() && self.offset.is_none() && search.is_none() {
-            return None;
-        }
-        Some(TreePage {
+    fn page(&self) -> GitListPage<'_> {
+        GitListPage {
             limit: self
                 .limit
                 .unwrap_or(DEFAULT_TREE_LIMIT)
                 .clamp(1, MAX_TREE_LIMIT),
             offset: self.offset.unwrap_or(0),
-            search,
-        })
+            search: normalized_search(self.search.as_deref()),
+        }
     }
 }
 
@@ -2096,7 +2068,7 @@ mod merge_fencing_tests;
 mod tests {
     use super::{
         CommitParams, GitListPage, GitRead, MAX_BLOB_LEN, MAX_PATCH_LEN, MAX_REF_LIMIT, MAX_TREE_LIMIT,
-        PullRequestListParams, PullRequestStatusFilter, RefsQuery, TagsQuery, TreePage, TreeQuery,
+        PullRequestListParams, PullRequestStatusFilter, RefsQuery, TagsQuery, TreeQuery,
         classify_ref, parse_diff_files, parse_tree_entry, read_blob, read_commits, read_patch,
         read_refs_page, read_tags_page, read_tree_page, tree_entry_path,
     };
@@ -2126,6 +2098,7 @@ mod tests {
         let original = read_commits(&git_dir, "HEAD^", 1, 0)
             .await
             .unwrap()
+            .items
             .remove(0);
         run_git(directory, &["replace", &original.sha, "HEAD"]).await;
 
@@ -2133,19 +2106,20 @@ mod tests {
         let ordinary = read_commits(&git_dir, &original.sha, 1, 0)
             .await
             .unwrap();
-        assert_eq!(ordinary[0].message, "Replacement");
-        let page = TreePage {
+        assert_eq!(ordinary.items[0].message, "Replacement");
+        let page = GitListPage {
             limit: 2,
             offset: 0,
             search: None,
         };
         let tree = read_tree_page(browse, &original.sha, "", page).await.unwrap();
-        assert!(tree.iter().any(|entry| entry.name == "added.txt"));
+        assert!(tree.items.iter().any(|entry| entry.name == "added.txt"));
+        assert_eq!(tree.total, 2);
         let tree = super::read_committed_tree(&git_dir, &original.sha, "", 2, 0)
             .await
             .unwrap();
-        assert_eq!(tree.len(), 1);
-        assert_eq!(tree[0].name, "file.txt");
+        assert_eq!(tree.total, 1);
+        assert_eq!(tree.items[0].name, "file.txt");
 
         for (source, expected) in [(browse, "replacement"), (GitRead::Pinned(&git_dir), "original")] {
             let blob = super::read_blob_content(source, &original.sha, "file.txt".into())
@@ -2363,14 +2337,17 @@ mod tests {
 
     #[test]
     fn tree_page_parameters_are_optional_and_bounded() {
-        let legacy = TreeQuery {
+        let defaults = TreeQuery {
             git_ref: None,
             path: None,
             limit: None,
             offset: None,
             search: Some("  ".to_string()),
         };
-        assert!(legacy.page().is_none());
+        let page = defaults.page();
+        assert_eq!(page.limit, 100);
+        assert_eq!(page.offset, 0);
+        assert_eq!(page.search, None);
 
         let paged = TreeQuery {
             git_ref: None,
@@ -2379,7 +2356,7 @@ mod tests {
             offset: Some(25),
             search: Some("  FILE  ".to_string()),
         };
-        let page = paged.page().expect("bounded page");
+        let page = paged.page();
         assert_eq!(page.limit, MAX_TREE_LIMIT);
         assert_eq!(page.offset, 25);
         assert_eq!(page.search, Some("FILE"));
@@ -2413,11 +2390,21 @@ mod tests {
         run_git(&directory, &["commit", "--quiet", "-m", "Large tree"]).await;
 
         let git_dir = directory.join(".git");
+        let head = super::resolve_revision(GitRead::Browsing(&git_dir), "HEAD")
+            .await
+            .unwrap()
+            .unwrap();
+        run_git(
+            &directory,
+            &["update-index", "--add", "--cacheinfo", &format!("160000,{head},submodule")],
+        )
+        .await;
+        run_git(&directory, &["commit", "--quiet", "-m", "Add gitlink"]).await;
         let page = read_tree_page(
             GitRead::Browsing(&git_dir),
             "HEAD",
             "",
-            TreePage {
+            GitListPage {
                 limit: 5,
                 offset: 10,
                 search: None,
@@ -2426,7 +2413,7 @@ mod tests {
         .await
         .expect("read bounded tree page");
         assert_eq!(
-            page.iter()
+            page.items.iter()
                 .map(|entry| entry.name.as_str())
                 .collect::<Vec<_>>(),
             [
@@ -2437,12 +2424,13 @@ mod tests {
                 "file-0003.txt",
             ]
         );
+        assert_eq!(page.total, 33);
 
         let matches = read_tree_page(
             GitRead::Browsing(&git_dir),
             "HEAD",
             "",
-            TreePage {
+            GitListPage {
                 limit: 20,
                 offset: 0,
                 search: Some("FILE-001"),
@@ -2450,12 +2438,34 @@ mod tests {
         )
         .await
         .expect("search bounded tree page");
-        assert_eq!(matches.len(), 10);
+        assert_eq!(matches.total, 10);
         assert!(
-            matches
+            matches.items
                 .iter()
                 .all(|entry| entry.name.starts_with("file-001"))
         );
+
+        let beyond = read_tree_page(
+            GitRead::Browsing(&git_dir),
+            "HEAD",
+            "dir-0011",
+            GitListPage { limit: 5, offset: 50, search: Some("readme") },
+        )
+        .await
+        .expect("read beyond the last entry in the selected folder");
+        assert!(beyond.items.is_empty());
+        assert_eq!(beyond.total, 1);
+
+        let gitlink = read_tree_page(
+            GitRead::Browsing(&git_dir),
+            "HEAD",
+            "",
+            GitListPage { limit: 5, offset: 0, search: Some("submodule") },
+        )
+        .await
+        .expect("count a gitlink exactly once");
+        assert_eq!(gitlink.total, 1);
+        assert_eq!(gitlink.items[0].kind, "commit");
 
         let _ = tokio::fs::remove_dir_all(directory).await;
     }
@@ -2704,9 +2714,16 @@ mod tests {
         let commits = read_commits(&directory.join(".git"), "HEAD", 2, 1)
             .await
             .expect("read second commit page");
-        assert_eq!(commits.len(), 2);
-        assert_eq!(commits[0].message, "Commit 2");
-        assert_eq!(commits[1].message, "Commit 1");
+        assert_eq!(commits.total, 3);
+        assert_eq!(commits.items.len(), 2);
+        assert_eq!(commits.items[0].message, "Commit 2");
+        assert_eq!(commits.items[1].message, "Commit 1");
+
+        let beyond = read_commits(&directory.join(".git"), "HEAD", 2, 30)
+            .await
+            .expect("read beyond the last commit");
+        assert!(beyond.items.is_empty());
+        assert_eq!(beyond.total, 3);
 
         let _ = tokio::fs::remove_dir_all(directory).await;
     }

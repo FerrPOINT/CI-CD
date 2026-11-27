@@ -58,14 +58,6 @@ export interface Repository {
 
 export type RepositoryRef = components['schemas']['GitPage_RefInfo']['items'][number]
 
-export interface TreeEntry {
-  path: string
-  name: string
-  kind: 'blob' | 'tree' | string
-  size: number | null
-  sha: string
-}
-
 export interface BlobContent {
   path: string
   sha: string
@@ -87,15 +79,6 @@ export interface TestReport {
   tests_skipped: number
   duration_ms: number | null
   created_at: string
-}
-
-export interface Commit {
-  sha: string
-  short_sha: string
-  author: string
-  email: string
-  message: string
-  date: string
 }
 
 export type ChangeStatus = 'added' | 'modified' | 'deleted'

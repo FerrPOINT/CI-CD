@@ -7,7 +7,6 @@ import { useEffect, useRef } from 'react'
 import { api, apiRetry, authenticatedFetch } from './client'
 import { invalidateExecutionViews } from './execution-cache'
 import type {
-  TreeEntry,
   BlobContent,
   Release,
   TestReport,
@@ -15,7 +14,6 @@ import type {
   ApiToken,
   Artifact,
   AuditLogPage,
-  Commit,
   Comparison,
   CreateApiTokenInput,
   CreatedApiToken,
@@ -293,7 +291,7 @@ export function useRepositoryRefs(repo: string | undefined, options: { limit?: n
 
 export function listRepositoryCommits(repo: string, branch: string, limit: number, offset: number, signal: AbortSignal) {
   const params = new URLSearchParams({ branch, limit: String(limit), offset: String(offset) })
-  return api<Commit[]>(`/repos/${repositoryPath(repo)}/commits?${params}`, { signal })
+  return api<components['schemas']['GitPage_CommitInfo']>(`/repos/${repositoryPath(repo)}/commits?${params}`, { signal })
 }
 
 export function usePullReviewContext(repositoryId: string | null | undefined, number: number | undefined) {
@@ -350,7 +348,7 @@ export function listRepositoryTree(
   const params = new URLSearchParams({ ref: gitRef, limit: String(limit), offset: String(offset) })
   if (path) params.set('path', path)
   if (search.trim()) params.set('search', search.trim())
-  return api<TreeEntry[]>(`/repos/${repositoryPath(repo)}/tree?${params}`, { signal })
+  return api<components['schemas']['GitPage_TreeEntry']>(`/repos/${repositoryPath(repo)}/tree?${params}`, { signal })
 }
 
 export function useRepositoryBlob(repo: string | undefined, gitRef: string | undefined, path: string) {

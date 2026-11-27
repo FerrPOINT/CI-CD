@@ -1174,7 +1174,7 @@ Git-клиент мог вызвать credential helper. Запрет по пр
 
 | Метод | Путь | Назначение |
 |---|---|---|
-| GET | `/repos/{repo}/tree?ref=&path=&limit=&offset=&search=` | Содержимое каталога bare-репозитория; bounded page/search опциональны |
+| GET | `/repos/{repo}/tree?ref=&path=&limit=&offset=&search=` | Порция `items` и итог `total` по содержимому выбранной папки |
 | GET | `/repos/{repo}/blob?ref=&path=` | Текст файла, до 512 KiB с bounded чтением Git stdout; полный `size` сохраняется, binary возвращает флаг без content |
 | GET | `/repos/{repo}/tags?limit=&offset=&search=` | Git tags, отсортированные по дате; optional bounded page/search |
 | GET/POST | `/repos/{repo}/releases` | Порция релизов / создание релиза |
@@ -1202,12 +1202,17 @@ Tree/blob возвращают HTTP 404, если репозиторий, ref и
 Экран передаёт рассчитанный размер порции, подсказки форм запрашивают до 50
 совпадений и уточняют поиск по мере ввода.
 
-`tree` сохраняет legacy-массив без ограничения, если `limit`, `offset` и `search`
-не переданы. При наличии хотя бы одного параметра stdout `git ls-tree` читается
-потоково, `limit` нормализуется в диапазоне `1..200` (по умолчанию 100),
-`offset` применяется после case-insensitive поиска по имени. Каталоги всегда
-идут перед файлами. Dashboard запрашивает 101 запись и показывает 100, используя
-дополнительную запись только как признак следующей страницы.
+`GET /repos/{repo}/tree` возвращает `{"items":[...],"total":N}` для
+непосредственного содержимого папки `path` на выбранной ревизии `ref`.
+Каталоги предшествуют файлам. `total` учитывает поиск без учёта регистра,
+а `offset` применяется к уже отфильтрованным записям. Значение `limit`
+по умолчанию равно 100, диапазон `1..200`. Пустая порция за концом
+сохраняет итог.
+
+`GET /repos/{repo}/commits` возвращает `{"items":[...],"total":N}` для
+истории, достижимой из одного коммита, на который указывает `branch`.
+Подсчёт и выборка используют одну разрешённую ревизию. По умолчанию
+`branch=HEAD`, `limit=50` (диапазон `1..200`) и `offset=0`.
 
 ### Дополнительные CI-результаты
 
@@ -2104,7 +2109,7 @@ attempt directory. Wire API не меняется, новый SDLC receipt endpo
 | GET/POST | `/repositories` | Список / создание bare repository (`{name}`) |
 | DELETE | `/repositories/{name}` | Удаление repository и bare storage |
 | GET | `/repos/{repo}/refs?limit=&offset=&search=&kind=` | `items` и точный `total` после поиска и фильтра по типу ссылки |
-| GET | `/repos/{repo}/commits?branch=&limit=&offset=` | Commit history; default limit 50, maximum 200; offset defaults to 0 |
+| GET | `/repos/{repo}/commits?branch=&limit=&offset=` | Порция `items` и точный `total` истории выбранной ревизии |
 | GET | `/repos/{repo}/compare?from=&to=` | Merge-base для базового `from` и сравниваемого `to`, полные file stats (`status`, `additions`, `deletions`, `binary`) и unified patch от merge-base к `to`; patch ограничен 512 КиБ, усечение отмечает `patch_truncated` |
 | GET | `/repos/{repo}/pulls` | Legacy-список всех pull requests; сохранён для обратной совместимости |
 | POST | `/repos/{repo}/pulls` | Создание pull request |

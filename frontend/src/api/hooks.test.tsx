@@ -38,12 +38,12 @@ function RepositoryRefsProbe() {
 }
 
 function RepositoryTreeProbe() {
-  useQuery({queryKey: ['tree-test'], queryFn: ({signal}) => listRepositoryTree('demo', 'refs/heads/main', 'src', { limit: 101, offset: 200, search: ' release ' }, signal)})
+  useQuery({queryKey: ['tree-test'], queryFn: ({signal}) => listRepositoryTree('demo', 'refs/heads/main', 'src', { limit: 100, offset: 200, search: ' release ' }, signal)})
   return null
 }
 
 function RepositoryCommitsProbe() {
-  useQuery({queryKey: ['commits-test'], queryFn: ({signal}) => listRepositoryCommits('platform core', 'refs/heads/release/v1', 51, 50, signal)})
+  useQuery({queryKey: ['commits-test'], queryFn: ({signal}) => listRepositoryCommits('platform core', 'refs/heads/release/v1', 50, 50, signal)})
   return null
 }
 
@@ -115,7 +115,7 @@ describe('repository ref queries', () => {
 describe('repository tree query', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    clientMocks.api.mockResolvedValue([])
+    clientMocks.api.mockResolvedValue({ items: [], total: 0 })
   })
 
   it('sends bounded pagination and trimmed search parameters', async () => {
@@ -127,7 +127,7 @@ describe('repository tree query', () => {
     )
 
     await waitFor(() => expect(clientMocks.api).toHaveBeenCalledWith(
-      '/repos/demo/tree?ref=refs%2Fheads%2Fmain&limit=101&offset=200&path=src&search=release',
+      '/repos/demo/tree?ref=refs%2Fheads%2Fmain&limit=100&offset=200&path=src&search=release',
       { signal: expect.any(AbortSignal) },
     ))
   })
@@ -136,10 +136,10 @@ describe('repository tree query', () => {
 describe('repository commit queries', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    clientMocks.api.mockResolvedValue([])
+    clientMocks.api.mockResolvedValue({ items: [], total: 0 })
   })
 
-  it('requests one look-ahead row at the requested history offset', async () => {
+  it('sends the requested history page size and offset', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <QueryClientProvider client={queryClient}>
@@ -148,7 +148,7 @@ describe('repository commit queries', () => {
     )
 
     await waitFor(() => expect(clientMocks.api).toHaveBeenCalledWith(
-      '/repos/platform%20core/commits?branch=refs%2Fheads%2Frelease%2Fv1&limit=51&offset=50',
+      '/repos/platform%20core/commits?branch=refs%2Fheads%2Frelease%2Fv1&limit=50&offset=50',
       { signal: expect.any(AbortSignal) },
     ))
   })
