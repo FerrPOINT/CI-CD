@@ -50,6 +50,7 @@ import type {
   User,
   UserInput,
   Webhook,
+  WebhookPage,
 } from './types'
 
 const KEYS = {
@@ -713,12 +714,11 @@ export function useDeleteSchedule() {
   })
 }
 
-export function useWebhooks(projectId: string | undefined) {
-  return useQuery({
-    queryKey: PLATFORM_KEYS.webhooks(projectId ?? ''),
-    queryFn: () => api<Webhook[]>(`/projects/${projectId}/webhooks`),
-    enabled: Boolean(projectId),
-  })
+export function listWebhooks(projectId: string, limit: number, offset: number, signal: AbortSignal) {
+  const search = new URLSearchParams({ limit: String(limit), offset: String(offset) })
+  return api<WebhookPage>(
+    `/projects/${encodeURIComponent(projectId)}/webhooks?${search}`, { signal },
+  )
 }
 
 export function useCreateWebhook(projectId: string | undefined) {
@@ -772,14 +772,26 @@ export function useNotifications(projectId: string | undefined) {
   })
 }
 
-export function useNotificationEvents(projectId: string | undefined) {
+export function useNotificationEvents(
+  projectId: string | undefined, anchor: number, onOffsetChange: (offset: number) => void,
+) {
   const qc = useQueryClient()
   const streamEnabled = browserNotificationStreamEnabled()
-  const query = useQuery({
-    queryKey: PLATFORM_KEYS.notificationEvents(projectId ?? ''),
-    queryFn: () => api<NotificationEvent[]>(`/projects/${projectId}/notification-events?limit=20`),
+  const query = useOffsetResults({
+    key: PLATFORM_KEYS.notificationEvents(projectId ?? ''),
+    anchor,
+    rowHeight: 78,
+    rowLimit: 199,
+    load: async (size, offset, signal) => {
+      const params = new URLSearchParams({ limit: String(size + 1), offset: String(offset) })
+      const items = await api<NotificationEvent[]>(`/projects/${projectId}/notification-events?${params}`, { signal })
+      return { items: items.slice(0, size), hasNext: items.length > size }
+    },
     enabled: Boolean(projectId),
-    refetchInterval: streamEnabled ? 10_000 : false,
+    refetchInterval: streamEnabled ? 10_000 : undefined,
+    retainOnRefreshFailure: true,
+    retry: false,
+    onOffsetChange,
   })
   useEffect(() => {
     if (!projectId || !browserNotificationStreamEnabled()) return
