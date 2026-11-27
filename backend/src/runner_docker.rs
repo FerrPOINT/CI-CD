@@ -477,12 +477,28 @@ impl Client {
         attempt: Uuid,
         request_sha256: &str,
     ) -> io::Result<bool> {
-        let result = self.image_build_read(
-            docker_config,
-            &["buildx", "history", "inspect", "--builder", "default", "--format", "json", build_ref],
-        ).await?;
+        let result = self
+            .image_build_read(
+                docker_config,
+                &[
+                    "buildx",
+                    "history",
+                    "inspect",
+                    "--builder",
+                    "default",
+                    "--format",
+                    "json",
+                    build_ref,
+                ],
+            )
+            .await?;
         self.verify_image_build_daemon(docker_config).await?;
-        build_history_ended(&serde_json::from_str(&result)?, build_ref, attempt, request_sha256)
+        build_history_ended(
+            &serde_json::from_str(&result)?,
+            build_ref,
+            attempt,
+            request_sha256,
+        )
     }
 
     pub(crate) fn image_build_command(&self, build: ImageBuildCommand<'_>) -> io::Result<Command> {
@@ -734,29 +750,39 @@ fn write_private(path: &Path, value: &Value) -> io::Result<()> {
     std::fs::rename(temp, path)
 }
 
-fn build_history_ended(value: &Value, build_ref: &str, attempt: Uuid, request: &str) -> io::Result<bool> {
+fn build_history_ended(
+    value: &Value,
+    build_ref: &str,
+    attempt: Uuid,
+    request: &str,
+) -> io::Result<bool> {
     let attempt = attempt.to_string();
     let has_label = |name: &str, expected: &str| {
         value["Labels"].as_array().is_some_and(|labels| {
-            labels.iter().filter(|label| label["Name"] == name)
-                .map(|label| label["Value"].as_str()).eq([Some(expected)])
+            labels
+                .iter()
+                .filter(|label| label["Name"] == name)
+                .map(|label| label["Value"].as_str())
+                .eq([Some(expected)])
         })
     };
     if value["Ref"] != build_ref
         || !has_label("sdlc.attempt", &attempt)
         || !has_label("forge.image-build-request", request)
     {
-        return Err(invalid("BuildKit history differs from the original attempt"));
+        return Err(invalid(
+            "BuildKit history differs from the original attempt",
+        ));
     }
-    Ok(matches!(value["Status"].as_str(), Some("completed" | "failed" | "canceled"))
-        && value["CompletedAt"].as_str().is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok()))
+    Ok(matches!(
+        value["Status"].as_str(),
+        Some("completed" | "failed" | "canceled")
+    ) && value["CompletedAt"]
+        .as_str()
+        .is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok()))
 }
 
-fn publish_prepared(
-    directory: &Path,
-    mut manifest: Value,
-    journal: &Value,
-) -> io::Result<()> {
+fn publish_prepared(directory: &Path, mut manifest: Value, journal: &Value) -> io::Result<()> {
     let root = directory
         .parent()
         .ok_or_else(|| invalid("Compose control root missing"))?;
@@ -1271,7 +1297,11 @@ impl RemoteJob {
         let directory = root.join(&project);
         // A persisted invocation is never replayed, even if no container is currently visible.
         match std::fs::symlink_metadata(&directory) {
-            Ok(_) => return Err(invalid("attempt journal exists; reconcile instead of reexecuting")),
+            Ok(_) => {
+                return Err(invalid(
+                    "attempt journal exists; reconcile instead of reexecuting",
+                ));
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
@@ -1332,8 +1362,8 @@ impl RemoteJob {
             let directory = job.directory.clone();
             let manifest = job.manifest.clone();
             let journal = job.journal("prepared");
-            let effect = crate::quiescence::enter(false)
-                .map_err(|_| invalid("Forge backup fence held"))?;
+            let effect =
+                crate::quiescence::enter(false).map_err(|_| invalid("Forge backup fence held"))?;
             tokio::task::spawn_blocking(move || {
                 let _effect = effect;
                 publish_prepared(&directory, manifest, &journal)
@@ -1944,8 +1974,11 @@ async fn reconcile_at(
     let entries = std::fs::read_dir(root).map_err(sqlx::Error::Io)?;
     for entry in entries {
         let directory = entry.map_err(sqlx::Error::Io)?.path();
-        if !directory.is_dir() || directory.is_symlink()
-            || !directory.file_name().and_then(|name| name.to_str())
+        if !directory.is_dir()
+            || directory.is_symlink()
+            || !directory
+                .file_name()
+                .and_then(|name| name.to_str())
                 .is_some_and(|name| name.starts_with("sdlc-build-job-"))
         {
             continue;
@@ -2594,7 +2627,9 @@ mod tests {
         std::fs::remove_dir(&directory).unwrap();
 
         publish_prepared(&directory, manifest, &journal).unwrap();
-        let read = |path| serde_json::from_slice::<Value>(&std::fs::read(directory.join(path)).unwrap()).unwrap();
+        let read = |path| {
+            serde_json::from_slice::<Value>(&std::fs::read(directory.join(path)).unwrap()).unwrap()
+        };
         assert_eq!(read("journal.json"), journal);
         assert_eq!(read("compose.json")["expression"], "$$unchanged");
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);

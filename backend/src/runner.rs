@@ -656,8 +656,10 @@ async fn reconcile_image_build_cancellations(
     .await?;
     let root = workspace_root(config).join(".compose-control");
     for (lease, job, attempt, generation) in pending {
-        match crate::runner_image_build::observe_cancellation(&root, job, attempt, lease, generation)
-            .await
+        match crate::runner_image_build::observe_cancellation(
+            &root, job, attempt, lease, generation,
+        )
+        .await
         {
             Ok(true) => {
                 if confirm_embedded_cancellation(pool, lease, job, attempt, "image-build").await? {
@@ -1678,7 +1680,12 @@ async fn run_job_inner(
         let dispatch = if image_build.is_some() {
             EmbeddedDispatch::ImageBuild
         } else {
-            EmbeddedDispatch::Host(host_process.as_ref().expect("host execution group").identity())
+            EmbeddedDispatch::Host(
+                host_process
+                    .as_ref()
+                    .expect("host execution group")
+                    .identity(),
+            )
         };
         if !authorize_embedded_dispatch(&pool, &lease, dispatch)
             .await

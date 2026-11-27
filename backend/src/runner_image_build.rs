@@ -275,7 +275,9 @@ pub(crate) fn retry_unconfirmed(
             "image build retry custody differs from job/attempt"
         );
         let request = digest(&bytes);
-        if canceled_build(&directory, &request)? || cleanup_is_complete(&directory, &intent, &request)? {
+        if canceled_build(&directory, &request)?
+            || cleanup_is_complete(&directory, &intent, &request)?
+        {
             return Ok(false);
         }
     }
@@ -288,13 +290,18 @@ fn canceled_build(directory: &Path, request: &str) -> anyhow::Result<bool> {
         return Ok(false);
     }
     let proof: CanceledBuild = serde_json::from_slice(&read_private(&path, 512)?)?;
-    ensure!(proof.request_sha256 == request && valid_build_ref(&proof.build_ref),
-        "canceled build proof differs from the original attempt");
+    ensure!(
+        proof.request_sha256 == request && valid_build_ref(&proof.build_ref),
+        "canceled build proof differs from the original attempt"
+    );
     Ok(true)
 }
 
 fn valid_build_ref(value: &str) -> bool {
-    value.len() == 25 && value.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
+    value.len() == 25
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
 }
 
 pub(crate) async fn observe_cancellation(
@@ -313,8 +320,10 @@ pub(crate) async fn observe_cancellation(
     intent.spec.validate().map_err(anyhow::Error::msg)?;
     ensure!(
         intent.schema == "forge/backend-image-build/v1"
-            && intent.scope.job_id == job && intent.scope.attempt_id == attempt
-            && intent.scope.lease_id == lease && intent.scope.generation == generation,
+            && intent.scope.job_id == job
+            && intent.scope.attempt_id == attempt
+            && intent.scope.lease_id == lease
+            && intent.scope.generation == generation,
         "build intent differs from the canceled lease"
     );
     let request = digest(&bytes);
@@ -341,9 +350,14 @@ pub(crate) async fn observe_cancellation(
         return Ok(false);
     };
     let name = entry.file_name();
-    let build_ref = name.to_str().filter(|name| valid_build_ref(name))
+    let build_ref = name
+        .to_str()
+        .filter(|name| valid_build_ref(name))
         .context("invalid Buildx reference")?;
-    ensure!(entries.next().is_none(), "multiple Buildx references for one attempt");
+    ensure!(
+        entries.next().is_none(),
+        "multiple Buildx references for one attempt"
+    );
     let local: serde_json::Value = serde_json::from_slice(&read_private(&entry.path(), 8192)?)?;
     let context = context_path(&directory, &intent.spec);
     ensure!(
@@ -352,12 +366,25 @@ pub(crate) async fn observe_cancellation(
         "Buildx reference differs from the original context"
     );
     let client = Client::for_image_build(&docker_config).await?;
-    ensure!(client.image_build_daemon_id() == intent.daemon_id, "image build daemon changed");
-    if !client.image_build_ended(&docker_config, build_ref, attempt, &request).await? {
+    ensure!(
+        client.image_build_daemon_id() == intent.daemon_id,
+        "image build daemon changed"
+    );
+    if !client
+        .image_build_ended(&docker_config, build_ref, attempt, &request)
+        .await?
+    {
         return Ok(false);
     }
-    let proof = CanceledBuild { request_sha256: request, build_ref: build_ref.into() };
-    write_new(&directory.join("canceled.json"), &serde_json::to_vec(&proof)?, 0o600)?;
+    let proof = CanceledBuild {
+        request_sha256: request,
+        build_ref: build_ref.into(),
+    };
+    write_new(
+        &directory.join("canceled.json"),
+        &serde_json::to_vec(&proof)?,
+        0o600,
+    )?;
     Ok(true)
 }
 
