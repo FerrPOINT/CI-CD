@@ -394,6 +394,7 @@ export function PullRequestsPage() {
     anchor,
     enabled: !!repo,
     rowHeight: 78,
+    measureRows: true,
     load: (limit, offset, signal) =>
       listPullRequests(
         repo!,
@@ -532,7 +533,7 @@ export function PullRequestsPage() {
           ]}
         />
       </div>
-      <div ref={ref} className="flex flex-col" style={{ minHeight }}>
+      <div ref={ref} className="flex flex-col gap-3" style={{ height: minHeight }}>
         <QueryState
           data={pulls.first}
           isLoading={pulls.pending}
@@ -544,9 +545,12 @@ export function PullRequestsPage() {
           {(result) => {
             return (
               <section
+                data-page-viewport
                 aria-label={t("pulls.title")}
                 aria-busy={pulls.navigation.pending}
-                className="flex grow flex-col gap-3"
+                className={pulls.navigation.mobile
+                  ? "flex flex-col gap-3"
+                  : "flex min-h-0 flex-1 flex-col gap-3 overflow-auto"}
               >
                 <p
                   className="flex flex-wrap gap-2 text-xs text-text-muted"
@@ -568,7 +572,7 @@ export function PullRequestsPage() {
                   </Notice>
                 ) : (
                   <ResourceList asChild>
-                    <ul>
+                    <ul data-page-rows>
                       {pulls.items.map((pullRequest) => (
                         <PullRequestRow
                           key={pullRequest.id}
@@ -580,18 +584,20 @@ export function PullRequestsPage() {
                     </ul>
                   </ResourceList>
                 )}
-                <AdaptivePageNavigation
-                  className="mt-auto pt-3"
-                  {...pulls.navigation}
-                  label={t("pulls.pages")}
-                  previousLabel={t("pulls.previous")}
-                  nextLabel={t("pulls.next")}
-                  hideSinglePage
-                />
               </section>
             );
           }}
         </QueryState>
+        {pulls.first && (
+          <AdaptivePageNavigation
+            className="shrink-0"
+            {...pulls.navigation}
+            label={t("pulls.pages")}
+            previousLabel={t("pulls.previous")}
+            nextLabel={t("pulls.next")}
+            hideSinglePage
+          />
+        )}
       </div>
     </div>
   );
