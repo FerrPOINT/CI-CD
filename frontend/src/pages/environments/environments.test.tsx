@@ -248,6 +248,39 @@ describe('EnvironmentsPage protected delivery controls', () => {
     expect(screen.getByRole('combobox', { name: 'environments.statusFilter' })).toHaveTextContent('environments.statusStopped')
   })
 
+  it('keeps the expanded deployment page when the parent page resizes', async () => {
+    const deployments = Array.from({ length: 43 }, (_, index) => ({
+      id: `deployment-${index + 1}`,
+      environment_id: environmentId,
+      pipeline_id: null,
+      rollback_of_id: null,
+      git_ref: `resize-proof-${index + 1}`,
+      status: 'failed',
+      approval_state: 'not_required',
+      created_at: now,
+    }))
+    renderEnvironmentsPage([], (url, method) =>
+      method === 'GET' && url.endsWith('/deployments') ? json(deployments) : undefined,
+    `?environment_id=${environmentId}`)
+    const pagination = await screen.findByRole('navigation', { name: 'deployments.pages' })
+    fireEvent.click(within(pagination).getByRole('button', { name: 'deployments.next' }))
+    await screen.findByText('resize-proof-21')
+    const secondPage = screen.getByRole('navigation', { name: 'deployments.pages' })
+    const beforeResize = secondPage.querySelector('[aria-live]')?.textContent
+    const firstRow = secondPage.parentElement?.querySelector('[data-page-rows] > li')
+    expect(firstRow).toBeTruthy()
+    const anchor = within(firstRow as HTMLElement).getByText(/^resize-proof-\d+$/).textContent!
+
+    vi.stubGlobal('innerHeight', 1030)
+    fireEvent(window, new Event('resize'))
+    await waitFor(() => {
+      const afterResize = screen.getByRole('navigation', { name: 'deployments.pages' })
+      expect(afterResize.querySelector('[aria-live]')?.textContent).not.toBe(beforeResize)
+      expect(screen.getByText(anchor)).toBeVisible()
+      expect(screen.queryByText('resize-proof-1')).toBeNull()
+    })
+  })
+
   it('hides stale rows on loading failure and retries successfully', async () => {
     const requests: string[] = []
     let failed = false

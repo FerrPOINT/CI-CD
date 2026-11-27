@@ -66,7 +66,15 @@ export function EnvironmentsPage() {
   const [pendingEnv, setPendingEnv] = useState<Environment | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const selectedEnvId = params.get("environment_id");
+  const [deploymentPage, setDeploymentPage] = useState({
+    environmentId: selectedEnvId,
+    search: "",
+    offset: 0,
+  });
+  const deploymentSearch = deploymentPage.environmentId === selectedEnvId ? deploymentPage.search : "";
+  const deploymentOffset = deploymentPage.environmentId === selectedEnvId ? deploymentPage.offset : 0;
   function setSelectedEnvId(value: string | null) {
+    setDeploymentPage({ environmentId: value, search: "", offset: 0 });
     setParams((current) => {
       const next = new URLSearchParams(current);
       if (value) next.set("environment_id", value);
@@ -437,6 +445,11 @@ export function EnvironmentsPage() {
                                     >
                                       <DeploymentsSection
                                         environmentId={env.id}
+                                        search={deploymentSearch}
+                                        offset={deploymentOffset}
+                                        onPageChange={(search, offset) =>
+                                          setDeploymentPage({ environmentId: env.id, search, offset })
+                                        }
                                         acceptsPublication={
                                           env.purpose === "stand" &&
                                           !!Object.keys(
@@ -509,9 +522,15 @@ export function EnvironmentsPage() {
 function DeploymentsSection({
   environmentId,
   acceptsPublication,
+  search,
+  offset,
+  onPageChange,
 }: {
   environmentId: string;
   acceptsPublication: boolean;
+  search: string;
+  offset: number;
+  onPageChange: (search: string, offset: number) => void;
 }) {
   const { t } = useTranslation();
   const [params] = useSearchParams();
@@ -525,12 +544,10 @@ function DeploymentsSection({
   const [formError, setFormError] = useState<string | null>(null);
   const [action, setAction] = useState<DeploymentAction | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
-  const [offset, setOffset] = useState(0);
   const { ref, minHeight, ...deployments } = useDeployments(environmentId, {
     search,
     anchor: offset,
-    onOffsetChange: setOffset,
+    onOffsetChange: (next) => onPageChange(search, next),
   });
   const confirmed = useConfirmedDeployment(environmentId);
   const confirmedRelease = confirmed.isSuccess ? confirmed.data : null;
@@ -678,10 +695,7 @@ function DeploymentsSection({
         containerClassName="sm:max-w-xs"
         value={search}
         maxLength={200}
-        onChange={(event) => {
-          setSearch(event.target.value);
-          setOffset(0);
-        }}
+        onChange={(event) => onPageChange(event.target.value, 0)}
       />
       <div ref={ref} className="flex flex-col gap-3" style={{ height: minHeight }}>
         <div
