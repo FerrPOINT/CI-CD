@@ -1,37 +1,35 @@
-import { confirmApplicationAccess, permitsApplication } from "@pdlc/ui/auth";
+export function browserToken({
+  issuer,
+  subject,
+  role = "user",
+  applications = ["ci-cd"],
+  expiresAt = Date.now() + 900_000,
+}: {
+  issuer: string;
+  subject: string;
+  role?: "admin" | "user";
+  applications?: string[];
+  expiresAt?: number;
+}) {
+  const claims = {
+    iss: issuer,
+    aud: "pdlc",
+    sub: subject,
+    sid: `session-${subject}`,
+    exp: Math.floor(expiresAt / 1000),
+    pdlc_navigation: { role, applications },
+  };
+  return `header.${btoa(JSON.stringify(claims)).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_")}.signature`;
+}
 
-/** Component fixtures use the public SDK rule; transport/expiry has dedicated integration tests. */
+/** Isolated presentation tests use a fixed navigation context. */
 export function applicationAccessFixture(actor: {
   role: "user" | "admin";
   applications: string[];
 }) {
-  const issuer = "https://auth.example.test";
-  const subject = "123e4567-e89b-12d3-a456-426614174000";
-  const wall = Date.now();
-  const monotonic = performance.now();
-  const access = confirmApplicationAccess(
-    {
-      schema_version: 1,
-      issuer,
-      subject,
-      role: actor.role,
-      applications: actor.applications,
-      revision: 1,
-      enforced: true,
-      observed_at: new Date(wall).toISOString(),
-      expires_at: new Date(wall + 30000).toISOString(),
-    },
-    {
-      issuer,
-      subject,
-      startedAt: monotonic,
-      receivedAt: monotonic,
-      wallAtReceipt: wall,
-      tokenExpiresAt: wall + 300000,
-    },
-  );
   return {
     permits: (applications: readonly string[], administrative = false) =>
-      permitsApplication(access, applications, administrative),
+      actor.role === "admin" ||
+      (!administrative && applications.every(key => actor.applications.includes(key))),
   };
 }

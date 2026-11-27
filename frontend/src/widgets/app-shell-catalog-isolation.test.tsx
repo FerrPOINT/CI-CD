@@ -101,7 +101,6 @@ function expectNoDestination(menu: HTMLElement) {
 }
 
 beforeEach(() => {
- vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "true");
 });
 afterEach(() => {
   window.history.replaceState(null, "", "/");

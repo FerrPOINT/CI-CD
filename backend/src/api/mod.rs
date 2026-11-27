@@ -91,7 +91,6 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::workspace_spaces::all_pipelines,
         crate::workspace_spaces::all_summary,
         crate::repository_catalog::all,
-        crate::space_admission::human_window,
         delivery_config_routes::readback,
         crate::workspace_spaces::list,
         crate::workspace_spaces::view_projects,
@@ -228,7 +227,6 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
     ),
     modifiers(&BearerSecurity),
     components(schemas(
-        crate::space_admission::HumanAdmissionWindowV1,
         pdlc_shared::space_lifecycle::SpaceOwnerCommandV2,
         pdlc_shared::space_lifecycle::SpaceOwnerReadbackV2,
         crate::registered_source::VerifiedSource,

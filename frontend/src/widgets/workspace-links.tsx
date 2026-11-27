@@ -1,4 +1,4 @@
-import { useForgePermissions } from "@/shared/auth/application-policy";
+import { useApplicationAccess } from "@pdlc/ui/auth";
 import { usePlatformServices, TextLink } from "@pdlc/ui/ui";
 import { transportViewSelection, useViewSearch } from "@pdlc/ui/lib";
 import type { Workspace } from "@/api/workspaces";
@@ -12,7 +12,7 @@ export function WorkspaceLinks({
   >;
 }) {
   const { services } = usePlatformServices();
-  const access = useForgePermissions();
+  const access = useApplicationAccess();
   const view = useViewSearch();
   const links = [
     { key: "task-tracker", label: "Проекты Tracker", path: "/projects" },

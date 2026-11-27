@@ -213,7 +213,6 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
         Action::Write,
         Role::Maintainer,
     ),
-    work(GET, "/api/v1/space-admission", Action::Read, Role::Viewer),
     administration(GET, "/api/v1/repository-syncs", Action::Read, Role::Viewer),
     administration(
         GET,

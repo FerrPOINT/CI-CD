@@ -6,9 +6,9 @@ import { api } from '@/api/client'
 import { WorkspaceNavigation, useProjectDisclosures } from './workspace-navigation'
 import { WorkspaceLinks } from './workspace-links'
 vi.mock('@/api/client', () => ({ api: vi.fn() }))
-vi.mock('@/shared/auth/application-policy', async (original) => ({
-  ...(await original<typeof import('@/shared/auth/application-policy')>()),
-  useForgePermissions: () => ({ permits: () => true }),
+vi.mock('@pdlc/ui/auth', async (original) => ({
+  ...(await original<typeof import('@pdlc/ui/auth')>()),
+  useApplicationAccess: () => ({ permits: () => true }),
 }))
 vi.mock('@pdlc/ui/ui', async (original) => ({
   ...(await original<typeof import('@pdlc/ui/ui')>()),
