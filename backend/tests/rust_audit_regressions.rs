@@ -475,7 +475,7 @@ async fn manual_job_transition_serializes_and_rolls_back_with_its_outbox() {
         StatusCode::OK
     );
     let lease = Uuid::new_v4();
-    sqlx::query("INSERT INTO job_leases(id,job_id,attempt_id,runner_name,lease_status,generation,lease_expires_at) VALUES($1,$2,$3,'embedded','active',1,now()+interval '1 hour')").bind(lease).bind(job).bind(attempt).execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO job_leases(id,job_id,attempt_id,runner_name,lease_status,generation,lease_expires_at,embedded_dispatch) VALUES($1,$2,$3,'embedded','active',1,now()+interval '1 hour','pending')").bind(lease).bind(job).bind(attempt).execute(&f.pool).await.unwrap();
     assert_eq!(
         f.request(0, "POST", &path, json!({"status":"success"}))
             .await

@@ -103,7 +103,7 @@ impl Case {
             .bind(job).bind(stage).execute(&mut *tx).await.unwrap();
         sqlx::query("INSERT INTO execution_attempts(id,job_id,attempt_no,status,trigger,started_at) VALUES($1,$2,1,'running','runner',clock_timestamp())")
             .bind(attempt).bind(job).execute(&mut *tx).await.unwrap();
-        sqlx::query("INSERT INTO job_leases(id,job_id,attempt_id,runner_name,generation,lease_expires_at) VALUES($1,$2,$3,'embedded',1,clock_timestamp()+interval '1 hour')")
+        sqlx::query("INSERT INTO job_leases(id,job_id,attempt_id,runner_name,generation,lease_expires_at,embedded_dispatch) VALUES($1,$2,$3,'embedded',1,clock_timestamp()+interval '1 hour','pending')")
             .bind(lease).bind(job).bind(attempt).execute(&mut *tx).await.unwrap();
         sqlx::query("INSERT INTO job_queue(id,job_id,attempt_id,pipeline_id,stage_id,state,lease_id,leased_at) VALUES($1,$2,$3,$4,$5,'leased',$6,clock_timestamp())")
             .bind(Uuid::new_v4()).bind(job).bind(attempt).bind(pipeline).bind(stage).bind(lease)
@@ -444,7 +444,7 @@ async fn kubernetes_terminal_pg_embedded_ack_without_external_wire_receipt() {
             assert!(!kubernetes::terminal_acknowledged(&pool, case.job, &case.lease).await.unwrap());
             sqlx::query("UPDATE execution_attempts SET finished_at=clock_timestamp() WHERE id=$1")
                 .bind(case.lease.attempt_id).execute(&pool).await.unwrap();
-            sqlx::query("INSERT INTO job_leases(id,job_id,attempt_id,runner_name,generation,lease_expires_at) VALUES($1,$2,$3,'embedded',2,clock_timestamp()+interval '1 hour')")
+            sqlx::query("INSERT INTO job_leases(id,job_id,attempt_id,runner_name,generation,lease_expires_at,embedded_dispatch) VALUES($1,$2,$3,'embedded',2,clock_timestamp()+interval '1 hour','pending')")
                 .bind(Uuid::new_v4()).bind(case.job).bind(case.lease.attempt_id).execute(&pool).await.unwrap();
             assert!(!kubernetes::terminal_acknowledged(&pool, case.job, &case.lease).await.unwrap(),
                 "a later lease makes the old completion ineligible");

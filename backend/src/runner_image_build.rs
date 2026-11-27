@@ -71,6 +71,13 @@ struct CleanupAcknowledgement {
     completion_sha256: String,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CanceledBuild {
+    request_sha256: String,
+    build_ref: String,
+}
+
 /// These are monitor observations, not evidence that a remote BuildKit solver stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BuildExit {
@@ -267,10 +274,90 @@ pub(crate) fn retry_unconfirmed(
                 && intent.scope.attempt_id == attempt,
             "image build retry custody differs from job/attempt"
         );
-        if cleanup_is_complete(&directory, &intent, &digest(&bytes))? {
+        let request = digest(&bytes);
+        if canceled_build(&directory, &request)? || cleanup_is_complete(&directory, &intent, &request)? {
             return Ok(false);
         }
     }
+    Ok(true)
+}
+
+fn canceled_build(directory: &Path, request: &str) -> anyhow::Result<bool> {
+    let path = directory.join("canceled.json");
+    if missing(&path)? {
+        return Ok(false);
+    }
+    let proof: CanceledBuild = serde_json::from_slice(&read_private(&path, 512)?)?;
+    ensure!(proof.request_sha256 == request && valid_build_ref(&proof.build_ref),
+        "canceled build proof differs from the original attempt");
+    Ok(true)
+}
+
+fn valid_build_ref(value: &str) -> bool {
+    value.len() == 25 && value.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
+}
+
+pub(crate) async fn observe_cancellation(
+    root: &Path,
+    job: Uuid,
+    attempt: Uuid,
+    lease: Uuid,
+    generation: i64,
+) -> anyhow::Result<bool> {
+    private_directory(root)?;
+    let directory = root.join(format!("image-build-{}", attempt.simple()));
+    private_directory(&directory)?;
+    let bytes = read_private(&directory.join("intent.json"), 8192)?;
+    let intent: Intent = serde_json::from_slice(&bytes)?;
+    intent.scope.validate()?;
+    intent.spec.validate().map_err(anyhow::Error::msg)?;
+    ensure!(
+        intent.schema == "forge/backend-image-build/v1"
+            && intent.scope.job_id == job && intent.scope.attempt_id == attempt
+            && intent.scope.lease_id == lease && intent.scope.generation == generation,
+        "build intent differs from the canceled lease"
+    );
+    let request = digest(&bytes);
+    if canceled_build(&directory, &request)? {
+        return Ok(true);
+    }
+    if missing(&directory.join("started.json"))? {
+        return Ok(false);
+    }
+    ensure!(
+        read_private(&directory.join("started.json"), 64)? == request.as_bytes()
+            && read_private(&directory.join("exported.json"), 64)? == request.as_bytes(),
+        "build start/export custody differs from the original attempt"
+    );
+    let docker_config = directory.join("docker-config");
+    // Pinned Buildx writes one local state record for this private config before Solve.
+    let refs = docker_config.join("buildx/refs/default/default");
+    if missing(&refs)? {
+        return Ok(false);
+    }
+    private_directory(&refs)?;
+    let mut entries = fs::read_dir(&refs)?;
+    let Some(entry) = entries.next().transpose()? else {
+        return Ok(false);
+    };
+    let name = entry.file_name();
+    let build_ref = name.to_str().filter(|name| valid_build_ref(name))
+        .context("invalid Buildx reference")?;
+    ensure!(entries.next().is_none(), "multiple Buildx references for one attempt");
+    let local: serde_json::Value = serde_json::from_slice(&read_private(&entry.path(), 8192)?)?;
+    let context = context_path(&directory, &intent.spec);
+    ensure!(
+        local["LocalPath"].as_str() == context.to_str()
+            && local["DockerfilePath"].as_str() == context.join(&intent.spec.dockerfile).to_str(),
+        "Buildx reference differs from the original context"
+    );
+    let client = Client::for_image_build(&docker_config).await?;
+    ensure!(client.image_build_daemon_id() == intent.daemon_id, "image build daemon changed");
+    if !client.image_build_ended(&docker_config, build_ref, attempt, &request).await? {
+        return Ok(false);
+    }
+    let proof = CanceledBuild { request_sha256: request, build_ref: build_ref.into() };
+    write_new(&directory.join("canceled.json"), &serde_json::to_vec(&proof)?, 0o600)?;
     Ok(true)
 }
 

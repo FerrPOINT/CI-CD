@@ -6051,8 +6051,8 @@ async fn expired_job_lease_is_reconciled_to_failed_attempt() {
     .expect("insert attempt");
     sqlx::query(
         "INSERT INTO job_leases \
-         (id, job_id, attempt_id, runner_name, lease_status, generation, lease_expires_at) \
-         VALUES ($1, $2, $3, 'embedded', 'active', 1, now() - interval '1 minute')",
+         (id, job_id, attempt_id, runner_name, lease_status, generation, lease_expires_at, embedded_dispatch) \
+         VALUES ($1, $2, $3, 'embedded', 'active', 1, now() - interval '1 minute', 'pending')",
     )
     .bind(lease_id)
     .bind(job_id)

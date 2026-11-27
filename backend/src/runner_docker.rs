@@ -470,6 +470,21 @@ impl Client {
         Ok(())
     }
 
+    pub(crate) async fn image_build_ended(
+        &self,
+        docker_config: &Path,
+        build_ref: &str,
+        attempt: Uuid,
+        request_sha256: &str,
+    ) -> io::Result<bool> {
+        let result = self.image_build_read(
+            docker_config,
+            &["buildx", "history", "inspect", "--builder", "default", "--format", "json", build_ref],
+        ).await?;
+        self.verify_image_build_daemon(docker_config).await?;
+        build_history_ended(&serde_json::from_str(&result)?, build_ref, attempt, request_sha256)
+    }
+
     pub(crate) fn image_build_command(&self, build: ImageBuildCommand<'_>) -> io::Result<Command> {
         use cicd_domain::image_build::{ImageBuildSpec, valid_commit};
         let ImageBuildSpec { target, .. } = build.spec;
@@ -717,6 +732,78 @@ fn write_private(path: &Path, value: &Value) -> io::Result<()> {
     file.write_all(serde_json::to_string_pretty(value)?.as_bytes())?;
     file.sync_all()?;
     std::fs::rename(temp, path)
+}
+
+fn build_history_ended(value: &Value, build_ref: &str, attempt: Uuid, request: &str) -> io::Result<bool> {
+    let attempt = attempt.to_string();
+    let has_label = |name: &str, expected: &str| {
+        value["Labels"].as_array().is_some_and(|labels| {
+            labels.iter().filter(|label| label["Name"] == name)
+                .map(|label| label["Value"].as_str()).eq([Some(expected)])
+        })
+    };
+    if value["Ref"] != build_ref
+        || !has_label("sdlc.attempt", &attempt)
+        || !has_label("forge.image-build-request", request)
+    {
+        return Err(invalid("BuildKit history differs from the original attempt"));
+    }
+    Ok(matches!(value["Status"].as_str(), Some("completed" | "failed" | "canceled"))
+        && value["CompletedAt"].as_str().is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok()))
+}
+
+fn publish_prepared(
+    directory: &Path,
+    mut manifest: Value,
+    journal: &Value,
+) -> io::Result<()> {
+    let root = directory
+        .parent()
+        .ok_or_else(|| invalid("Compose control root missing"))?;
+    let staging = tempfile::Builder::new()
+        .prefix(".prepare-")
+        .tempdir_in(root)?;
+    literal(&mut manifest);
+    write_private(&staging.path().join("compose.json"), &manifest)?;
+    write_private(&staging.path().join("journal.json"), journal)?;
+    #[cfg(unix)]
+    std::fs::File::open(staging.path())?.sync_all()?;
+    publish_directory(staging.path(), directory)?;
+    #[cfg(unix)]
+    std::fs::File::open(root)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn publish_directory(from: &Path, to: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    // Publishing a fresh attempt must never replace even an empty retained directory.
+    if unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    } == 0
+    {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn publish_directory(_from: &Path, _to: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Compose attempt custody requires Linux",
+    ))
 }
 
 async fn write_private_async(
@@ -1183,12 +1270,10 @@ impl RemoteJob {
         let project = format!("sdlc-build-job-{}", attempt.simple());
         let directory = root.join(&project);
         // A persisted invocation is never replayed, even if no container is currently visible.
-        std::fs::create_dir(&directory)
-            .map_err(|_| invalid("attempt journal exists; reconcile instead of reexecuting"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
+        match std::fs::symlink_metadata(&directory) {
+            Ok(_) => return Err(invalid("attempt journal exists; reconcile instead of reexecuting")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
         }
         let helper = format!("forge-transfer-{attempt}");
         let labels = json!({"sdlc.task": format!("job-{id}"), "sdlc.purpose":"cicd-job", "sdlc.job":id.to_string(), "sdlc.attempt":attempt.to_string(),
@@ -1244,15 +1329,22 @@ impl RemoteJob {
                     ));
                 }
             }
-            job.save_manifest().await?;
-            // Drop may publish cleanup-required only once the manifest exists.
+            let directory = job.directory.clone();
+            let manifest = job.manifest.clone();
+            let journal = job.journal("prepared");
+            let effect = crate::quiescence::enter(false)
+                .map_err(|_| invalid("Forge backup fence held"))?;
+            tokio::task::spawn_blocking(move || {
+                let _effect = effect;
+                publish_prepared(&directory, manifest, &journal)
+            })
+            .await
+            .map_err(|_| invalid("Compose preparation journal write worker failed"))??;
             job.active = true;
-            job.record("prepared").await?;
             if !crate::runner::authorize_embedded_dispatch(
                 pool,
                 lease,
-                crate::config::RunnerMode::Docker,
-                None,
+                crate::runner::EmbeddedDispatch::Docker,
             )
             .await
             .map_err(io::Error::other)?
@@ -1852,7 +1944,10 @@ async fn reconcile_at(
     let entries = std::fs::read_dir(root).map_err(sqlx::Error::Io)?;
     for entry in entries {
         let directory = entry.map_err(sqlx::Error::Io)?.path();
-        if !directory.is_dir() || directory.is_symlink() {
+        if !directory.is_dir() || directory.is_symlink()
+            || !directory.file_name().and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("sdlc-build-job-"))
+        {
             continue;
         }
         let evidence = async {
@@ -1925,11 +2020,14 @@ async fn reconcile_at(
             )));
         }
         let deployment_witness =
-            crate::runner_image_build::workspace_deploy::read_observation(&directory)
-                .await
-                .map_err(|_| {
-                    sqlx::Error::Io(invalid("deployment observation unavailable; dispatch held"))
-                })?;
+            match crate::runner_image_build::workspace_deploy::read_observation(&directory).await {
+                Ok(witness) => witness,
+                Err(error) => {
+                    tracing::warn!(job_id = %id, attempt_id = %attempt, %error,
+                        "Compose deployment observation unavailable; attempt held");
+                    continue;
+                }
+            };
         let mut job = RemoteJob {
             helper: manifest["services"]["transfer"]["container_name"]
                 .as_str()
@@ -2481,6 +2579,46 @@ mod tests {
         std::fs::write(&journal, &without_owner).unwrap();
         reconcile_at(root.path(), &pool, None).await.unwrap();
         assert_eq!(std::fs::read(journal).unwrap(), without_owner);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn publish_prepared_commits_both_files_and_preserves_existing_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("attempt");
+        let manifest = json!({"expression": "$unchanged"});
+        let journal = json!({"manifest": directory.join("compose.json")});
+        std::fs::create_dir(&directory).unwrap();
+        assert!(publish_prepared(&directory, manifest.clone(), &journal).is_err());
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0);
+        std::fs::remove_dir(&directory).unwrap();
+
+        publish_prepared(&directory, manifest, &journal).unwrap();
+        let read = |path| serde_json::from_slice::<Value>(&std::fs::read(directory.join(path)).unwrap()).unwrap();
+        assert_eq!(read("journal.json"), journal);
+        assert_eq!(read("compose.json")["expression"], "$$unchanged");
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn buildkit_stop_requires_exact_terminal_history() {
+        let attempt = Uuid::new_v4();
+        let mut history = json!({
+            "Ref": "original",
+            "Status": "running",
+            "Labels": [
+                {"Name": "sdlc.attempt", "Value": attempt},
+                {"Name": "forge.image-build-request", "Value": "request"}
+            ]
+        });
+        let observed = |record| build_history_ended(record, "original", attempt, "request");
+        assert!(!observed(&history).unwrap());
+        history["Status"] = json!("canceled");
+        assert!(!observed(&history).unwrap());
+        history["CompletedAt"] = json!("2026-11-27T12:00:00Z");
+        assert!(observed(&history).unwrap());
+        history["Labels"][0]["Value"] = json!(Uuid::new_v4());
+        assert!(observed(&history).is_err());
     }
 
     #[tokio::test]

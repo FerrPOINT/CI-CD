@@ -312,7 +312,7 @@ async fn run_inner(
         return Ok(ExecutionOutcome::Held);
     }
     if !retained
-        && !authorize_embedded_dispatch(pool, lease, RunnerMode::Kubernetes, None)
+        && !authorize_embedded_dispatch(pool, lease, EmbeddedDispatch::Kubernetes)
             .await
             .map_err(ApiError::internal)?
     {

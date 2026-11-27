@@ -58,6 +58,13 @@ pub(crate) struct EmbeddedJobLease {
     generation: i64,
 }
 
+pub(crate) enum EmbeddedDispatch<'a> {
+    Docker,
+    ImageBuild,
+    Kubernetes,
+    Host(&'a host::HostIdentity),
+}
+
 #[derive(Clone, Debug)]
 pub struct RuntimeRunnerConfig {
     pub mode: RunnerMode,
@@ -520,13 +527,13 @@ async fn wait_for_embedded_cancellation(pool: &PgPool, lease: &EmbeddedJobLease)
 pub(crate) async fn authorize_embedded_dispatch(
     pool: &PgPool,
     lease: &EmbeddedJobLease,
-    mode: RunnerMode,
-    host_process: Option<&host::HostIdentity>,
+    dispatch: EmbeddedDispatch<'_>,
 ) -> Result<bool, sqlx::Error> {
-    let mode = match mode {
-        RunnerMode::Docker => "docker",
-        RunnerMode::Kubernetes => "kubernetes",
-        RunnerMode::HostShell => "host",
+    let (mode, host_process) = match dispatch {
+        EmbeddedDispatch::Docker => ("docker", None),
+        EmbeddedDispatch::ImageBuild => ("image-build", None),
+        EmbeddedDispatch::Kubernetes => ("kubernetes", None),
+        EmbeddedDispatch::Host(identity) => ("host", Some(identity)),
     };
     let updated = sqlx::query(
         "UPDATE job_leases SET embedded_dispatch=$4, host_process=$5
@@ -629,6 +636,37 @@ async fn reconcile_host_cancellations(
             Ok(false) => {}
             Err(error) => {
                 tracing::warn!(%job, %attempt, %error, "host termination readback unavailable");
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn reconcile_image_build_cancellations(
+    pool: &PgPool,
+    config: &RuntimeRunnerConfig,
+    running: &RunningJobs,
+) -> Result<(), sqlx::Error> {
+    let pending: Vec<(Uuid, Uuid, Uuid, i64)> = sqlx::query_as(
+        "SELECT id,job_id,attempt_id,generation FROM job_leases
+         WHERE embedded_dispatch='image-build' AND lease_status='active'
+           AND cancel_requested_at IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await?;
+    let root = workspace_root(config).join(".compose-control");
+    for (lease, job, attempt, generation) in pending {
+        match crate::runner_image_build::observe_cancellation(&root, job, attempt, lease, generation)
+            .await
+        {
+            Ok(true) => {
+                if confirm_embedded_cancellation(pool, lease, job, attempt, "image-build").await? {
+                    release_recovered_reservation(running, job, attempt).await;
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%job, %attempt, %error, "image build termination unconfirmed");
             }
         }
     }
@@ -1631,22 +1669,23 @@ async fn run_job_inner(
     if task_until.is_some_and(|until| std::time::Instant::now() >= until) {
         return Ok(ExecutionOutcome::Held);
     }
-    let mut host_process = if config.mode == RunnerMode::HostShell {
+    let mut host_process = if config.mode == RunnerMode::HostShell || image_build.is_some() {
         Some(host::HostProcess::prepare(&mut child).map_err(|err| ApiError::internal(err.into()))?)
     } else {
         None
     };
-    if remote_job.is_none()
-        && !authorize_embedded_dispatch(
-            &pool,
-            &lease,
-            config.mode,
-            host_process.as_ref().map(host::HostProcess::identity),
-        )
+    if remote_job.is_none() {
+        let dispatch = if image_build.is_some() {
+            EmbeddedDispatch::ImageBuild
+        } else {
+            EmbeddedDispatch::Host(host_process.as_ref().expect("host execution group").identity())
+        };
+        if !authorize_embedded_dispatch(&pool, &lease, dispatch)
             .await
             .map_err(ApiError::internal)?
-    {
-        return Ok(ExecutionOutcome::Finished);
+        {
+            return Ok(ExecutionOutcome::Finished);
+        }
     }
     if task_until.is_some_and(|until| std::time::Instant::now() >= until) {
         return Ok(ExecutionOutcome::Held);
@@ -2697,6 +2736,9 @@ async fn reconcile_runtime_state_with_config(
     if let Some(running) = running {
         reconcile_undispatched_cancellations(pool, config, running).await?;
         reconcile_host_cancellations(pool, running).await?;
+        if config.mode == RunnerMode::Docker {
+            reconcile_image_build_cancellations(pool, config, running).await?;
+        }
     }
     crate::platform::reconcile_deployment_results(pool, running).await?;
     Ok(())
