@@ -113,14 +113,21 @@ impl PgSyncStore {
         Ok(None)
     }
     pub async fn authorize(&self, id: Uuid, access: Access, write: bool) -> Result<(), Error> {
-        if !self.authorized_repositories(&[id], access, write).await?.contains(&id) {
+        if !self
+            .authorized_repositories(&[id], access, write)
+            .await?
+            .contains(&id)
+        {
             return Err(Error::Forbidden);
         }
         Ok(())
     }
 
     pub async fn authorized_repositories(
-        &self, ids: &[Uuid], access: Access, write: bool,
+        &self,
+        ids: &[Uuid],
+        access: Access,
+        write: bool,
     ) -> Result<HashSet<Uuid>, Error> {
         if access.machine && access.project_id.is_none() {
             return Err(Error::Forbidden);

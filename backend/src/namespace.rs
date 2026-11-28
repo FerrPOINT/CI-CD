@@ -97,7 +97,8 @@ pub(crate) async fn bindings_on<'e>(
         match (registry, space, managed) {
             (None, None, false) => {}
             (Some(registry), Some(space), true) => {
-                let owner = confirm_space_owner(registry, space, row.get("participant_instance_id"))?;
+                let owner =
+                    confirm_space_owner(registry, space, row.get("participant_instance_id"))?;
                 bindings.insert(row.get("id"), owner);
             }
             _ => return Err(ProjectionError::Missing),

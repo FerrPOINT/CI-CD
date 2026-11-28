@@ -82,15 +82,7 @@ pub(crate) async fn save_connection(
     key: Option<Uuid>,
     input: SaveConnection,
 ) -> Result<Connection, RepositorySyncError> {
-    let (access, _) = authorize(
-        ctx.store,
-        ctx.git_root,
-        repository,
-        claims,
-        true,
-        false,
-    )
-    .await?;
+    let (access, _) = authorize(ctx.store, ctx.git_root, repository, claims, true, false).await?;
     let _lease = writable_lease(ctx.admission_pool, repository, permit).await?;
     let mut result = app::save(
         &ctx.store
@@ -116,15 +108,7 @@ pub(crate) async fn check(
     connection: Uuid,
     mut input: CheckConnection,
 ) -> Result<CheckResult, RepositorySyncError> {
-    let (_, repo) = authorize(
-        ctx.store,
-        ctx.git_root,
-        repository,
-        claims,
-        true,
-        false,
-    )
-    .await?;
+    let (_, repo) = authorize(ctx.store, ctx.git_root, repository, claims, true, false).await?;
     input
         .settings
         .validate(ctx.allowed_gitlab_origins)
@@ -137,7 +121,9 @@ pub(crate) async fn check(
         input.token.as_deref(),
     )
     .await?;
-    let storage = repo.storage_name.ok_or(RepositoryAccessError::InvalidMetadata)?;
+    let storage = repo
+        .storage_name
+        .ok_or(RepositoryAccessError::InvalidMetadata)?;
     let _lease = writable_lease(ctx.admission_pool, repository, permit).await?;
     let guard = Arc::new(MutationGuard::acquire(ctx.git_root, repository).await?);
     if let Some(permit) = permit {
@@ -185,20 +171,13 @@ pub(crate) async fn start(
     connection: Uuid,
     key: Option<Uuid>,
 ) -> Result<SyncRun, RepositorySyncError> {
-    let (access, _) = authorize(
-        ctx.store,
-        ctx.git_root,
-        repository,
-        claims,
-        true,
-        false,
-    )
-    .await?;
+    let (access, _) = authorize(ctx.store, ctx.git_root, repository, claims, true, false).await?;
     if !ctx.store.worker_enabled {
         return Err(Error::Unavailable("Исполнитель синхронизации отключён оператором").into());
     }
     let _lease = writable_lease(ctx.admission_pool, repository, permit).await?;
-    Ok(ctx.store
+    Ok(ctx
+        .store
         .enqueue_at(
             repository,
             connection,
@@ -232,14 +211,7 @@ pub(crate) async fn save_schedule(
     defaults: Schedule,
 ) -> Result<ScheduleState, RepositorySyncError> {
     let access = schedule_administrator(claims)?;
-    app::save_schedule(
-        store,
-        require_operation_key(key)?,
-        access,
-        input,
-        defaults,
-    )
-    .await?;
+    app::save_schedule(store, require_operation_key(key)?, access, input, defaults).await?;
     // A replay confirms its original command. The form displays the current policy.
     Ok(store.read_schedule(defaults).await?)
 }
@@ -368,22 +340,32 @@ pub(crate) async fn list(
     let mut repository_ids: Vec<_> = items.iter().map(|item| item.repository_id).collect();
     repository_ids.sort_unstable();
     repository_ids.dedup();
-    let repositories = repository_catalog::get_many_core(pool, git_root, &repository_ids, groups).await?;
+    let repositories =
+        repository_catalog::get_many_core(pool, git_root, &repository_ids, groups).await?;
     let mut writable_ids: Vec<_> = items
         .iter()
-        .filter(|item| item.writable && repositories.get(&item.repository_id).is_some_and(|repo| repo.availability.is_none()))
+        .filter(|item| {
+            item.writable
+                && repositories
+                    .get(&item.repository_id)
+                    .is_some_and(|repo| repo.availability.is_none())
+        })
         .map(|item| item.repository_id)
         .collect();
     writable_ids.sort_unstable();
     writable_ids.dedup();
     let writable = if bearer_token_has_scope(claims, "git:write") {
-        store.authorized_repositories(&writable_ids, access, true)
-            .await.unwrap_or_default()
+        store
+            .authorized_repositories(&writable_ids, access, true)
+            .await
+            .unwrap_or_default()
     } else {
         Default::default()
     };
     for item in &mut items {
-        let repo = repositories.get(&item.repository_id).ok_or(Error::NotFound)?;
+        let repo = repositories
+            .get(&item.repository_id)
+            .ok_or(Error::NotFound)?;
         item.can_manage_protected_branch_updates = access.can_manage_protected_branch_updates();
         item.writable = item.writable && writable.contains(&item.repository_id);
         if repo.availability.is_some() {

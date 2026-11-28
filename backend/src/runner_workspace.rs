@@ -337,12 +337,18 @@ impl OwnedWorkspace {
         let prefix = format!("attempt-{attempt}-{generation}-");
         let mut workspace = None;
         for (index, entry) in fs::read_dir(root)?.enumerate() {
-            ensure!(index < MAX_INVENTORY_ENTRIES, "workspace inventory exceeds safety limit");
+            ensure!(
+                index < MAX_INVENTORY_ENTRIES,
+                "workspace inventory exceeds safety limit"
+            );
             let entry = entry?;
             let name = entry.file_name();
             let name = name.to_str().context("invalid workspace directory name")?;
             if name.starts_with(&prefix) {
-                ensure!(workspace.is_none(), "duplicate workspace for the original attempt");
+                ensure!(
+                    workspace.is_none(),
+                    "duplicate workspace for the original attempt"
+                );
                 let found = Self::reopen(root, name)?;
                 found.verify_identity(attempt, lease, generation)?;
                 workspace = Some(found);

@@ -958,7 +958,9 @@ pub(crate) async fn get_core(
     id: Uuid,
     groups: Option<&[Uuid]>,
 ) -> Result<Option<CatalogRepository>, RepositoryAccessError> {
-    Ok(get_many_core(pool, git_root, &[id], groups).await?.remove(&id))
+    Ok(get_many_core(pool, git_root, &[id], groups)
+        .await?
+        .remove(&id))
 }
 
 pub(crate) async fn get_many_core(
@@ -991,7 +993,10 @@ pub(crate) async fn get_many_core(
         .map(serde_json::from_value)
         .collect::<Result<_, _>>()
         .map_err(|_| RepositoryAccessError::InvalidMetadata)?;
-    let mut group_ids: Vec<_> = repositories.iter().filter_map(|repo| repo.group_id).collect();
+    let mut group_ids: Vec<_> = repositories
+        .iter()
+        .filter_map(|repo| repo.group_id)
+        .collect();
     group_ids.sort_unstable();
     group_ids.dedup();
     crate::namespace::bindings_on(pool, &group_ids).await?;
@@ -1009,7 +1014,10 @@ pub(crate) async fn get_many_core(
             None
         };
     }
-    Ok(repositories.into_iter().map(|repo| (repo.id, repo)).collect())
+    Ok(repositories
+        .into_iter()
+        .map(|repo| (repo.id, repo))
+        .collect())
 }
 
 async fn check_availability(git_root: &std::path::Path, repository: &mut CatalogRepository) {

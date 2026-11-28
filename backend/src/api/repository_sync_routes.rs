@@ -334,8 +334,13 @@ pub(crate) async fn save_schedule(
 ) -> Result<Json<ScheduleStatus>, ApiError> {
     let claims = claims.ok_or_else(ApiError::forbidden)?.0;
     let policy = sync::save_schedule(
-        &store(&state)?, &claims, operation_key(&headers), input, schedule_defaults(&state),
-    ).await?;
+        &store(&state)?,
+        &claims,
+        operation_key(&headers),
+        input,
+        schedule_defaults(&state),
+    )
+    .await?;
     Ok(Json(schedule_status(&state, policy)))
 }
 

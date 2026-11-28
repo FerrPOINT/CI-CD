@@ -1955,18 +1955,20 @@ impl Drop for RemoteJob {
 pub(crate) async fn reconcile(
     pool: &sqlx::PgPool,
     running: Option<&crate::runner::RunningJobs>,
+    keep_workspace: bool,
 ) -> Result<(), sqlx::Error> {
     let root = PathBuf::from(
         std::env::var("CICD_RUNNER_WORKSPACE_ROOT").unwrap_or_else(|_| "/workspaces".into()),
     )
     .join(".compose-control");
-    reconcile_at(&root, pool, running).await
+    reconcile_at(&root, pool, running, keep_workspace).await
 }
 
 async fn reconcile_at(
     root: &Path,
     pool: &sqlx::PgPool,
     running: Option<&crate::runner::RunningJobs>,
+    keep_workspace: bool,
 ) -> Result<(), sqlx::Error> {
     let mut entries = match tokio::fs::read_dir(root).await {
         Ok(entries) => entries,
@@ -2086,22 +2088,31 @@ async fn reconcile_at(
             .bind(attempt).bind(id).execute(&mut *tx).await?;
         let stage: Option<Uuid> = sqlx::query_scalar("UPDATE jobs SET status='failed', finished_at=COALESCE(finished_at,now()) WHERE id=$1 AND status IN ('queued','running') AND EXISTS (SELECT 1 FROM job_queue WHERE job_id=$1 AND attempt_id=$2) RETURNING stage_id")
             .bind(id).bind(attempt).fetch_optional(&mut *tx).await?;
-        sqlx::query("UPDATE job_leases SET
+        let recovered: Option<(Uuid, i64, Option<String>, bool)> = sqlx::query_as("UPDATE job_leases SET
             lease_status=CASE WHEN cancel_requested_at IS NULL AND lease_status='active' THEN 'completed' ELSE 'canceled' END,
             terminal_status=CASE WHEN cancel_requested_at IS NULL AND lease_status='active' THEN 'failed' ELSE 'canceled' END,
             completed_at=COALESCE(completed_at,now()),
-            acknowledged_at=CASE WHEN cancel_requested_at IS NOT NULL OR lease_status='canceled'
-                THEN COALESCE(acknowledged_at,now()) ELSE acknowledged_at END,
-            completion_received_at=CASE WHEN cancel_requested_at IS NOT NULL OR lease_status='canceled'
-                THEN COALESCE(completion_received_at,now()) ELSE completion_received_at END,
             error_tail=COALESCE(error_tail,'runner interrupted; explicit retry required')
-            WHERE attempt_id=$1 AND job_id=$2 AND runner_id IS NULL AND lease_status IN ('active','canceled')")
-            .bind(attempt).bind(id).execute(&mut *tx).await?;
+            WHERE attempt_id=$1 AND job_id=$2 AND runner_id IS NULL AND lease_status IN ('active','canceled')
+            RETURNING id,generation,embedded_dispatch,
+                      (lease_status='canceled' AND cancel_requested_at IS NOT NULL)")
+            .bind(attempt).bind(id).fetch_optional(&mut *tx).await?;
         sqlx::query("UPDATE job_queue SET state='completed', completed_at=COALESCE(completed_at,now()), updated_at=now() WHERE attempt_id=$1 AND state IN ('queued','leased')")
             .bind(attempt).execute(&mut *tx).await?;
         tx.commit().await?;
         if let Some(stage) = stage {
             crate::execution::pipeline_status::refresh(pool, stage).await?;
+        }
+        if let Some((lease_id, generation, dispatch, true)) = recovered {
+            let dispatch = dispatch
+                .ok_or_else(|| sqlx::Error::Io(invalid("Compose dispatch scope missing")))?;
+            let workspace = root
+                .parent()
+                .ok_or_else(|| sqlx::Error::Io(invalid("Compose workspace root missing")))?;
+            let lease = crate::runner::EmbeddedJobLease::from_identity(lease_id, attempt, generation);
+            if !crate::runner::confirm_embedded_cancellation(pool, workspace.to_path_buf(), keep_workspace, &lease, id, &dispatch).await? {
+                continue;
+            }
         }
         if let Err(error) = job.cleanup(pool).await {
             tracing::warn!(job_id=%id, attempt_id=%attempt, %error, "Compose cleanup still held");
@@ -2578,7 +2589,7 @@ mod tests {
         let pool = sqlx::PgPool::connect_lazy("postgres://unused@localhost/unused").unwrap();
         pool.close().await;
 
-        reconcile_at(root.path(), &pool, None).await.unwrap();
+        reconcile_at(root.path(), &pool, None, false).await.unwrap();
         assert!(
             retry_unconfirmed_at(root.path(), job, attempt, "daemon", "control")
                 .await
@@ -2603,7 +2614,7 @@ mod tests {
         }))
         .unwrap();
         std::fs::write(&journal, &without_owner).unwrap();
-        reconcile_at(root.path(), &pool, None).await.unwrap();
+        reconcile_at(root.path(), &pool, None, false).await.unwrap();
         assert_eq!(std::fs::read(journal).unwrap(), without_owner);
     }
 

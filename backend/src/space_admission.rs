@@ -554,9 +554,7 @@ impl RepositoryWrite {
                 && s.revision == revision
                 && s.state == SpaceState::Active
         }) {
-            return Err(CatalogError::Unavailable(
-                "space_projection_revision_stale",
-            ));
+            return Err(CatalogError::Unavailable("space_projection_revision_stale"));
         }
         self.require()?;
         Ok(username)
@@ -600,7 +598,11 @@ impl RepositoryWrite {
     }
 }
 pub(crate) fn require_write(permit: Option<&RepositoryWrite>) -> Result<(), ApiError> {
-    permit.map(RepositoryWrite::require).transpose().map(|_| ()).map_err(ApiError::from)
+    permit
+        .map(RepositoryWrite::require)
+        .transpose()
+        .map(|_| ())
+        .map_err(ApiError::from)
 }
 
 /// Match the framework route, then use the same decoded params as the handler.
