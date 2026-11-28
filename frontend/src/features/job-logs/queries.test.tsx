@@ -50,3 +50,47 @@ it.each([1, 10])('refreshes only the cursor after the newest log with %i pages c
   unmount()
   client.clear()
 })
+
+it('reads every final page while preserving the loaded history', async () => {
+  const request = vi.mocked(api)
+  request.mockReset()
+  let newest = 100
+  request.mockImplementation(async (path) => {
+    const query = new URL(path, 'http://forge.test').searchParams
+    const before = Number(query.get('before'))
+    if (before) {
+      const sequence = before === 2_147_483_647 ? newest : before - 1
+      return { items: [{ sequence }], next_after: sequence, has_more_before: true }
+    }
+    const after = Number(query.get('after'))
+    const end = Math.min(newest, after + 200)
+    return {
+      items: Array.from({ length: end - after }, (_, index) => ({ sequence: after + index + 1 })),
+      next_after: end < newest ? end : null,
+      has_more_before: false,
+    }
+  })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const wrapper = ({ children }: PropsWithChildren) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  )
+  const { result, rerender, unmount } = renderHook(
+    ({ live }) => useJobLogPages('job', 'attempt', '', live),
+    { wrapper, initialProps: { live: true } },
+  )
+  await waitFor(() => expect(result.current.isSuccess).toBe(true))
+  await act(async () => { await result.current.fetchNextPage() })
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  request.mockClear()
+  newest = 550
+  rerender({ live: false })
+  await waitFor(() => expect(result.current.data?.pages[0].items.at(-1)?.sequence).toBe(550))
+  expect(result.current.data?.pages[1].items).toEqual([{ sequence: 99 }])
+  expect(request.mock.calls.map(([path]) => new URL(path, 'http://forge.test').search)).toEqual([
+    '?limit=200&after=100',
+    '?limit=200&after=300',
+    '?limit=200&after=500',
+  ])
+  unmount()
+  client.clear()
+})

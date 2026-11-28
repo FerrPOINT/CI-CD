@@ -65,39 +65,48 @@ export function useJobLogPages(
     refetchInterval: live ? 5000 : false,
     queryFn: async ({ signal }) => {
       type LogPages = InfiniteData<JobLogPage, JobLogPageCursor>
-      const history = client.getQueryData<LogPages>(queryKey)
-      const page = tailMode ? history?.pages[0] : history?.pages.at(-1)
-      if (!page || (!tailMode && page.next_after != null)) return null
-      const after = page.items.at(-1)?.sequence ?? 0
-      const latest = await readLogPage(jobId, attemptId, search, { after }, signal)
-      if (!signal.aborted && latest.items.length > 0) {
-        client.setQueryData<LogPages>(queryKey, (current) => {
-          if (!current || client.getQueryState(queryKey)?.fetchStatus !== 'idle') return current
-          const index = tailMode ? 0 : current.pages.length - 1
-          const tail = current.pages[index]
-          if (!tail || (!tailMode && tail.next_after != null)) return current
-          const last = tail.items.at(-1)?.sequence ?? 0
-          const added = latest.items.filter((line) => line.sequence > last)
-          if (added.length === 0) return current
-          const updated = current.pages.slice()
-          updated[index] = {
-            ...tail,
-            items: [...tail.items, ...added],
-            next_after: tailMode ? tail.next_after : latest.next_after,
-          }
-          return { ...current, pages: updated }
-        })
+      const pageAtCursor = (history: LogPages | undefined) =>
+        tailMode ? history?.pages[0] : history?.pages.at(-1)
+      for (;;) {
+        if (client.getQueryState(queryKey)?.fetchStatus !== 'idle') return 'deferred'
+        const page = pageAtCursor(client.getQueryData<LogPages>(queryKey))
+        if (!page || (!tailMode && page.next_after != null)) return null
+        const after = page.items.at(-1)?.sequence ?? 0
+        const latest = await readLogPage(jobId, attemptId, search, { after }, signal)
+        if (signal.aborted || latest.items.length === 0) return null
+        if (client.getQueryState(queryKey)?.fetchStatus !== 'idle') return 'deferred'
+        const current = client.getQueryData<LogPages>(queryKey)
+        const tail = pageAtCursor(current)
+        if (!current || !tail || (!tailMode && tail.next_after != null)) return null
+        const last = tail.items.at(-1)?.sequence ?? 0
+        const added = latest.items.filter((line) => line.sequence > last)
+        if (added.length === 0) return null
+        const updated = current.pages.slice()
+        updated[tailMode ? 0 : updated.length - 1] = {
+          ...tail,
+          items: [...tail.items, ...added],
+          next_after: tailMode ? tail.next_after : latest.next_after,
+        }
+        client.setQueryData<LogPages>(queryKey, { ...current, pages: updated })
+        if (!tailMode || latest.next_after == null) return null
       }
-      return null
     },
   })
   const liveAttempt = useRef<string | undefined>(undefined)
   const liveKey = attemptId ? JSON.stringify([jobId, attemptId, search]) : undefined
   const refresh = updates.refetch
   useEffect(() => {
-    if (!live && liveKey && liveAttempt.current === liveKey) void refresh({ cancelRefetch: false })
-    liveAttempt.current = live ? liveKey : undefined
-  }, [live, liveKey, refresh])
+    if (live || liveAttempt.current !== liveKey) {
+      liveAttempt.current = live ? liveKey : undefined
+      return
+    }
+    if (!liveKey || !pages.isSuccess || pages.isFetching) return
+    let active = true
+    void refresh({ cancelRefetch: false }).then((result) => {
+      if (active && result.data !== 'deferred') liveAttempt.current = undefined
+    })
+    return () => { active = false }
+  }, [live, liveKey, pages.isFetching, pages.isSuccess, refresh])
   return { ...pages, isRefetchError: pages.isRefetchError || (live && updates.isError) }
 }
 
