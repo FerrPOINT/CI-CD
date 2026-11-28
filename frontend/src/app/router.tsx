@@ -13,13 +13,13 @@ import { AuthProvider } from "@/shared/auth/auth-provider";
 import { ProtectedRoute } from "@/shared/auth/protected-route";
 
 const RepositorySyncsPage = lazy(() =>
-  import("@/features/repository-sync").then((m) => ({
-    default: m.RepositorySyncsPage,
+  import("@/pages/repository-syncs").then((m) => ({
+    default: m.RepositorySyncsRoute,
   })),
 );
 const RepositorySyncPage = lazy(() =>
-  import("@/features/repository-sync").then((m) => ({
-    default: m.RepositorySyncPage,
+  import("@/pages/repository-syncs").then((m) => ({
+    default: m.RepositorySyncRoute,
   })),
 );
 

@@ -58,7 +58,7 @@ export default tseslint.config(
     rules: {
       'no-restricted-imports': ['error', {
         patterns: [{
-          regex: '^(?:@/|(?:\\.\\./)+)(?:app|pages)(?:/|$)',
+          regex: '^(?:@/|(?:\\.\\./)+)(?:app|pages|widgets)(?:/|$)',
           message: 'Keep route composition in app or pages.',
         }],
       }],

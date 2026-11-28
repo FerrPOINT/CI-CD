@@ -21,7 +21,7 @@ import {
   NamespaceLink as Link,
   usePlatformServices,
 } from "@pdlc/ui/ui";
-import { transportViewSelection, useViewSearch } from "@pdlc/ui/lib";
+import { transportViewSelection, useViewSearch, type NamespaceLocation } from "@pdlc/ui/lib";
 import { ApiError } from "@/api/client";
 import {
   developmentWorkspaces as service,
@@ -32,7 +32,6 @@ import {
   type WorkspaceTrackerProject,
 } from "@/api/development-workspaces";
 import { useOffsetResults } from "@/shared/lib/offset-results";
-import { useNamespaceRef } from "@/widgets/namespace-context";
 
 const stateNames: Record<string, string> = {
   unprepared: "Не подготовлено",
@@ -63,8 +62,7 @@ const records = (value: unknown) =>
 const active = (state?: string) =>
   !!state && ["queued", "running", "unknown"].includes(state);
 
-export function DevelopmentWorkspacesPage() {
-  const { ref } = useNamespaceRef();
+export function DevelopmentWorkspacesPage({ namespace: ref }: { namespace: NamespaceLocation }) {
   const [params, setParams] = useSearchParams();
   const project = params.get("workspace_configuration") ?? "";
   const selected = params.get("development_workspace") ?? "";
@@ -76,12 +74,10 @@ export function DevelopmentWorkspacesPage() {
   const [configOffset, setConfigOffset] = useState(0);
   const configurations = useQuery({
     queryKey: keys.configurations(ref, search, configOffset),
-    enabled: !!ref,
     queryFn: ({ signal }) =>
-      service.configurations(ref!, search, configOffset, signal),
+      service.configurations(ref, search, configOffset, signal),
   });
   const onlyConfigurationId =
-    ref &&
     !search &&
     configOffset === 0 &&
     configurations.isSuccess &&
@@ -114,7 +110,6 @@ export function DevelopmentWorkspacesPage() {
     retry: false,
   });
   const correctProject =
-    !!ref &&
     !configuration.isError &&
     !repository.isError &&
     repository.data?.namespace?.namespace_id === ref.namespace_id &&

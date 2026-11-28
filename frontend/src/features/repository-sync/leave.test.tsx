@@ -18,7 +18,8 @@ import {
   type SyncConnection,
   type SyncRun,
 } from './api'
-import { RepositorySyncPage, RepositorySyncEditor } from './index'
+import { RepositorySyncEditor } from './index'
+import { RepositorySyncRoute } from '@/pages/repository-syncs'
 import '@/shared/i18n/config'
 
 const original: SyncConnection = {
@@ -126,7 +127,7 @@ function mount(
                 }
               />
             ) : (
-              <RepositorySyncPage />
+              <RepositorySyncRoute />
             )}
           </>
         ),

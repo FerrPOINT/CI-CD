@@ -45,7 +45,7 @@ import {
   FormField,
   UnsavedChangesGuard,
 } from "@pdlc/ui/ui";
-import { resolveNamespaceLocation, withNamespaceLocation } from "@pdlc/ui/lib";
+import { resolveNamespaceLocation, withNamespaceLocation, type NamespaceLocation } from "@pdlc/ui/lib";
 import { api, ApiError } from "@/api/client";
 import { useViewSearch } from "@pdlc/ui/lib";
 import {
@@ -56,7 +56,6 @@ import {
   type SyncSettings,
 } from "./api";
 import type { components } from "@/api/schema";
-import { useNamespaceRef } from "@/widgets/namespace-context";
 
 const modes = [
   {
@@ -141,13 +140,14 @@ function syncRange({ offset, size, total }: { offset: number; size: number; tota
 export function RepositorySyncsPage({
   groupId,
   repositoryId,
+  malformed,
 }: {
   groupId?: string;
   repositoryId?: string;
+  malformed: boolean;
 }) {
   const [params, setParams] = useSearchParams();
   const view = useViewSearch();
-  const { malformed } = useNamespaceRef();
   const [adding, setAdding] = useState(false);
   const [selection, setSelection] = useState("");
   const [newConnection, setNewConnection] = useState(() => crypto.randomUUID());
@@ -521,23 +521,27 @@ export function RepositorySyncsPage({
   );
 }
 
-export function RepositorySyncPage() {
+type RepositorySyncScope = {
+  ref: NamespaceLocation | null;
+  malformed: boolean;
+};
+
+export function RepositorySyncPage({ scope }: { scope: RepositorySyncScope }) {
   const { id = "" } = useParams();
   const [params] = useSearchParams();
   // Old explicit tab links still target the original connection. The repository
   // entry itself opens the complete server-paged list, never an arbitrary first row.
   return params.has("connection_id") || params.has("tab") ? (
-    <RepositorySyncDetail />
+    <RepositorySyncDetail scope={scope} />
   ) : (
-    <RepositorySyncsPage repositoryId={id} />
+    <RepositorySyncsPage repositoryId={id} malformed={scope.malformed} />
   );
 }
 
-function RepositorySyncDetail() {
+function RepositorySyncDetail({ scope: { ref, malformed } }: { scope: RepositorySyncScope }) {
   const { id = "" } = useParams();
   const [params] = useSearchParams();
   const connectionId = params.get("connection_id") ?? id;
-  const { ref, malformed } = useNamespaceRef();
   const connection = useQuery({
     queryKey: ["repository-sync", id, connectionId],
     enabled: !malformed,

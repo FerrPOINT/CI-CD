@@ -47,9 +47,6 @@ const context = vi.hoisted(() => ({
   malformed: false,
 }))
 
-vi.mock('@/widgets/namespace-context', () => ({
-  useNamespaceRef: () => context,
-}))
 const connection: SyncConnection = {
   id: 'repo',
   repository_id: 'repo',
@@ -130,7 +127,7 @@ describe('production repository synchronization', () => {
     vi.spyOn(repositorySync,'list').mockResolvedValue({items:[connection,second],total:2})
     const get=vi.spyOn(repositorySync,'get').mockImplementation(async (_repository,_signal,id) => id===second.id?second:connection)
     const runs=vi.spyOn(repositorySync,'runs').mockResolvedValue({items:[],total:0})
-    mount(<Routes><Route path="/repository-syncs" element={<RepositorySyncsPage/>}/><Route path="/catalog/repositories/:id/sync" element={<RepositorySyncPage/>}/></Routes>,'/repository-syncs?view_projects=none')
+    mount(<Routes><Route path="/repository-syncs" element={<RepositorySyncsPage malformed={context.malformed}/>}/><Route path="/catalog/repositories/:id/sync" element={<RepositorySyncPage scope={context}/>}/></Routes>,'/repository-syncs?view_projects=none')
     const links=await screen.findAllByRole('link',{name:connection.repository_name})
     expect(links).toHaveLength(2)
     expect(links.map(link=>new URL(link.getAttribute('href')!,'https://fixture.invalid').searchParams.get('connection_id'))).toEqual([connection.id,second.id])
@@ -142,7 +139,7 @@ describe('production repository synchronization', () => {
   })
   it('lists existing repository connections and allocates a stable UUID for an additional one', async () => {
     const list=vi.spyOn(repositorySync,'list').mockResolvedValue({items:[connection],total:1})
-    mount(<Routes><Route path="/catalog/repositories/:id/sync" element={<RepositorySyncPage/>}/></Routes>,'/catalog/repositories/repo/sync?view_projects=none')
+    mount(<Routes><Route path="/catalog/repositories/:id/sync" element={<RepositorySyncPage scope={context}/>}/></Routes>,'/catalog/repositories/repo/sync?view_projects=none')
     await screen.findByRole('link',{name:connection.repository_name})
     expect(list.mock.calls[0][0].get('repository_id')).toBe('repo')
     const link=screen.getByRole('link',{name:'Добавить синхронизацию'})
@@ -178,8 +175,8 @@ describe('production repository synchronization', () => {
       .mockRejectedValueOnce(new ApiError({ kind: 'network', message: 'Failed to fetch' }))
       .mockResolvedValueOnce({ ...second, version: 2 })
     mount(<Routes>
-      <Route path="/repository-syncs" element={<RepositorySyncsPage />} />
-      <Route path="/catalog/repositories/:id/sync" element={<RepositorySyncPage />} />
+      <Route path="/repository-syncs" element={<RepositorySyncsPage malformed={context.malformed} />} />
+      <Route path="/catalog/repositories/:id/sync" element={<RepositorySyncPage scope={context} />} />
     </Routes>, '/catalog/repositories/repo/sync?view_projects=none&connection_id=repo')
     fireEvent.change(await screen.findByLabelText('Токен доступа'), { target: { value: 'fixture-first-connection-token' } })
     fireEvent.change(screen.getByLabelText('Владелец / репозиторий'), { target: { value: 'team/unsaved-first' } })
@@ -243,7 +240,7 @@ describe('production repository synchronization', () => {
     'normalizes invalid list offset %s before requesting data',
     async (offset) => {
       const list = vi.spyOn(repositorySync, 'list').mockResolvedValue({ items: [], total: 0 })
-      mount(<RepositorySyncsPage />, `/repository-syncs?offset=${offset}&provider=github&search=service`)
+      mount(<RepositorySyncsPage malformed={context.malformed} />, `/repository-syncs?offset=${offset}&provider=github&search=service`)
       await screen.findByRole('navigation', { name: 'Синхронизации репозиториев' })
       expect(list.mock.calls[0][0].get('offset')).toBe('0')
       expect(list.mock.calls[0][0].get('provider')).toBe('github')
@@ -256,7 +253,7 @@ describe('production repository synchronization', () => {
     async (offset) => {
       vi.spyOn(repositorySync, 'list').mockResolvedValue({ items: [], total: 0 })
       const catalog = vi.spyOn(apiClient, 'api').mockResolvedValue({ items: [], total: 0 })
-      mount(<RepositorySyncsPage />, `/repository-syncs?select_offset=${offset}&select_search=service`)
+      mount(<RepositorySyncsPage malformed={context.malformed} />, `/repository-syncs?select_offset=${offset}&select_search=service`)
       fireEvent.click(screen.getByRole('button', { name: 'Добавить синхронизацию' }))
       await screen.findByRole('navigation', { name: 'Доступные репозитории' })
       const query = new URL(catalog.mock.calls[0][0], 'https://unit.invalid').searchParams
@@ -280,7 +277,7 @@ describe('production repository synchronization', () => {
   it('preserves an unaligned catalog offset and advances only that pager', async () => {
     vi.spyOn(repositorySync, 'list').mockResolvedValue({ items: [], total: 55 })
     const catalog = vi.spyOn(apiClient, 'api').mockResolvedValue({ items: [], total: 55 })
-    mount(<RepositorySyncsPage />, '/repository-syncs?offset=15&select_offset=15&select_search=service')
+    mount(<RepositorySyncsPage malformed={context.malformed} />, '/repository-syncs?offset=15&select_offset=15&select_search=service')
     fireEvent.click(screen.getByRole('button', { name: 'Добавить синхронизацию' }))
     const nav = await screen.findByRole('navigation', { name: 'Доступные репозитории' })
     expect(new URL(catalog.mock.calls[0][0], 'https://unit.invalid').searchParams.get('offset')).toBe('15')
@@ -308,7 +305,7 @@ describe('production repository synchronization', () => {
   })
   it('keeps owner filters and the current result scope when shared navigation requests the next range', async () => {
     const list = vi.spyOn(repositorySync, 'list').mockResolvedValue({ items: [connection], total: 55 })
-    mount(<RepositorySyncsPage />, '/repository-syncs?provider=github&offset=15&search=service')
+    mount(<RepositorySyncsPage malformed={context.malformed} />, '/repository-syncs?provider=github&offset=15&search=service')
     await screen.findByRole('link', { name: 'platform/service' })
     fireEvent.click(screen.getByRole('button', { name: 'Далее' }))
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2))
@@ -348,7 +345,7 @@ describe('production repository synchronization', () => {
       .mockResolvedValueOnce(pages[0]).mockResolvedValueOnce(pages[1]).mockResolvedValueOnce(pages[2])
     const save = vi.spyOn(repositorySync, 'save')
     const start = vi.spyOn(repositorySync, 'start')
-    mount(<RepositorySyncsPage groupId={all ? undefined : groupB} />,
+    mount(<RepositorySyncsPage malformed={context.malformed} groupId={all ? undefined : groupB} />,
       `/repository-syncs?provider=github${all ? '&view_projects=none' : `&registry_instance_id=${registry}&namespace_id=${namespaceB}`}`)
     await screen.findByText(/Синхронизации не найдены/)
     expect(catalog).not.toHaveBeenCalled()
@@ -499,7 +496,7 @@ describe('production repository synchronization', () => {
       .mockRejectedValue(new ApiError({ kind: 'network', message: 'Failed to fetch' }))
     const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(<QueryClientProvider client={cache}><DataRouter initialEntries={['/catalog/repositories/repo/sync?connection_id=repo']}>
-      <Routes><Route path="/catalog/repositories/:id/sync" element={<RepositorySyncPage />} /></Routes>
+      <Routes><Route path="/catalog/repositories/:id/sync" element={<RepositorySyncPage scope={context} />} /></Routes>
     </DataRouter></QueryClientProvider>)
     const input = await screen.findByLabelText('Владелец / репозиторий')
     fireEvent.change(input, { target: { value: 'team/unsaved' } })
@@ -512,7 +509,7 @@ describe('production repository synchronization', () => {
   })
   it('resets server pagination when changing provider while retaining the search', async () => {
     const list = vi.spyOn(repositorySync, 'list').mockResolvedValue({ items: [], total: 0 })
-    mount(<RepositorySyncsPage />, '/repository-syncs?view_projects=none&search=service&offset=40')
+    mount(<RepositorySyncsPage malformed={context.malformed} />, '/repository-syncs?view_projects=none&search=service&offset=40')
     await screen.findByText(/Синхронизации не найдены/)
     await choose('Провайдер', 'Свой GitLab')
     await waitFor(() => expect(list.mock.lastCall?.[0].get('provider')).toBe('gitlab'))
@@ -530,7 +527,7 @@ describe('production repository synchronization', () => {
         settings: { ...connection.settings, provider: 'gitlab' as const, instance_url: 'https://fixture-gitlab.invalid' },
       })) }
     })
-    mount(<><RepositorySyncsPage groupId={group} /><RouterLocation /></>,
+    mount(<><RepositorySyncsPage malformed={context.malformed} groupId={group} /><RouterLocation /></>,
       '/repository-syncs?provider=gitlab&state=conflict&search=service')
     const url = () => new URL(screen.getByTestId('router-location').textContent!, 'https://fixture-forge.invalid').searchParams
     const expectQuery = async (offset: string | null, search: string | null, state: string | null) => {
@@ -747,7 +744,7 @@ describe('production repository synchronization', () => {
         total: 1,
       })
     mount(
-      <RepositorySyncsPage />,
+      <RepositorySyncsPage malformed={context.malformed} />,
       '/repository-syncs?view_projects=none&search=service',
     )
     const link = await screen.findByRole('link', { name: 'platform/service' })
@@ -772,7 +769,7 @@ describe('production repository synchronization', () => {
       <Routes>
         <Route
           path="/catalog/repositories/:id/sync"
-          element={<RepositorySyncPage />}
+          element={<RepositorySyncPage scope={context} />}
         />
       </Routes>,
       '/catalog/repositories/repo/sync?connection_id=repo',
@@ -1104,7 +1101,7 @@ describe('production repository synchronization', () => {
       .spyOn(repositorySync, 'list')
       .mockRejectedValue(new ApiError({ kind: 'network', message: 'offline' }))
     mount(
-      <RepositorySyncsPage />,
+      <RepositorySyncsPage malformed={context.malformed} />,
       '/repository-syncs?provider=github&state=conflict&offset=20&search=service',
     )
     await screen.findByRole('alert')

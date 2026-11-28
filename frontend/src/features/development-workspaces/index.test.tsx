@@ -26,9 +26,6 @@ const context = vi.hoisted(() => ({
     namespace_id: "22222222-2222-4222-8222-222222222222",
   },
 }));
-vi.mock("@/widgets/namespace-context", () => ({
-  useNamespaceRef: () => context,
-}));
 vi.mock("@pdlc/ui/ui", async () => ({
   ...(await vi.importActual<typeof import("@pdlc/ui/ui")>("@pdlc/ui/ui")),
   usePlatformServices: () => ({
@@ -150,7 +147,7 @@ function mount(
   return render(
     <QueryClientProvider client={cache}>
       <MemoryRouter initialEntries={[entry]}>
-        <DevelopmentWorkspacesPage />
+        <DevelopmentWorkspacesPage namespace={context.ref} />
       </MemoryRouter>
     </QueryClientProvider>,
   );

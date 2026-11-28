@@ -118,9 +118,9 @@ export function WorkspacePage() {
           writable={data.state === "active"}
         />
       ) : section === "syncs" ? (
-        <RepositorySyncsPage groupId={data.group_id} />
+        <RepositorySyncsPage groupId={data.group_id} malformed={malformed} />
       ) : section === "development-workspaces" ? (
-        <DevelopmentWorkspacesPage key={workspaceKey(ref)} />
+        <DevelopmentWorkspacesPage key={workspaceKey(ref)} namespace={ref} />
       ) : section === "pipelines" ? (
         <ExecutionList key={workspaceKey(ref) + section} namespace={ref} />
       ) : section === "deployments" ? (
