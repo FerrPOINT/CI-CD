@@ -11,7 +11,7 @@ use pdlc_shared::{
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use uuid::Uuid;
 
 pub(crate) fn catalog_database_error(error: sqlx::Error) -> ApiError {
@@ -958,28 +958,58 @@ pub(crate) async fn get_core(
     id: Uuid,
     groups: Option<&[Uuid]>,
 ) -> Result<Option<CatalogRepository>, RepositoryAccessError> {
-    let value: Option<serde_json::Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',r.id,'group_id',r.group_id,'slug',r.slug,'kind',r.kind,'ready',r.ready,'external_url',r.external_url,'provider_refs',r.provider_refs,'public_name',COALESCE(g.slug||'/'||r.slug,r.slug),'storage_name',r.storage_name,'visibility',s.visibility,'namespace',CASE WHEN c.space_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',c.registry_instance_id,'namespace_id',c.space_id) ELSE NULL END,'state',c.state) FROM repository_catalog r JOIN repositories s ON s.id=r.id LEFT JOIN git_groups g ON g.id=r.group_id LEFT JOIN forge_space_catalog c ON c.group_id=r.group_id WHERE r.id=$1 AND ($2::uuid[] IS NULL OR r.group_id=ANY($2))").bind(id).bind(groups).fetch_optional(pool).await?;
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    let mut repository: CatalogRepository = serde_json::from_value(value)
-        .map_err(|_| RepositoryAccessError::InvalidMetadata)?;
-    if let Some(group) = repository.group_id {
-        crate::namespace::binding(pool, group).await?;
+    Ok(get_many_core(pool, git_root, &[id], groups).await?.remove(&id))
+}
+
+pub(crate) async fn get_many_core(
+    pool: &PgPool,
+    git_root: &std::path::Path,
+    ids: &[Uuid],
+    groups: Option<&[Uuid]>,
+) -> Result<HashMap<Uuid, CatalogRepository>, RepositoryAccessError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
     }
-    check_availability(git_root, &mut repository).await;
-    repository.clone_url = if repository.kind == "external" {
-        repository.external_url.clone()
-    } else if repository.group_id.is_some() {
-        let (group, slug) = repository
-            .public_name
-            .split_once('/')
-            .ok_or(RepositoryAccessError::InvalidMetadata)?;
-        Some(public_git_url(group, slug)?)
-    } else {
-        None
-    };
-    Ok(Some(repository))
+    let values: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+           'id',r.id,'group_id',r.group_id,'slug',r.slug,'kind',r.kind,'ready',r.ready,
+           'external_url',r.external_url,'provider_refs',r.provider_refs,
+           'public_name',COALESCE(g.slug||'/'||r.slug,r.slug),'storage_name',r.storage_name,
+           'visibility',s.visibility,'namespace',CASE WHEN c.space_id IS NOT NULL
+             THEN jsonb_build_object('registry_instance_id',c.registry_instance_id,'namespace_id',c.space_id)
+             ELSE NULL END,'state',c.state)
+         FROM repository_catalog r JOIN repositories s ON s.id=r.id
+         LEFT JOIN git_groups g ON g.id=r.group_id LEFT JOIN forge_space_catalog c ON c.group_id=r.group_id
+         WHERE r.id=ANY($1) AND ($2::uuid[] IS NULL OR r.group_id=ANY($2))",
+    )
+    .bind(ids)
+    .bind(groups)
+    .fetch_all(pool)
+    .await?;
+    let mut repositories: Vec<CatalogRepository> = values
+        .into_iter()
+        .map(serde_json::from_value)
+        .collect::<Result<_, _>>()
+        .map_err(|_| RepositoryAccessError::InvalidMetadata)?;
+    let mut group_ids: Vec<_> = repositories.iter().filter_map(|repo| repo.group_id).collect();
+    group_ids.sort_unstable();
+    group_ids.dedup();
+    crate::namespace::bindings_on(pool, &group_ids).await?;
+    for repository in &mut repositories {
+        check_availability(git_root, repository).await;
+        repository.clone_url = if repository.kind == "external" {
+            repository.external_url.clone()
+        } else if repository.group_id.is_some() {
+            let (group, slug) = repository
+                .public_name
+                .split_once('/')
+                .ok_or(RepositoryAccessError::InvalidMetadata)?;
+            Some(public_git_url(group, slug)?)
+        } else {
+            None
+        };
+    }
+    Ok(repositories.into_iter().map(|repo| (repo.id, repo)).collect())
 }
 
 async fn check_availability(git_root: &std::path::Path, repository: &mut CatalogRepository) {

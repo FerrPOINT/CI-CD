@@ -762,6 +762,7 @@ impl From<crate::space_admission::CatalogError> for ApiError {
 
         match error {
             CatalogError::Forbidden => Self::forbidden(),
+            CatalogError::Conflict(message) => Self::conflict(message),
             CatalogError::Unavailable(message) => Self::service_unavailable(message),
             CatalogError::Identity(source) => source.into(),
             CatalogError::Admission(source) => source.into(),
@@ -843,6 +844,8 @@ impl From<crate::execution::repository_sync::RepositorySyncError> for ApiError {
             RepositorySyncError::Admission(source) => source.into(),
             RepositorySyncError::Repository(source) => source.into(),
             RepositorySyncError::Storage(source) => Self::internal(source),
+            RepositorySyncError::Deadline(source) => source.into(),
+            RepositorySyncError::Unavailable => Self::unavailable(),
         }
     }
 }

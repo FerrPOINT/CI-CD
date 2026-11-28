@@ -22,6 +22,8 @@ pub(crate) enum CatalogError {
     #[error("requested catalog scope is forbidden")]
     Forbidden,
     #[error("{0}")]
+    Conflict(&'static str),
+    #[error("{0}")]
     Unavailable(&'static str),
     #[error(transparent)]
     Identity(#[from] crate::request_identity::IdentityError),
@@ -512,8 +514,8 @@ impl RepositoryWrite {
             Ok(None)
         }
     }
-    pub(crate) fn require(&self) -> Result<(), ApiError> {
-        self.proof.admission().map_err(ApiError::from).map(|_| ())
+    pub(crate) fn require(&self) -> Result<(), SpaceAdmissionError> {
+        self.proof.admission().map(|_| ())
     }
     pub(crate) fn proof(&self) -> &ConfirmedSpaceRead {
         &self.proof
@@ -523,26 +525,25 @@ impl RepositoryWrite {
     pub(crate) async fn lock(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    ) -> Result<String, ApiError> {
+    ) -> Result<String, CatalogError> {
         self.require()?;
         let row: Option<(String, String, bool)> =
             sqlx::query_as("SELECT username,role,enabled FROM users WHERE id=$1 FOR SHARE")
                 .bind(self.actor)
                 .fetch_optional(&mut **tx)
-                .await
-                .map_err(ApiError::internal)?;
-        let (username, role, enabled) = row.ok_or_else(ApiError::forbidden)?;
+                .await?;
+        let (username, role, enabled) = row.ok_or(CatalogError::Forbidden)?;
         if !enabled || cicd_app::Role::parse(&role).is_none_or(|role| role < self.min_role) {
-            return Err(ApiError::forbidden());
+            return Err(CatalogError::Forbidden);
         }
         let row: Option<(uuid::Uuid,uuid::Uuid,i64,String)>=sqlx::query_as(
             "SELECT c.registry_instance_id,c.space_id,c.revision,c.state FROM repository_catalog r JOIN forge_space_catalog c ON c.group_id=r.group_id WHERE r.storage_name=$1 FOR SHARE OF c",
-        ).bind(&self.storage).fetch_optional(&mut **tx).await.map_err(ApiError::internal)?;
+        ).bind(&self.storage).fetch_optional(&mut **tx).await?;
         let (registry_instance_id, space_id, revision, state) =
-            row.ok_or_else(ApiError::forbidden)?;
-        let admission = self.proof.admission().map_err(ApiError::from)?;
+            row.ok_or(CatalogError::Forbidden)?;
+        let admission = self.proof.admission()?;
         if state != "active" {
-            return Err(ApiError::conflict("space_resource_read_only"));
+            return Err(CatalogError::Conflict("space_resource_read_only"));
         }
         if !admission.spaces.iter().any(|s| {
             s.space
@@ -553,7 +554,7 @@ impl RepositoryWrite {
                 && s.revision == revision
                 && s.state == SpaceState::Active
         }) {
-            return Err(ApiError::service_unavailable(
+            return Err(CatalogError::Unavailable(
                 "space_projection_revision_stale",
             ));
         }
@@ -599,7 +600,7 @@ impl RepositoryWrite {
     }
 }
 pub(crate) fn require_write(permit: Option<&RepositoryWrite>) -> Result<(), ApiError> {
-    permit.map(RepositoryWrite::require).transpose().map(|_| ())
+    permit.map(RepositoryWrite::require).transpose().map(|_| ()).map_err(ApiError::from)
 }
 
 /// Match the framework route, then use the same decoded params as the handler.

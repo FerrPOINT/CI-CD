@@ -11,10 +11,35 @@ use axum::{
     routing::{get, post},
 };
 use cicd_domain::repository_sync::*;
-use cicd_infra::repository_sync::SyncListFilter;
+use cicd_infra::{
+    repository_sync::{PgSyncStore, SyncListFilter},
+    secrets::Secrets,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
+
+fn store(state: &AppState) -> Result<PgSyncStore, ApiError> {
+    Ok(PgSyncStore {
+        pool: super::pool(state)?.clone(),
+        worker_enabled: state.config.git_sync.enabled,
+        interval_seconds: state.config.git_sync.interval_seconds,
+    })
+}
+
+fn write_context<'a>(
+    state: &'a AppState,
+    store: &'a PgSyncStore,
+    secrets: &'a Secrets,
+) -> sync::WriteContext<'a> {
+    sync::WriteContext {
+        store,
+        git_root: &state.git.root,
+        admission_pool: state.namespace_admission_pool.as_ref(),
+        secrets,
+        allowed_gitlab_origins: &state.config.git_sync.allowed_gitlab_origins,
+    }
+}
 
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ConnectionPage {
@@ -74,7 +99,7 @@ pub(crate) async fn list(
     Query(query): Query<SyncListQuery>,
     identity: Option<Extension<crate::request_identity::VerifiedRequestIdentity>>,
 ) -> Result<Response, ApiError> {
-    let sync_store = sync::store(&state)?;
+    let sync_store = store(&state)?;
     let view =
         crate::workspace_spaces::parse_view_selection(query.view_spaces, query.view_projects)?;
     let filter = SyncListFilter {
@@ -110,7 +135,7 @@ pub(crate) async fn get_connection(
     Query(query): Query<SyncQuery>,
 ) -> Result<Json<Connection>, ApiError> {
     let connection = sync::connection(
-        &sync::store(&state)?,
+        &store(&state)?,
         &state.git.root,
         id,
         query.connection_id.unwrap_or(id),
@@ -132,7 +157,7 @@ pub(crate) async fn save_connection(
     Json(input): Json<SaveConnection>,
 ) -> Result<Json<Connection>, ApiError> {
     let connection = sync::save_connection(
-        &state,
+        write_context(&state, &store(&state)?, &Secrets(state.config.secrets.key)),
         &claims,
         permit.as_ref().map(|Extension(permit)| permit),
         id,
@@ -153,7 +178,7 @@ pub(crate) async fn check(
     Json(input): Json<CheckConnection>,
 ) -> Result<Json<CheckResult>, ApiError> {
     let result = sync::check(
-        &state,
+        write_context(&state, &store(&state)?, &Secrets(state.config.secrets.key)),
         &claims,
         permit.as_ref().map(|Extension(permit)| permit),
         id,
@@ -173,7 +198,7 @@ pub(crate) async fn start(
     headers: HeaderMap,
 ) -> Result<(StatusCode, Json<SyncRun>), ApiError> {
     let run = sync::start(
-        &state,
+        write_context(&state, &store(&state)?, &Secrets(state.config.secrets.key)),
         &claims,
         permit.as_ref().map(|Extension(permit)| permit),
         id,
@@ -192,7 +217,7 @@ pub(crate) async fn runs(
     Query(query): Query<SyncRunsQuery>,
     identity: Option<Extension<crate::request_identity::VerifiedRequestIdentity>>,
 ) -> Result<Response, ApiError> {
-    let sync_store = sync::store(&state)?;
+    let sync_store = store(&state)?;
     sync::authorize(
         &sync_store,
         &state.git.root,
@@ -227,7 +252,7 @@ pub(crate) async fn run(
     Path((id, run_id)): Path<(Uuid, Uuid)>,
     Query(query): Query<SyncQuery>,
 ) -> Result<Json<SyncRun>, ApiError> {
-    let sync_store = sync::store(&state)?;
+    let sync_store = store(&state)?;
     sync::authorize(
         &sync_store,
         &state.git.root,
@@ -249,7 +274,7 @@ pub(crate) async fn refs(
     Path((id, run_id)): Path<(Uuid, Uuid)>,
     Query(query): Query<SyncQuery>,
 ) -> Result<Json<RefPage>, ApiError> {
-    let sync_store = sync::store(&state)?;
+    let sync_store = store(&state)?;
     sync::authorize(
         &sync_store,
         &state.git.root,
@@ -285,13 +310,19 @@ fn schedule_status(state: &AppState, policy: ScheduleState) -> ScheduleStatus {
         concurrency: state.config.git_sync.concurrency,
     }
 }
+fn schedule_defaults(state: &AppState) -> Schedule {
+    Schedule {
+        interval_seconds: state.config.git_sync.interval_seconds,
+        on_change: state.config.git_sync.on_change,
+    }
+}
 #[utoipa::path(get,operation_id="forge_repository_sync_schedule_get",path="/api/v1/repository-sync-schedule",tag="repository-sync",responses((status=200,body=ScheduleStatus),(status=403)))]
 pub(crate) async fn get_schedule(
     State(state): State<Arc<AppState>>,
     claims: Option<Extension<cicd_app::auth::AccessClaims>>,
 ) -> Result<Json<ScheduleStatus>, ApiError> {
     let claims = claims.ok_or_else(ApiError::forbidden)?.0;
-    let policy = sync::get_schedule(&state, &claims).await?;
+    let policy = sync::get_schedule(&store(&state)?, &claims, schedule_defaults(&state)).await?;
     Ok(Json(schedule_status(&state, policy)))
 }
 #[utoipa::path(put,operation_id="forge_repository_sync_schedule_save",path="/api/v1/repository-sync-schedule",tag="repository-sync",params(("Idempotency-Key"=Uuid,Header)),request_body=SaveSchedule,responses((status=200,body=ScheduleStatus),(status=400),(status=403),(status=409)))]
@@ -302,7 +333,9 @@ pub(crate) async fn save_schedule(
     Json(input): Json<SaveSchedule>,
 ) -> Result<Json<ScheduleStatus>, ApiError> {
     let claims = claims.ok_or_else(ApiError::forbidden)?.0;
-    let policy = sync::save_schedule(&state, &claims, operation_key(&headers), input).await?;
+    let policy = sync::save_schedule(
+        &store(&state)?, &claims, operation_key(&headers), input, schedule_defaults(&state),
+    ).await?;
     Ok(Json(schedule_status(&state, policy)))
 }
 

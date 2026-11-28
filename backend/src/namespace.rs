@@ -71,26 +71,39 @@ pub async fn binding_on<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     id: Uuid,
 ) -> Result<Option<NamespaceRef>, ProjectionError> {
-    let row = sqlx::query(
-        "SELECT g.namespace_managed,c.registry_instance_id,c.space_id,
-                c.command->>'participant_instance_id' AS participant_instance_id
-         FROM git_groups g LEFT JOIN forge_space_catalog c ON c.group_id=g.id WHERE g.id=$1",
-    )
-    .bind(id)
-    .fetch_optional(executor)
-    .await?;
-    let Some(row) = row else { return Ok(None) };
-    let registry: Option<Uuid> = row.get("registry_instance_id");
-    let space: Option<Uuid> = row.get("space_id");
-    let managed: bool = row.get("namespace_managed");
-    match (registry, space, managed) {
-        (None, None, false) => Ok(None),
-        (Some(registry), Some(space), true) => {
-            confirm_space_owner(registry, space, row.get("participant_instance_id"))
-                .map(Some)
-        }
-        _ => Err(ProjectionError::Missing),
+    Ok(bindings_on(executor, &[id]).await?.remove(&id))
+}
+
+pub(crate) async fn bindings_on<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    ids: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, NamespaceRef>, ProjectionError> {
+    if ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
     }
+    let rows = sqlx::query(
+        "SELECT g.id,g.namespace_managed,c.registry_instance_id,c.space_id,
+                c.command->>'participant_instance_id' AS participant_instance_id
+         FROM git_groups g LEFT JOIN forge_space_catalog c ON c.group_id=g.id WHERE g.id=ANY($1)",
+    )
+    .bind(ids)
+    .fetch_all(executor)
+    .await?;
+    let mut bindings = std::collections::HashMap::new();
+    for row in rows {
+        let registry: Option<Uuid> = row.get("registry_instance_id");
+        let space: Option<Uuid> = row.get("space_id");
+        let managed: bool = row.get("namespace_managed");
+        match (registry, space, managed) {
+            (None, None, false) => {}
+            (Some(registry), Some(space), true) => {
+                let owner = confirm_space_owner(registry, space, row.get("participant_instance_id"))?;
+                bindings.insert(row.get("id"), owner);
+            }
+            _ => return Err(ProjectionError::Missing),
+        }
+    }
+    Ok(bindings)
 }
 
 /// Validate the installation and space before returning a catalog identity.
