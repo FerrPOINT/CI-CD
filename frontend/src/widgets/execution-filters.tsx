@@ -1,3 +1,4 @@
+import { readConfiguration } from "@/api/delivery-configurations";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -167,10 +168,7 @@ export function ResourceChoice({
             `/catalog/repositories/${value}`,
             { signal },
           ).then((item) => item.public_name)
-        : api<components["schemas"]["DeliveryConfig"]>(
-            `/delivery-configurations/${value}`,
-            { signal },
-          ).then(
+        : readConfiguration(value!, signal).then(
             (item) =>
               `${item.name}${item.repository_name ? ` · ${item.repository_name}` : ""}`,
           ),

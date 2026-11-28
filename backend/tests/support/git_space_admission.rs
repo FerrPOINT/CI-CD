@@ -443,6 +443,14 @@ async fn verify_workspace_pages(
     let list = repository_read(http, origin, "/api/v1/workspace-spaces?limit=1", 200).await;
     assert_eq!(list["total"], 1);
     assert_eq!(list["items"][0]["space_id"], space.space_id.to_string());
+    assert_eq!(list["items"][0]["repositories"], 1);
+    let metadata_only = repository_read(
+        http, origin, "/api/v1/workspace-spaces?limit=1&include_metrics=false", 200,
+    ).await;
+    assert_eq!(metadata_only["total"], list["total"]);
+    assert_eq!(metadata_only["items"][0]["space_id"], list["items"][0]["space_id"]);
+    assert!(metadata_only["items"][0]["repositories"].is_null());
+    assert!(metadata_only["items"][0]["latest_status"].is_null());
     let next = repository_read(http, origin, "/api/v1/workspace-spaces?limit=1&offset=1", 200).await;
     assert_eq!(next["total"], 1);
     assert!(next["items"].as_array().unwrap().is_empty());

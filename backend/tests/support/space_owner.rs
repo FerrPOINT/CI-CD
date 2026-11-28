@@ -692,7 +692,7 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
         for method in ["get", "post", "put", "patch", "delete", "head", "options"] {
             if let Some(op) = item.get(method) {
                 assert!(
-                    cicd::authz::route_access(&method.to_ascii_uppercase(), path).is_some(),
+                    cicd_app::route_access(&method.to_ascii_uppercase(), path).is_some(),
                     "missing route policy {method} {path}"
                 );
                 assert!(
@@ -708,14 +708,10 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
             active.space.space_id
         );
         assert_eq!(
-            cicd::authz::route_access(method, &path),
-            Some(cicd::authz::RouteAccess::NamespaceOwner)
+            cicd_app::route_access(method, &path),
+            Some(cicd_app::RouteAccess::NamespaceOwner)
         );
-        assert!(!cicd::authz::allows(
-            cicd::authz::Role::Admin,
-            method,
-            &path
-        ));
+        assert!(!cicd_app::allows(cicd_app::Role::Admin, method, &path));
     }
     unsafe {
         std::env::set_var("CICD_NAMESPACE__INSTANCE_ID", Uuid::new_v4().to_string());

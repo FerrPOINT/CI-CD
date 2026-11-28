@@ -1,9 +1,22 @@
 //! Existing worker-role composition. Git effects are journaled before subprocess execution.
-use super::*;
-use cicd_app::repository_sync::{Crypto, Store};
-use cicd_domain::repository_sync::{RefPlan, plan_ref};
+use axum::http::StatusCode;
+use cicd_app::repository_sync::{Crypto, Error, Store};
+use cicd_domain::repository_sync::*;
+use cicd_infra::{
+    repository_sync::PgSyncStore,
+    secrets::Secrets,
+    sync_git::{GitSession, MutationGuard},
+};
 use sqlx::PgPool;
-use std::{collections::BTreeSet, sync::atomic::Ordering, time::Duration};
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use uuid::Uuid;
 
 struct Heartbeat(tokio::task::JoinHandle<()>);
 impl Drop for Heartbeat {
@@ -130,7 +143,10 @@ async fn execute(
     let storage = crate::git_host::validate_repo_name(storage).map_err(Error::Invalid)?;
     // Namespace admission always precedes the OS mutation guard, as in receive-pack/merge.
     let mut lease =
-        match crate::repository_catalog::catalog_write_lease_on_pool(admission, repository).await {
+        match crate::repository_catalog::catalog_write_lease_on_pool(admission, repository)
+            .await
+            .map_err(crate::api::ApiError::from)
+        {
             Ok(lease) => Some(lease),
             Err(error) if error.status == StatusCode::CONFLICT => None,
             Err(_) => return Err(Error::Unavailable("Namespace admission недоступен")),
@@ -581,7 +597,7 @@ async fn deliver_event(
         .await
         .map_err(|_| Error::Unavailable("Git storage недоступен"))?;
     let key = crate::git_host::git_push_idempotency_key(&storage, &reference.ref_name, sha);
-    let project = crate::delivery_configs::push_decision_for_ref(
+    let project = cicd_infra::delivery_configs::push_decision(
         &store.pool,
         repository,
         Some(&key),
@@ -629,7 +645,7 @@ async fn deliver_event(
         crate::pipeline_authority::with_saved(
             store.event_owner(run).await?,
             false,
-            crate::api::pipelines_routes::create_pipeline_at_commit(
+            crate::execution::pipeline_trigger::create_pipeline_at_commit(
                 &store.pool,
                 project,
                 short.into(),

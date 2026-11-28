@@ -57,6 +57,20 @@ export interface BlobContent {
 }
 
 export type Release = components['schemas']['Release']
+export interface TagInfo {
+  name: string
+  sha: string
+  message: string
+}
+
+export interface Commit {
+  sha: string
+  short_sha: string
+  author: string
+  email: string
+  message: string
+  date: string
+}
 
 export type ChangeStatus = 'added' | 'modified' | 'deleted'
 export type ChangedFile = components['schemas']['DiffFile']
@@ -65,17 +79,7 @@ export type Comparison = components['schemas']['DiffResult']
 export type PullRequestStatus = 'open' | 'closed' | 'merged'
 export type PullRequestAction = 'merge' | 'close' | 'reopen'
 
-export interface PullRequest {
-  repository_id?: string | null
-  primary_tracker_instance_id?: string | null
-  primary_task_id?: string | null
-  id: string
-  repository_name: string
-  number: number
-  title: string
-  description: string
-  source_branch: string
-  target_branch: string
+export type PullRequest = Omit<components['schemas']['PullRequest'], 'status'> & {
   status: PullRequestStatus
   created_by: string
   created_at: string
@@ -238,14 +242,6 @@ export type OutboxDeliveryAttempt = components['schemas']['OutboxDeliveryAttempt
 export type OutboxDeliveryDetail = components['schemas']['OutboxDeliveryDetail']
 export type RequeuedOutboxDelivery = components['schemas']['RequeuedOutboxDelivery']
 
-export interface ProjectReport {
-  total_pipelines: number
-  successful_pipelines: number
-  failed_pipelines: number
-  success_rate: number
-  average_duration_seconds: number
-}
-
 export interface AuditEvent {
   id: number
   action: string
@@ -254,8 +250,6 @@ export interface AuditEvent {
   actor: string | null
   created_at: string
 }
-
-export type AuditLogPage = components['schemas']['AuditLogPage']
 
 export type UserRole = 'admin' | 'maintainer' | 'developer' | 'viewer'
 
@@ -298,3 +292,7 @@ export interface CreateApiTokenInput {
   scopes?: string[]
   expires_in_days?: number
 }
+
+export type AuditLogPage = ResourcePage<AuditEvent>
+export type WebhookPage = ResourcePage<Webhook>
+export type ProjectReport = components['schemas']['Report']

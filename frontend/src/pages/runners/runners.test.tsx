@@ -20,7 +20,7 @@ vi.mock('react-i18next', () => ({
         options?.count !== undefined ? `${key} ${options.count}/${options.total}` : key,
   }),
 }))
-vi.mock('@/api/hooks', () => ({
+vi.mock('@/features/runner-inventory', () => ({
   useRunners: (options: FixturePageOptions) => fixtureResourcePage<Runner>(mocks.useRunners(), options, row => row.name + " " + row.tags.join(" "), row => row.status),
   useRegisterRunner: () => ({ mutate: mocks.register, isPending: false }),
   useDeleteRunner: () => ({ mutate: mocks.remove, isPending: false }),

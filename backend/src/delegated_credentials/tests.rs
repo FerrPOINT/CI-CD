@@ -199,7 +199,7 @@ fn root_human_session_foreign_subject_malformed_and_ambiguous_grants_fail_closed
     changed.role = Some("admin".into());
     assert!(Identity::verified(&changed, &config).is_err());
     let mut changed = central.clone();
-    changed.token = "human-jwt".into();
+    changed.token = "header.payload.signature".into();
     assert!(Identity::verified(&changed, &config).is_err());
     let mut changed = config.clone();
     changed.operation_subject = changed.delegated_subject;
@@ -331,9 +331,9 @@ async fn async_verifier_reintrospects_same_child_each_time_and_never_uses_cached
                     &context.intent,
                     move |_| async move {
                         if status == 401 {
-                            Err(ApiError::unauthorized())
+                            Err(central_auth::VerificationError::Unauthorized)
                         } else {
-                            Err(ApiError::service_unavailable("Base unavailable"))
+                            Err(central_auth::VerificationError::Unavailable)
                         }
                     }
                 )
@@ -362,7 +362,7 @@ async fn async_verifier_reintrospects_same_child_each_time_and_never_uses_cached
                 &secrets,
                 context.project_id,
                 &context.intent,
-                |_| async { Err(ApiError::forbidden()) }
+                |_| async { Err(central_auth::VerificationError::Forbidden) }
             )
             .await
             .is_err()
@@ -482,7 +482,7 @@ async fn expired_revoked_or_replaced_child_cannot_refresh_saved_command_authorit
                     &secrets,
                     context.project_id,
                     &context.intent,
-                    |_| async { Err(ApiError::unauthorized()) },
+                    |_| async { Err(central_auth::VerificationError::Unauthorized) },
                 )
                 .await;
             assert!(

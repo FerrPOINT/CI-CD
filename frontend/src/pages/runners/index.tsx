@@ -21,8 +21,8 @@ import {
   EmptyState,
   FormField,
 } from "@pdlc/ui/ui";
-import { useDeleteRunner, useRegisterRunner, useRunners } from "@/api/hooks";
 import type { Runner, RunnerStatus } from "@/api/types";
+import { useDeleteRunner, useRegisterRunner, useRunners } from "@/features/runner-inventory";
 
 import { QueryState } from "@/shared/ui/query-state";
 

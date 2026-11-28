@@ -2,8 +2,8 @@ import { ContentSection } from "@pdlc/ui/ui";
 // Isolated visual QA entrypoint. Fixtures and transport replacement never enter production.
 import { useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { RepositorySyncEditor } from "@/pages/repository-syncs";
-import { repositorySync, type SyncConnection } from "@/api/repository-sync";
+import { RepositorySyncEditor } from "@/features/repository-sync";
+import { repositorySync, type SyncConnection } from "@/features/repository-sync";
 const cache = new QueryClient();
 const initial: SyncConnection = {
   id: 'repo',

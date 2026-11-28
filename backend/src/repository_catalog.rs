@@ -6,16 +6,17 @@ use axum::{
     Json,
     extract::{Path, Query, State},
 };
+use cicd_infra::project_access::{repository_linked_to_project, repository_membership_allows};
 use pdlc_shared::{
     resource_context::{SpaceRepositoryItem, SpaceRepositoryPage},
     space_access::SpaceRef,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use uuid::Uuid;
 
-fn catalog_database_error(error: sqlx::Error) -> ApiError {
+pub(crate) fn catalog_database_error(error: sqlx::Error) -> ApiError {
     match error
         .as_database_error()
         .and_then(|value| value.code())
@@ -85,7 +86,7 @@ async fn read_page(
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let identity = request
         .extensions()
-        .get::<crate::api::authz_mw::VerifiedRequestIdentity>()
+        .get::<crate::request_identity::VerifiedRequestIdentity>()
         .cloned();
     drop(request);
     let view = crate::workspace_spaces::parse_view_selection(page.view_spaces, page.view_projects)?;
@@ -105,21 +106,21 @@ async fn read_page(
         crate::space_admission::catalog_read(pool, identity.clone()).await?
     };
     let (registries, spaces) = crate::space_admission::space_ref_columns(view.spaces.as_deref());
-    let space_filter = crate::space_admission::candidate_space_predicate("c", 5);
+    let space_filter = cicd_infra::project_access::candidate_space_predicate("c", 5);
     let probe_sql = format!("SELECT r.id {filters} AND {space_filter} LIMIT $7");
     let probe = || sqlx::query_scalar(&probe_sql)
         .bind(page.group_id).bind(search).bind(managed).bind(sync_available)
         .bind(registries.as_deref()).bind(spaces.as_deref())
-        .bind(crate::workspace_spaces::REPOSITORY_CANDIDATE_PROBE);
+        .bind(crate::space_admission::REPOSITORY_CANDIDATE_PROBE);
     let repository_ids = if view.projects.as_ref().is_some_and(|projects| !projects.is_empty())
         && (page.group_id.is_some() || !search.is_empty() || managed || sync_available)
     {
         let ids = probe().fetch_all(pool).await.map_err(catalog_database_error)?;
-        crate::workspace_spaces::bounded_repository_candidates(ids)
+        crate::space_admission::bounded_repository_candidates(ids)
     } else { None };
     let admission = if scoped {
         let identity = identity.as_ref().ok_or_else(ApiError::forbidden)?;
-        Some(crate::workspace_spaces::view_catalog(pool, identity, view, repository_ids.clone()).await?)
+        Some(crate::space_admission::view_catalog(pool, identity, view, repository_ids.clone()).await?)
     } else {
         unfiltered
     };
@@ -130,9 +131,9 @@ async fn read_page(
             }
         }
     }
-    let mut tx = crate::workspace_spaces::view_snapshot(pool).await?;
+    let mut tx = cicd_infra::read_snapshot(pool).await.map_err(ApiError::internal)?;
     if let Some(expected) = repository_ids.as_deref() {
-        crate::workspace_spaces::check_repository_candidates(
+        crate::space_admission::check_repository_candidates(
             expected, &probe().fetch_all(&mut *tx).await.map_err(catalog_database_error)?,
         )?;
     }
@@ -140,7 +141,7 @@ async fn read_page(
     let (view_groups, view_repositories) = admission.as_ref().map_or((None, None), |scope| scope.view_bindings());
     let scope = format!(
         "{filters} AND ($5::uuid[] IS NULL OR r.group_id=ANY($5)) AND {}",
-        crate::space_admission::view_repository_predicate(6, 7),
+        cicd_infra::project_access::view_repository_predicate(6, 7),
     );
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {scope}"))
         .bind(page.group_id).bind(search).bind(managed).bind(sync_available).bind(groups)
@@ -165,7 +166,7 @@ async fn read_page(
         if let Some(group) = repo.group_id {
             crate::namespace::binding(pool, group).await?;
         }
-        check_availability(&state, &mut repo).await;
+        check_availability(&state.git.root, &mut repo).await;
         items.push(repo);
     }
     let response = Json(CatalogPage { items, total }).into_response();
@@ -384,6 +385,30 @@ pub(crate) async fn resolve_hosted(pool: &PgPool, raw: &str) -> Result<HostedRep
     })
 }
 
+pub(crate) async fn repository_scope_allows(
+    pool: &PgPool,
+    storage: &str,
+    user_id: Uuid,
+    global_role: cicd_app::Role,
+    min_role: cicd_app::Role,
+    token_project_id: Option<Uuid>,
+) -> Result<bool, ApiError> {
+    if global_role >= min_role && shared_human_repository(pool, storage, token_project_id).await? {
+        return Ok(true);
+    }
+    if global_role == cicd_app::Role::Admin {
+        return match token_project_id {
+            Some(project_id) => repository_linked_to_project(pool, storage, project_id)
+                .await
+                .map_err(ApiError::internal),
+            None => Ok(true),
+        };
+    }
+    repository_membership_allows(pool, storage, user_id, min_role, token_project_id)
+        .await
+        .map_err(ApiError::internal)
+}
+
 /// Namespace membership is context, not a human ACL. Callers must already have
 /// checked human identity, service scopes and the required global role.
 pub async fn shared_human_repository(
@@ -403,14 +428,9 @@ pub async fn shared_human_repository(
         return Ok(false);
     }
     if let Some(project) = project_token {
-        return sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND repository_id=(SELECT id FROM repository_catalog WHERE storage_name=$2))",
-        )
-        .bind(project)
-        .bind(storage)
-        .fetch_one(pool)
-        .await
-        .map_err(catalog_database_error);
+        return repository_linked_to_project(pool, storage, project)
+            .await
+            .map_err(catalog_database_error);
     }
     Ok(true)
 }
@@ -439,13 +459,34 @@ pub async fn catalog_write_lease<'a>(
         .namespace_admission_pool
         .as_ref()
         .ok_or_else(ApiError::unavailable)?;
-    catalog_write_lease_on_pool(pool, repository).await
+    Ok(catalog_write_lease_on_pool(pool, repository).await?)
 }
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RepositoryAccessError {
+    #[error("repository not found")]
+    NotFound,
+    #[error("namespace_resource_read_only")]
+    ReadOnly,
+    #[error("repository_initialization_pending")]
+    InitializationPending,
+    #[error("{0}")]
+    InvalidStorageName(String),
+    #[error("invalid_repository_catalog")]
+    InvalidMetadata,
+    #[error(transparent)]
+    Origin(#[from] GitOriginError),
+    #[error(transparent)]
+    Projection(#[from] crate::namespace::ProjectionError),
+    #[error(transparent)]
+    Storage(#[from] sqlx::Error),
+}
+
 pub(crate) async fn catalog_write_lease_on_pool(
     pool: &PgPool,
     repository: Uuid,
-) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, ApiError> {
-    let mut tx = pool.begin().await.map_err(catalog_database_error)?;
+) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, RepositoryAccessError> {
+    let mut tx = pool.begin().await?;
     lock_catalog_write(&mut tx, repository).await?;
     Ok(tx)
 }
@@ -453,41 +494,40 @@ pub(crate) async fn catalog_write_lease_on_pool(
 pub(crate) async fn lock_catalog_write(
     connection: &mut sqlx::PgConnection,
     repository: Uuid,
-) -> Result<(), ApiError> {
+) -> Result<(), RepositoryAccessError> {
     sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,3))")
         .bind(repository.to_string())
         .execute(&mut *connection)
-        .await
-        .map_err(catalog_database_error)?;
+        .await?;
     let group: Option<Uuid> =
         sqlx::query_scalar("SELECT group_id FROM repository_catalog WHERE id=$1")
             .bind(repository)
             .fetch_optional(&mut *connection)
-            .await
-            .map_err(catalog_database_error)?
-            .ok_or_else(ApiError::not_found)?;
+            .await?
+            .ok_or(RepositoryAccessError::NotFound)?;
     if let Some(group) = group {
         sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
             .bind(group.to_string())
             .execute(&mut *connection)
-            .await
-            .map_err(catalog_database_error)?;
+            .await?;
         crate::namespace::binding_on(&mut *connection, group)
             .await?
-            .ok_or_else(|| ApiError::service_unavailable("namespace_projection_missing"))?;
+            .ok_or(crate::namespace::ProjectionError::Missing)?;
         let state: Option<String> = sqlx::query_scalar("SELECT forge_effective_group_state($1)")
             .bind(group)
             .fetch_one(&mut *connection)
-            .await
-            .map_err(catalog_database_error)?;
+            .await?;
         if state.as_deref() != Some("active") {
-            return Err(ApiError::conflict("namespace_resource_read_only"));
+            return Err(RepositoryAccessError::ReadOnly);
         }
     }
     Ok(())
 }
-pub async fn require_project_writable(pool: &PgPool, project: Uuid) -> Result<(), ApiError> {
-    let mut connection = pool.acquire().await.map_err(catalog_database_error)?;
+pub(crate) async fn require_project_writable(
+    pool: &PgPool,
+    project: Uuid,
+) -> Result<(), RepositoryAccessError> {
+    let mut connection = pool.acquire().await?;
     require_project_writable_on(&mut connection, project).await
 }
 
@@ -495,68 +535,84 @@ pub async fn require_project_writable(pool: &PgPool, project: Uuid) -> Result<()
 pub(crate) async fn require_project_writable_on(
     connection: &mut sqlx::PgConnection,
     project: Uuid,
-) -> Result<(), ApiError> {
-    let group: Option<Uuid>=sqlx::query_scalar("SELECT r.group_id FROM projects p LEFT JOIN repository_catalog r ON r.id=p.repository_id WHERE p.id=$1").bind(project).fetch_optional(&mut *connection).await.map_err(catalog_database_error)?.flatten();
+) -> Result<(), RepositoryAccessError> {
+    let group = sqlx::query_scalar(
+        "SELECT r.group_id FROM projects p
+         LEFT JOIN repository_catalog r ON r.id=p.repository_id WHERE p.id=$1",
+    )
+    .bind(project)
+    .fetch_optional(&mut *connection)
+    .await?
+    .flatten();
+    require_namespace_writable(connection, group).await
+}
+
+pub(crate) async fn require_storage_writable(
+    pool: &PgPool,
+    storage: &str,
+) -> Result<(), RepositoryAccessError> {
+    let mut connection = pool.acquire().await?;
+    let group =
+        sqlx::query_scalar("SELECT group_id FROM repository_catalog WHERE storage_name=$1")
+            .bind(storage)
+            .fetch_optional(&mut *connection)
+            .await?
+            .flatten();
+    require_namespace_writable(&mut connection, group).await
+}
+
+async fn require_namespace_writable(
+    connection: &mut sqlx::PgConnection,
+    group: Option<Uuid>,
+) -> Result<(), RepositoryAccessError> {
     if let Some(group) = group {
         crate::namespace::binding_on(&mut *connection, group).await?;
     }
     let lifecycle: Option<String> = sqlx::query_scalar("SELECT forge_effective_group_state($1)")
         .bind(group)
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(catalog_database_error)?;
-    if lifecycle.is_some_and(|s| s != "active") {
-        return Err(ApiError::conflict("namespace_resource_read_only"));
-    }
-    Ok(())
-}
-pub async fn require_storage_writable(pool: &PgPool, storage: &str) -> Result<(), ApiError> {
-    let group: Option<Uuid> =
-        sqlx::query_scalar("SELECT group_id FROM repository_catalog WHERE storage_name=$1")
-            .bind(storage)
-            .fetch_optional(pool)
-            .await
-            .map_err(catalog_database_error)?
-            .flatten();
-    if let Some(group) = group {
-        crate::namespace::binding(pool, group).await?;
-    }
-    let lifecycle: Option<String> = sqlx::query_scalar("SELECT forge_effective_group_state($1)")
-        .bind(group)
-        .fetch_one(pool)
-        .await
-        .map_err(catalog_database_error)?;
+        .fetch_one(connection)
+        .await?;
     if lifecycle.is_some_and(|state| state != "active") {
-        return Err(ApiError::conflict("namespace_resource_read_only"));
+        return Err(RepositoryAccessError::ReadOnly);
     }
     Ok(())
 }
-/// Only an explicit delivery mapping permits access to local Git storage.
-pub async fn local_storage_for_project(
+/// Resolve and validate the hosted storage name from an explicit delivery mapping.
+pub(crate) async fn local_storage_for_project(
     pool: &PgPool,
     project: Uuid,
-) -> Result<Option<String>, ApiError> {
-    let row=sqlx::query("SELECT r.kind,r.ready,r.storage_name FROM projects p LEFT JOIN repository_catalog r ON r.id=p.repository_id WHERE p.id=$1").bind(project).fetch_optional(pool).await.map_err(catalog_database_error)?.ok_or_else(ApiError::not_found)?;
+) -> Result<Option<String>, RepositoryAccessError> {
+    let row = sqlx::query(
+        "SELECT r.kind,r.ready,r.storage_name FROM projects p
+         LEFT JOIN repository_catalog r ON r.id=p.repository_id WHERE p.id=$1",
+    )
+    .bind(project)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(RepositoryAccessError::NotFound)?;
     if row.get::<Option<String>, _>("kind").as_deref() != Some("hosted") {
         return Ok(None);
     }
     if row.get::<Option<bool>, _>("ready") != Some(true) {
-        return Err(ApiError::service_unavailable(
-            "repository_initialization_pending",
-        ));
+        return Err(RepositoryAccessError::InitializationPending);
     }
-    let name: String = row
-        .try_get("storage_name")
-        .map_err(catalog_database_error)?;
+    let name: String = row.try_get("storage_name")?;
     crate::git_host::validate_repo_name(&name)
         .map(Some)
-        .map_err(ApiError::bad_request)
+        .map_err(RepositoryAccessError::InvalidStorageName)
 }
-pub(crate) fn public_git_origin() -> Result<reqwest::Url, ApiError> {
-    let raw = std::env::var("CICD_NAMESPACE__PUBLIC_GIT_ORIGIN")
-        .map_err(|_| ApiError::service_unavailable("public_git_origin_not_configured"))?;
-    let origin = reqwest::Url::parse(&raw)
-        .map_err(|_| ApiError::service_unavailable("invalid_public_git_origin"))?;
+#[derive(Debug, thiserror::Error)]
+pub enum GitOriginError {
+    #[error("public_git_origin_not_configured")]
+    Missing,
+    #[error("invalid_public_git_origin")]
+    Invalid,
+}
+
+pub(crate) fn public_git_origin() -> Result<reqwest::Url, GitOriginError> {
+    let raw =
+        std::env::var("CICD_NAMESPACE__PUBLIC_GIT_ORIGIN").map_err(|_| GitOriginError::Missing)?;
+    let origin = reqwest::Url::parse(&raw).map_err(|_| GitOriginError::Invalid)?;
     if !matches!(origin.scheme(), "http" | "https")
         || origin.host_str().is_none()
         || !origin.username().is_empty()
@@ -565,25 +621,27 @@ pub(crate) fn public_git_origin() -> Result<reqwest::Url, ApiError> {
         || origin.query().is_some()
         || origin.fragment().is_some()
     {
-        return Err(ApiError::service_unavailable("invalid_public_git_origin"));
+        return Err(GitOriginError::Invalid);
     }
     Ok(origin)
 }
 
-pub fn public_git_url(group: &str, slug: &str) -> Result<String, ApiError> {
+pub fn public_git_url(group: &str, slug: &str) -> Result<String, GitOriginError> {
     public_git_origin()?
         .join(&format!("git/{group}/{slug}.git"))
         .map(|url| url.to_string())
-        .map_err(|_| ApiError::service_unavailable("invalid_public_git_origin"))
+        .map_err(|_| GitOriginError::Invalid)
 }
 pub async fn checkout_url_for_project(pool: &PgPool, project: Uuid) -> Result<String, ApiError> {
     let row=sqlx::query("SELECT p.repository_url,r.kind,r.external_url,r.slug,g.slug AS group_slug FROM projects p LEFT JOIN repository_catalog r ON r.id=p.repository_id LEFT JOIN git_groups g ON g.id=r.group_id WHERE p.id=$1").bind(project).fetch_optional(pool).await.map_err(catalog_database_error)?.ok_or_else(ApiError::not_found)?;
     match row.get::<Option<String>, _>("kind").as_deref() {
         Some("external") => row.try_get("external_url").map_err(ApiError::internal),
-        Some("hosted") if row.get::<Option<String>, _>("group_slug").is_some() => public_git_url(
-            &row.get::<String, _>("group_slug"),
-            &row.get::<String, _>("slug"),
-        ),
+        Some("hosted") if row.get::<Option<String>, _>("group_slug").is_some() => {
+            Ok(public_git_url(
+                &row.get::<String, _>("group_slug"),
+                &row.get::<String, _>("slug"),
+            )?)
+        }
         _ => row.try_get("repository_url").map_err(ApiError::internal),
     }
 }
@@ -836,42 +894,6 @@ pub async fn create(
     ))
 }
 
-#[utoipa::path(put,operation_id="forge_repository_catalog_connect_delivery",path="/api/v1/catalog/repositories/{id}/delivery-configs/{project_id}",tag="namespaces",params(("id"=Uuid,Path),("project_id"=Uuid,Path)),responses((status=200,description="Explicit stable repository/config mapping")))]
-pub(crate) async fn connect_delivery(
-    State(state): State<Arc<AppState>>,
-    Path((id, project)): Path<(Uuid, Uuid)>,
-    axum::Extension(claims): axum::Extension<cicd_app::auth::AccessClaims>,
-    identity: Option<axum::Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    if !crate::delivery_configs::configuration_visible(pool, project, &claims).await? {
-        return Err(ApiError::not_found());
-    }
-    let mut tx = catalog_write_lease(&state, id).await?;
-    let row = sqlx::query("SELECT r.group_id,forge_effective_group_state(r.group_id) AS state FROM repository_catalog r WHERE r.id=$1").bind(id).fetch_optional(&mut *tx).await.map_err(catalog_database_error)?.ok_or_else(ApiError::not_found)?;
-    if row.get::<Option<Uuid>, _>("group_id").is_some()
-        && row.get::<Option<String>, _>("state").as_deref() != Some("active")
-    {
-        return Err(ApiError::conflict("namespace_resource_read_only"));
-    }
-    let affected = sqlx::query("UPDATE projects SET repository_id=$2 WHERE id=$1 AND (repository_id IS NULL OR repository_id=$2)").bind(project).bind(id).execute(&mut *tx).await.map_err(catalog_database_error)?.rows_affected();
-    if affected != 1 {
-        return Err(ApiError::conflict("delivery_repository_already_bound"));
-    }
-    crate::api::projects_routes::enroll_default_agents(
-        &state,
-        &mut tx,
-        project,
-        id,
-        identity.as_ref().map(|value| &value.0),
-    )
-    .await?;
-    tx.commit().await.map_err(catalog_database_error)?;
-    Ok(Json(
-        serde_json::json!({"repository_id":id,"project_id":project}),
-    ))
-}
-
 pub async fn storage_by_id(pool: &PgPool, id: Uuid) -> Result<String, ApiError> {
     let row = sqlx::query("SELECT storage_name,kind,ready FROM repository_catalog WHERE id=$1")
         .bind(id)
@@ -900,7 +922,7 @@ pub async fn get(
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let identity = request
         .extensions()
-        .get::<crate::api::authz_mw::VerifiedRequestIdentity>()
+        .get::<crate::request_identity::VerifiedRequestIdentity>()
         .cloned();
     drop(request);
     // Native credentials reached this handler only after the middleware checked
@@ -914,9 +936,9 @@ pub async fn get(
     } else {
         crate::space_admission::catalog_read(pool, identity).await?
     };
-    let groups = admission.as_ref().map(|scope| scope.groups.clone());
+    let groups = admission.as_ref().map(|scope| scope.groups.as_slice());
     use axum::response::IntoResponse;
-    let Some(repository) = get_core(&state, id, groups).await? else {
+    let Some(repository) = get_core(pool, &state.git.root, id, groups).await? else {
         return match admission {
             Some(scope) => scope.response(ApiError::not_found().into_response()),
             None => Err(ApiError::not_found()),
@@ -933,40 +955,78 @@ pub async fn get(
 /// admitted group filter; existing sync adapters retain their separate ACL.
 /// Their common admission remains a serving-cohort gate.
 pub(crate) async fn get_core(
-    state: &AppState,
+    pool: &PgPool,
+    git_root: &std::path::Path,
     id: Uuid,
-    groups: Option<Vec<Uuid>>,
-) -> Result<Option<CatalogRepository>, ApiError> {
-    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let value: Option<serde_json::Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',r.id,'group_id',r.group_id,'slug',r.slug,'kind',r.kind,'ready',r.ready,'external_url',r.external_url,'provider_refs',r.provider_refs,'public_name',COALESCE(g.slug||'/'||r.slug,r.slug),'storage_name',r.storage_name,'visibility',s.visibility,'namespace',CASE WHEN c.space_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',c.registry_instance_id,'namespace_id',c.space_id) ELSE NULL END,'state',c.state) FROM repository_catalog r JOIN repositories s ON s.id=r.id LEFT JOIN git_groups g ON g.id=r.group_id LEFT JOIN forge_space_catalog c ON c.group_id=r.group_id WHERE r.id=$1 AND ($2::uuid[] IS NULL OR r.group_id=ANY($2))").bind(id).bind(groups).fetch_optional(pool).await.map_err(catalog_database_error)?;
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    let mut repository: CatalogRepository = serde_json::from_value(value)
-        .map_err(|_| ApiError::service_unavailable("invalid_repository_catalog"))?;
-    if let Some(group) = repository.group_id {
-        crate::namespace::binding(pool, group).await?;
-    }
-    check_availability(state, &mut repository).await;
-    repository.clone_url = if repository.kind == "external" {
-        repository.external_url.clone()
-    } else if repository.group_id.is_some() {
-        let (group, slug) = repository
-            .public_name
-            .split_once('/')
-            .ok_or_else(|| ApiError::service_unavailable("invalid_repository_catalog"))?;
-        Some(public_git_url(group, slug)?)
-    } else {
-        None
-    };
-    Ok(Some(repository))
+    groups: Option<&[Uuid]>,
+) -> Result<Option<CatalogRepository>, RepositoryAccessError> {
+    Ok(get_many_core(pool, git_root, &[id], groups)
+        .await?
+        .remove(&id))
 }
 
-async fn check_availability(state: &AppState, repository: &mut CatalogRepository) {
+pub(crate) async fn get_many_core(
+    pool: &PgPool,
+    git_root: &std::path::Path,
+    ids: &[Uuid],
+    groups: Option<&[Uuid]>,
+) -> Result<HashMap<Uuid, CatalogRepository>, RepositoryAccessError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let values: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+           'id',r.id,'group_id',r.group_id,'slug',r.slug,'kind',r.kind,'ready',r.ready,
+           'external_url',r.external_url,'provider_refs',r.provider_refs,
+           'public_name',COALESCE(g.slug||'/'||r.slug,r.slug),'storage_name',r.storage_name,
+           'visibility',s.visibility,'namespace',CASE WHEN c.space_id IS NOT NULL
+             THEN jsonb_build_object('registry_instance_id',c.registry_instance_id,'namespace_id',c.space_id)
+             ELSE NULL END,'state',c.state)
+         FROM repository_catalog r JOIN repositories s ON s.id=r.id
+         LEFT JOIN git_groups g ON g.id=r.group_id LEFT JOIN forge_space_catalog c ON c.group_id=r.group_id
+         WHERE r.id=ANY($1) AND ($2::uuid[] IS NULL OR r.group_id=ANY($2))",
+    )
+    .bind(ids)
+    .bind(groups)
+    .fetch_all(pool)
+    .await?;
+    let mut repositories: Vec<CatalogRepository> = values
+        .into_iter()
+        .map(serde_json::from_value)
+        .collect::<Result<_, _>>()
+        .map_err(|_| RepositoryAccessError::InvalidMetadata)?;
+    let mut group_ids: Vec<_> = repositories
+        .iter()
+        .filter_map(|repo| repo.group_id)
+        .collect();
+    group_ids.sort_unstable();
+    group_ids.dedup();
+    crate::namespace::bindings_on(pool, &group_ids).await?;
+    for repository in &mut repositories {
+        check_availability(git_root, repository).await;
+        repository.clone_url = if repository.kind == "external" {
+            repository.external_url.clone()
+        } else if repository.group_id.is_some() {
+            let (group, slug) = repository
+                .public_name
+                .split_once('/')
+                .ok_or(RepositoryAccessError::InvalidMetadata)?;
+            Some(public_git_url(group, slug)?)
+        } else {
+            None
+        };
+    }
+    Ok(repositories
+        .into_iter()
+        .map(|repo| (repo.id, repo))
+        .collect())
+}
+
+async fn check_availability(git_root: &std::path::Path, repository: &mut CatalogRepository) {
     if repository.kind == "hosted" && repository.ready {
         let available = match repository.storage_name.as_deref() {
             Some(storage) if crate::git_host::validate_repo_name(storage).is_ok() => {
-                tokio::fs::try_exists(state.git.root.join(format!("{storage}.git/HEAD")))
+                tokio::fs::try_exists(git_root.join(format!("{storage}.git/HEAD")))
                     .await
                     .unwrap_or(false)
             }
@@ -1017,7 +1077,7 @@ pub(crate) async fn create_pull(
     Path(id): Path<Uuid>,
     claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     permit: Option<axum::Extension<crate::pulls::RepositoryWrite>>,
-    identity: Option<axum::Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
+    identity: Option<axum::Extension<crate::request_identity::VerifiedRequestIdentity>>,
     Json(input): Json<CreatePull>,
 ) -> Result<Json<crate::pulls::PullRequest>, ApiError> {
     let storage = storage_by_id(state.pool.as_ref().ok_or_else(ApiError::unavailable)?, id).await?;

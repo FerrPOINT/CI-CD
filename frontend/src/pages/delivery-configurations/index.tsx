@@ -12,7 +12,7 @@ import {
   TextLink,
 } from "@pdlc/ui/ui";
 import { useViewSearch } from "@pdlc/ui/lib";
-import { listConfigurations } from "@/api/workspaces";
+import { configurationKeys, listConfigurations } from "@/api/delivery-configurations";
 import { useOffsetResults } from "@/shared/lib/offset-results";
 export function DeliveryConfigurationsPage() {
   const view = useViewSearch();
@@ -21,7 +21,7 @@ export function DeliveryConfigurationsPage() {
   const setOffset = (offset: number) => setPage({ view, offset });
   const [search, setSearch] = useState("");
   const { ref: listRef, minHeight, ...configs } = useOffsetResults({
-    key: ["delivery-configurations", undefined, search, view],
+    key: [...configurationKeys.lists, undefined, search, view],
     anchor: offset,
     rowHeight: 72,
     measureRows: true,

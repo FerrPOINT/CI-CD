@@ -24,8 +24,17 @@ use crate::repository_catalog::{HostedRepository, catalog_write_lease, resolve_h
 
 mod body;
 mod deadline;
-pub(crate) use deadline::GitDeadline;
+pub(crate) use deadline::{DeadlineError, GitDeadline};
 mod receive_hooks;
+
+pub(crate) async fn notify_repository_change(pool: &PgPool, repository: Uuid) {
+    if cicd_infra::repository_sync::mark_repository_dirty(pool, repository)
+        .await
+        .is_err()
+    {
+        tracing::warn!(%repository, "sync change signal unavailable; periodic reconciliation will recover");
+    }
+}
 
 /// PR native effects share the same fixed-clock owner and reference preparation
 /// guard as receive-pack. The detached PR owner holds its lease/MutationGuard.
@@ -48,7 +57,7 @@ pub(crate) async fn pr_output(
     let mut command = Command::new("git");
     guard
         .inherit(&mut command)
-        .map_err(crate::repository_sync::api_error)?;
+        .map_err(crate::api::ApiError::from)?;
     let hooks = if let Some(deadline) = deadline.filter(|_| args.first() == Some(&"update-ref")) {
         let hooks = receive_hooks::ReceiveHooks::prepare(
             state.pool.as_ref().ok_or_else(ApiError::unavailable)?,
@@ -425,28 +434,21 @@ async fn check_repo_access(
     };
     let token = bearer_or_basic_password(headers)?.ok_or_else(ApiError::unauthorized)?;
     let identity =
-        crate::api::verified_identity_for_bearer_token(pool, auth_secret, token.trim()).await?;
+        crate::authentication::authenticate_bearer(pool, auth_secret, token.trim()).await?;
     let claims = &identity.claims;
-    let method = match operation {
-        GitOperation::Read => "GET",
-        GitOperation::Write => "POST",
-    };
-    if !crate::central_auth::personal_scope_allows(token.trim(), &claims.token_scopes, method) {
-        return Err(ApiError::forbidden());
-    }
-    let global_role = crate::authz::Role::parse(&claims.role).ok_or_else(ApiError::unauthorized)?;
-    if visibility.is_none() {
-        return Err(ApiError::not_found());
-    }
-    let min_role = match operation {
-        GitOperation::Read => crate::authz::Role::Viewer,
-        GitOperation::Write => crate::authz::Role::Developer,
-    };
     let required_scope = match operation {
         GitOperation::Read => "git:read",
         GitOperation::Write => "git:write",
     };
     identity.require_scope(required_scope)?;
+    let global_role = cicd_app::Role::parse(&claims.role).ok_or_else(ApiError::unauthorized)?;
+    if visibility.is_none() {
+        return Err(ApiError::not_found());
+    }
+    let min_role = match operation {
+        GitOperation::Read => cicd_app::Role::Viewer,
+        GitOperation::Write => cicd_app::Role::Developer,
+    };
     let common = if admission_active {
         Some(
             crate::space_admission::repository(
@@ -476,20 +478,17 @@ async fn check_repo_access(
         let project_id = claims.token_project_id.ok_or_else(ApiError::forbidden)?;
         git_repository_linked_to_project(pool, name, project_id).await?;
         false
-    } else if global_role >= min_role
-        && crate::repository_catalog::shared_human_repository(pool, name, claims.token_project_id)
-            .await?
+    } else if crate::repository_catalog::repository_scope_allows(
+        pool,
+        name,
+        claims.sub,
+        global_role,
+        min_role,
+        claims.token_project_id,
+    )
+    .await?
     {
-        global_role == crate::authz::Role::Admin
-    } else if global_role == crate::authz::Role::Admin {
-        if let Some(project_id) = claims.token_project_id {
-            git_repository_linked_to_project(pool, name, project_id).await?;
-        }
-        true
-    } else if git_project_access_allows(pool, name, claims.sub, min_role, claims.token_project_id)
-        .await?
-    {
-        false
+        global_role == cicd_app::Role::Admin
     } else {
         return Err(ApiError::forbidden());
     };
@@ -544,34 +543,14 @@ fn basic_password(headers: &HeaderMap) -> Result<Option<String>, ApiError> {
     Ok(None)
 }
 
-async fn git_project_access_allows(
-    pool: &PgPool,
-    repo: &str,
-    user_id: Uuid,
-    min_role: crate::authz::Role,
-    token_project_id: Option<Uuid>,
-) -> Result<bool, ApiError> {
-    let roles = sqlx::query_scalar::<_, String>(
-        "SELECT m.role FROM projects p JOIN project_memberships m ON m.project_id=p.id JOIN repository_catalog r ON r.id=p.repository_id WHERE r.storage_name=$1 AND m.user_id=$2 AND ($3::uuid IS NULL OR p.id=$3)",
-    )
-    .bind(repo)
-    .bind(user_id)
-    .bind(token_project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(ApiError::internal)?;
-    Ok(roles
-        .iter()
-        .filter_map(|role| crate::authz::Role::parse(role))
-        .any(|role| role >= min_role))
-}
-
 async fn git_repository_linked_to_project(
     pool: &PgPool,
     repo: &str,
     project_id: Uuid,
 ) -> Result<(), ApiError> {
-    let linked = crate::api::authz_mw::repository_linked_to_project(pool, repo, project_id).await?;
+    let linked = cicd_infra::project_access::repository_linked_to_project(pool, repo, project_id)
+        .await
+        .map_err(ApiError::internal)?;
     if linked {
         Ok(())
     } else {
@@ -779,7 +758,7 @@ async fn run_git_service(
             let guard =
                 cicd_infra::sync_git::MutationGuard::acquire(&state.git.root, repository.id)
                     .await
-                    .map_err(crate::repository_sync::api_error)?;
+                    .map_err(crate::api::ApiError::from)?;
             (Some(lease), Some(guard))
         } else {
             (None, None)
@@ -887,7 +866,7 @@ async fn run_git_service_owned(
         if let Some(hooks) = hooks {
             hooks.cleanup();
         }
-        return Err(crate::repository_sync::api_error(error));
+        return Err(crate::api::ApiError::from(error));
     }
     command.arg(service).arg("--stateless-rpc").arg(path);
     let output = deadline::output_spooled(&mut command, body, proof, path).await;
@@ -1123,7 +1102,7 @@ async fn process_git_push(
     // receive-pack owns the shared admission lease. Re-acquiring it here can
     // deadlock behind an archive waiter; pipeline INSERT owns its write guard.
     crate::repository_catalog::require_storage_writable(pool, name).await?;
-    crate::repository_sync::signal(pool, repository_id).await;
+    notify_repository_change(pool, repository_id).await;
     let short_ref = ref_name
         .strip_prefix("refs/heads/")
         .or_else(|| ref_name.strip_prefix("refs/tags/"))
@@ -1137,20 +1116,20 @@ async fn process_git_push(
         })));
     }
     let idempotency_key = git_push_idempotency_key(name, ref_name, new_rev);
-    let project_id = crate::delivery_configs::push_decision_for_ref(
+    let project_id = cicd_infra::delivery_configs::push_decision(
         pool,
         repository_id,
         Some(&idempotency_key),
         Some(ref_name),
     )
-    .await?;
+    .await.map_err(ApiError::internal)?;
     match project_id {
         Some(project_id) => {
-            let outcome = crate::api::pipelines_routes::create_pipeline_at_commit(
+            let outcome = crate::execution::pipeline_trigger::create_pipeline_at_commit(
                 pool,
                 project_id,
                 short_ref,
-                crate::api::PIPELINE_TRIGGER_SOURCE_GIT_PUSH,
+                crate::execution::pipeline_trigger::PIPELINE_TRIGGER_SOURCE_GIT_PUSH,
                 &idempotency_key,
                 &state.config.git.root,
                 new_rev,

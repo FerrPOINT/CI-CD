@@ -1,14 +1,14 @@
-import { sessionRevision } from "./auth";
 import type { components } from './schema'
-import { useOffsetResults } from "@/shared/lib/offset-results";
 import { transportViewSelection } from '@pdlc/ui/lib'
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
+import { useOffsetResults } from '@/shared/lib/offset-results'
+import { sessionRevision } from './auth'
 import { api, apiRetry, authenticatedFetch } from './client'
-import { invalidateExecutionViews } from './execution-cache'
+import { invalidateExecutionViews, pipelineListKey } from './execution-cache'
+import { usePlatformResults, type ResourceListOptions } from './platform-results'
 import type {
   BlobContent,
-  Release,
 
   ApiToken,
   Artifact,
@@ -16,13 +16,10 @@ import type {
   Comparison,
   CreateApiTokenInput,
   CreatedApiToken,
-  CreatePullRequestInput,
   Deployment,
   DeploymentApproval,
   Environment,
   Job,
-  JobLog,
-  JobLogPage,
   NotificationConfig,
   NotificationInput,
   NotificationEvent,
@@ -31,13 +28,9 @@ import type {
   PipelineDetail,
   Project,
   ProjectReport,
-  PullRequest,
-  PullRequestAction,
-  PullRequestStatus,
   RequeuedOutboxDelivery,
   Repository,
   ResourcePage,
-  Runner,
   Schedule,
   SecretMetadata,
   Status,
@@ -48,21 +41,14 @@ import type {
 
 const KEYS = {
   projects: ['projects'] as const,
-  pipelines: (projectId: string) => ['pipelines', projectId] as const,
   pipeline: (id: string) => ['pipeline', id] as const,
-  logs: (jobId: string) => ['logs', jobId] as const,
-  attempts: (jobId: string) => ['attempts', jobId] as const,
-  attemptLogPages: (jobId: string, attemptId: string, search: string) => ['logs', jobId, attemptId, 'page', search] as const,
   repositories: ['repositories'] as const,
   refs: (repo: string, limit: number | undefined, offset: number | undefined, search: string, kind: string) =>
     ['repository-refs', repo, limit, offset, search, kind] as const,
   comparison: (repo: string, from: string, to: string) => ['repository-comparison', repo, from, to] as const,
-  pullRequests: (repo: string) => ['pull-requests', repo] as const,
-  pullRequest: (repo: string, number: number) => [...KEYS.pullRequests(repo), 'detail', number] as const,
   repositoryBlob: (repo: string, gitRef: string, path: string) => ['repository-blob', repo, gitRef, path] as const,
   repositoryTags: (repo: string, limit: number | undefined, offset: number | undefined, search: string) =>
     ['repository-tags', repo, limit, offset, search] as const,
-  releases: (repo: string) => ['releases', repo] as const,
 }
 
 export function useProjects() {
@@ -109,7 +95,7 @@ export function useCancelPipeline() {
       api<{ canceled: string }>(`/pipelines/${pipelineId}/cancel`, { method: 'POST' }),
     onSuccess: (_result, pipelineId) => {
       invalidateExecutionViews(qc)
-      qc.invalidateQueries({ queryKey: ['pipelines'] })
+      qc.invalidateQueries({ queryKey: pipelineListKey })
       qc.invalidateQueries({ queryKey: KEYS.pipeline(pipelineId) })
     },
   })
@@ -122,30 +108,8 @@ export function useRetryPipeline() {
       api<{ retried: string }>(`/pipelines/${pipelineId}/retry`, { method: 'POST' }),
     onSuccess: (_result, pipelineId) => {
       invalidateExecutionViews(qc)
-      qc.invalidateQueries({ queryKey: ['pipelines'] })
+      qc.invalidateQueries({ queryKey: pipelineListKey })
       qc.invalidateQueries({ queryKey: KEYS.pipeline(pipelineId) })
-    },
-  })
-}
-
-export function useTriggerPipeline(projectId: string | undefined) {
-  const qc = useQueryClient()
-  const idempotencyKeyRef = useRef<string | null>(null)
-  return useMutation({
-    mutationFn: (gitRef: string) => {
-      idempotencyKeyRef.current ??= crypto.randomUUID()
-      return api<PipelineDetail>(`/projects/${projectId}/pipelines`, {
-        method: 'POST',
-        headers: { 'Idempotency-Key': idempotencyKeyRef.current },
-        body: JSON.stringify({ git_ref: gitRef }),
-      })
-    },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: KEYS.pipelines(projectId ?? '') })
-      invalidateExecutionViews(qc)
-    },
-    onSettled: () => {
-      idempotencyKeyRef.current = null
     },
   })
 }
@@ -168,72 +132,6 @@ export function useUpdateJobStatus() {
     mutationFn: ({ jobId, status }: { jobId: string; status: Status }) =>
       api<Job>(`/jobs/${jobId}/status`, { method: 'POST', body: JSON.stringify({ status }) }),
     onSuccess: () => qc.invalidateQueries(),
-  })
-}
-
-export function useJobAttempts(
-  jobId: string | undefined,
-  { live = false, limit = 1, offset = 0, search = '' } = {},
-) {
-  const revision = sessionRevision()
-  return useQuery({
-    queryKey: [...KEYS.attempts(jobId ?? ''), revision, limit, offset, search],
-    queryFn: ({ signal }) => {
-      const params = new URLSearchParams({ limit: String(limit), offset: String(offset) })
-      if (search.trim()) params.set('q', search.trim())
-      return api<components['schemas']['JobAttemptPage']>(`/jobs/${jobId}/attempts?${params}`, { signal })
-    },
-    placeholderData: (previous, query) =>
-      query && query.queryKey[1] === jobId && query.queryKey[2] === revision ? previous : undefined,
-    enabled: !!jobId,
-    refetchInterval: live ? 3000 : false,
-  })
-}
-
-export function useJobLogPages(jobId: string | undefined, attemptId: string | undefined, search = '', live = false) {
-  const q = search.trim()
-  const tailMode = q.length === 0
-  const initialPageParam: JobLogPageCursor = tailMode
-    ? { before: LOG_TAIL_CURSOR }
-    : { after: 0 }
-  return useInfiniteQuery({
-    queryKey: [...KEYS.attemptLogPages(jobId ?? '', attemptId ?? '', q), sessionRevision()],
-    initialPageParam,
-    queryFn: ({ pageParam, signal }) => {
-      const params = new URLSearchParams({ limit: String(LOG_PAGE_SIZE) })
-      if ('before' in pageParam) params.set('before', String(pageParam.before))
-      else params.set('after', String(pageParam.after))
-      if (q) params.set('q', q)
-      return api<JobLogPage>(`/jobs/${jobId}/attempts/${attemptId}/logs/page?${params.toString()}`, { signal })
-    },
-    getNextPageParam: (lastPage): JobLogPageCursor | undefined => {
-      if (lastPage.next_after == null) return undefined
-      if (tailMode) {
-        return lastPage.has_more_before ? { before: lastPage.next_after } : undefined
-      }
-      return { after: lastPage.next_after }
-    },
-    enabled: !!jobId && !!attemptId,
-    retry: false,
-    refetchInterval: live ? 5000 : false,
-  })
-}
-
-const LOG_PAGE_SIZE = 200
-// The API's exclusive `before` cursor is an int32 sequence.
-const LOG_TAIL_CURSOR = 2_147_483_647
-
-type JobLogPageCursor = { after: number } | { before: number }
-
-export function useAppendLog() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: ({ jobId, message }: { jobId: string; message: string }) =>
-      api<JobLog>(`/jobs/${jobId}/logs`, { method: 'POST', body: JSON.stringify({ message }) }),
-    onSuccess: (_data, vars) => {
-      qc.invalidateQueries({ queryKey: KEYS.logs(vars.jobId) })
-      qc.invalidateQueries({ queryKey: KEYS.attempts(vars.jobId) })
-    },
   })
 }
 
@@ -288,18 +186,6 @@ export function listRepositoryCommits(repo: string, branch: string, limit: numbe
   return api<components['schemas']['GitPage_CommitInfo']>(`/repos/${repositoryPath(repo)}/commits?${params}`, { signal })
 }
 
-export function usePullReviewContext(repositoryId: string | null | undefined, number: number | undefined) {
-  return useQuery({
-    queryKey: ['pull-review-context', repositoryId, number],
-    queryFn: ({ signal }) => api<{ pull_request_id: string; base_sha: string; head_sha: string; merge_base: string }>(
-      `/catalog/repositories/${repositoryId}/pulls/${number}/review-context`, { signal }),
-    enabled: Boolean(repositoryId && number),
-    staleTime: Infinity,
-    refetchOnWindowFocus: false,
-    retry: apiRetry,
-  })
-}
-
 export function useRepositoryComparison(repo: string | undefined, from: string, to: string) {
   return useQuery({
     queryKey: [...KEYS.comparison(repo ?? '', from, to), sessionRevision()],
@@ -322,26 +208,6 @@ export async function readComparisonFiles(
     `/repos/${repositoryPath(repo)}/compare/files?${params}`, { signal },
   )
   return { ...page, items: page.items.map((file) => ({ ...file, id: file.path })) }
-}
-
-export function listPullRequests(
-  repo: string,
-  options: { limit: number; offset: number; status?: PullRequestStatus; search?: string },
-  signal: AbortSignal,
-) {
-  const params = new URLSearchParams({ limit: String(options.limit), offset: String(options.offset) })
-  if (options.status) params.set('status', options.status)
-  if (options.search?.trim()) params.set('search', options.search.trim())
-  return api<ResourcePage<PullRequest>>(`/repos/${repositoryPath(repo)}/pulls?${params}`, { signal })
-}
-
-export function usePullRequest(repo: string | undefined, number: number | undefined) {
-  return useQuery({
-    queryKey: KEYS.pullRequest(repo ?? '', number ?? 0),
-    queryFn: () => api<PullRequest>(`/repos/${repositoryPath(repo ?? '')}/pulls/${number}`),
-    enabled: Boolean(repo && number),
-    retry: apiRetry,
-  })
 }
 
 export function listRepositoryTree(
@@ -388,84 +254,15 @@ export function useRepositoryTags(repo: string | undefined, options: { limit?: n
   })
 }
 
-export function useReleasePages(
-  repo: string,
-  anchor: number,
-  onOffsetChange: (offset: number) => void,
-) {
-  return useOffsetResults({
-    key: KEYS.releases(repo),
-    anchor,
-    onOffsetChange,
-    rowHeight: 84,
-    measureRows: true,
-    load: (limit, offset, signal) =>
-      api<components['schemas']['ReleasePage']>(
-        `/repos/${repositoryPath(repo)}/releases?limit=${limit}&offset=${offset}`,
-        { signal },
-      ),
-  })
-}
-
-export function useSaveRelease(repo: string, editingTag: string | null) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: ({ tag_name, ...metadata }: components['schemas']['CreateRelease']) => {
-      const path = `/repos/${repositoryPath(repo)}/releases`
-      return editingTag === null
-        ? api<Release>(path, { method: 'POST', body: JSON.stringify({ tag_name, ...metadata }) })
-        : api<Release>(`${path}/${encodeURIComponent(editingTag)}`, {
-            method: 'PUT',
-            body: JSON.stringify(metadata),
-          })
-    },
-    onSuccess: () => qc.invalidateQueries({ queryKey: KEYS.releases(repo) }),
-  })
-}
-
-export function useDeleteRelease(repo: string | undefined) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (tag: string) =>
-      api<{ deleted: string }>(`/repos/${repositoryPath(repo ?? '')}/releases/${encodeURIComponent(tag)}`, { method: 'DELETE' }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: KEYS.releases(repo ?? '') }),
-  })
-}
-
 export function readTestReportPage(jobId: string, limit: number, offset: number, signal: AbortSignal) {
   return api<components['schemas']['TestReportPage']>(
     `/jobs/${jobId}/test-report?limit=${limit}&offset=${offset}`, { signal },
   )
 }
 
-export function useCreatePullRequest(repo: string | undefined) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (input: CreatePullRequestInput) =>
-      api<PullRequest>(`/repos/${repositoryPath(repo ?? '')}/pulls`, {
-        method: 'POST',
-        body: JSON.stringify(input),
-      }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: KEYS.pullRequests(repo ?? '') }),
-  })
-}
-
-export function usePullRequestAction(repo: string | undefined) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: ({ number, action }: { number: number; action: PullRequestAction }) =>
-      api<PullRequest>(`/repos/${repositoryPath(repo ?? '')}/pulls/${number}/action`, {
-        method: 'POST',
-        body: JSON.stringify({ action }),
-      }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: KEYS.pullRequests(repo ?? '') }),
-  })
-}
-
 // --- Platform hooks ---
 
 const PLATFORM_KEYS = {
-  runners: ['runners'] as const,
   secrets: (projectId: string) => ['secrets', projectId] as const,
   artifacts: (jobId: string) => ['artifacts', jobId] as const,
   environments: (projectId: string) => ['environments', projectId] as const,
@@ -476,69 +273,12 @@ const PLATFORM_KEYS = {
   outboxDelivery: (deliveryId: string) => ['outbox-delivery', deliveryId] as const,
   notifications: (projectId: string) => ['notifications', projectId] as const,
   notificationEvents: (projectId: string) => ['notification-events', projectId] as const,
-  report: (projectId: string) => ['report', projectId] as const,
-  auditLog: ['audit-log'] as const,
   users: ['users'] as const,
   tokens: ['api-tokens'] as const,
 }
 
 export function browserNotificationStreamEnabled(): boolean {
   return typeof window !== 'undefined' && !window.navigator.userAgent.toLowerCase().includes('jsdom')
-}
-
-type ResourceListOptions = {
-  search: string;
-  status?: string;
-  anchor: number;
-  onOffsetChange: (offset: number) => void;
-  parameters?: Record<string, string>;
-};
-
-function usePlatformResults<T extends { id: string }>(
-  key: readonly unknown[],
-  path: string,
-  options: ResourceListOptions,
-  rowHeight: number,
-  enabled = true,
-  refetchInterval?: number,
-) {
-  const { search, status, anchor, onOffsetChange, parameters } = options;
-  const q = search.trim();
-  return useOffsetResults({
-    key: [...key, q, status, parameters],
-    anchor,
-    rowHeight,
-    measureRows: true,
-    enabled,
-    onOffsetChange,
-    refetchInterval,
-    load: (size, offset, signal) => {
-      const query = new URLSearchParams({ limit: String(size), offset: String(offset), q, ...parameters });
-      if (status && status !== 'all') query.set('status', status);
-      return api<ResourcePage<T>>(`${path}?${query}`, { signal });
-    },
-  });
-}
-
-export function useRunners(options: ResourceListOptions) {
-  return usePlatformResults<Runner>(PLATFORM_KEYS.runners, '/runners', options, 88, true, 30_000);
-}
-
-export function useRegisterRunner() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (input: { name: string; tags?: string[] }) =>
-      api<Runner>('/runners', { method: 'POST', body: JSON.stringify(input) }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: PLATFORM_KEYS.runners }),
-  })
-}
-
-export function useDeleteRunner() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (id: string) => api<{ deleted: string }>(`/runners/${id}`, { method: 'DELETE' }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: PLATFORM_KEYS.runners }),
-  })
 }
 
 export function useSecrets(projectId: string | undefined, options: ResourceListOptions) {
@@ -862,24 +602,6 @@ export function useSaveNotifications(projectId: string | undefined) {
       api<NotificationConfig[]>(`/projects/${projectId}/notifications`, { method: 'PUT', body: JSON.stringify(inputs) }),
     onSuccess: () => qc.invalidateQueries({ queryKey: PLATFORM_KEYS.notifications(projectId ?? '') }),
   })
-}
-
-export function useProjectReport(projectId: string | undefined) {
-  return useQuery({
-    queryKey: PLATFORM_KEYS.report(projectId ?? ''),
-    queryFn: () => api<ProjectReport>(`/projects/${projectId}/reports/summary`),
-    enabled: Boolean(projectId),
-  })
-}
-
-export function listAuditLog(
-  filters: { limit: number; offset: number; action: string; q: string },
-  signal: AbortSignal,
-) {
-  const params = new URLSearchParams({ limit: String(filters.limit), offset: String(filters.offset) })
-  if (filters.action) params.set('action', filters.action)
-  if (filters.q) params.set('q', filters.q)
-  return api<AuditLogPage>(`/audit-log/page?${params}`, { signal })
 }
 
 export function useUsers() {

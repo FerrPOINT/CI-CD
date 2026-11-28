@@ -31,7 +31,7 @@ vi.mock("@/api/client", async (original) => ({
   apiRetry: () => false,
 }));
 
-vi.mock("@/api/hooks", () => ({
+vi.mock("./query", () => ({
   listAuditLog: mocks.listAuditLog,
 }));
 

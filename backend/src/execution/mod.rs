@@ -1,3 +1,15 @@
+pub(crate) mod delivery_config;
 pub mod helm;
+pub(crate) mod job_control;
+pub(crate) mod job_logs;
 pub mod kubernetes;
+pub(crate) mod pipeline_list;
+pub(crate) mod pipeline_status;
+pub(crate) mod pipeline_trigger;
+pub(crate) mod project_membership;
+pub(crate) mod projects;
 pub mod publication;
+pub(crate) mod repository_sync;
+pub(crate) mod runner_inventory;
+pub(crate) mod task_pipeline;
+pub(crate) mod workspace_operations;

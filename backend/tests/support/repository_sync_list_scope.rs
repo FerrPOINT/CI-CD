@@ -157,7 +157,7 @@ async fn saved_connections_group_filter_preserves_uuid_namespace_and_combined_pa
         iat: 0,
         exp: Some(i64::MAX),
     };
-    let router = cicd::repository_sync::routes()
+    let router = cicd::api::repository_sync_routes::routes()
         .with_state(state.clone())
         .layer(axum::Extension(claims));
     // These are real HTTP query extractors and the production saved-list SQL.

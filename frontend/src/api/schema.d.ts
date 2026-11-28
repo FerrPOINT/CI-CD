@@ -8832,6 +8832,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Project must keep at least one maintainer */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     delete_project_membership: {
@@ -10342,13 +10349,6 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Release"];
                 };
-            };
-            /** @description A release for this tag already exists */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
         };
     };

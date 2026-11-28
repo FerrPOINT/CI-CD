@@ -33,7 +33,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { withNamespaceLocation } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
 import { RepositoryConfigurations } from "@/widgets/repository-configurations";
-import { RepositoryBrowserPage } from "@/pages/repository-browser";
+import { RepositoryBrowserPage } from "@/features/repository-browser";
 import { ExecutionList } from "@/widgets/execution-list";
 import { useWorkspace, workspacePath } from "@/api/workspaces";
 import type { ResourcePage } from "@/api/types";

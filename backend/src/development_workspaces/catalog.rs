@@ -168,7 +168,9 @@ pub(super) struct ProjectSourceGroup {
 pub(super) async fn project_source_group(
     db: impl PgExecutor<'_>,
     primary: Uuid,
-) -> Result<ProjectSourceGroup, ApiError> {
+) -> Result<ProjectSourceGroup, crate::space_admission::CatalogError> {
+    use crate::space_admission::CatalogError;
+
     let (id, slug, registry_instance_id, space_id) = sqlx::query_as(
         "SELECT g.id,g.slug,c.registry_instance_id,c.space_id
          FROM repository_catalog r
@@ -179,9 +181,8 @@ pub(super) async fn project_source_group(
     )
     .bind(primary)
     .fetch_optional(db)
-    .await
-    .map_err(ApiError::internal)?
-    .ok_or_else(ApiError::forbidden)?;
+    .await?
+    .ok_or(CatalogError::Forbidden)?;
     Ok(ProjectSourceGroup {
         id,
         space: SpaceRef {
@@ -209,13 +210,9 @@ pub(super) async fn project_sources(
     .fetch_all(db)
     .await
     .map_err(ApiError::internal)?;
-    checkout_sources(
-        &group.slug,
-        profile,
-        configured,
-        attached,
-        crate::repository_catalog::public_git_url,
-    )
+    checkout_sources(&group.slug, profile, configured, attached, |group, slug| {
+        crate::repository_catalog::public_git_url(group, slug).map_err(ApiError::from)
+    })
 }
 
 fn checkout_sources(

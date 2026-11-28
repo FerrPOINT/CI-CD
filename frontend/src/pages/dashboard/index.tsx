@@ -16,21 +16,12 @@ import { api } from "@/api/client";
 import { useViewSearch } from "@pdlc/ui/lib";
 import { transportViewSelection } from "@pdlc/ui/lib";
 import type { components } from "@/api/schema";
+import { useRunnerSummary } from "@/features/runner-inventory";
 import { ExecutionList } from "@/widgets/execution-list";
 
-import type { ResourcePage, Runner } from "@/api/types";
 export function DashboardPage() {
   const view = useViewSearch();
-  const runners = useQuery({
-    queryKey: ["runners", "overview"],
-    queryFn: async ({ signal }) => {
-      const [all, online] = await Promise.all([
-        api<ResourcePage<Runner>>("/runners?limit=1", { signal }),
-        api<ResourcePage<Runner>>("/runners?limit=1&status=online", { signal }),
-      ]);
-      return { total: all.total, online: online.total };
-    },
-  });
+  const runners = useRunnerSummary();
   const summary = useQuery({
     queryKey: ["workspace-summary", view],
     queryFn: ({ signal }) =>

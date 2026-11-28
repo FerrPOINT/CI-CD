@@ -13,8 +13,24 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 use uuid::Uuid;
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum TrackerReadError {
+    #[error("Tracker denied the requested context")]
+    Denied,
+    #[error("workspace_task_not_in_project")]
+    TaskNotInProject,
+    #[error("{0}")]
+    ContextChanged(&'static str),
+    #[error("workspace_tracker_context_invalid")]
+    InvalidContext,
+    #[error("workspace_tracker_reader_unavailable")]
+    Unavailable,
+    #[error(transparent)]
+    Configuration(#[from] crate::space_owner::OwnerConfigError),
+}
+
 fn unavailable() -> ApiError {
-    ApiError::service_unavailable("workspace_tracker_reader_unavailable")
+    TrackerReadError::Unavailable.into()
 }
 
 fn owner_config() -> TrackerOwnerConfig {
@@ -27,7 +43,7 @@ pub(crate) async fn read_task(
     tracker_instance: Uuid,
     project: Uuid,
     identifier: &str,
-) -> Result<(Uuid, String), ApiError> {
+) -> Result<(Uuid, String), TrackerReadError> {
     let (client, base, token) = reader(config, space.registry_instance_id, tracker_instance).await?;
     tokio::time::timeout(
         Duration::from_secs(3),
@@ -42,21 +58,24 @@ pub(crate) async fn read_task(
         ),
     )
     .await
-    .map_err(|_| unavailable())?
+    .map_err(|_| TrackerReadError::Unavailable)?
 }
 
 async fn reader(
     config: &TrackerOwnerConfig,
     registry: Uuid,
     tracker_instance: Uuid,
-) -> Result<(Client, Url, String), ApiError> {
+) -> Result<(Client, Url, String), TrackerReadError> {
     if config.tracker_instance_id != Some(tracker_instance)
         || config.registry_instance_id != Some(registry)
     {
-        return Err(unavailable());
+        return Err(TrackerReadError::Unavailable);
     }
-    let raw = config.origin.as_deref().ok_or_else(unavailable)?;
-    let base = Url::parse(raw).map_err(|_| unavailable())?;
+    let raw = config
+        .origin
+        .as_deref()
+        .ok_or(TrackerReadError::Unavailable)?;
+    let base = Url::parse(raw).map_err(|_| TrackerReadError::Unavailable)?;
     if !matches!(base.scheme(), "http" | "https")
         || base.host_str().is_none()
         || !base.username().is_empty()
@@ -65,14 +84,17 @@ async fn reader(
         || base.query().is_some()
         || base.fragment().is_some()
     {
-        return Err(unavailable());
+        return Err(TrackerReadError::Unavailable);
     }
-    let path = config.token_file.as_ref().ok_or_else(unavailable)?;
+    let path = config
+        .token_file
+        .as_ref()
+        .ok_or(TrackerReadError::Unavailable)?;
     let token = tokio::fs::read_to_string(path)
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(|_| TrackerReadError::Unavailable)?;
     if token.trim().is_empty() || token.len() > 65536 {
-        return Err(unavailable());
+        return Err(TrackerReadError::Unavailable);
     }
     let client = Client::builder()
         .no_proxy()
@@ -80,7 +102,7 @@ async fn reader(
         .retry(reqwest::retry::never())
         .timeout(Duration::from_secs(3))
         .build()
-        .map_err(|_| unavailable())?;
+        .map_err(|_| TrackerReadError::Unavailable)?;
     Ok((client, base, token.trim().to_owned()))
 }
 
@@ -99,7 +121,8 @@ pub(crate) async fn read_namespace_task(
         resolve(&client, &base, &token, &space, tracker, None, identifier),
     )
     .await
-    .map_err(|_| unavailable())?
+    .map_err(|_| TrackerReadError::Unavailable)?
+    .map_err(Into::into)
 }
 
 pub(super) async fn read_assignment(
@@ -156,28 +179,32 @@ pub(super) async fn read_assignment(
     Ok((assignment, preparation, tested_pull_requests))
 }
 
-async fn read_reply(request: reqwest::RequestBuilder, token: &str) -> Result<Value, ApiError> {
-    read_bounded_reply(request, token, 262144, ApiError::bad_request("workspace_task_not_in_project")).await
+async fn read_reply(request: reqwest::RequestBuilder, token: &str) -> Result<Value, TrackerReadError> {
+    read_bounded_reply(request, token, 262144)
+        .await
+        .map_err(|error| match error {
+            TrackerReadError::Denied => TrackerReadError::TaskNotInProject,
+            error => error,
+        })
 }
 
 async fn read_bounded_reply(
     request: reqwest::RequestBuilder,
     token: &str,
     max_bytes: usize,
-    denied: ApiError,
-) -> Result<Value, ApiError> {
+) -> Result<Value, TrackerReadError> {
     let mut response = request
         .bearer_auth(token)
         .header("accept-encoding", "identity")
         .header("cache-control", "no-store")
         .send()
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(|_| TrackerReadError::Unavailable)?;
     if matches!(
         response.status(),
         StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
     ) {
-        return Err(denied);
+        return Err(TrackerReadError::Denied);
     }
     if response.status() != StatusCode::OK
         || response
@@ -186,16 +213,20 @@ async fn read_bounded_reply(
             .is_some_and(|v| v != "identity")
         || response.content_length().is_some_and(|v| v > max_bytes as u64)
     {
-        return Err(unavailable());
+        return Err(TrackerReadError::Unavailable);
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| TrackerReadError::Unavailable)?
+    {
         if bytes.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(unavailable());
+            return Err(TrackerReadError::Unavailable);
         }
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes).map_err(|_| unavailable())
+    serde_json::from_slice(&bytes).map_err(|_| TrackerReadError::Unavailable)
 }
 
 pub(crate) async fn view_repositories(
@@ -204,14 +235,23 @@ pub(crate) async fn view_repositories(
     actor: SpaceReadDelegation,
     policy_revision: i64,
     binding_page: Option<ViewRepositoryPage>,
-) -> Result<ViewRepositories, ApiError> {
+) -> Result<ViewRepositories, TrackerReadError> {
     let config = owner_config();
-    let tracker = config.tracker_instance_id.ok_or_else(unavailable)?;
-    let registry = config.registry_instance_id.ok_or_else(unavailable)?;
-    if spaces.as_ref().is_some_and(|selected| selected.iter().any(|space| space.registry_instance_id != registry))
-        || projects.iter().any(|project| project.tracker_instance_id != tracker)
+    let tracker = config
+        .tracker_instance_id
+        .ok_or(TrackerReadError::Unavailable)?;
+    let registry = config
+        .registry_instance_id
+        .ok_or(TrackerReadError::Unavailable)?;
+    if spaces.as_ref().is_some_and(|selected| {
+        selected
+            .iter()
+            .any(|space| space.registry_instance_id != registry)
+    }) || projects
+        .iter()
+        .any(|project| project.tracker_instance_id != tracker)
     {
-        return Err(ApiError::forbidden());
+        return Err(TrackerReadError::Denied);
     }
     let forge = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?;
     let (client, base, token) = reader(&config, registry, tracker).await?;
@@ -224,30 +264,43 @@ pub(crate) async fn view_repositories(
         projects,
         binding_page,
     };
-    let url = base.join("api/v2/project-repositories/query").map_err(|_| unavailable())?;
-    let read = async |query: &ViewRepositoryQuery| -> Result<ViewRepositories, ApiError> {
+    let url = base
+        .join("api/v2/project-repositories/query")
+        .map_err(|_| TrackerReadError::Unavailable)?;
+    let read = async |query: &ViewRepositoryQuery| -> Result<ViewRepositories, TrackerReadError> {
         let value = read_bounded_reply(
-            client.post(url.clone()).json(query), &token,
-            ViewRepositories::MAX_RESPONSE_BYTES, ApiError::forbidden(),
-        ).await?;
-        let matched: ViewRepositories = serde_json::from_value(value).map_err(|_| unavailable())?;
+            client.post(url.clone()).json(query),
+            &token,
+            ViewRepositories::MAX_RESPONSE_BYTES,
+        )
+        .await?;
+        let matched: ViewRepositories =
+            serde_json::from_value(value).map_err(|_| TrackerReadError::Unavailable)?;
         if !matched.valid_for(query, chrono::Utc::now().timestamp()) {
-            return Err(unavailable());
+            return Err(TrackerReadError::Unavailable);
         }
         Ok(matched)
     };
     let mut result = read(&query).await?;
     while result.has_more {
-        let after = result.bindings.last().cloned().ok_or_else(unavailable)?;
-        query.binding_page.as_mut().ok_or_else(unavailable)?.after = Some(after);
+        let after = result
+            .bindings
+            .last()
+            .cloned()
+            .ok_or(TrackerReadError::Unavailable)?;
+        query
+            .binding_page
+            .as_mut()
+            .ok_or(TrackerReadError::Unavailable)?
+            .after = Some(after);
         let matched = read(&query).await?;
         if matched.spaces != result.spaces {
-            return Err(unavailable());
+            return Err(TrackerReadError::Unavailable);
         }
         result.validity.valid_until = result.validity.valid_until.min(matched.validity.valid_until);
         result.validity.observed_at = result.validity.observed_at.min(matched.validity.observed_at);
         if !result.validity.valid_at(chrono::Utc::now().timestamp(), query.actor.validity.valid_until) {
-            return Err(ApiError::forbidden());
+            return Err(TrackerReadError::Denied);
         }
         result.has_more = matched.has_more;
         result.bindings.extend(matched.bindings);
@@ -260,7 +313,7 @@ pub(crate) async fn view_repositories(
             snapshot.update(binding.repository_id.as_bytes());
         }
         if format!("{:x}", snapshot.finalize()) != *expected {
-            return Err(unavailable());
+            return Err(TrackerReadError::Unavailable);
         }
     }
     Ok(result)
@@ -313,10 +366,24 @@ pub(crate) async fn project_contexts(
         _ => (),
     }
     let (client, base, token) = reader(&config, registry, tracker).await?;
-    let query = ProjectSpaceContextQuery { schema_version: 1, tracker_instance_id: tracker, actor, policy_revision, selector };
-    let url = base.join("api/v2/project-contexts/query").map_err(|_| unavailable())?;
-    let value = read_bounded_reply(client.post(url).json(&query), &token, ProjectSpaceContextBatch::MAX_RESPONSE_BYTES, ApiError::forbidden()).await?;
-    let result: ProjectSpaceContextBatch = serde_json::from_value(value).map_err(|_| unavailable())?;
+    let query = ProjectSpaceContextQuery {
+        schema_version: 1,
+        tracker_instance_id: tracker,
+        actor,
+        policy_revision,
+        selector,
+    };
+    let url = base
+        .join("api/v2/project-contexts/query")
+        .map_err(|_| unavailable())?;
+    let value = read_bounded_reply(
+        client.post(url).json(&query),
+        &token,
+        ProjectSpaceContextBatch::MAX_RESPONSE_BYTES,
+    )
+    .await?;
+    let result: ProjectSpaceContextBatch =
+        serde_json::from_value(value).map_err(|_| unavailable())?;
     if !result.valid_for(&query, chrono::Utc::now().timestamp()) {
         return Err(unavailable());
     }
@@ -331,7 +398,7 @@ async fn resolve(
     tracker_instance: Uuid,
     project: Option<Uuid>,
     identifier: &str,
-) -> Result<(Uuid, String), ApiError> {
+) -> Result<(Uuid, String), TrackerReadError> {
     let selector = match identifier.parse::<Uuid>() {
         Ok(task_id) => ProjectSpaceOwnerSelector::Task {
             task: TaskRef { tracker_instance_id: tracker_instance, task_id },
@@ -347,11 +414,11 @@ async fn resolve(
     };
     let proof = owner_readback(client, base, token, &query).await?;
     if project.is_some_and(|expected| expected != proof.project.project_id) {
-        return Err(ApiError::conflict("workspace_task_context_changed"));
+        return Err(TrackerReadError::ContextChanged("workspace_task_context_changed"));
     }
     match (proof.task, proof.task_key) {
         (Some(task), Some(key)) => Ok((task.task_id, key)),
-        _ => Err(unavailable()),
+        _ => Err(TrackerReadError::Unavailable),
     }
 }
 
@@ -360,16 +427,19 @@ async fn owner_readback(
     base: &Url,
     token: &str,
     query: &ProjectSpaceOwnerQuery,
-) -> Result<ProjectSpaceOwnerReadback, ApiError> {
+) -> Result<ProjectSpaceOwnerReadback, TrackerReadError> {
     let tracker = query.selector.tracker_instance_id();
     if !query.valid_for(tracker) {
-        return Err(ApiError::bad_request("workspace_tracker_context_invalid"));
+        return Err(TrackerReadError::InvalidContext);
     }
-    let url = base.join("api/v2/project-contexts/readback").map_err(|_| unavailable())?;
+    let url = base
+        .join("api/v2/project-contexts/readback")
+        .map_err(|_| TrackerReadError::Unavailable)?;
     let value = read_reply(client.post(url).json(query), token).await?;
-    let proof: ProjectSpaceOwnerReadback = serde_json::from_value(value).map_err(|_| unavailable())?;
+    let proof: ProjectSpaceOwnerReadback =
+        serde_json::from_value(value).map_err(|_| TrackerReadError::Unavailable)?;
     if !proof.valid_for(query, tracker, chrono::Utc::now().timestamp()) {
-        return Err(ApiError::conflict("workspace_tracker_context_changed"));
+        return Err(TrackerReadError::ContextChanged("workspace_tracker_context_changed"));
     }
     Ok(proof)
 }
@@ -379,6 +449,37 @@ mod tests {
     use super::*;
     use axum::{Json, Router, http::HeaderMap, routing::post};
     use serde_json::json;
+
+    #[tokio::test]
+    async fn tracker_denial_keeps_the_task_and_catalog_error_contracts() {
+        let app = Router::new()
+            .route(
+                "/denied",
+                post(|| async { axum::http::StatusCode::FORBIDDEN }),
+            )
+            .route(
+                "/missing",
+                post(|| async { axum::http::StatusCode::NOT_FOUND }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = Client::builder().no_proxy().build().unwrap();
+        for path in ["denied", "missing"] {
+            let request = || client.post(format!("{origin}/{path}"));
+            let denied = read_bounded_reply(request(), "fixture-reader", 256)
+                .await
+                .unwrap_err();
+            assert!(matches!(denied, TrackerReadError::Denied));
+            let catalog = ApiError::from(denied);
+            assert_eq!(catalog.status, axum::http::StatusCode::FORBIDDEN);
+            let task = ApiError::from(read_reply(request(), "fixture-reader").await.unwrap_err());
+            assert_eq!(task.status, axum::http::StatusCode::BAD_REQUEST);
+            assert_eq!(task.message, "workspace_task_not_in_project");
+        }
+        server.abort();
+    }
+
     #[tokio::test]
     async fn namespace_reader_resolves_keys_and_uuids_and_refuses_foreign_or_inactive_context() {
         for (key_lookup, changed) in [
@@ -455,7 +556,7 @@ mod tests {
             if changed == "none" {
                 assert_eq!(result.unwrap(), (task, key));
             } else {
-                let error = result.unwrap_err();
+                let error = ApiError::from(result.unwrap_err());
                 assert!(!error.message.contains("fixture-namespace-reader"));
             }
         }

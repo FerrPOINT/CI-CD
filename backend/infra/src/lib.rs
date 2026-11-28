@@ -1,14 +1,52 @@
-use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
+pub mod audit_log;
 pub mod central_directory;
+pub mod delivery_configs;
+pub mod deployments;
 pub mod development_workspace;
+pub mod job_logs;
+pub mod local_auth;
+pub mod pipelines;
+pub mod project_access;
+pub mod projects;
 pub mod pull_merge;
+pub mod releases;
+pub mod reports;
 pub mod repository_sync;
+pub mod runner_inventory;
 mod repository_sync_schedule;
 pub mod sdlc_workspace;
 pub mod secrets;
 pub mod sync_git;
+pub mod workspace_spaces;
+
+fn literal_search_pattern(value: &str) -> String {
+    let mut pattern = String::with_capacity(value.len() + 2);
+    pattern.push('%');
+    for ch in value.chars() {
+        if matches!(ch, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(ch);
+    }
+    pattern.push('%');
+    pattern
+}
+
+#[cfg(test)]
+#[test]
+fn literal_search_escapes_wildcards_and_backslash() {
+    assert_eq!(literal_search_pattern(r"100%_ok\done"), r"%100\%\_ok\\done%");
+}
+
+pub async fn read_snapshot(pool: &PgPool) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
 
 /// Hook the host wires at startup to wake embedded runners after enqueue.
 /// Defaults to no-op so the crate stays transport-agnostic; the server crate
@@ -335,6 +373,7 @@ pub async fn enqueue_job_attempt_tx(
            AND a.status = 'queued' \
            AND NOT j.manual \
            AND p.status IN ('queued','running') \
+         FOR SHARE OF p \
          ON CONFLICT (attempt_id) DO UPDATE \
          SET state = 'queued', \
              lease_id = NULL, \
@@ -385,6 +424,7 @@ pub async fn enqueue_current_job_attempt(pool: &PgPool, job_id: Uuid) -> Result<
     }
 }
 
+/// Repair absent rows. Only the execution commands and lease recovery can requeue work.
 pub async fn enqueue_missing_ready_jobs(pool: &PgPool) -> Result<u64, sqlx::Error> {
     let result = sqlx::query(
         "INSERT INTO job_queue (id, job_id, attempt_id, pipeline_id, stage_id, state, required_tags, queued_at) \
@@ -408,14 +448,9 @@ pub async fn enqueue_missing_ready_jobs(pool: &PgPool) -> Result<u64, sqlx::Erro
                FROM job_leases l \
                WHERE l.job_id = j.id AND l.lease_status = 'active' \
            ) \
-         ON CONFLICT (attempt_id) DO UPDATE \
-         SET state = 'queued', \
-             lease_id = NULL, \
-             leased_at = NULL, \
-             completed_at = NULL, \
-             required_tags = EXCLUDED.required_tags, \
-             updated_at = now() \
-         WHERE job_queue.state IN ('queued','completed','canceled')",
+           AND NOT EXISTS (SELECT 1 FROM job_queue q WHERE q.attempt_id = a.id) \
+         FOR SHARE OF p SKIP LOCKED \
+         ON CONFLICT (attempt_id) DO NOTHING",
     )
     .execute(pool)
     .await?;
@@ -497,24 +532,6 @@ pub async fn close_job_queue_for_lease(
     Ok(result.rows_affected())
 }
 
-pub async fn close_job_queue_for_pipeline(
-    pool: &PgPool,
-    pipeline_id: Uuid,
-    terminal_status: &str,
-) -> Result<u64, sqlx::Error> {
-    let queue_state = queue_state_for_terminal(terminal_status);
-    let result = sqlx::query(
-        "UPDATE job_queue \
-         SET state = $2, completed_at = COALESCE(completed_at, now()), updated_at = now() \
-         WHERE pipeline_id = $1 AND state IN ('queued','leased')",
-    )
-    .bind(pipeline_id)
-    .bind(queue_state)
-    .execute(pool)
-    .await?;
-    Ok(result.rows_affected())
-}
-
 fn queue_state_for_terminal(terminal_status: &str) -> &'static str {
     match terminal_status {
         "canceled" => "canceled",
@@ -540,28 +557,18 @@ pub async fn next_log_sequence(pool: &PgPool, job_id: Uuid) -> Result<i32, sqlx:
     next_attempt_log_sequence(pool, attempt_id).await
 }
 
-#[derive(Debug, sqlx::FromRow)]
-pub struct StoredJobLog {
-    pub id: i64,
-    pub job_id: Uuid,
-    pub attempt_id: Uuid,
-    pub sequence: i32,
-    pub message: String,
-    pub created_at: DateTime<Utc>,
-}
-
 pub async fn append_job_log(
     pool: &PgPool,
     job_id: Uuid,
     attempt_id: Uuid,
     message: &str,
-) -> Result<StoredJobLog, sqlx::Error> {
+) -> Result<job_logs::JobLog, sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))")
         .bind(attempt_id)
         .execute(&mut *tx)
         .await?;
-    let record = sqlx::query_as::<_, StoredJobLog>(
+    let record = sqlx::query_as::<_, job_logs::JobLog>(
         "WITH target_attempt AS ( \
              SELECT id FROM execution_attempts WHERE id = $2 AND job_id = $1 \
          ), next_log AS ( \

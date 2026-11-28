@@ -43,6 +43,7 @@ function renderPipelineDetail(
     failFirstOlderLogs?: boolean;
     newLogOnRefresh?: boolean;
     olderLogsResponse?: () => Promise<Response>;
+    searchResponse?: (signal: AbortSignal | null | undefined) => Promise<Response>;
     cancelResponse?: () => Promise<Response>;
   } = {},
 ) {
@@ -54,7 +55,7 @@ function renderPipelineDetail(
   let olderLogCalls = 0;
   vi.stubGlobal(
     "fetch",
-    vi.fn((input: RequestInfo | URL) => {
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       requests.push(url);
       if (url === `/api/v1/delivery-configurations/${projectId}`) {
@@ -159,6 +160,7 @@ function renderPipelineDetail(
         }
         const params = new URLSearchParams(url.split("?")[1]);
         if (params.get("q") === "error") {
+          if (options.searchResponse) return options.searchResponse(init?.signal);
           return json({
             items: [logRow(2, "unit error: expected status")],
             next_after: null,
@@ -323,6 +325,25 @@ describe("PipelineDetailPage logs", () => {
       expect(logOutput()).toContain("002  unit error: expected status");
       expect(logOutput()).not.toContain("201  upload artifacts");
     });
+  });
+
+  it("cancels an obsolete search when the reader returns to the log tail", async () => {
+    const searchResponse = vi.fn<(signal: RequestInit["signal"]) => Promise<Response>>(
+      () => new Promise<Response>(() => {}),
+    );
+    renderPipelineDetail([], { searchResponse });
+    fireEvent.click(await screen.findByRole("button", { name: /jobs\.logs/ }));
+    await waitFor(() => expect(logOutput()).toContain("202  deploy complete"));
+
+    const search = screen.getByPlaceholderText("jobs.searchLogs");
+    fireEvent.change(search, { target: { value: "error" } });
+    await waitFor(() => expect(searchResponse).toHaveBeenCalledTimes(1));
+    const signal = searchResponse.mock.calls[0][0];
+    expect(signal?.aborted).toBe(false);
+
+    fireEvent.change(search, { target: { value: "" } });
+    await waitFor(() => expect(signal?.aborted).toBe(true));
+    expect(logOutput()).toContain("202  deploy complete");
   });
 
   it("shows latest attempt diagnostic on failed job cards", async () => {

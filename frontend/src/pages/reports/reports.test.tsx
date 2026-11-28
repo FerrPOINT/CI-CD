@@ -10,7 +10,7 @@ import {
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ReportsPage } from "./index";
-import type { ProjectReport } from "@/api/types";
+import type { ProjectReport } from "./query";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: "ru" } }),

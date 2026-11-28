@@ -192,7 +192,7 @@ async fn available_hosted_catalog_pages_filter_exclusions_and_save_by_exact_uuid
             "/api/v1/catalog/repositories",
             axum::routing::get(cicd::repository_catalog::all),
         )
-        .merge(cicd::repository_sync::routes())
+        .merge(cicd::api::repository_sync_routes::routes())
         .with_state(state.clone())
         .layer(axum::Extension(claims));
     let mut actual = BTreeMap::new();

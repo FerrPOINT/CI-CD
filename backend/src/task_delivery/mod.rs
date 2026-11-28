@@ -11,7 +11,8 @@ pub mod postgres;
 mod probes;
 pub(crate) mod tracker;
 use crate::{
-    api::{AppState, sdlc_workspace},
+    api::AppState,
+    execution::{task_pipeline::authorize_machine, workspace_operations},
     store::sdlc_workspace as ledger,
 };
 use anyhow::{Context, ensure};
@@ -20,6 +21,7 @@ use axum::{
     extract::{Path as ApiPath, Query, State},
 };
 use chrono::Utc;
+use cicd_app::workspace_receipt::request_hash;
 use cicd_domain::{sdlc_workspace::*, task_delivery::*};
 use files::*;
 pub use probes::DeliveryPolicy;
@@ -207,7 +209,7 @@ impl Target {
             value.operation_receipt.project_id == self.project_id
                 && value.operation_receipt.request.validate().is_ok()
                 && value.operation_receipt.request_hash
-                    == sha(&serde_json::to_vec(&value.operation_receipt.request)?),
+                    == request_hash(&value.operation_receipt.request)?,
             "manifest original owner identity mismatch"
         );
         ensure!(
@@ -659,22 +661,22 @@ async fn candidate(
     command: &DeliveryCommand,
     policy_sha256: String,
 ) -> anyhow::Result<Option<VerifiedCandidate>> {
-    let evidence = sdlc_workspace::get_candidate_evidence(
-        State(state.clone()),
-        Some(Extension(claims)),
-        None,
-        ApiPath((project, command.workspace_operation_key.clone())),
-        Query(command.original.clone()),
-    )
-    .await
-    .map_err(|_| anyhow::anyhow!("owner candidate observation rejected"))?
-    .0;
-    let mut conn = state
+    let pool = state
         .pool
         .as_ref()
-        .context("owner database unavailable")?
-        .acquire()
-        .await?;
+        .context("owner candidate observation rejected")?;
+    let evidence = workspace_operations::read_candidate(
+        pool,
+        &state.config,
+        &state.git.root,
+        &claims,
+        project,
+        &command.workspace_operation_key,
+        &command.original,
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("owner candidate observation rejected"))?;
+    let mut conn = pool.acquire().await?;
     candidate_from_evidence(&state, &mut conn, command, policy_sha256, evidence).await
 }
 
@@ -805,15 +807,16 @@ pub async fn local_command(
         .auth_secret
         .as_deref()
         .context("owner auth unavailable")?;
-    let claims = crate::api::identity_for_bearer_token(db, secret, token)
+    let claims = crate::authentication::authenticate_bearer(db, secret, token)
         .await
-        .map_err(|_| anyhow::anyhow!("owner credential rejected"))?;
+        .map_err(|_| anyhow::anyhow!("owner credential rejected"))?
+        .claims;
     let mut tx = db.begin().await?;
-    sdlc_workspace::authorize(&mut tx, &state, &claims, project, "api:read")
+    authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:read")
         .await
         .map_err(|_| anyhow::anyhow!("owner read authorization rejected"))?;
     if !read_only {
-        sdlc_workspace::authorize(&mut tx, &state, &claims, project, "api:write")
+        authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:write")
             .await
             .map_err(|_| anyhow::anyhow!("owner write authorization rejected"))?;
     }
@@ -825,7 +828,9 @@ pub async fn local_command(
     )
     .await?
     .context("original workspace operation unavailable")?;
-    sdlc_workspace::verify_lookup(&original, &command.original)
+    command
+        .original
+        .verify(&original)
         .map_err(|_| anyhow::anyhow!("original operation binding mismatch"))?;
     let target = configured_target(&state, project, !read_only)?;
     let result = if read_only {
@@ -844,7 +849,7 @@ pub async fn local_command(
         } else {
             None
         };
-        sdlc_workspace::authorize(&mut tx, &state, &claims, project, "api:write")
+        authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:write")
             .await
             .map_err(|_| anyhow::anyhow!("fresh owner write authorization rejected"))?;
         target
@@ -883,13 +888,15 @@ pub(crate) async fn execute_task_delivery(
         .begin()
         .await
         .map_err(ApiError::internal)?;
-    sdlc_workspace::authorize(&mut tx, &state, &claims, project, "api:write").await?;
+    authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:write")
+    .await?;
     let original = ledger::find_receipt(&mut tx, project, claims.sub, &key)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::not_found_named("workspace operation"))?;
-    sdlc_workspace::verify_lookup(&original, &command.original)?;
-    sdlc_workspace::authorize(&mut tx, &state, &claims, project, "api:read").await?;
+    command.original.verify(&original)?;
+    authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:read")
+    .await?;
     let fence = command
         .task_fence
         .as_ref()
@@ -940,7 +947,8 @@ pub(crate) async fn execute_task_delivery(
         None
     };
     let permit = tracker::read(&state, policy, &original, fence, existing).await?;
-    sdlc_workspace::authorize(&mut tx, &state, &claims, project, "api:write").await?;
+    authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:write")
+    .await?;
     let result = target
         .execute(
             &command,
@@ -982,12 +990,13 @@ pub(crate) async fn get_local_delivery(
         .begin()
         .await
         .map_err(ApiError::internal)?;
-    sdlc_workspace::authorize(&mut tx, &state, &claims, project, "api:read").await?;
+    authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:read")
+    .await?;
     let original = ledger::find_receipt(&mut tx, project, claims.sub, &key)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::not_found_named("workspace operation"))?;
-    sdlc_workspace::verify_lookup(&original, &expected)?;
+    expected.verify(&original)?;
     if delivery_key.is_empty()
         || delivery_key.len() > 128
         || !delivery_key

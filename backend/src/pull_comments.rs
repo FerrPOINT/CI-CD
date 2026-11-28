@@ -266,7 +266,7 @@ pub(crate) async fn create(
     RoutePath((id, number)): RoutePath<(Uuid, i32)>,
     Extension(claims): Extension<AccessClaims>,
     permit: Option<Extension<RepositoryWrite>>,
-    identity: Option<Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
+    identity: Option<Extension<crate::request_identity::VerifiedRequestIdentity>>,
     Json(input): Json<CreatePullComment>,
 ) -> Result<Json<PullComment>, ApiError> {
     validate(&input)?;
@@ -286,7 +286,7 @@ pub(crate) async fn create(
     };
     let _git_guard = cicd_infra::sync_git::MutationGuard::acquire(&state.git.root, id)
         .await
-        .map_err(crate::repository_sync::api_error)?;
+        .map_err(crate::api::ApiError::from)?;
     let mut tx = pool.begin().await.map_err(ApiError::internal)?;
     let native_clock = if let Some(identity) = native {
         Some(

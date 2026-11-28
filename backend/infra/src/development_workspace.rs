@@ -8,6 +8,24 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+pub async fn bind_native_pipeline(
+    tx: &mut Transaction<'_, Postgres>,
+    operation: Uuid,
+    workspace: Uuid,
+    pipeline: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let changed = sqlx::query(
+        "UPDATE development_workspace_operations SET pipeline_id=$3
+         WHERE id=$1 AND workspace_id=$2 AND state='running' AND pipeline_id IS NULL
+         AND execution_plan ? 'developerAuthority'",
+    )
+    .bind(operation)
+    .bind(workspace)
+    .bind(pipeline)
+    .execute(&mut **tx)
+    .await?;
+    Ok(changed.rows_affected() == 1)
+}
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{0}")]
@@ -120,10 +138,7 @@ pub async fn list(
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<Workspace>, i64), Error> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = crate::read_snapshot(pool).await?;
     let total =
         sqlx::query_scalar("SELECT count(*) FROM development_workspaces WHERE project_id=$1")
             .bind(project)

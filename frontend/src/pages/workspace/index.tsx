@@ -24,8 +24,8 @@ import type { components } from "@/api/schema";
 import { useNamespaceRef } from "@/widgets/namespace-context";
 import { WorkspaceLinks } from "@/widgets/workspace-links";
 import { ExecutionList } from "@/widgets/execution-list";
-import { RepositorySyncsPage } from "@/pages/repository-syncs";
-import { DevelopmentWorkspacesPage } from "@/pages/development-workspaces";
+import { RepositorySyncsPage } from "@/features/repository-sync";
+import { DevelopmentWorkspacesPage } from "@/features/development-workspaces";
 import { WorkspaceRepositories } from "./repositories";
 export function WorkspacePage() {
   const view = useViewSearch();
@@ -118,9 +118,9 @@ export function WorkspacePage() {
           writable={data.state === "active"}
         />
       ) : section === "syncs" ? (
-        <RepositorySyncsPage groupId={data.group_id} />
+        <RepositorySyncsPage groupId={data.group_id} malformed={malformed} />
       ) : section === "development-workspaces" ? (
-        <DevelopmentWorkspacesPage key={workspaceKey(ref)} />
+        <DevelopmentWorkspacesPage key={workspaceKey(ref)} namespace={ref} />
       ) : section === "pipelines" ? (
         <ExecutionList key={workspaceKey(ref) + section} namespace={ref} />
       ) : section === "deployments" ? (

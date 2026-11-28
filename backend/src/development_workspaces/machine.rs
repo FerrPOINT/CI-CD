@@ -4,8 +4,9 @@ use super::{
     catalog, tracker,
 };
 use crate::{
-    api::{ApiError, AppState, authz_mw::VerifiedRequestIdentity},
-    git_host::GitDeadline,
+    api::{ApiError, AppState},
+    git_host::{DeadlineError, GitDeadline},
+    request_identity::VerifiedRequestIdentity,
 };
 use cicd_app::auth::AccessClaims;
 use cicd_domain::development_workspace::WorkspaceAction;
@@ -19,13 +20,17 @@ use uuid::Uuid;
 
 tokio::task_local! { static CREATION: (Uuid, GitDeadline); }
 
-pub(crate) fn creation_allowed(variables: &Value) -> bool {
-    CREATION
-        .try_with(|(operation, clock)| {
-            clock.require().is_ok()
-                && variables["development_workspace_operation_id"] == operation.to_string()
-        })
-        .unwrap_or(false)
+pub(crate) fn creation_for(variables: &Value) -> Option<PipelineCreation> {
+    let (operation, clock) = CREATION.try_with(|permit| *permit).ok()?;
+    (clock.require().is_ok()
+        && variables["development_workspace_operation_id"] == operation.to_string())
+    .then(|| PipelineCreation {
+        operation,
+        clock,
+        workspace: variables["development_workspace_id"]
+            .as_str()
+            .and_then(canonical),
+    })
 }
 
 pub(super) async fn with_creation<T>(
@@ -40,33 +45,43 @@ pub(crate) fn creation_clock() -> Option<GitDeadline> {
     CREATION.try_with(|(_, clock)| *clock).ok()
 }
 
-pub(crate) async fn bind_pipeline(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    variables: &Value,
-    pipeline: Uuid,
-) -> Result<(), ApiError> {
-    if let Some(clock) = creation_clock() {
-        if !creation_allowed(variables) {
-            return Err(ApiError::forbidden());
+pub(crate) struct PipelineCreation {
+    operation: Uuid,
+    clock: GitDeadline,
+    workspace: Option<Uuid>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PipelineBindingError {
+    #[error("workspace pipeline authority denied")]
+    Denied,
+    #[error("workspace_machine_pipeline_binding_changed")]
+    Changed,
+    #[error(transparent)]
+    Deadline(#[from] DeadlineError),
+    #[error(transparent)]
+    Storage(#[from] sqlx::Error),
+}
+
+impl PipelineCreation {
+    pub(crate) async fn bind(
+        self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        pipeline: Uuid,
+    ) -> Result<(), PipelineBindingError> {
+        if self.operation.is_nil() {
+            return Err(PipelineBindingError::Denied);
         }
-        let operation = variables["development_workspace_operation_id"]
-            .as_str()
-            .and_then(canonical)
-            .ok_or_else(ApiError::forbidden)?;
-        let workspace = variables["development_workspace_id"]
-            .as_str()
-            .and_then(canonical)
-            .ok_or_else(ApiError::forbidden)?;
-        clock.bind_commit_clock(tx).await?;
-        let changed=sqlx::query("UPDATE development_workspace_operations SET pipeline_id=$3 WHERE id=$1 AND workspace_id=$2 AND state='running' AND pipeline_id IS NULL AND execution_plan ? 'developerAuthority'")
-            .bind(operation).bind(workspace).bind(pipeline).execute(&mut **tx).await.map_err(ApiError::internal)?;
-        if changed.rows_affected() != 1 {
-            return Err(ApiError::conflict(
-                "workspace_machine_pipeline_binding_changed",
-            ));
+        self.clock
+            .require()
+            .map_err(|_| PipelineBindingError::Denied)?;
+        let workspace = self.workspace.ok_or(PipelineBindingError::Denied)?;
+        self.clock.bind_commit_clock(tx).await?;
+        if !store::bind_native_pipeline(tx, self.operation, workspace, pipeline).await? {
+            return Err(PipelineBindingError::Changed);
         }
+        Ok(())
     }
-    Ok(())
 }
 
 fn canonical(value: &str) -> Option<Uuid> {
@@ -921,6 +936,31 @@ pub(crate) async fn pipeline_clock(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pipeline_creation_requires_the_current_scoped_operation() {
+        let operation = Uuid::new_v4();
+        let workspace = Uuid::new_v4();
+        let variables = json!({
+            "development_workspace_operation_id": operation,
+            "development_workspace_id": workspace,
+        });
+        let clock = GitDeadline::native(
+            std::time::Instant::now() + std::time::Duration::from_secs(30),
+        )
+        .unwrap();
+        assert!(creation_for(&variables).is_none());
+        with_creation(Uuid::new_v4(), clock, async {
+            assert!(creation_for(&variables).is_none());
+        })
+        .await;
+        with_creation(operation, clock, async {
+            let creation = creation_for(&variables).unwrap();
+            assert_eq!(creation.operation, operation);
+            assert_eq!(creation.workspace, Some(workspace));
+        })
+        .await;
+    }
 
     fn checkpoint_assignment(repository: Uuid, workspace: Uuid) -> WorkspaceAssignment {
         WorkspaceAssignment {

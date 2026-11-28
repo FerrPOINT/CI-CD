@@ -3863,6 +3863,8 @@ paths:
           description: ''
         '404':
           description: ''
+        '409':
+          description: Project must keep at least one maintainer
   /api/v1/projects/{project_id}/memberships/{user_id}:
     delete:
       tags:
@@ -5351,8 +5353,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Release'
-        '409':
-          description: A release for this tag already exists
   /api/v1/repos/{repo}/releases/{tag}:
     get:
       tags:
