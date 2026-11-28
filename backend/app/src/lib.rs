@@ -6,8 +6,11 @@
 
 pub mod auth;
 pub mod native_owner;
+pub mod pipeline_plan;
 pub mod product_token;
 pub mod repository_sync;
+pub mod test_reports;
+pub mod workspace_receipt;
 
 const GET: &[&str] = &["GET"];
 const POST: &[&str] = &["POST"];
@@ -53,10 +56,6 @@ impl Role {
             "service_account" => Some(Self::Developer),
             _ => None,
         }
-    }
-
-    pub fn is_project_role(self) -> bool {
-        !matches!(self, Self::Admin)
     }
 }
 

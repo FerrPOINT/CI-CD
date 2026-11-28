@@ -419,6 +419,22 @@ async fn credential_and_malformed_command_rejections_preserve_saved_connection_o
     let (status, saved) = f.call(0, 0, "PUT", "", Some(serde_json::json!({"expected_version":0,"settings":settings("pull"),"token":"fictional-provider-contract-initial"})), Some(&Uuid::new_v4().to_string())).await;
     assert_eq!(status, StatusCode::OK);
     let encrypted = f.encrypted(0).await;
+    let mut invalid_settings = settings("pull");
+    invalid_settings["branch"] = "invalid branch name".into();
+    let check = serde_json::json!({"settings": invalid_settings});
+    assert_eq!(
+        f.call(0, 0, "POST", "/check", Some(check.clone()), None)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        f.call(2, 0, "POST", "/check", Some(check), None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(f.saved(0).await, saved);
+    assert!(f.encrypted(0).await == encrypted);
+
     let mut gitlab = settings("pull");
     gitlab["provider"] = "gitlab".into();
     gitlab["instance_url"] = "https://gitlab-contract-one.example.invalid".into();

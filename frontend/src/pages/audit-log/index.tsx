@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router";
 import { History, Search } from "lucide-react";
 
-import { listAuditLog } from "@/api/hooks";
+import { listAuditLog } from "./query";
 import { useOffsetResults } from "@/shared/lib/offset-results";
 import { QueryState } from "@/shared/ui/query-state";
 import {

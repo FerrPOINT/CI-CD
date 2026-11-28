@@ -1,7 +1,10 @@
 //! Delivery authority committed by existing v1 variables_sha256, never by role alone.
 use super::*;
 use crate::api::ApiError;
-use crate::delegated_credentials::{Identity, TaskCredentialContext, digest as canonical_hash};
+use crate::delegated_credentials::{
+    Identity, StoredCredential, TaskCredentialContext, custody, digest as canonical_hash,
+};
+use cicd_app::workspace_receipt::matches_original_request;
 use serde_json::Value;
 
 const KIND: &str = "forge/task-delivery/v1";
@@ -109,7 +112,7 @@ impl Binding {
         original: &WorkspaceOperationReceipt,
     ) -> Result<(), ApiError> {
         self.validate(context)?;
-        sdlc_workspace::verify_lookup(original, &self.command.original)?;
+        self.command.original.verify(original)?;
         let source = &original.request;
         let current = &context.intent;
         let a = &source.binding;
@@ -232,7 +235,7 @@ impl Session {
         let [pipeline] = ids.as_slice() else {
             return Err(ApiError::forbidden());
         };
-        let (record, binding) = current(conn, identity, *pipeline).await?;
+        let (_, stored, binding) = current(conn, identity, *pipeline).await?;
         if binding.command.workspace_operation_key != key {
             return Err(ApiError::forbidden());
         }
@@ -243,16 +246,14 @@ impl Session {
         if source.project_id != project || source.intent.role != WorkspaceRole::Developer {
             return Err(ApiError::forbidden());
         }
-        let original = sdlc_workspace::task_pipeline::find_owned_receipt(conn, &source)
+        let original = crate::execution::task_pipeline::receipt::find_owned(conn, &source)
             .await?
             .ok_or_else(ApiError::forbidden)?;
-        if source.preparation_request.as_ref().map(|v| &v.0) != Some(&original.request)
-            || sha(&serde_json::to_vec(&original.request).map_err(|_| ApiError::forbidden())?)
-                != original.request_hash
+        if !matches_original_request(&original, source.preparation_request.as_ref().map(|v| &v.0))
+            .map_err(|_| ApiError::forbidden())?
         {
             return Err(ApiError::forbidden());
         }
-        let stored = crate::delegated_credentials::custody::current(conn, &record).await?;
         binding.bind_source(&stored.context, &original)?;
         let session = Self {
             pipeline: *pipeline,
@@ -269,17 +270,18 @@ impl Session {
         state: &AppState,
         conn: &mut sqlx::PgConnection,
     ) -> Result<tracker::Permit, ApiError> {
-        let (record, binding) = current(conn, &self.identity, self.pipeline).await?;
+        let (record, stored, binding) = current(conn, &self.identity, self.pipeline).await?;
         if canonical_hash(&binding)? != canonical_hash(&self.binding)? {
             return Err(ApiError::forbidden());
         }
-        let stored = crate::delegated_credentials::custody::current(conn, &record).await?;
         binding.bind_source(&stored.context, &self.original)?;
-        let until = sdlc_workspace::task_pipeline::authorize_saved(
+        let until = crate::execution::task_pipeline::authorize_child(
             conn,
             &state.config.sdlc_workspace,
-            &record,
             &state.config.secrets,
+            record.project_id,
+            &record.intent,
+            &stored,
         )
         .await?
         .ok_or_else(ApiError::forbidden)?;
@@ -366,7 +368,7 @@ async fn current(
     conn: &mut sqlx::PgConnection,
     identity: &Identity,
     pipeline: Uuid,
-) -> Result<(ledger::TaskPipelineJournal, Binding), ApiError> {
+) -> Result<(ledger::TaskPipelineJournal, StoredCredential, Binding), ApiError> {
     let record = ledger::find_task_pipeline(conn, pipeline, false)
         .await
         .map_err(ApiError::internal)?
@@ -377,11 +379,8 @@ async fn current(
     {
         return Err(ApiError::forbidden());
     }
-    let stored = crate::delegated_credentials::custody::current(conn, &record).await?;
-    if stored.subject != identity.subject || stored.fingerprint != identity.fingerprint() {
-        return Err(ApiError::forbidden());
-    }
-    identity.bind(&stored.context, record.project_id, &record.intent)?;
+    let stored = custody::current(conn, &record).await?;
+    stored.bind_identity(identity, record.project_id, &record.intent)?;
     let variables: Option<Value> = sqlx::query_scalar(
         "SELECT variables FROM pipelines WHERE id=$1 AND project_id=$2 AND commit_sha=$3 FOR SHARE",
     )
@@ -392,7 +391,7 @@ async fn current(
     .await
     .map_err(ApiError::internal)?;
     let binding = retained(variables.unwrap_or(Value::Null), &stored.context)?;
-    Ok((record, binding))
+    Ok((record, stored, binding))
 }
 
 pub(super) fn policy(
@@ -426,27 +425,8 @@ pub(crate) async fn workspace(
         .await
         .map_err(ApiError::internal)?;
     let session = Session::load(state, &mut tx, identity, project, key).await?;
-    sdlc_workspace::verify_lookup(&session.original, expected)?;
-    let lease =
-        ledger::lease_observation(&mut tx, project, session.original.request.lease_id, false)
-            .await
-            .map_err(ApiError::internal)?;
-    let request = &session.original.request;
-    let result = WorkspaceOperationReadback {
-        reconciliation_needed: lease.as_ref().is_none_or(|l| {
-            l.generation != request.workspace_generation
-                || l.current_generation != l.generation
-                || l.attempt_id != request.attempt_id
-                || !l.acknowledged
-                || l.source_commit.as_deref() != Some(&request.source_commit)
-                || (l.expired || l.status != "active") && !l.completion_received
-        }),
-        lease_status: lease.as_ref().map(|v| v.status.clone()),
-        lease_expires_at: lease.as_ref().map(|v| v.expires_at),
-        expired: lease.as_ref().is_none_or(|v| v.expired),
-        current_generation: lease.as_ref().map(|v| v.current_generation),
-        receipt: session.original.clone(),
-    };
+    expected.verify(&session.original)?;
+    let result = workspace_operations::observe_receipt(&mut tx, session.original.clone()).await?;
     let permit = session.refresh(state, &mut tx).await?;
     tx.commit().await.map_err(ApiError::internal)?;
     permit.check().map_err(|_| ApiError::forbidden())?;
@@ -465,9 +445,14 @@ pub(crate) async fn candidate_read(
         .await
         .map_err(ApiError::internal)?;
     let session = Session::load(state, &mut tx, identity, project, key).await?;
-    sdlc_workspace::verify_lookup(&session.original, expected)?;
-    let value =
-        sdlc_workspace::candidate_evidence_on(state, &mut tx, session.original.clone()).await?;
+    expected.verify(&session.original)?;
+    let value = crate::candidate_evidence::observe(
+        &state.git.root,
+        &state.config.artifacts.root,
+        &mut tx,
+        session.original.clone(),
+    )
+    .await?;
     session.binding.candidate(&value)?;
     let permit = session.refresh(state, &mut tx).await?;
     tx.commit().await.map_err(ApiError::internal)?;
@@ -539,8 +524,13 @@ pub(super) async fn candidate_on(
     session: &Session,
     policy_sha: String,
 ) -> Result<VerifiedCandidate, ApiError> {
-    let evidence =
-        sdlc_workspace::candidate_evidence_on(state, conn, session.original.clone()).await?;
+    let evidence = crate::candidate_evidence::observe(
+        &state.git.root,
+        &state.config.artifacts.root,
+        conn,
+        session.original.clone(),
+    )
+    .await?;
     session.binding.candidate(&evidence)?;
     candidate_from_evidence(state, conn, &session.binding.command, policy_sha, evidence)
         .await
@@ -561,7 +551,7 @@ pub(crate) async fn readback(
         .await
         .map_err(ApiError::internal)?;
     let session = Session::load(state, &mut tx, identity, project, key).await?;
-    sdlc_workspace::verify_lookup(&session.original, expected)?;
+    expected.verify(&session.original)?;
     if session.binding.command.operation_key != delivery_key {
         return Err(ApiError::forbidden());
     }

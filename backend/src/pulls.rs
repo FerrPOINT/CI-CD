@@ -797,7 +797,7 @@ pub(crate) async fn create_pull_request(
     AxumPath(repo): AxumPath<String>,
     claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     permit: Option<axum::Extension<RepositoryWrite>>,
-    identity: Option<axum::Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
+    identity: Option<axum::Extension<crate::request_identity::VerifiedRequestIdentity>>,
     Json(mut input): Json<CreatePullRequest>,
 ) -> Result<Json<PullRequest>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
@@ -825,7 +825,7 @@ pub(crate) async fn create_in_repository(
     state: std::sync::Arc<AppState>,
     claims: Option<cicd_app::auth::AccessClaims>,
     permit: Option<RepositoryWrite>,
-    identity: Option<crate::api::authz_mw::VerifiedRequestIdentity>,
+    identity: Option<crate::request_identity::VerifiedRequestIdentity>,
     mut input: CreatePullRequest,
 ) -> Result<Json<PullRequest>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
@@ -987,7 +987,7 @@ pub(crate) async fn act_in_repository(
     let authority = extensions.get::<pdlc_auth_core::http_authority::RequestAuthority>();
     let claims = extensions.get::<cicd_app::auth::AccessClaims>();
     let native = extensions
-        .get::<crate::api::authz_mw::VerifiedRequestIdentity>()
+        .get::<crate::request_identity::VerifiedRequestIdentity>()
         .filter(|identity| machine::principal(identity))
         .cloned();
     if (native.is_some() && input.action != "merge")
@@ -1041,7 +1041,7 @@ async fn pr_action_owned(
     number: i32,
     permit: Option<RepositoryWrite>,
     application_clock: Option<crate::git_host::GitDeadline>,
-    native: Option<crate::api::authz_mw::VerifiedRequestIdentity>,
+    native: Option<crate::request_identity::VerifiedRequestIdentity>,
     input: PrAction,
 ) -> Result<Json<PullRequest>, ApiError> {
     use crate::development_workspaces::machine;
@@ -1065,7 +1065,7 @@ async fn pr_action_owned(
         Some(
             cicd_infra::sync_git::MutationGuard::acquire(&state.git.root, repository_id)
                 .await
-                .map_err(crate::repository_sync::api_error)?,
+                .map_err(crate::api::ApiError::from)?,
         )
     } else {
         None
@@ -1275,13 +1275,13 @@ async fn pr_action_owned(
                 &attempt.target_ref,
                 &attempt.merge_oid,
             );
-            crate::delivery_configs::push_decision_for_ref(
+            cicd_infra::delivery_configs::push_decision(
                 pool,
                 repository_id,
                 Some(&key),
                 Some(&attempt.target_ref),
             )
-            .await?;
+            .await.map_err(ApiError::internal)?;
             require_write(write.as_ref())?;
             transaction
                 .commit()
@@ -1353,7 +1353,7 @@ async fn pr_action_owned(
             }
             let updated =
                 complete_merge(pool, &repo, transaction, pr.id, &attempt, write.as_ref()).await?;
-            crate::repository_sync::signal(pool, repository_id).await;
+            crate::git_host::notify_repository_change(pool, repository_id).await;
             Ok(Json(updated))
         }
         "close" => {
@@ -1491,7 +1491,7 @@ async fn recover_merge(
             write,
         )
         .await?;
-        crate::repository_sync::signal(
+        crate::git_host::notify_repository_change(
             state.pool.as_ref().ok_or_else(ApiError::unavailable)?,
             attempt.repository_id,
         )
@@ -1622,7 +1622,7 @@ async fn publish_merge(
         if let Some(guard) = guard {
             guard
                 .inherit(&mut command)
-                .map_err(crate::repository_sync::api_error)?;
+                .map_err(crate::api::ApiError::from)?;
         }
         let mut child = command
             .spawn()

@@ -1,8 +1,7 @@
 import { useViewSearch } from "@pdlc/ui/lib";
 import { ContentSection } from "@pdlc/ui/ui";
-import { useQuery } from "@tanstack/react-query";
-import { api } from "@/api/client";
-import type { Configuration } from "@/api/workspaces";
+import { useConfiguration } from "@/api/delivery-configurations";
+import { useNamespaceRef } from "@/widgets/namespace-context";
 import { FormEvent, useState, type ComponentProps } from "react";
 import {
   Badge,
@@ -24,7 +23,7 @@ import { useParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, Clock, Play } from "lucide-react";
 
-import { listPipelines, useTriggerPipeline } from "@/api/hooks";
+import { listPipelines, projectPipelinesKey, useTriggerPipeline } from "./queries";
 import { useOffsetResults } from "@/shared/lib/offset-results";
 import { QueryState } from "@/shared/ui/query-state";
 
@@ -40,23 +39,20 @@ export function PipelinesPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { projectId } = useParams<{ projectId: string }>();
-  const configQuery = useQuery({
-    queryKey: ["delivery-config", projectId],
-    queryFn: ({ signal }) =>
-      api<Configuration>(`/delivery-configurations/${projectId}`, { signal }),
-  });
+  const { ref } = useNamespaceRef();
+  const configQuery = useConfiguration(projectId, ref);
   const project = configQuery.data;
   const view = useViewSearch();
   const [paging, setPaging] = useState({ projectId, view, offset: 0 });
   const anchor =
     paging.projectId === projectId && paging.view === view ? paging.offset : 0;
   const {
-    ref,
+    ref: listRef,
     minHeight,
     items: pipelines,
     ...results
   } = useOffsetResults({
-    key: ["pipelines", projectId, view],
+    key: [...projectPipelinesKey(projectId), view],
     anchor,
     enabled: !!projectId,
     rowHeight: 70,
@@ -173,7 +169,7 @@ export function PipelinesPage() {
         </ContentSection>
       )}
 
-      <div ref={ref} className="flex flex-col gap-4" style={{ minHeight }}>
+      <div ref={listRef} className="flex flex-col gap-4" style={{ minHeight }}>
         <QueryState
           data={pipelines}
           isLoading={results.pending}

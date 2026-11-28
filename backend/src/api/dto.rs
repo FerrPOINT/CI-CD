@@ -1,99 +1,64 @@
-//! Shared project/pipeline DTOs (ADR-0012 vertical split).
+//! Shared HTTP DTOs.
 
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
+use super::ApiError;
+use serde::Deserialize;
 use uuid::Uuid;
 
-#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
-pub(crate) struct Project {
-    pub(crate) id: Uuid,
-    pub(crate) name: String,
-    pub(crate) repository_url: String,
-    pub(crate) default_branch: String,
-    /// K4.3 dispatch cap: null = unlimited.
-    pub(crate) max_running_jobs: Option<i32>,
-    pub(crate) created_at: DateTime<Utc>,
+pub(crate) fn trim_optional(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
 }
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-pub(crate) struct CreateProject {
-    pub(crate) name: String,
-    pub(crate) repository_url: String,
-    pub(crate) default_branch: Option<String>,
-    /// Target-model tenancy (AUTHORIZATION): optional during backfill.
-    pub(crate) tenant_id: Option<Uuid>,
-}
-#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
-pub(crate) struct ProjectMembership {
-    pub(crate) project_id: Uuid,
-    pub(crate) user_id: Uuid,
-    pub(crate) username: String,
-    pub(crate) user_enabled: bool,
-    pub(crate) role: String,
-    pub(crate) created_at: DateTime<Utc>,
-    pub(crate) updated_at: DateTime<Utc>,
-}
+
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub(crate) struct ProjectMembershipInput {
     pub(crate) user_id: Uuid,
     pub(crate) role: String,
 }
 
-#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
-pub(crate) struct Pipeline {
-    pub(crate) id: Uuid,
-    pub(crate) project_id: Uuid,
-    pub(crate) git_ref: String,
-    pub(crate) status: String,
-    pub(crate) created_at: DateTime<Utc>,
-    pub(crate) started_at: Option<DateTime<Utc>>,
-    pub(crate) finished_at: Option<DateTime<Utc>>,
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub(crate) struct PageParams {
+    /// Max items (1..=200, default 50).
+    #[serde(default)]
+    pub(crate) limit: Option<i64>,
+    /// Offset (default 0).
+    #[serde(default)]
+    pub(crate) offset: Option<i64>,
 }
-#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
-pub(crate) struct Stage {
-    pub(crate) id: Uuid,
-    pub(crate) pipeline_id: Uuid,
-    pub(crate) name: String,
-    pub(crate) position: i32,
-    pub(crate) status: String,
+
+impl PageParams {
+    pub(crate) fn bounded(&self) -> (i64, i64) {
+        let limit = self.limit.unwrap_or(50).clamp(1, 200);
+        let offset = self.offset.unwrap_or(0).max(0);
+        (limit, offset)
+    }
 }
-#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
-pub(crate) struct Job {
-    pub(crate) id: Uuid,
-    pub(crate) stage_id: Uuid,
-    pub(crate) name: String,
-    pub(crate) image: String,
-    pub(crate) command: String,
-    pub(crate) required_tags: Vec<String>,
-    pub(crate) required_secrets: Vec<String>,
-    pub(crate) artifact_paths: Vec<String>,
-    pub(crate) position: i32,
-    pub(crate) status: String,
-    pub(crate) started_at: Option<DateTime<Utc>>,
-    pub(crate) finished_at: Option<DateTime<Utc>>,
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct ResourceListParams {
+    #[param(minimum = 1, maximum = 101)]
+    limit: Option<i64>,
+    #[param(minimum = 0)]
+    offset: Option<i64>,
+    #[param(max_length = 200)]
+    q: Option<String>,
 }
-#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
-pub(crate) struct PipelinePlan {
-    pub(crate) pipeline_id: Uuid,
-    pub(crate) config_source: String,
-    pub(crate) parser_version: String,
-    pub(crate) git_ref: String,
-    pub(crate) resolved_commit_sha: Option<String>,
-    pub(crate) config_sha256: String,
-    pub(crate) plan_sha256: String,
-    pub(crate) raw_config: String,
-    pub(crate) plan: serde_json::Value,
-    pub(crate) created_at: DateTime<Utc>,
+
+impl ResourceListParams {
+    pub(crate) fn bounds(&self) -> Result<(i64, i64, &str), ApiError> {
+        let limit = self.limit.unwrap_or(100);
+        let offset = self.offset.unwrap_or(0);
+        let search = self.q.as_deref().unwrap_or("").trim();
+        if !(1..=101).contains(&limit) || offset < 0 || search.chars().count() > 200 {
+            return Err(ApiError::bad_request("invalid list query"));
+        }
+        Ok((limit, offset, search))
+    }
 }
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct PipelineDetail {
-    pub(crate) pipeline: Pipeline,
-    pub(crate) plan: Option<PipelinePlan>,
-    pub(crate) stages: Vec<StageDetail>,
-}
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct StageDetail {
-    #[serde(flatten)]
-    pub(crate) stage: Stage,
-    pub(crate) jobs: Vec<Job>,
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct ResourceStatusParam {
+    pub(crate) status: Option<String>,
 }

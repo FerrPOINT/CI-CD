@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '@pdlc/ui/lib'
-import { RepositorySyncEditor } from '../../src/pages/repository-syncs'
+import { RepositorySyncEditor } from '../../src/features/repository-sync'
 import type { SyncConnection } from '../../src/api/repository-sync'
 import '../../src/index.css'
 

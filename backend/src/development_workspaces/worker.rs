@@ -2,9 +2,9 @@
 use super::native;
 use crate::{
     api::{ApiError, AppState},
-    authz::Role,
     pipeline_authority,
 };
+use cicd_app::Role;
 use cicd_domain::development_workspace::WorkspaceAction;
 use cicd_infra::development_workspace::{self as store, Workspace};
 use serde_json::{Value, json};
@@ -209,7 +209,7 @@ async fn execute(
     };
     let origin = owner
         .as_ref()
-        .map(pipeline_authority::Origin::from_owner)
+        .map(|owner| pipeline_authority::Origin::from_owner(owner, false))
         .transpose()?;
     let global = if let Some(owner) = &owner {
         if owner.decision.role == pdlc_auth_core::application_access::HumanRole::Admin {
@@ -237,7 +237,7 @@ async fn execute(
             .fetch_one(pool)
             .await
             .map_err(ApiError::internal)?;
-    if !crate::api::authz_mw::repository_scope_allows(
+    if !crate::repository_catalog::repository_scope_allows(
         pool,
         &storage,
         actor,
@@ -379,7 +379,16 @@ async fn execute(
                     .await
                     .map_err(ApiError::internal)?
                     .ok_or_else(ApiError::forbidden)?;
-                    if machine.is_none() && !crate::api::authz_mw::repository_scope_allows(pool,&repository,actor,global,Role::Developer,None).await? {
+                    if machine.is_none()
+                        && !crate::repository_catalog::repository_scope_allows(
+                            pool,
+                            &repository,
+                            actor,
+                            global,
+                            Role::Developer,
+                            None,
+                        ).await?
+                    {
                         return Err(ApiError::forbidden());
                     }
                     confirm_commit(&state.git.root,&repository,&source.commit,None).await?;
@@ -454,7 +463,7 @@ async fn launch_pipeline(
     let raw = serde_json::to_string(pipeline)
         .map_err(|_| ApiError::conflict("workspace_pipeline_invalid"))?;
     let key = work.id.to_string();
-    let creation = crate::api::pipelines_routes::create_development_pipeline(
+    let creation = crate::execution::pipeline_trigger::create_development_pipeline(
         pool,
         workspace.project_id,
         commit,

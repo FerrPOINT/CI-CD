@@ -21,35 +21,6 @@ export interface PipelineDetail {
   stages: Stage[]
 }
 
-export interface JobLog {
-  id: number
-  job_id: string
-  attempt_id: string
-  sequence: number
-  message: string
-  created_at: string
-}
-
-export interface JobLogPage {
-  items: JobLog[]
-  next_after: number | null
-  total: number
-  has_more_before: boolean
-}
-
-export interface JobAttempt {
-  id: string
-  job_id: string
-  attempt_no: number
-  status: Status
-  trigger: string
-  exit_code: number | null
-  error_tail: string | null
-  created_at: string
-  started_at: string | null
-  finished_at: string | null
-}
-
 export interface Repository {
   id: string
   name: string
@@ -86,29 +57,6 @@ export interface TagInfo {
   message: string
 }
 
-export interface Release {
-  id: string
-  repository_name: string
-  tag_name: string
-  name: string
-  description: string
-  prerelease: boolean
-  created_by: string | null
-  created_at: string
-}
-
-export interface TestReport {
-  id: string
-  job_id: string
-  suite_name: string
-  tests_total: number
-  tests_passed: number
-  tests_failed: number
-  tests_skipped: number
-  duration_ms: number | null
-  created_at: string
-}
-
 export interface Commit {
   sha: string
   short_sha: string
@@ -140,40 +88,8 @@ export interface Comparison {
 export type PullRequestStatus = 'open' | 'closed' | 'merged'
 export type PullRequestAction = 'merge' | 'close' | 'reopen'
 
-export interface PullRequest {
-  repository_id?: string | null
-  primary_tracker_instance_id?: string | null
-  primary_task_id?: string | null
-  id: string
-  repository_name: string
-  number: number
-  title: string
-  description: string
-  source_branch: string
-  target_branch: string
+export type PullRequest = Omit<components['schemas']['PullRequest'], 'status'> & {
   status: PullRequestStatus
-  created_by: string
-  created_at: string
-  updated_at: string
-  merged_at: string | null
-  merge_commit_sha: string | null
-}
-
-export interface PullRequestPage {
-  items: PullRequest[]
-  total: number
-  limit: number
-  offset: number
-}
-
-export interface CreatePullRequestInput {
-  primary_task: { tracker_instance_id: string; task_id: string }
-  repository_name: string
-  title: string
-  description?: string
-  source_branch: string
-  target_branch: string
-  author?: string
 }
 
 // --- Platform: runners / secrets / artifacts / environments / schedules / webhooks / reports / audit / users / tokens ---
@@ -317,14 +233,6 @@ export type OutboxDeliveryAttempt = components['schemas']['OutboxDeliveryAttempt
 export type OutboxDeliveryDetail = components['schemas']['OutboxDeliveryDetail']
 export type RequeuedOutboxDelivery = components['schemas']['RequeuedOutboxDelivery']
 
-export interface ProjectReport {
-  total_pipelines: number
-  successful_pipelines: number
-  failed_pipelines: number
-  success_rate: number
-  average_duration_seconds: number
-}
-
 export interface AuditEvent {
   id: number
   action: string
@@ -333,8 +241,6 @@ export interface AuditEvent {
   actor: string | null
   created_at: string
 }
-
-export type AuditLogPage = components['schemas']['AuditLogPage']
 
 export type UserRole = 'admin' | 'maintainer' | 'developer' | 'viewer'
 

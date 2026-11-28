@@ -16,6 +16,7 @@ use super::projects_routes::{
     create_project, delete_project, delete_project_membership, get_project,
     list_project_memberships, list_projects, update_project, upsert_project_membership,
 };
+use super::runner_inventory_routes::{delete_runner, list_runners, register_runner};
 use super::{
     AppState, IDEMPOTENCY_KEY_HEADER, metrics, rate_limit_mw, request_id_mw, serve_openapi_json,
 };
@@ -29,7 +30,7 @@ use crate::pulls::{
 };
 use axum::Router;
 use axum::http::{HeaderName, HeaderValue, Method, Uri, header};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use sqlx::PgPool;
 use std::sync::Arc;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -147,7 +148,9 @@ pub(crate) fn build_router_with_cors(
             get(crate::platform::auth_principal),
         )
         .merge(crate::platform::routes())
-        .merge(crate::repository_sync::routes())
+        .route("/api/v1/runners", get(list_runners).post(register_runner))
+        .route("/api/v1/runners/{runner_id}", delete(delete_runner))
+        .merge(super::repository_sync_routes::routes())
         .merge(crate::development_workspaces::routes())
         .merge(crate::runner_protocol::routes())
         .merge(super::sdlc_workspace::routes())
@@ -186,19 +189,19 @@ pub(crate) fn build_router_with_cors(
         )
         .route(
             "/api/v1/delivery-configurations",
-            get(crate::delivery_configs::unbound),
+            get(super::delivery_config_routes::unbound),
         )
         .route(
             "/api/v1/delivery-configurations/{id}",
-            get(crate::delivery_configs::get),
+            get(super::delivery_config_routes::get),
         )
         .route(
             "/api/v1/catalog/repositories/{id}/delivery-configs",
-            get(crate::delivery_configs::list).post(crate::delivery_configs::create),
+            get(super::delivery_config_routes::list).post(super::delivery_config_routes::create),
         )
         .route(
             "/api/v1/catalog/repositories/{id}/push-config",
-            get(crate::delivery_configs::push_get).put(crate::delivery_configs::push_put),
+            get(super::delivery_config_routes::push_get).put(super::delivery_config_routes::push_put),
         )
         .route(
             "/api/v1/workspace-pipelines",
@@ -214,7 +217,7 @@ pub(crate) fn build_router_with_cors(
         )
         .route(
             "/api/v1/catalog/repositories/{id}/delivery-config-operations/{operation}",
-            get(crate::delivery_configs::readback),
+            get(super::delivery_config_routes::readback),
         )
         .route("/api/v1/projects", get(list_projects).post(create_project))
         .route(
@@ -223,7 +226,7 @@ pub(crate) fn build_router_with_cors(
         )
         .route(
             "/api/v1/catalog/repositories/{id}/delivery-configs/{project_id}",
-            axum::routing::put(crate::repository_catalog::connect_delivery),
+            axum::routing::put(super::delivery_config_routes::connect),
         )
         .route(
             "/api/v1/catalog/repositories/{id}",
@@ -366,13 +369,13 @@ pub(crate) fn build_router_with_cors(
         .route("/api/v1/repos/{repo}/tags", get(crate::pulls::list_tags))
         .route(
             "/api/v1/repos/{repo}/releases",
-            get(crate::api::pipelines_routes::list_releases)
-                .post(crate::api::pipelines_routes::create_release),
+            get(crate::api::release_routes::list_releases)
+                .post(crate::api::release_routes::create_release),
         )
         .route(
             "/api/v1/repos/{repo}/releases/{tag}",
-            get(crate::api::pipelines_routes::get_release)
-                .delete(crate::api::pipelines_routes::delete_release),
+            get(crate::api::release_routes::get_release)
+                .delete(crate::api::release_routes::delete_release),
         )
         .route(
             "/api/v1/pipelines/{pipeline_id}/badge.svg",
@@ -380,8 +383,8 @@ pub(crate) fn build_router_with_cors(
         )
         .route(
             "/api/v1/jobs/{job_id}/test-report",
-            get(crate::api::pipelines_routes::get_test_report)
-                .post(crate::api::pipelines_routes::upload_test_report)
+            get(crate::api::report_routes::get_test_report)
+                .post(crate::api::report_routes::upload_test_report)
                 .layer(DefaultBodyLimit::max(
                     crate::body_limits::TEST_REPORT_UPLOAD_BYTES,
                 )),

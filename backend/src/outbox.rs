@@ -69,22 +69,17 @@ pub(crate) async fn enqueue_merge_ci(
     let key = crate::git_host::git_push_idempotency_key(storage, reference, commit_sha);
     // Reuse the canonical, immutable push decision rather than re-evaluating
     // current policy on delivery. A rejected merge can leave only this intent.
-    let Some(configuration_id) = crate::delivery_configs::push_decision_for_ref(
+    let Some(configuration_id) = cicd_infra::delivery_configs::push_decision(
         pool,
         repository_id,
         Some(&key),
         Some(reference),
     )
-    .await?
+    .await.map_err(ApiError::internal)?
     else {
         return Ok(());
     };
-    let matches: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND repository_id=$2)",
-    )
-    .bind(configuration_id)
-    .bind(repository_id)
-    .fetch_one(&mut *connection)
+    let matches: bool = cicd_infra::projects::belongs_to_repository(&mut *connection, configuration_id, repository_id)
     .await
     .map_err(ApiError::internal)?;
     if !matches {
@@ -150,12 +145,7 @@ async fn deliver_merge_ci(
     {
         return Err("invalid merge CI version or commit".to_string());
     }
-    let matches: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND repository_id=$2)",
-    )
-    .bind(configuration_id)
-    .bind(trigger.repository_id)
-    .fetch_one(pool)
+    let matches: bool = cicd_infra::projects::belongs_to_repository(pool, configuration_id, trigger.repository_id)
     .await
     .map_err(|error| error.to_string())?;
     if !matches {
@@ -196,18 +186,18 @@ async fn deliver_merge_ci(
     crate::pipeline_authority::with_saved(
         trigger.owner_subject,
         false,
-        crate::api::pipelines_routes::create_pipeline_at_commit(
+        crate::execution::pipeline_trigger::create_pipeline_at_commit(
             pool,
             configuration_id,
             branch.to_string(),
-            crate::api::PIPELINE_TRIGGER_SOURCE_GIT_PUSH,
+            crate::execution::pipeline_trigger::PIPELINE_TRIGGER_SOURCE_GIT_PUSH,
             &trigger.idempotency_key,
             git_root,
             &trigger.commit_sha,
         ),
     )
     .await
-    .map_err(|error| error.message)?;
+    .map_err(|error| crate::api::ApiError::from(error).message)?;
     Ok(())
 }
 
@@ -1371,7 +1361,7 @@ async fn process_pending_schedule_fires(pool: &PgPool, git_root: &Path) -> usize
         let pipeline = crate::pipeline_authority::with_saved(
             owner,
             true,
-            crate::api::create_pipeline_with_vars_idempotent(
+            crate::execution::pipeline_trigger::create_pipeline_with_vars_idempotent(
                 pool,
                 project_id,
                 git_ref,
@@ -1379,12 +1369,13 @@ async fn process_pending_schedule_fires(pool: &PgPool, git_root: &Path) -> usize
                     "schedule_id": schedule_id,
                     "scheduled_for": scheduled_for.to_rfc3339(),
                 }),
-                crate::api::PIPELINE_TRIGGER_SOURCE_SCHEDULE,
+                crate::execution::pipeline_trigger::PIPELINE_TRIGGER_SOURCE_SCHEDULE,
                 Some(&schedule_idempotency_key(schedule_id, scheduled_for)),
                 git_root,
             ),
         )
-        .await;
+        .await
+        .map_err(crate::api::ApiError::from);
         match pipeline {
             Ok(outcome) => {
                 let _ = sqlx::query(

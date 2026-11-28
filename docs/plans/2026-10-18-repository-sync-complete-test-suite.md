@@ -684,8 +684,8 @@ PASS допускается только при выполненном oracle. B
 
 | Frontend файл | Проверяемый уровень |
 |---|---|
-| [index.test.tsx](../../frontend/src/pages/repository-syncs/index.test.tsx) | Hosted picker, четыре направления, ручной/автоматический режим и exact save payload; CAS/unknown response; truthful states; callbacks поиска/фильтров/pagination, история и refs, namespace context |
-| [repository-sync.test.ts](../../frontend/src/api/repository-sync.test.ts) | Настоящий typed client с контролируемым fetch: URL/method/body, operation key и AbortSignal; это transport test, не живой провайдер |
+| [index.test.tsx](../../frontend/src/features/repository-sync/index.test.tsx) | Hosted picker, четыре направления, ручной/автоматический режим и exact save payload; CAS/unknown response; truthful states; callbacks поиска/фильтров/pagination, история и refs, namespace context |
+| [api.test.ts](../../frontend/src/features/repository-sync/api.test.ts) | Настоящий typed client с контролируемым fetch: URL/method/body, operation key и AbortSignal; это transport test, не живой провайдер |
 | [preview.test.tsx](../../frontend/src/previews/repository-sync/preview.test.tsx) | Только отдельный preview entrypoint; его fixtures не считаются production acceptance |
 
 ## Воспроизводимые gates результирующего кандидата

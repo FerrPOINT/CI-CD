@@ -6,21 +6,30 @@ use sqlx::PgPool;
 use std::time::Duration;
 
 static READER: tokio::sync::OnceCell<ApplicationAccessClient> = tokio::sync::OnceCell::const_new();
-pub(crate) async fn reader() -> Result<&'static ApplicationAccessClient, ApiError> {
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum OwnerReadError {
+    #[error("current owner admission denied")]
+    Forbidden,
+    #[error("Current owner reader not configured")]
+    NotConfigured,
+    #[error("Current owner reader invalid")]
+    InvalidReader,
+    #[error("Current owner admission unavailable")]
+    Unavailable,
+}
+
+pub(crate) async fn reader() -> Result<&'static ApplicationAccessClient, OwnerReadError> {
     READER
         .get_or_try_init(|| async {
-            let issuer = std::env::var("CICD_AUTH__CENTRAL_ISSUER").map_err(|_| {
-                ApiError::service_unavailable("Current owner reader not configured")
-            })?;
-            let jwks_uri = std::env::var("CICD_AUTH__CENTRAL_JWKS_URI").map_err(|_| {
-                ApiError::service_unavailable("Current owner reader not configured")
-            })?;
+            let issuer = std::env::var("CICD_AUTH__CENTRAL_ISSUER")
+                .map_err(|_| OwnerReadError::NotConfigured)?;
+            let jwks_uri = std::env::var("CICD_AUTH__CENTRAL_JWKS_URI")
+                .map_err(|_| OwnerReadError::NotConfigured)?;
             let credential = std::env::var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_READER_TOKEN")
-                .map_err(|_| {
-                    ApiError::service_unavailable("Current owner reader not configured")
-                })?;
+                .map_err(|_| OwnerReadError::NotConfigured)?;
             ApplicationAccessClient::new(&issuer, &jwks_uri, credential, Duration::from_secs(5))
-                .map_err(|_| ApiError::service_unavailable("Current owner reader invalid"))
+                .map_err(|_| OwnerReadError::InvalidReader)
         })
         .await
 }
@@ -45,17 +54,30 @@ pub(crate) async fn authenticate(
 /// custody and its immutable owner before using this result for an operation.
 pub(crate) async fn current_owner(
     subject: uuid::Uuid,
-) -> Result<pdlc_auth_core::application_access::VerifiedApplicationAccess, ApiError> {
+) -> Result<pdlc_auth_core::application_access::VerifiedApplicationAccess, OwnerReadError> {
     if subject.is_nil() {
-        return Err(ApiError::forbidden());
+        return Err(OwnerReadError::Forbidden);
     }
     let mut owners = reader()
         .await?
         .resolve(&[subject])
         .await
         .map_err(|error| match error {
-            ApplicationAccessError::Forbidden => ApiError::forbidden(),
-            _ => ApiError::service_unavailable("Current owner admission unavailable"),
+            ApplicationAccessError::Forbidden => OwnerReadError::Forbidden,
+            _ => OwnerReadError::Unavailable,
         })?;
-    owners.remove(&subject).ok_or_else(ApiError::forbidden)
+    owners.remove(&subject).ok_or(OwnerReadError::Forbidden)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unknown_owner_is_denied_before_reader_configuration() {
+        assert!(matches!(
+            current_owner(uuid::Uuid::nil()).await,
+            Err(OwnerReadError::Forbidden)
+        ));
+    }
 }

@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ThemeProvider } from "@pdlc/ui/lib";
 import { appRoutes } from "./router";
 import { acceptSso, clearSession, currentSession } from "@/api/auth";
+import type { WebhookPage } from "@/api/types";
 import { ssoConfig } from "@/shared/auth/auth-provider";
 import { browserToken } from "@/test/application-access";
 
@@ -37,6 +38,7 @@ const jobId = "44444444-4444-4444-8444-444444444444";
 const attemptId = "55555555-5555-4555-8555-555555555555";
 const environmentId = "66666666-6666-4666-8666-666666666666";
 const userId = "88888888-8888-4888-8888-888888888888";
+const repositoryId = "77777777-7777-4777-8777-777777777777";
 const repoName = "forge-api";
 const now = "2026-08-31T12:00:00Z";
 
@@ -84,6 +86,7 @@ const comparison = {
 
 const pullRequest = {
   id: "99999999-9999-4999-8999-999999999999",
+  repository_id: repositoryId,
   repository_name: "private-storage-id",
   number: 7,
   title: "Add route smoke",
@@ -96,6 +99,13 @@ const pullRequest = {
   updated_at: now,
   merged_at: null,
   merge_commit_sha: null,
+};
+
+const reviewContext = {
+  pull_request_id: pullRequest.id,
+  base_sha: "a".repeat(40),
+  head_sha: "b".repeat(40),
+  merge_base: comparison.merge_base,
 };
 
 const routeCases = [
@@ -141,13 +151,34 @@ afterEach(() => {
 });
 
 describe("app router smoke", () => {
-  it("keeps PR diff navigation on the current public name, not stored history", async () => {
-    renderRoute(`/repositories/${repoName}/pulls/7`);
-    const link = await screen.findByRole("link", { name: "pulls.viewDiff" });
-    const target = new URL(link.getAttribute("href")!, "https://fixture.invalid");
-    expect(target.pathname).toBe(`/repositories/${repoName}/pulls/7`);
-    expect(target.searchParams.get("view")).toBe("diff");
-    expect(target.searchParams.get("view_spaces")).toBe("all");
+  it.each([
+    { search: "", selection: { view_spaces: "all" } },
+    {
+      search: "?view_spaces=all&view_projects=none",
+      selection: { view_spaces: "all", view_projects: "none" },
+    },
+  ])("keeps the public PR route and selection through the diff ($search)", async ({ search, selection }) => {
+    const path = `/repositories/${repoName}/pulls/7`;
+    const router = renderRoute(path + search);
+    const diffLink = await screen.findByRole("link", { name: "pulls.viewDiff" });
+    const target = new URL(diffLink.getAttribute("href")!, window.location.origin);
+    expect(target.pathname).toBe(path);
+    expect(Object.fromEntries(target.searchParams)).toEqual({ ...selection, view: "diff" });
+
+    fireEvent.click(diffLink);
+    expect(await screen.findByText(comparison.merge_base)).toBeVisible();
+    expect(router.state.location.pathname).toBe(path);
+    expect(Object.fromEntries(new URLSearchParams(router.state.location.search)))
+      .toEqual({ ...selection, view: "diff" });
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringContaining(`/repos/${repoName}/compare?from=${reviewContext.base_sha}&to=${reviewContext.head_sha}`),
+      expect.anything(),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+    expect(await screen.findByText(pullRequest.description)).toBeVisible();
+    expect(router.state.location.pathname).toBe(path);
+    expect(Object.fromEntries(new URLSearchParams(router.state.location.search))).toEqual(selection);
   });
   it.each(["pipelines", "secrets", "environments", "schedules", "webhooks", "reports"])(
     "rejects the retired project configuration route %s",
@@ -445,6 +476,11 @@ function mockFetch(
     return json({ items: [pullRequest], total: 1, limit: 20, offset: 0 });
   }
   if (path === `/repos/${repoName}/pulls/7`) return json(pullRequest);
+  if (path === `/catalog/repositories/${repositoryId}/pulls/7/review-context`) return json(reviewContext);
+  if (
+    path === `/catalog/repositories/${repositoryId}/pulls/7/comments` ||
+    path === `/catalog/repositories/${repositoryId}/pulls/7/checks`
+  ) return json([]);
   if (path === `/repos/${repoName}/pulls`) return json([pullRequest]);
   if (path === `/repos/${repoName}/tree`) {
     return json([
@@ -596,6 +632,7 @@ function mockFetch(
   }
   if (path === `/projects/${projectId}/webhooks`) {
     return json({
+      hasNext: false,
       items: [
         {
           id: "webhook-1",
@@ -606,8 +643,7 @@ function mockFetch(
           created_at: now,
         },
       ],
-      hasNext: false,
-    });
+    } satisfies WebhookPage);
   }
   if (path === `/projects/${projectId}/outbox-deliveries`) {
     return json([

@@ -203,7 +203,7 @@ async fn incoming_event_compiles_configuration_and_jobs_from_exact_commit_not_la
         )
         .await
         .unwrap();
-    let worker = Worker(tokio::spawn(cicd::repository_sync::supervisor(
+    let worker = Worker(tokio::spawn(cicd::repository_sync_worker::supervisor(
         pool.clone(),
         config.clone(),
     )));

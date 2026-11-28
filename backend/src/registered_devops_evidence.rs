@@ -1,6 +1,6 @@
 //! Namespace R observations for the first DevOps publication, never dispatch admission.
 use crate::{
-    api::{ApiError, AppState, sdlc_workspace},
+    api::{ApiError, AppState},
     delegated_credentials::{StoredCredential, digest},
     registered_source::{RepositoryQuery, VerifiedSource},
     store::sdlc_workspace::{self as ledger, TaskPipelineJournal},
@@ -11,9 +11,9 @@ use axum::{
     extract::{Path, Query, State},
     routing::get,
 };
+use cicd_app::workspace_receipt::matches_original_request;
 use cicd_domain::sdlc_workspace::*;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -157,17 +157,14 @@ fn retained_matches(
         || receipt.request.operation_key != intent.operation_key
         || receipt.request.source_commit != intent.source_commit
         || receipt.request.binding != intent.binding
-        || record.preparation_request.as_ref().map(|r| &r.0) != Some(&receipt.request)
-        || receipt.request_hash
-            != format!(
-                "{:x}",
-                Sha256::digest(serde_json::to_vec(&receipt.request).map_err(|_| unavailable())?)
-            )
+        || !matches_original_request(receipt, record.preparation_request.as_ref().map(|r| &r.0))
+            .map_err(|_| unavailable())?
         || receipt.request.validate().is_err()
     {
         return Err(ApiError::conflict("devops_retained_source_mismatch"));
     }
-    sdlc_workspace::verify_lookup(receipt, &query.lookup())
+    query.lookup().verify(receipt)?;
+    Ok(())
 }
 
 fn candidate_matches(candidate: &CandidateEvidenceReadback, query: &EvidenceQuery) -> bool {
@@ -237,14 +234,19 @@ pub async fn readback(
     {
         return Err(ApiError::forbidden());
     }
-    let receipt = sdlc_workspace::task_pipeline::find_owned_receipt(&mut tx, &record)
+    let receipt = crate::execution::task_pipeline::receipt::find_owned(&mut tx, &record)
         .await
         .map_err(|_| unavailable())?
         .ok_or_else(ApiError::not_found)?;
     retained_matches(&record, &receipt, &query, repository)?;
-    let candidate = sdlc_workspace::candidate_evidence_on(&state, &mut tx, receipt)
-        .await
-        .map_err(|_| unavailable())?;
+    let candidate = crate::candidate_evidence::observe(
+        &state.git.root,
+        &state.config.artifacts.root,
+        &mut tx,
+        receipt,
+    )
+    .await
+    .map_err(|_| unavailable())?;
     if !candidate_matches(&candidate, &query) {
         return Err(ApiError::conflict("devops_candidate_unverified"));
     }

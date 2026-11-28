@@ -40,4 +40,40 @@ export default tseslint.config(
     files: ['scripts/shoot-evidence.mjs'],
     languageOptions: { globals: globals.browser },
   },
+  {
+    files: ['src/shared/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        patterns: [{
+          regex: '^(?:@/|(?:\\.\\./)+)(?:app|pages|features)(?:/|$)',
+          message: 'Keep shared code independent of features and routes.',
+        }],
+      }],
+    },
+  },
+  {
+    files: ['src/features/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        patterns: [{
+          regex: '^(?:@/|(?:\\.\\./)+)(?:app|pages|widgets)(?:/|$)',
+          message: 'Keep route composition in app or pages.',
+        }],
+      }],
+    },
+  },
+  {
+    files: ['src/{app,pages,widgets,previews}/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        patterns: [{
+          regex: '^(?:@/|(?:\\.\\./)+)features/[^/]+/',
+          message: 'Import the feature entry point.',
+        }],
+      }],
+    },
+  },
 )

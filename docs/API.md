@@ -1690,8 +1690,11 @@ curl -sS "http://127.0.0.1:22801/api/v1/pipelines/$(printf '%s' "$PIPELINE" | jq
 | Метод | Путь | Назначение |
 |---|---|---|
 | GET | `/projects/{project_id}/memberships` | Список участников проекта: user, enabled, role |
-| POST | `/projects/{project_id}/memberships` | Создать/обновить роль участника (`maintainer`, `developer`, `viewer`) |
-| DELETE | `/projects/{project_id}/memberships/{user_id}` | Удалить участника; последнего maintainer удалить нельзя |
+| POST | `/projects/{project_id}/memberships` | Создать или обновить роль участника (`maintainer`, `developer`, `viewer`) |
+| DELETE | `/projects/{project_id}/memberships/{user_id}` | Удалить участника |
+
+Понижение роли или удаление последнего `maintainer` возвращает `409` с кодом
+`conflict`. Обе команды проверяют состав под одной блокировкой проекта.
 
 > При включённом `CICD_AUTH_SECRET` `admin` видит все проекты; остальные пользователи видят только проекты из `project_memberships`. Эффективный доступ ограничен и глобальной ролью, и project role. Mutation секретов и membership требуют maintainer+.
 
@@ -2007,7 +2010,7 @@ Machine principals для автоматизации (AUTHORIZATION target-step;
 
 | Метод | Путь | Body | Результат |
 |---|---|---|---|
-| POST | `/pipelines/{pipeline_id}/cancel` | — | Каскадно отменяет нетерминальные stages/jobs, закрывает открытые execution attempts как `canceled` и возвращает `{"canceled":"<uuid>"}` |
+| POST | `/pipelines/{pipeline_id}/cancel` | — | Одной транзакцией закрывает очередь, помечает нетерминальные стадии, задания и попытки отменёнными и сохраняет запрос на остановку активных исполнений. Возвращает `{"canceled":"<uuid>"}` после записи и при повторе для отменённого пайплайна. При занятой строке после коротких повторов возвращает `409`. |
 | POST | `/pipelines/{pipeline_id}/retry` | — | Сбрасывает failed/canceled pipeline в queued, создаёт новые attempts для affected jobs и возвращает `{"retried":"<uuid>"}` |
 | POST | `/jobs/{job_id}/retry` | — | Сбрасывает terminal job в queued и создаёт новую `execution_attempt` без удаления старых логов |
 | POST | `/jobs/{job_id}/start` | — | Стартует manual job и возвращает `{"started":true}` |
@@ -2020,12 +2023,12 @@ Retry job и pipeline возвращает `409`, пока внешний runner
 Конкурентные retry одного job/pipeline создают одну попытку; второй запрос получает
 `409`. Human SSO/PAT и существующий runner completion protocol не меняются.
 
-Для embedded executor retry возвращает `409`, пока worker удерживает reservation
-этой job: подготовка и очистка с PID `0` также учитываются. При неизвестной
-остановке worker сохраняет reservation до reconciliation. Terminal status в БД
-не заменяет освобождение этого слота. Reservation других jobs не блокирует retry;
-pipeline retry проверяет только свои failed/canceled jobs. Блокировка reservation
-удерживается до commit новой попытки, в порядке reservation → pipeline → jobs.
+Embedded retry возвращает `409`, пока worker удерживает reservation этой job
+во время подготовки, исполнения или очистки. После принятия отмены активный
+lease удерживает право на исходную попытку даже после перезапуска. Runner
+освобождает lease после подтверждения остановки, а reservation после очистки.
+Reservation других jobs не запрещает retry. Блокировка удерживается до commit
+новой попытки, в порядке reservation → pipeline → jobs.
 
 После рестарта embedded retry дополнительно проверяет protected Compose journal
 своих прежних attempts. До подтверждённого `cleaned` с `stopped=true` job и pipeline

@@ -3,7 +3,7 @@ import {
   type QueryStateProps,
 } from "@pdlc/ui/ui";
 import { ApiError } from "@/api/client";
-import { ForbiddenPage } from "@/pages/forbidden";
+import { ForbiddenState } from "@/shared/ui/forbidden-state";
 
 /** Forge retains its project-access explanation; all generic query UI belongs to Base. */
 export function QueryState<T>(props: QueryStateProps<T>) {
@@ -13,7 +13,7 @@ export function QueryState<T>(props: QueryStateProps<T>) {
     props.error instanceof ApiError &&
     props.error.status === 403
   ) {
-    return <ForbiddenPage />;
+    return <ForbiddenState />;
   }
   return <BaseQueryState {...props} />;
 }

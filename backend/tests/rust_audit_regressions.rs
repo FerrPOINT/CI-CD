@@ -10,6 +10,9 @@ use sqlx::{PgPool, postgres::PgPoolOptions};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+#[path = "support/pipeline_recipe_fixture.rs"]
+mod pipeline_recipe_fixture;
+
 struct Fixture {
     pool: PgPool,
     control: PgPool,
@@ -17,6 +20,7 @@ struct Fixture {
     tokens: Vec<String>,
     users: Vec<Uuid>,
     schema: String,
+    git_root: tempfile::TempDir,
 }
 impl Fixture {
     async fn new() -> Self {
@@ -60,11 +64,13 @@ impl Fixture {
         .await
         .unwrap();
         let mut config = cicd::config::RuntimeConfig::test_default();
+        let git_root = tempfile::tempdir().expect("owned Git fixture");
+        config.git.root = git_root.path().to_path_buf();
         config.auth.secret = Some("rust-audit-owned-fixture-secret-only".into());
         config.secrets.key = Some([7; 32]);
         let app = cicd::api::app_with_git_and_config(
             Some(pool.clone()),
-            cicd::git_host::GitConfig::default(),
+            config.git.to_git_config(),
             None,
             config,
         )
@@ -115,6 +121,7 @@ impl Fixture {
             tokens,
             users,
             schema,
+            git_root,
         }
     }
     async fn request(
@@ -143,15 +150,9 @@ impl Fixture {
             .unwrap()
     }
     async fn project(&self) -> Uuid {
-        let id = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO projects(id,name,repository_url,default_branch) VALUES($1,$2,'','main')",
-        )
-        .bind(id)
-        .bind(format!("audit-{id}"))
-        .execute(&self.pool)
-        .await
-        .unwrap();
+        let recipe = "version: 1\njobs:\n  build:\n    commands: [echo audit]\n";
+        let (id, _, _) =
+            pipeline_recipe_fixture::project(&self.pool, self.git_root.path(), recipe).await;
         id
     }
     async fn pipeline(&self, project: Uuid) -> (Uuid, Uuid, Uuid) {
@@ -163,8 +164,10 @@ impl Fixture {
                 json!({"git_ref":"main"}),
             )
             .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let pipeline: Uuid = body(response).await["pipeline"]["id"]
+        let status = response.status();
+        let result = body(response).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        let pipeline: Uuid = result["pipeline"]["id"]
             .as_str()
             .unwrap()
             .parse()
@@ -472,7 +475,7 @@ async fn manual_job_transition_serializes_and_rolls_back_with_its_outbox() {
         StatusCode::OK
     );
     let lease = Uuid::new_v4();
-    sqlx::query("INSERT INTO job_leases(id,job_id,attempt_id,runner_name,lease_status,generation,lease_expires_at) VALUES($1,$2,$3,'embedded','active',1,now()+interval '1 hour')").bind(lease).bind(job).bind(attempt).execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO job_leases(id,job_id,attempt_id,runner_name,lease_status,generation,lease_expires_at,embedded_dispatch) VALUES($1,$2,$3,'embedded','active',1,now()+interval '1 hour','pending')").bind(lease).bind(job).bind(attempt).execute(&f.pool).await.unwrap();
     assert_eq!(
         f.request(0, "POST", &path, json!({"status":"success"}))
             .await
@@ -839,16 +842,25 @@ async fn deployment_cancel_is_idempotent_and_waits_for_confirmed_execution() {
     ));
     tokio::time::timeout(std::time::Duration::from_secs(4), async {
         loop {
-            let requested: bool = sqlx::query_scalar(
-                "SELECT cancel_requested_at IS NOT NULL FROM job_leases WHERE id=$1",
+            let state: (String, String, String, String, bool) = sqlx::query_as(
+                "SELECT p.status,j.status,a.status,q.state,l.cancel_requested_at IS NOT NULL
+                 FROM job_leases l JOIN execution_attempts a ON a.id=l.attempt_id
+                 JOIN jobs j ON j.id=l.job_id JOIN stages s ON s.id=j.stage_id
+                 JOIN pipelines p ON p.id=s.pipeline_id JOIN job_queue q ON q.attempt_id=a.id
+                 WHERE l.id=$1",
             )
             .bind(lease)
             .fetch_one(&f.pool)
             .await
             .unwrap();
-            if requested {
+            if state.0 == "canceled" {
+                assert_eq!(state.1, "canceled");
+                assert_eq!(state.2, "canceled");
+                assert_eq!(state.3, "canceled");
+                assert!(state.4);
                 break;
             }
+            assert!(!state.4);
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })

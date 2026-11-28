@@ -9,67 +9,18 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, header};
 use std::sync::Arc;
-use uuid::Uuid;
 
 #[utoipa::path(post, path="/api/v1/auth/login", tag="auth", request_body=cicd_app::auth::LoginRequest, responses((status=200, body=cicd_app::auth::TokenPair), (status=401)))]
 pub(crate) async fn auth_login(
     State(state): State<Arc<AppState>>,
     Json(input): Json<cicd_app::auth::LoginRequest>,
 ) -> Result<(HeaderMap, Json<cicd_app::auth::TokenPair>), ApiError> {
-    if std::env::var_os("CICD_AUTH__CENTRAL_JWKS_URI").is_some() {
-        return Err(ApiError::forbidden());
-    }
-    use cicd_app::auth::*;
-    crate::metrics::LOGIN_ATTEMPTS_TOTAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let pool = pool(&state)?;
-    let row = sqlx::query_as::<_, (Uuid, String, bool, i64, String)>(
-        "SELECT u.id, u.role, u.enabled, u.token_version, c.password_hash FROM users u \
-         JOIN user_credentials c ON c.user_id = u.id WHERE u.username = $1",
-    )
-    .bind(input.username.trim())
-    .fetch_optional(pool)
-    .await
-    .map_err(ApiError::internal)?
-    .ok_or_else(ApiError::unauthorized)?;
-    let (user_id, role, enabled, token_version, password_hash) = row;
-    if !enabled || !verify_password(&password_hash, &input.password) {
-        let _ = audit_user(
-            pool,
-            "auth.login_failed",
-            "user",
-            user_id,
-            Some(input.username.trim()),
-            user_id,
-        )
-        .await;
-        return Err(ApiError::unauthorized());
-    }
-    let _ = audit_user(
-        pool,
-        "auth.login_success",
-        "user",
-        user_id,
-        Some(input.username.trim()),
-        user_id,
-    )
-    .await;
-    let refresh = new_refresh_token();
-    let csrf = new_csrf_token();
-    let csrf_hash = hash_token(&csrf);
-    let session_id =
-        create_session_with_csrf(pool, user_id, &hash_token(&refresh), Some(&csrf_hash))
-            .await
-            .map_err(ApiError::from)?;
-    let mut pair = issue_access_with_secret_version(
-        user_id,
-        &role,
-        session_id,
-        token_version,
-        auth_secret(&state)?,
-    )
-    .map_err(|_| ApiError::unauthorized())?;
-    pair.refresh_token = refresh.clone();
-    Ok((auth_cookie_headers(&state, &refresh, &csrf), Json(pair)))
+    let (pair, csrf) =
+        crate::local_auth::login(state.pool.as_ref(), state.auth_secret.as_deref(), input).await?;
+    Ok((
+        auth_cookie_headers(&state, &pair.refresh_token, &csrf),
+        Json(pair),
+    ))
 }
 
 #[utoipa::path(post, path="/api/v1/auth/refresh", tag="auth", request_body=cicd_app::auth::RefreshRequest, responses((status=200, body=cicd_app::auth::TokenPair), (status=401)))]

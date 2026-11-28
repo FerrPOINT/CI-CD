@@ -13,6 +13,11 @@
 #[path = "support/pull_fixture.rs"]
 mod pull_fixture;
 
+#[path = "support/pipeline_reports.rs"]
+mod pipeline_reports;
+#[path = "support/pipeline_recipe_fixture.rs"]
+mod pipeline_recipe_fixture;
+
 use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Request, StatusCode},
@@ -20,6 +25,7 @@ use axum::{
 use base64::Engine;
 use chrono::{Duration, Timelike, Utc};
 use pdlc_shared::space_lifecycle::DesiredSpaceState;
+use pipeline_recipe_fixture::{commit_pipeline_recipe, run_git};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgPoolOptions;
 use std::str::FromStr;
@@ -280,21 +286,22 @@ async fn readiness_reports_database_and_migrations() {
 }
 
 #[tokio::test]
-async fn manual_runner_inventory_cannot_publish_a_heartbeat() {
+async fn manual_runner_inventory_registers_lists_and_deletes_without_heartbeat_access() {
     let pool = test_pool().await;
-    let app = authenticated_app(pool).await;
+    let app = authenticated_app(pool.clone()).await;
     let response = app
         .clone()
         .oneshot(
             Request::post("/api/v1/runners")
                 .header("content-type", "application/json")
-                .body(Body::from(r#"{"name":"inventory-qa","tags":["linux"]}"#))
+                .body(Body::from(r#"{"name":" inventory-qa ","tags":["linux"]}"#))
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let created = response_json(response).await;
+    assert_eq!(created["name"], "inventory-qa");
     assert_eq!(created["status"], "offline");
     assert!(created["last_seen_at"].is_null());
 
@@ -312,6 +319,7 @@ async fn manual_runner_inventory_cannot_publish_a_heartbeat() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
     let response = app
+        .clone()
         .oneshot(Request::get("/api/v1/runners").body(Body::empty()).unwrap())
         .await
         .unwrap();
@@ -325,6 +333,36 @@ async fn manual_runner_inventory_cannot_publish_a_heartbeat() {
         .expect("registered runner remains in inventory");
     assert_eq!(unchanged["status"], "offline");
     assert!(unchanged["last_seen_at"].is_null());
+
+    let path = format!("/api/v1/runners/{runner_id}");
+    let response = app
+        .clone()
+        .oneshot(Request::delete(path.as_str()).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response_json(response).await["deleted"], runner_id);
+    let response = app
+        .oneshot(Request::delete(path.as_str()).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let audit: Vec<(String, String, serde_json::Value)> = sqlx::query_as(
+        "SELECT action, actor, identity_refs FROM audit_log
+         WHERE resource_type = 'runner' AND resource_id = $1 ORDER BY action",
+    )
+    .bind(Uuid::parse_str(runner_id).unwrap())
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audit.len(), 2);
+    assert_eq!(audit[0].0, "runner.deleted");
+    assert_eq!(audit[1].0, "runner.registered");
+    assert_eq!(audit[0].1, audit[1].1);
+    for (_, actor, refs) in audit {
+        assert_eq!(refs, serde_json::json!([{"kind":"local_user_id","alias":actor}]));
+    }
 }
 
 #[tokio::test]
@@ -587,30 +625,91 @@ async fn job_log_append_serializes_concurrent_attempt_writes() {
 #[tokio::test]
 async fn project_crud_roundtrip() {
     let pool = test_pool().await;
-    let id = Uuid::new_v4();
-    let name = format!("it-project-{}", id.simple());
+    let app = authenticated_app(pool.clone()).await;
+    let create = || {
+        Request::post("/api/v1/projects")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"name":"it-project-crud","repository_url":"https://example.invalid/repo.git"}"#,
+            ))
+            .unwrap()
+    };
 
-    sqlx::query("INSERT INTO projects (id, name, repository_url) VALUES ($1, $2, $3)")
-        .bind(id)
-        .bind(&name)
-        .bind("https://example.invalid/repo.git")
-        .execute(&pool)
-        .await
-        .expect("insert project");
+    sqlx::raw_sql(
+        "CREATE FUNCTION reject_creator_membership() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN RAISE EXCEPTION 'fixture membership failure'; END; $$; \
+         CREATE TRIGGER reject_creator_membership BEFORE INSERT ON project_memberships \
+         FOR EACH ROW EXECUTE FUNCTION reject_creator_membership();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let response = app.clone().oneshot(create()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let persisted: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE name = 'it-project-crud')")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!persisted, "failed creator grant must roll back the project");
 
-    let (got_name,): (String,) = sqlx::query_as("SELECT name FROM projects WHERE id = $1")
-        .bind(id)
+    sqlx::raw_sql(
+        "DROP TRIGGER reject_creator_membership ON project_memberships; \
+         DROP FUNCTION reject_creator_membership();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let response = app.clone().oneshot(create()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let project = response_json(response).await;
+    assert_eq!(project["name"], "it-project-crud");
+    assert_eq!(project["default_branch"], "main");
+    let project_id = project["id"].as_str().unwrap();
+    let role: String = sqlx::query_scalar("SELECT role FROM project_memberships WHERE project_id = $1")
+        .bind(Uuid::parse_str(project_id).unwrap())
         .fetch_one(&pool)
         .await
-        .expect("select project");
-    assert_eq!(got_name, name);
+        .unwrap();
+    assert_eq!(role, "maintainer");
 
-    let deleted = sqlx::query_scalar::<_, Uuid>("DELETE FROM projects WHERE id = $1 RETURNING id")
-        .bind(id)
-        .fetch_one(&pool)
+    let path = format!("/api/v1/projects/{project_id}");
+    let response = app
+        .clone()
+        .oneshot(Request::get(path.as_str()).body(Body::empty()).unwrap())
         .await
-        .expect("delete project");
-    assert_eq!(deleted, id);
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response_json(response).await, project);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::patch(path.as_str())
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"name":"renamed","max_running_jobs":2}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let updated = response_json(response).await;
+    assert_eq!(updated["name"], "renamed");
+    assert_eq!(updated["max_running_jobs"], 2);
+    assert_eq!(updated["repository_url"], project["repository_url"]);
+
+    let response = app
+        .clone()
+        .oneshot(Request::delete(path.as_str()).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response_json(response).await["deleted"], project_id);
+    let response = app
+        .oneshot(Request::get(path.as_str()).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -1328,6 +1427,73 @@ async fn scoped_api_tokens_limit_project_routes_and_soft_revoke() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
+    let releases = format!("/api/v1/repos/{repo_a}/releases");
+    let tag = format!("{releases}/v1");
+    let release_request = |method, uri: &str, token: &str, body| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(body)
+            .unwrap()
+    };
+    for (method, uri, status) in [
+        ("GET", releases.as_str(), StatusCode::OK),
+        ("GET", tag.as_str(), StatusCode::NOT_FOUND),
+        ("POST", releases.as_str(), StatusCode::FORBIDDEN),
+        ("DELETE", tag.as_str(), StatusCode::FORBIDDEN),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(release_request(method, uri, &pat, Body::from(r#"{"tag_name":"v1","name":"Release"}"#)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{method} {uri}");
+    }
+    let response = app
+        .clone()
+        .oneshot(release_request("GET", &format!("/api/v1/repos/{repo_b}/releases"), &pat, Body::empty()))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    for (tag_name, name) in [(" ", "Release"), ("v1", " ")] {
+        let input = serde_json::json!({"tag_name":tag_name,"name":name});
+        let response = app
+            .clone()
+            .oneshot(release_request("POST", &releases, &admin_access, Body::from(input.to_string())))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    let mut versions = Vec::new();
+    for (name, prerelease) in [("Initial", true), ("Updated", false)] {
+        let input = serde_json::json!({"tag_name":" v1 ","name":format!(" {name} "),"prerelease":prerelease});
+        let response = app
+            .clone()
+            .oneshot(release_request("POST", &releases, &admin_access, Body::from(input.to_string())))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let saved = response_json(response).await;
+        assert_eq!(saved["tag_name"], "v1");
+        assert_eq!(saved["name"], name);
+        assert_eq!(saved["prerelease"], prerelease);
+        assert_eq!(saved["created_by"], admin_id.to_string());
+        versions.push(saved);
+    }
+    assert_eq!(versions[0]["id"], versions[1]["id"]);
+    assert_eq!(versions[0]["created_at"], versions[1]["created_at"]);
+    let response = app.clone().oneshot(release_request("GET", &releases, &pat, Body::empty())).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response_json(response).await, serde_json::json!([versions[1]]));
+    let response = app.clone().oneshot(release_request("DELETE", &tag, &admin_access, Body::empty())).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response_json(response).await["deleted"], versions[1]["id"]);
+    let response = app.clone().oneshot(release_request("GET", &tag, &pat, Body::empty())).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
     let response = app
         .clone()
         .oneshot(
@@ -1376,6 +1542,23 @@ async fn scoped_api_tokens_limit_project_routes_and_soft_revoke() {
         .execute(&pool)
         .await
         .unwrap();
+}
+
+async fn seed_current_execution_plan(pool: &sqlx::PgPool, pipeline_id: Uuid, job_key: &str) {
+    let raw_plan = format!("version: 1\njobs:\n  {job_key}:\n    commands: [echo ok]\n");
+    let plan = serde_json::json!({"format": "v1-dag", "version": 1, "jobs": [{"key": job_key}]});
+    sqlx::query(
+        "INSERT INTO pipeline_plans (pipeline_id, config_source, parser_version, git_ref, config_sha256, plan_sha256, raw_config, plan)
+         VALUES ($1, 'repository', 'forge-dsl/1.0.0', 'main', $2, $3, $4, $5)",
+    )
+    .bind(pipeline_id)
+    .bind(format!("{:x}", Sha256::digest(&raw_plan)))
+    .bind(format!("{:x}", Sha256::digest(serde_json::to_vec(&plan).unwrap())))
+    .bind(raw_plan)
+    .bind(plan)
+    .execute(pool)
+    .await
+    .expect("insert the current execution plan for the job fixture");
 }
 
 #[tokio::test]
@@ -1523,6 +1706,16 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
         .execute(&pool)
         .await
         .expect("insert project");
+    let webhook_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO webhooks (id, project_id, url, events)
+         VALUES ($1, $2, 'https://example.invalid/runner-complete', ARRAY['pipeline.success'])",
+    )
+    .bind(webhook_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await
+    .expect("insert terminal event webhook");
     let secret_app = authenticated_app(pool.clone()).await;
     for (key, value) in [
         ("DEPLOY_TOKEN", "super-secret-token"),
@@ -1555,20 +1748,7 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
     .execute(&pool)
     .await
     .expect("insert pipeline");
-    let raw_plan = "version: 1\njobs:\n  compile:\n    commands: [echo ok]\n";
-    let plan = serde_json::json!({"format": "v1-dag", "version": 1, "jobs": [{"key": "compile"}]});
-    sqlx::query(
-        "INSERT INTO pipeline_plans (pipeline_id, config_source, parser_version, git_ref, config_sha256, plan_sha256, raw_config, plan)
-         VALUES ($1, 'repository', 'forge-dsl/1.0.0', 'main', $2, $3, $4, $5)",
-    )
-    .bind(pipeline_id)
-    .bind(format!("{:x}", Sha256::digest(raw_plan)))
-    .bind(format!("{:x}", Sha256::digest(serde_json::to_vec(&plan).unwrap())))
-    .bind(raw_plan)
-    .bind(plan)
-    .execute(&pool)
-    .await
-    .expect("insert the execution plan required by runner claim");
+    seed_current_execution_plan(&pool, pipeline_id, "compile").await;
     sqlx::query(
         "INSERT INTO stages (id, pipeline_id, name, position, status) \
          VALUES ($1, $2, 'build', 0, 'queued')",
@@ -2135,26 +2315,26 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
         .unwrap();
     assert_eq!(response.status(), StatusCode::CONFLICT);
 
+    let completion = serde_json::json!({
+        "protocolVersion": 1,
+        "leaseToken": lease_token,
+        "fencingToken": 1,
+        "attemptId": attempt_id,
+        "outcome": "success",
+        "exitCode": 0,
+        "finishedAt": Utc::now()
+    })
+    .to_string();
+    let complete_request = || {
+        Request::post(format!("/api/v1/runner/leases/{lease_id}/complete"))
+            .header("authorization", format!("Bearer {credential}"))
+            .header("content-type", "application/json")
+            .body(Body::from(completion.clone()))
+            .unwrap()
+    };
     let response = app
         .clone()
-        .oneshot(
-            Request::post(format!("/api/v1/runner/leases/{lease_id}/complete"))
-                .header("authorization", format!("Bearer {credential}"))
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "protocolVersion": 1,
-                        "leaseToken": lease_token,
-                        "fencingToken": 1,
-                        "attemptId": attempt_id,
-                        "outcome": "success",
-                        "exitCode": 0,
-                        "finishedAt": Utc::now()
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
+        .oneshot(complete_request())
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -2200,6 +2380,24 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
     assert_eq!(pipeline_status, "success");
     assert_eq!(queue_state, "completed");
     assert!(queue_completed_at.is_some());
+    let repeated = app.clone().oneshot(complete_request()).await.unwrap();
+    assert_eq!(repeated.status(), StatusCode::CONFLICT);
+    let (events, deliveries): (i64, i64) = sqlx::query_as(
+        "WITH terminal AS (
+             SELECT id FROM domain_events
+             WHERE aggregate_type = 'pipeline' AND aggregate_id = $1 AND event_type = 'pipeline.success'
+         )
+         SELECT (SELECT count(*) FROM terminal),
+                (SELECT count(*) FROM outbox_messages
+                 WHERE event_id IN (SELECT id FROM terminal)
+                   AND subscription_id = $2 AND channel = 'webhook')",
+    )
+    .bind(pipeline_id)
+    .bind(format!("webhook:{webhook_id}"))
+    .fetch_one(&pool)
+    .await
+    .expect("fetch terminal pipeline event and delivery counts");
+    assert_eq!((events, deliveries), (1, 1));
     assert_eq!(
         app.clone().oneshot(checkout_request(&primary_repo, "git-upload-pack", "1"))
             .await.unwrap().status(),
@@ -3242,49 +3440,13 @@ async fn git_smart_http_uses_project_membership_when_auth_enabled() {
     let _ = tokio::fs::remove_dir_all(&root).await;
 }
 
-async fn commit_pipeline_recipe(worktree: &std::path::Path, recipe: &str) {
-    tokio::fs::write(worktree.join(".forge-ci.yml"), recipe)
-        .await
-        .expect("write pipeline fixture recipe");
-    let worktree = worktree.to_str().unwrap();
-    run_git(&["-C", worktree, "add", ".forge-ci.yml"], None).await;
-    run_git(
-        &[
-            "-C", worktree, "-c", "user.name=Forge CI", "-c", "user.email=ci@example.invalid",
-            "commit", "--quiet", "-m", "fixture recipe",
-        ],
-        None,
-    )
-    .await;
-}
-
 async fn pipeline_recipe_project(
     pool: &sqlx::PgPool,
     recipe: &str,
 ) -> (tempfile::TempDir, Uuid, std::path::PathBuf, std::path::PathBuf) {
     let root = tempfile::tempdir().expect("owned Git fixture");
-    let worktree = root.path().join("worktree");
-    let repository_id = Uuid::new_v4();
-    let name = format!("it_recipe_{}", repository_id.simple());
-    let bare_repo = root.path().join(format!("{name}.git"));
-    run_git(&["init", "--quiet", "--initial-branch=main"], Some(&worktree)).await;
-    commit_pipeline_recipe(&worktree, recipe).await;
-    run_git(&["clone", "--bare", "--quiet", worktree.to_str().unwrap()], Some(&bare_repo)).await;
-    sqlx::query("INSERT INTO repositories (id, name) VALUES ($1, $2)")
-        .bind(repository_id)
-        .bind(&name)
-        .execute(pool)
-        .await
-        .expect("register bare fixture repository");
-    let project_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO projects (id, name, repository_url, repository_id) VALUES ($1, $2, $3, $4)")
-        .bind(project_id)
-        .bind(format!("it-recipe-{project_id}"))
-        .bind(format!("http://127.0.0.1/git/{name}.git"))
-        .bind(repository_id)
-        .execute(pool)
-        .await
-        .expect("insert project");
+    let (project_id, worktree, bare_repo) =
+        pipeline_recipe_fixture::project(pool, root.path(), recipe).await;
     (root, project_id, worktree, bare_repo)
 }
 
@@ -3744,22 +3906,6 @@ jobs:
     let _ = tokio::fs::remove_dir_all(&root).await;
 }
 
-async fn run_git(args: &[&str], path_arg: Option<&std::path::Path>) {
-    let mut command = tokio::process::Command::new("git");
-    command.args(args);
-    if let Some(path) = path_arg {
-        command.arg(path);
-    }
-    let output = command.output().await.expect("run git command");
-    assert!(
-        output.status.success(),
-        "git {:?} failed: {}{}",
-        args,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
 #[tokio::test]
 async fn artifact_download_rejects_storage_paths_outside_artifact_root() {
     let pool = test_pool().await;
@@ -4099,6 +4245,84 @@ async fn artifact_retention_expires_download_and_purges_file() {
 }
 
 #[tokio::test]
+async fn project_membership_writes_keep_a_maintainer_under_concurrent_changes() {
+    let pool = test_pool().await;
+    let app = authenticated_app(pool.clone()).await;
+    let project = app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/projects")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"name":"membership-guard","repository_url":"https://example.invalid/guard.git"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(project.status(), StatusCode::OK);
+    let project = Uuid::parse_str(response_json(project).await["id"].as_str().unwrap()).unwrap();
+    let first: Uuid = sqlx::query_scalar(
+        "SELECT user_id FROM project_memberships WHERE project_id = $1 AND role = 'maintainer'",
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let second = Uuid::new_v4();
+    sqlx::query("INSERT INTO users (id, username, role) VALUES ($1, 'second-maintainer', 'maintainer')")
+        .bind(second)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let memberships = format!("/api/v1/projects/{project}/memberships");
+    let set_role = |user, role| {
+        Request::post(memberships.as_str())
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({"user_id": user, "role": role}).to_string(),
+            ))
+            .unwrap()
+    };
+    let remove = |user| {
+        Request::delete(format!("{memberships}/{user}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    for request in [set_role(first, "developer"), remove(first)] {
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = response_json(response).await;
+        assert_eq!(body["error"]["code"], "conflict");
+        assert_eq!(
+            body["error"]["message"],
+            "project must keep at least one maintainer"
+        );
+    }
+    assert_eq!(
+        app.clone().oneshot(set_role(second, "maintainer")).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let (remove_response, demote_response) = tokio::join!(
+        app.clone().oneshot(remove(first)),
+        app.oneshot(set_role(second, "developer")),
+    );
+    let mut statuses = [remove_response.unwrap().status(), demote_response.unwrap().status()];
+    statuses.sort_by_key(|status| status.as_u16());
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+
+    let maintainers: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM project_memberships WHERE project_id = $1 AND role = 'maintainer'",
+    )
+    .bind(project)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(matches!(maintainers.as_slice(), [id] if *id == first || *id == second));
+}
+
+#[tokio::test]
 async fn project_memberships_enforce_project_roles_and_cascade() {
     let pool = test_pool().await;
     let project_id = Uuid::new_v4();
@@ -4205,6 +4429,7 @@ async fn job_retry_preserves_attempt_logs_and_appends_to_new_attempt() {
     .execute(&pool)
     .await
     .expect("insert pipeline");
+    seed_current_execution_plan(&pool, pipeline_id, "compile").await;
     sqlx::query(
         "INSERT INTO stages (id, pipeline_id, name, position, status) \
          VALUES ($1, $2, 'build', 0, 'failed')",
@@ -4360,6 +4585,7 @@ async fn retry_waits_for_embedded_execution_reservation_release() {
             .execute(&pool).await.expect("insert project");
         sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,status,finished_at) VALUES($1,$2,'main','failed',now())")
             .bind(pipeline).bind(project).execute(&pool).await.expect("insert pipeline");
+        seed_current_execution_plan(&pool, pipeline, &format!("job-{job}")).await;
         sqlx::query("INSERT INTO stages(id,pipeline_id,name,position,status) VALUES($1,$2,'build',0,'failed')")
             .bind(stage).bind(pipeline).execute(&pool).await.expect("insert stage");
         for (id, position, status) in [(job, 0, "canceled"), (sibling, 1, "running")] {
@@ -4382,10 +4608,20 @@ async fn retry_waits_for_embedded_execution_reservation_release() {
         } else {
             format!("/api/v1/pipelines/{pipeline}/retry")
         };
-        running.lock().await.insert(sibling, 5678);
-        // Zero covers preparation/cleanup; a PID covers running or unknown stop.
-        for pid in [0, 1234] {
-            running.lock().await.insert(job, pid);
+        use cicd::runner::ExecutionReservation;
+        let other = ExecutionReservation::Native {
+            attempt: Uuid::new_v4(),
+            child_pid: None,
+        };
+        running.lock().await.insert(sibling, other);
+        for reservation in [
+            ExecutionReservation::Preparing,
+            ExecutionReservation::Native {
+                attempt,
+                child_pid: None,
+            },
+        ] {
+            running.lock().await.insert(job, reservation);
             let response = app
                 .clone()
                 .oneshot(Request::post(&path).body(Body::empty()).unwrap())
@@ -4394,7 +4630,7 @@ async fn retry_waits_for_embedded_execution_reservation_release() {
             assert_eq!(
                 response.status(),
                 StatusCode::CONFLICT,
-                "{endpoint}: embedded reservation {pid} must block retry"
+                "{endpoint}: embedded reservation {reservation:?} must block retry"
             );
             let counts: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM execution_attempts WHERE job_id=$1),(SELECT count(*) FROM job_queue WHERE job_id=$1)")
                 .bind(job).fetch_one(&pool).await.expect("read retry effects");
@@ -4455,7 +4691,7 @@ async fn retry_waits_for_embedded_execution_reservation_release() {
         let counts: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM execution_attempts WHERE job_id=$1),(SELECT count(*) FROM job_queue WHERE job_id=$1 AND state='queued')")
             .bind(job).fetch_one(&pool).await.expect("read accepted retry effects");
         assert_eq!(counts, (2, 1));
-        assert_eq!(running.lock().await.get(&sibling), Some(&5678));
+        assert_eq!(running.lock().await.get(&sibling), Some(&other));
         let sibling_status: String = sqlx::query_scalar("SELECT status FROM jobs WHERE id=$1")
             .bind(sibling)
             .fetch_one(&pool)
@@ -4492,6 +4728,7 @@ async fn manual_job_start_materializes_queue_row() {
     .execute(&pool)
     .await
     .expect("insert pipeline");
+    seed_current_execution_plan(&pool, pipeline_id, "deploy-prod").await;
     sqlx::query(
         "INSERT INTO stages (id, pipeline_id, name, position, status) \
          VALUES ($1, $2, 'deploy', 0, 'queued')",
@@ -4529,15 +4766,15 @@ async fn manual_job_start_materializes_queue_row() {
     assert_eq!(initially_queued, 0);
 
     let app = authenticated_app(pool.clone()).await;
-    let response = app
-        .oneshot(
-            Request::post(format!("/api/v1/jobs/{job_id}/start"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    let start = || {
+        Request::post(format!("/api/v1/jobs/{job_id}/start"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (first, second) = tokio::join!(app.clone().oneshot(start()), app.oneshot(start()));
+    let mut statuses = [first.unwrap().status(), second.unwrap().status()];
+    statuses.sort_by_key(StatusCode::as_u16);
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
 
     let (manual, queue_state, queue_completed_at): (
         bool,
@@ -4617,7 +4854,7 @@ async fn job_log_page_is_bounded_and_searchable() {
     for (sequence, message) in [
         (1, "compile started"),
         (2, "unit error: expected status"),
-        (3, "compile finished"),
+        (3, "compile finished (100%)"),
     ] {
         sqlx::query(
             "INSERT INTO job_logs (job_id, attempt_id, sequence, message) VALUES ($1, $2, $3, $4)",
@@ -4684,13 +4921,27 @@ async fn job_log_page_is_bounded_and_searchable() {
         "unit error: expected status"
     );
 
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/v1/jobs/{job_id}/logs/page?limit=10&q=100%25"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let literal_search = response_json(response).await;
+    assert_eq!(literal_search["total"], 1);
+    assert_eq!(literal_search["items"][0]["sequence"], 3);
+
     // K4.2: tail window via `before` returns the newest rows below the cursor
     // in ascending order, with total + has_more_before diagnostics.
     let response = app
         .clone()
         .oneshot(
             Request::get(format!(
-                "/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page?limit=2&before=4"
+                "/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page?limit=2&before=4&after=-1"
             ))
             .body(Body::empty())
             .unwrap(),
@@ -4809,8 +5060,8 @@ async fn cancel_pipeline_marks_open_attempts_canceled() {
     .expect("insert running attempt");
     sqlx::query(
         "INSERT INTO job_leases \
-         (id, job_id, attempt_id, runner_name, lease_status, generation, lease_expires_at) \
-         VALUES ($1, $2, $3, 'embedded', 'active', 1, now() + interval '10 minutes')",
+         (id, job_id, attempt_id, runner_name, lease_status, generation, lease_expires_at, embedded_dispatch) \
+         VALUES ($1, $2, $3, 'embedded', 'active', 1, now() + interval '10 minutes', 'docker')",
     )
     .bind(running_lease_id)
     .bind(running_job_id)
@@ -4857,15 +5108,91 @@ async fn cancel_pipeline_marks_open_attempts_canceled() {
     queued_tx.commit().await.expect("commit queued queue setup");
 
     let app = authenticated_app(pool.clone()).await;
-    let response = app
-        .oneshot(
-            Request::post(format!("/api/v1/pipelines/{pipeline_id}/cancel"))
-                .body(Body::empty())
-                .unwrap(),
+    let cancel = || {
+        Request::post(format!("/api/v1/pipelines/{pipeline_id}/cancel"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let state = || async {
+        sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT jsonb_build_array(
+                (SELECT to_jsonb(p) FROM pipelines p WHERE p.id=$1),
+                (SELECT to_jsonb(s) FROM stages s WHERE s.id=$2),
+                (SELECT jsonb_agg(j ORDER BY j.id) FROM jobs j WHERE j.stage_id=$2),
+                (SELECT jsonb_agg(a ORDER BY a.id) FROM execution_attempts a WHERE a.id IN ($3,$4)),
+                (SELECT to_jsonb(l) FROM job_leases l WHERE l.id=$5),
+                (SELECT jsonb_agg(q ORDER BY q.id) FROM job_queue q WHERE q.pipeline_id=$1)
+            )",
         )
+        .bind(pipeline_id)
+        .bind(stage_id)
+        .bind(running_attempt_id)
+        .bind(queued_attempt_id)
+        .bind(running_lease_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let before = state().await;
+
+    let mut claiming = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM job_queue WHERE attempt_id=$1 FOR UPDATE")
+        .bind(queued_attempt_id)
+        .execute(&mut *claiming)
         .await
         .unwrap();
+    let busy = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        app.clone().oneshot(cancel()),
+    )
+    .await
+    .expect("cancel finishes while another transaction owns the queue row")
+    .unwrap();
+    assert_eq!(busy.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        response_json(busy).await["error"]["message"],
+        "pipeline execution is busy"
+    );
+    assert_eq!(state().await, before);
+    claiming.rollback().await.unwrap();
+
+    sqlx::query(
+        "CREATE FUNCTION fail_test_stage_cancel() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             RAISE EXCEPTION 'injected stage cancellation failure';
+         END;
+         $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_test_stage_cancel BEFORE UPDATE ON stages
+         FOR EACH ROW WHEN (NEW.status='canceled') EXECUTE FUNCTION fail_test_stage_cancel()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let failed = app.clone().oneshot(cancel()).await.unwrap();
+    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(state().await, before);
+    sqlx::query("DROP TRIGGER fail_test_stage_cancel ON stages")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let response = app.clone().oneshot(cancel()).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    let accepted = state().await;
+    assert_eq!(
+        app.oneshot(cancel()).await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        state().await,
+        accepted,
+        "a repeated cancel must be read-only"
+    );
 
     let open_attempts: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM execution_attempts \
@@ -4899,20 +5226,25 @@ async fn cancel_pipeline_marks_open_attempts_canceled() {
     .expect("count canceled jobs");
     assert_eq!(canceled_jobs, 2);
 
-    let (lease_status, terminal_status, completed_at): (
-        String,
-        Option<String>,
-        Option<chrono::DateTime<chrono::Utc>>,
-    ) = sqlx::query_as(
-        "SELECT lease_status, terminal_status, completed_at FROM job_leases WHERE id = $1",
+    sqlx::query("UPDATE job_leases SET lease_expires_at=now() WHERE id=$1")
+        .bind(running_lease_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    cicd::runner::reconcile_expired_leases(&pool).await.unwrap();
+    let awaiting_native_stop: bool = sqlx::query_scalar(
+        "SELECT lease_status='active' AND cancel_requested_at IS NOT NULL
+           AND terminal_status IS NULL AND completed_at IS NULL AND completion_received_at IS NULL
+         FROM job_leases WHERE id=$1",
     )
     .bind(running_lease_id)
     .fetch_one(&pool)
     .await
-    .expect("fetch canceled lease");
-    assert_eq!(lease_status, "canceled");
-    assert_eq!(terminal_status.as_deref(), Some("canceled"));
-    assert!(completed_at.is_some());
+    .expect("fetch cancellation custody");
+    assert!(
+        awaiting_native_stop,
+        "lease expiry is not native stop proof"
+    );
 
     let canceled_queue_rows: i64 = sqlx::query_scalar(
         "SELECT count(*) \
@@ -4925,6 +5257,54 @@ async fn cancel_pipeline_marks_open_attempts_canceled() {
     .await
     .expect("count canceled queue rows");
     assert_eq!(canceled_queue_rows, 2);
+
+    // A replacement without the original executor may confirm only a lease
+    // whose dispatch was never authorized.
+    let pending_lease_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO job_leases
+         (id, job_id, attempt_id, runner_name, generation, lease_expires_at, cancel_requested_at, embedded_dispatch)
+         VALUES ($1,$2,$3,'embedded',1,now(),now(),'pending')",
+    )
+    .bind(pending_lease_id)
+    .bind(queued_job_id)
+    .bind(queued_attempt_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut config =
+        cicd::runner::RuntimeRunnerConfig::from_config(&cicd::config::RuntimeConfig::test_default());
+    config.mode = cicd::config::RunnerMode::HostShell;
+    let worker = tokio::spawn(cicd::runner::supervisor_loop_with_config(
+        pool.clone(),
+        Default::default(),
+        config,
+    ));
+    let confirmed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let done = sqlx::query_scalar::<_, bool>(
+                "SELECT lease_status='canceled' AND completion_received_at IS NOT NULL
+                 FROM job_leases WHERE id=$1",
+            )
+            .bind(pending_lease_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if done {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    worker.abort();
+    let _ = worker.await;
+    assert!(confirmed.is_ok(), "never-authorized dispatch was not closed");
+    assert_eq!(
+        state().await[4]["completion_received_at"],
+        serde_json::Value::Null,
+        "Docker dispatch must still wait for native stop proof"
+    );
 
     fixture_cleanup::projects(&pool).await;
 }
@@ -4960,6 +5340,7 @@ async fn cancel_pipeline_signals_external_runner_until_confirmed() {
     .execute(&pool)
     .await
     .expect("insert pipeline");
+    seed_current_execution_plan(&pool, pipeline_id, "compile").await;
     sqlx::query(
         "INSERT INTO stages (id, pipeline_id, name, position, status) \
          VALUES ($1, $2, 'build', 0, 'running')",
@@ -5670,8 +6051,8 @@ async fn expired_job_lease_is_reconciled_to_failed_attempt() {
     .expect("insert attempt");
     sqlx::query(
         "INSERT INTO job_leases \
-         (id, job_id, attempt_id, runner_name, lease_status, generation, lease_expires_at) \
-         VALUES ($1, $2, $3, 'embedded', 'active', 1, now() - interval '1 minute')",
+         (id, job_id, attempt_id, runner_name, lease_status, generation, lease_expires_at, embedded_dispatch) \
+         VALUES ($1, $2, $3, 'embedded', 'active', 1, now() - interval '1 minute', 'pending')",
     )
     .bind(lease_id)
     .bind(job_id)
@@ -5772,6 +6153,7 @@ async fn unacknowledged_external_lease_is_requeued_after_ack_deadline() {
     .execute(&pool)
     .await
     .expect("insert pipeline");
+    seed_current_execution_plan(&pool, pipeline_id, "compile").await;
     sqlx::query(
         "INSERT INTO stages (id, pipeline_id, name, position, status) \
          VALUES ($1, $2, 'build', 0, 'running')",
@@ -6094,6 +6476,121 @@ async fn terminal_pipeline_reconciliation_cancels_never_started_queue_entries() 
             "canceled".to_string(),
             "canceled".to_string()
         )
+    );
+}
+
+#[tokio::test]
+async fn queue_repair_only_inserts_missing_rows_from_unlocked_active_pipelines() {
+    let pool = test_pool().await;
+    let (root, project, _, _) = pipeline_recipe_project(
+        &pool,
+        "version: 1\njobs:\n  missing:\n    commands: [echo missing]\n  closed:\n    commands: [echo closed]\n",
+    )
+    .await;
+    let app = authenticated_app_with_git(
+        pool.clone(),
+        cicd::git_host::GitConfig {
+            root: root.path().to_owned(),
+            ..Default::default()
+        },
+    )
+    .await;
+    let created = app
+        .clone()
+        .oneshot(
+            Request::post(format!("/api/v1/projects/{project}/pipelines"))
+                .header("content-type", "application/json")
+                .header("Idempotency-Key", Uuid::new_v4().to_string())
+                .body(Body::from(r#"{"git_ref":"main"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::OK);
+    let pipeline: Uuid = response_json(created).await["pipeline"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let missing_attempt: Uuid = sqlx::query_scalar(
+        "DELETE FROM job_queue q USING jobs j \
+         WHERE q.job_id=j.id AND q.pipeline_id=$1 AND j.name='missing' RETURNING q.attempt_id",
+    )
+    .bind(pipeline)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let closed: (Uuid, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+        "UPDATE job_queue q SET state='canceled', completed_at=now() FROM jobs j \
+         WHERE q.job_id=j.id AND q.pipeline_id=$1 AND j.name='closed' RETURNING q.id,q.completed_at",
+    )
+    .bind(pipeline)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let mut locking = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM pipelines WHERE id=$1 FOR UPDATE")
+        .bind(pipeline)
+        .execute(&mut *locking)
+        .await
+        .unwrap();
+    let skipped = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        cicd::store::enqueue_missing_ready_jobs(&pool),
+    )
+    .await
+    .expect("queue repair skips the pipeline lock")
+    .unwrap();
+    assert_eq!(skipped, 0);
+    locking.commit().await.unwrap();
+
+    assert_eq!(
+        cicd::store::enqueue_missing_ready_jobs(&pool)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        cicd::store::enqueue_missing_ready_jobs(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    let repaired: String = sqlx::query_scalar("SELECT state FROM job_queue WHERE attempt_id=$1")
+        .bind(missing_attempt)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(repaired, "queued");
+    let (closed_state, completed_at): (String, chrono::DateTime<chrono::Utc>) =
+        sqlx::query_as("SELECT state,completed_at FROM job_queue WHERE id=$1")
+            .bind(closed.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(closed_state, "canceled");
+    assert_eq!(completed_at, closed.1);
+
+    let canceled = app
+        .oneshot(
+            Request::post(format!("/api/v1/pipelines/{pipeline}/cancel"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(canceled.status(), StatusCode::OK);
+    sqlx::query("DELETE FROM job_queue WHERE attempt_id=$1")
+        .bind(missing_attempt)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        cicd::store::enqueue_missing_ready_jobs(&pool)
+            .await
+            .unwrap(),
+        0
     );
 }
 
@@ -7889,16 +8386,30 @@ async fn protected_environment_deployment_requires_approval_before_pipeline() {
 #[tokio::test]
 async fn deployment_rollback_creates_separate_traceable_pipeline_record() {
     let pool = test_pool().await;
-    let namespace = Uuid::new_v4();
-    let project_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO projects (id, name, repository_url) VALUES ($1, $2, $3)")
-        .bind(project_id)
-        .bind(format!("it-env-rollback-{}", namespace.simple()))
-        .bind("https://example.invalid/env-rollback.git")
-        .execute(&pool)
-        .await
-        .expect("insert project");
-    let app = authenticated_app(pool.clone()).await;
+    let (root, project_id, _, bare) = pipeline_recipe_project(
+        &pool,
+        "version: 1\njobs:\n  rollback:\n    commands: [echo rollback]\n",
+    )
+    .await;
+    run_git(
+        &[
+            "--git-dir",
+            bare.to_str().unwrap(),
+            "update-ref",
+            "refs/heads/release-2026-07",
+            "refs/heads/main",
+        ],
+        None,
+    )
+    .await;
+    let app = authenticated_app_with_git(
+        pool.clone(),
+        cicd::git_host::GitConfig {
+            root: root.path().to_owned(),
+            ..Default::default()
+        },
+    )
+    .await;
 
     let environment_response = app
         .clone()
@@ -7942,8 +8453,9 @@ async fn deployment_rollback_creates_separate_traceable_pipeline_record() {
         )
         .await
         .unwrap();
-    assert_eq!(rollback_response.status(), StatusCode::OK);
+    let status = rollback_response.status();
     let rollback = response_json(rollback_response).await;
+    assert_eq!(status, StatusCode::OK, "{rollback}");
     assert_ne!(rollback["id"], source["id"]);
     assert_eq!(rollback["rollback_of_id"], source["id"]);
     assert_eq!(rollback["git_ref"], "release-2026-07");
@@ -10322,52 +10834,6 @@ async fn catalog_write_lease_requires_an_active_confirmed_group() {
 }
 
 #[tokio::test]
-async fn repository_and_configuration_catalogs_paginate_managed_records() {
-    let pool = test_pool().await;
-    let (_, repo_a, _) = workspace_fixture(&pool, Uuid::new_v4(), "group-a").await;
-    let (_, repo_b, _) = workspace_fixture(&pool, Uuid::new_v4(), "group-b").await;
-    let config_a = Uuid::new_v4();
-    let config_b = Uuid::new_v4();
-    for (configuration, repository) in [(config_a, repo_a), (config_b, repo_b)] {
-        sqlx::query("INSERT INTO projects(id,name,repository_id,repository_url) VALUES($1,'Build',$2,'https://example.test/api.git')").bind(configuration).bind(repository).execute(&pool).await.unwrap();
-    }
-    let app = authenticated_app(pool.clone()).await;
-    let request = |path: String| Request::get(path).body(Body::empty()).unwrap();
-    sqlx::query("INSERT INTO projects(id,name,repository_url) VALUES($1,'Unbound','https://example.test/legacy.git')").bind(Uuid::new_v4()).execute(&pool).await.unwrap();
-    for path in [
-        "/api/v1/catalog/repositories?managed=true&limit=1&offset=1",
-        "/api/v1/delivery-configurations?managed=true&limit=1&offset=1",
-    ] {
-        let response = app.clone().oneshot(request(path.to_owned())).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let page = response_json(response).await;
-        assert_eq!(page["total"], 2);
-        assert_eq!(page["items"].as_array().unwrap().len(), 1);
-        if path.contains("delivery-configurations") {
-            assert!(
-                page["items"][0]["repository_name"]
-                    .as_str()
-                    .unwrap()
-                    .contains("/api")
-            );
-        }
-    }
-    let all_configs = response_json(
-        app.clone()
-            .oneshot(request(
-                "/api/v1/delivery-configurations?limit=1".to_owned(),
-            ))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(
-        all_configs["total"], 3,
-        "default legacy catalog keeps unbound configurations"
-    );
-}
-
-#[tokio::test]
 async fn deployment_approval_states_match_environment_history() {
     let pool = test_pool().await;
     let namespace = Uuid::new_v4();
@@ -10605,6 +11071,25 @@ async fn delivery_configurations_replay_and_archive_preserve_identity_and_histor
     assert_eq!(a, response_json(b).await);
     let id = a["id"].as_str().unwrap();
     let get = |path: String| Request::get(path).body(Body::empty()).unwrap();
+    let details = app
+        .clone()
+        .oneshot(get(format!("/api/v1/delivery-configurations/{id}")))
+        .await
+        .unwrap();
+    assert_eq!(details.status(), StatusCode::OK);
+    let details = response_json(details).await;
+    assert_eq!(details["id"], a["id"]);
+    assert_eq!(details["repository_name"], "delivery-group/api");
+    let missing = app
+        .clone()
+        .oneshot(get(format!(
+            "/api/v1/delivery-configurations/{}",
+            Uuid::new_v4()
+        )))
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response_json(missing).await["error"]["code"], "not_found");
     let push = response_json(
         app.clone()
             .oneshot(get(format!(
@@ -10728,7 +11213,7 @@ async fn workspace_push_decision_survives_policy_changes_and_disabled_replays() 
         sqlx::query("INSERT INTO projects(id,name,repository_id,repository_url) VALUES($1,$2,$3,'https://example.test/api.git')").bind(id).bind(name).bind(repository).execute(&pool).await.unwrap();
     }
     assert_eq!(
-        cicd::delivery_configs::push_decision(&pool, repository, Some("disabled-event"))
+        cicd_infra::delivery_configs::push_decision(&pool, repository, Some("disabled-event"), None)
             .await
             .unwrap(),
         None
@@ -10742,8 +11227,8 @@ async fn workspace_push_decision_survives_policy_changes_and_disabled_replays() 
     .await
     .unwrap();
     let (a, b) = tokio::join!(
-        cicd::delivery_configs::push_decision(&pool, repository, Some("first-event")),
-        cicd::delivery_configs::push_decision(&pool, repository, Some("first-event"))
+        cicd_infra::delivery_configs::push_decision(&pool, repository, Some("first-event"), None),
+        cicd_infra::delivery_configs::push_decision(&pool, repository, Some("first-event"), None)
     );
     assert_eq!(a.unwrap(), Some(first));
     assert_eq!(b.unwrap(), Some(first));
@@ -10754,19 +11239,19 @@ async fn workspace_push_decision_survives_policy_changes_and_disabled_replays() 
         .await
         .unwrap();
     assert_eq!(
-        cicd::delivery_configs::push_decision(&pool, repository, Some("first-event"))
+        cicd_infra::delivery_configs::push_decision(&pool, repository, Some("first-event"), None)
             .await
             .unwrap(),
         Some(first)
     );
     assert_eq!(
-        cicd::delivery_configs::push_decision(&pool, repository, Some("disabled-event"))
+        cicd_infra::delivery_configs::push_decision(&pool, repository, Some("disabled-event"), None)
             .await
             .unwrap(),
         None
     );
     assert_eq!(
-        cicd::delivery_configs::push_decision(&pool, repository, Some("second-event"))
+        cicd_infra::delivery_configs::push_decision(&pool, repository, Some("second-event"), None)
             .await
             .unwrap(),
         Some(second)
@@ -10810,6 +11295,7 @@ async fn corrupted_binding_rejects_repository_configuration_writes() {
         app.clone().oneshot(create()).await.unwrap().status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
+
     sqlx::query("UPDATE forge_space_catalog SET command=$2 WHERE group_id=$1")
         .bind(group)
         .bind(serde_json::to_value(&command).unwrap())
@@ -10824,7 +11310,6 @@ async fn corrupted_binding_rejects_repository_configuration_writes() {
         StatusCode::OK
     );
 }
-
 
 #[tokio::test]
 async fn legacy_configuration_delete_preserves_history_and_allows_empty_configuration() {

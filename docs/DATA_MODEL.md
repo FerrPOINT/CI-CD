@@ -143,19 +143,38 @@ entry публикуются одной транзакцией. Lease и оче�
 
 Embedded worker хранит in-process reservation до завершения подготовки,
 выполнения и cleanup. Retry захватывает этот же mutex перед DB-транзакцией
-и возвращает `409` для удерживаемой failed/canceled job, включая PID `0`.
+и возвращает `409` для удерживаемой failed/canceled job, включая подготовку
+до запуска.
 Mutex удерживается до commit; порядок соответствует cancellation:
 reservation → pipeline → jobs. Слоты других jobs сохраняются и не запрещают retry.
-После рестарта существующий Compose journal/reconciliation по-прежнему отвечает
-за подтверждение остановки перед dispatch; новая DB receipt-схема не вводится.
+Запрос отмены сохраняется в `job_leases.cancel_requested_at`. Embedded lease
+остаётся активным до наблюдения остановки или подтверждения отсутствия запуска.
+Восстановление читает существующий журнал адаптера и записывает подтверждение
+в `completion_received_at`.
+Embedded lease создаётся с `embedded_dispatch='pending'`. До первого эффекта
+адаптер записывает в ту же lease `docker`, `image-build`, `kubernetes`
+или `host` одним условным UPDATE. Принятая
+отмена блокирует UPDATE и запуск. После допуска остановку подтверждает
+исходный адаптер с журналом этой попытки. Отсутствие журнала в другом режиме
+или на новом томе не подтверждает остановку. Миграция 0125 требует завершить
+старые активные embedded leases. У исторических закрытых записей `NULL`
+сохраняется. После завершения локального клиента Forge проверяет приватную
+запись Buildx исходной попытки. Отсутствие build ref подтверждает отсутствие
+запуска solver. Сохранённый ref требует терминальной записи BuildKit. Lease
+закрывается после атомарной записи подтверждения и очистки временного контекста.
+
+Docker создаёт job-контейнер без запуска и передаёт точный ID команде запуска.
+При остановке адаптер удаляет остановленный job-контейнер по этому ID, чтобы
+запрос запуска от прерванного клиента больше не мог выполниться. Сервисы
+деплоя и хранилище остаются под действующими правилами владения и очистки.
 
 Перед retry API выбирает embedded `job_leases.attempt_id` только для своих
 failed/canceled jobs и читает их существующие protected Compose journals.
 Даже после рестарта API не добавляет attempt или queue entry до `cleaned` и
 `stopped=true`, сверяя job/attempt, daemon, control volume и manifest path.
 Повреждённое/неполное существующее evidence отклоняется с `409`; API не изменяет
-journal и не выполняет Docker-операции под DB locks. Отсутствие legacy/prelaunch
-каталога сохраняет совместимость. Новых таблиц, миграций и backfill нет.
+journal и не выполняет Docker-операции под DB locks. Незавершённая отмена
+блокирует новую попытку даже после перезапуска.
 
 PostgreSQL shadow source packet хранит отдельный filesystem journal:
 `forge/isolated-postgres-manifest/v1` связывает sealed candidate, exact image,
@@ -779,7 +798,9 @@ Durable ledger владения execution attempt. Текущий MVP испол
 | `lease_token_hash` | TEXT | NULL | — | SHA-256 hash opaque lease token для external runner protocol |
 | `ack_deadline` | TIMESTAMPTZ | NULL | — | Deadline подтверждения lease external runner-ом |
 | `acknowledged_at` | TIMESTAMPTZ | NULL | — | Время успешного ack |
-| `cancel_requested_at` | TIMESTAMPTZ | NULL | — | Durable cancel control signal для external runner lease; embedded cancel закрывает lease сразу |
+| `cancel_requested_at` | TIMESTAMPTZ | NULL | — | Сохранённый запрос остановки исполнения. Embedded runner подтверждает итог в `completion_received_at` после остановки или проверки отсутствия запуска. |
+| `embedded_dispatch` | TEXT | NULL | — | `pending` до допуска, затем `docker`, `image-build`, `kubernetes` или `host`. NULL у внешних и исторических leases. |
+| `host_process` | JSONB | NULL | — | Идентичность группы Linux для локального режима `host`. Включает boot ID, PID namespace и PGID. |
 | `runner_protocol_version` | INTEGER | NULL | — | Версия runner protocol, выдавшего lease |
 
 **CHECK constraints:** active lease не имеет `completed_at`/`terminal_status`; terminal lease обязан иметь `completed_at`.

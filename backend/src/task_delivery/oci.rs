@@ -157,9 +157,9 @@ impl TaskAuthority<'_> {
             .task_execution
             .as_ref()
             .context("task policy absent")?;
-        sdlc_workspace::authorize(
+        authorize_machine(
             self.connection,
-            self.state,
+            &self.state.config.sdlc_workspace,
             claims,
             owner.project,
             "api:write",
@@ -184,9 +184,9 @@ impl TaskAuthority<'_> {
         )
         .await
         .map_err(|_| anyhow::anyhow!("Tracker authority changed before effect"))?;
-        sdlc_workspace::authorize(
+        authorize_machine(
             self.connection,
-            self.state,
+            &self.state.config.sdlc_workspace,
             claims,
             owner.project,
             "api:write",
@@ -1488,7 +1488,14 @@ async fn execute_owned(
     let permit = match credential {
         TaskCredential::Sat(claims) => {
             let permit = tracker::read(&state, policy, &original, fence, existing).await?;
-            sdlc_workspace::authorize(connection, &state, claims, project, "api:write").await?;
+            authorize_machine(
+                connection,
+                &state.config.sdlc_workspace,
+                claims,
+                project,
+                "api:write",
+            )
+            .await?;
             permit
         }
         TaskCredential::Child(session) => session.refresh(&state, connection).await?,
@@ -1614,7 +1621,7 @@ pub async fn local_command(
         "existing owner machine credential required"
     );
     let db = state.pool.as_ref().context("owner database unavailable")?;
-    let claims = crate::api::identity_for_bearer_token(
+    let claims = crate::authentication::authenticate_bearer(
         db,
         state
             .auth_secret
@@ -1623,13 +1630,14 @@ pub async fn local_command(
         token,
     )
     .await
-    .map_err(|_| anyhow::anyhow!("owner credential rejected"))?;
+    .map_err(|_| anyhow::anyhow!("owner credential rejected"))?
+    .claims;
     let mut tx = db.begin().await?;
-    sdlc_workspace::authorize(&mut tx, &state, &claims, project, "api:read")
+    authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:read")
         .await
         .map_err(|_| anyhow::anyhow!("owner read rejected"))?;
     if !read_only {
-        sdlc_workspace::authorize(&mut tx, &state, &claims, project, "api:write")
+        authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:write")
             .await
             .map_err(|_| anyhow::anyhow!("owner write rejected"))?;
     }
@@ -1641,7 +1649,9 @@ pub async fn local_command(
     )
     .await?
     .context("original operation unavailable")?;
-    sdlc_workspace::verify_lookup(&original, &command.original)
+    command
+        .original
+        .verify(&original)
         .map_err(|_| anyhow::anyhow!("original binding mismatch"))?;
     check_owner_root(
         &state,
@@ -1664,7 +1674,7 @@ pub async fn local_command(
         } else {
             None
         };
-        sdlc_workspace::authorize(&mut tx, &state, &claims, project, "api:write")
+        authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:write")
             .await
             .map_err(|_| anyhow::anyhow!("fresh owner write rejected"))?;
         owner

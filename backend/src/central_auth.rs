@@ -13,32 +13,29 @@ use uuid::Uuid;
 /// Env prefix: CICD_AUTH__CENTRAL_{JWKS_URI,ISSUER,TIMEOUT_SECS}.
 pub static BRIDGE: ServiceBridge = ServiceBridge::for_application("CICD_AUTH__CENTRAL", "ci-cd");
 
-/// Token kind remains explicit even when synthetic local claims have no local token id.
-pub(crate) fn personal_scope_allows(token: &str, scopes: &[String], method: &str) -> bool {
-    !pdlc_auth_core::is_personal_token(token)
-        || scopes.iter().any(|scope| {
-            scope
-                == if matches!(method, "GET" | "HEAD" | "OPTIONS") {
-                    "ci-cd:read"
-                } else {
-                    "ci-cd:write"
-                }
-        })
+#[derive(Debug, thiserror::Error)]
+pub enum VerificationError {
+    #[error("Central Auth denied the requested identity")]
+    Forbidden,
+    #[error("Central Auth confirmation unavailable")]
+    Unavailable,
+    #[error("Central Auth did not verify the credential")]
+    Unauthorized,
+    #[error("Central delegated identity unavailable")]
+    DelegatedUnavailable,
 }
 
 /// One current SDK identity for human, machine and delegated authentication.
 pub async fn try_verified_central(
     token: &str,
-) -> Result<Option<pdlc_auth_core::service_bridge::VerifiedCentralToken>, crate::api::ApiError> {
+) -> Result<Option<pdlc_auth_core::service_bridge::VerifiedCentralToken>, VerificationError> {
     use pdlc_auth_core::service_bridge::VerifiedBridgeError;
     match BRIDGE.try_verified_token(token).await {
         Ok(actor) => Ok(Some(actor)),
         Err(VerifiedBridgeError::NotConfigured | VerifiedBridgeError::NotOurs) => Ok(None),
-        Err(VerifiedBridgeError::Forbidden) => Err(crate::api::ApiError::forbidden()),
-        Err(VerifiedBridgeError::Unavailable) => Err(crate::api::ApiError::service_unavailable(
-            "Central Auth confirmation unavailable",
-        )),
-        Err(_) => Err(crate::api::ApiError::unauthorized()),
+        Err(VerifiedBridgeError::Forbidden) => Err(VerificationError::Forbidden),
+        Err(VerifiedBridgeError::Unavailable) => Err(VerificationError::Unavailable),
+        Err(_) => Err(VerificationError::Unauthorized),
     }
 }
 
@@ -46,22 +43,21 @@ pub async fn try_verified_central(
 /// narrowed only by an operation proof. Grant and task binding remain with the caller.
 pub(crate) async fn delegated_central(
     token: &str,
-) -> Result<(AuthContext, std::time::Instant), crate::api::ApiError> {
-    use crate::api::ApiError;
+) -> Result<(AuthContext, std::time::Instant), VerificationError> {
     if !pdlc_auth_core::is_personal_token(token) {
-        return Err(ApiError::forbidden());
+        return Err(VerificationError::Forbidden);
     }
     let verified = try_verified_central(token)
         .await?
-        .ok_or_else(|| ApiError::service_unavailable("Central delegated identity unavailable"))?;
+        .ok_or(VerificationError::DelegatedUnavailable)?;
     if verified.subject_kind != VerifiedSubjectKind::Agent {
-        return Err(ApiError::forbidden());
+        return Err(VerificationError::Forbidden);
     }
     let until = verified
         .lifetime
         .monotonic_deadline()
         .filter(|_| verified.lifetime.source_expires_at.is_some() && verified.lifetime.is_current())
-        .ok_or_else(ApiError::forbidden)?;
+        .ok_or(VerificationError::Forbidden)?;
     Ok((verified.context, until))
 }
 
@@ -71,10 +67,17 @@ pub async fn link_central_user(
     pool: &PgPool,
     verified: &pdlc_auth_core::service_bridge::VerifiedCentralToken,
 ) -> Result<AccessClaims, crate::api::ApiError> {
+    let ctx = &verified.context;
+    if !verified.is_human()
+        || crate::namespace::registered_machine(&ctx.user_id)
+        || crate::delegated_credentials::has_grant(ctx)
+        || crate::delegated_credentials::configured_subject(&ctx.user_id)
+    {
+        return Err(crate::api::ApiError::forbidden());
+    }
     if !verified.lifetime.is_current() {
         return Err(crate::api::ApiError::unauthorized());
     }
-    let ctx = &verified.context;
     let personal = pdlc_auth_core::is_personal_token(&ctx.token);
     // Reject an unrelated/empty PAT before creating or touching its local user.
     if personal
@@ -82,13 +85,6 @@ pub async fn link_central_user(
             .scopes
             .iter()
             .any(|scope| matches!(scope.as_str(), "ci-cd:read" | "ci-cd:write"))
-    {
-        return Err(crate::api::ApiError::forbidden());
-    }
-    if !verified.is_human()
-        || crate::namespace::registered_machine(&ctx.user_id)
-        || crate::delegated_credentials::has_grant(ctx)
-        || crate::delegated_credentials::configured_subject(&ctx.user_id)
     {
         return Err(crate::api::ApiError::forbidden());
     }
@@ -135,7 +131,7 @@ pub async fn link_central_user(
     if !enabled || !verified.lifetime.is_current() {
         return Err(crate::api::ApiError::unauthorized());
     }
-    if product_role == "service_account" || crate::authz::Role::parse(&product_role).is_none() {
+    if product_role == "service_account" || cicd_app::Role::parse(&product_role).is_none() {
         return Err(crate::api::ApiError::forbidden());
     }
     // Historical assignments remain data; only current Auth grants human authority.
@@ -267,7 +263,80 @@ mod child_expiry_tests {
                     "{case}"
                 );
             }
+            use crate::authentication::BearerCredential;
             use tower::ServiceExt;
+            assert!(matches!(
+                BearerCredential::classify("forge_sat_fixture")
+                    .await
+                    .unwrap(),
+                BearerCredential::Local("forge_sat_fixture")
+            ));
+            assert!(matches!(
+                BearerCredential::classify("cicd_fixture").await.unwrap(),
+                BearerCredential::Local("cicd_fixture")
+                    | BearerCredential::ProductPersonal("cicd_fixture")
+            ));
+            for (mode, denied) in [("read", "write"), ("write", "read")] {
+                let source = try_verified_central(&format!("pdlc_pat_fixture_human_{mode}"))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let identity = crate::request_identity::VerifiedRequestIdentity {
+                    claims: AccessClaims {
+                        sub: SUBJECT.parse().unwrap(),
+                        sid: None,
+                        service_account_name: None,
+                        token_id: None,
+                        token_project_id: None,
+                        token_scopes: source.context.scopes.iter().cloned().collect(),
+                        role: "user".into(),
+                        ver: 0,
+                        iat: 1,
+                        exp: source.lifetime.local_valid_until(),
+                    },
+                    central: Some(source),
+                    product_personal: None,
+                };
+                assert!(
+                    identity
+                        .require_central_pat_scope(&format!("api:{mode}"))
+                        .is_ok()
+                );
+                assert!(
+                    identity
+                        .require_central_pat_scope(&format!("api:{denied}"))
+                        .is_err()
+                );
+                assert!(identity.require_scope(&format!("git:{mode}")).is_ok());
+                assert!(identity.require_scope(&format!("git:{denied}")).is_err());
+            }
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://fixture@127.0.0.1/forge")
+                .unwrap();
+            let secret = "fixture-secret";
+            assert!(matches!(
+                crate::authentication::authenticate_bearer(&pool, secret, token).await,
+                Err(error) if error.status == axum::http::StatusCode::FORBIDDEN
+            ));
+            let app = crate::api::app_with_auth_secret(Some(pool), Some(secret.to_owned()));
+            for (authorization, status) in [
+                (
+                    "bearer  pdlc_pat_fixture_valid ",
+                    axum::http::StatusCode::FORBIDDEN,
+                ),
+                ("bearer cicd_fixture", axum::http::StatusCode::UNAUTHORIZED),
+                (
+                    "bearer forge_sat_fixture",
+                    axum::http::StatusCode::UNAUTHORIZED,
+                ),
+            ] {
+                let request = axum::http::Request::builder()
+                    .uri("/api/v1/projects")
+                    .header("authorization", authorization)
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                assert_eq!(app.clone().oneshot(request).await.unwrap().status(), status);
+            }
             let repository = "00000000-0000-0000-0000-000000000003";
             let request = axum::http::Request::builder()
                 .uri(format!(
@@ -333,6 +402,15 @@ mod child_expiry_tests {
                                 wire["subject_role"] = json!("user");
                                 wire["expires_at"] = serde_json::Value::Null;
                             }
+                            "Bearer pdlc_pat_fixture_human_read" => {
+                                wire["subject_kind"] = json!("human");
+                                wire["subject_role"] = json!("user");
+                            }
+                            "Bearer pdlc_pat_fixture_human_write" => {
+                                wire["subject_kind"] = json!("human");
+                                wire["subject_role"] = json!("user");
+                                wire["scopes"] = json!(["ci-cd:write"]);
+                            }
                             "Bearer pdlc_pat_fixture_root_missing_bound" => {
                                 wire.as_object_mut().unwrap().remove("expires_at");
                             }
@@ -389,36 +467,8 @@ mod child_expiry_tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        // Fifteen direct checks and one request through the background API.
-        assert_eq!(identity_calls.load(Ordering::SeqCst), 16);
-    }
-}
-
-#[cfg(test)]
-mod personal_scope_tests {
-    use super::*;
-    #[test]
-    fn synthetic_central_pat_claims_do_not_turn_missing_local_token_id_into_git_write() {
-        let token = "pdlc_pat_synthetic";
-        assert!(personal_scope_allows(token, &["ci-cd:read".into()], "GET"));
-        assert!(!personal_scope_allows(
-            token,
-            &["ci-cd:read".into()],
-            "POST"
-        ));
-        assert!(personal_scope_allows(
-            token,
-            &["ci-cd:write".into()],
-            "POST"
-        ));
-        assert!(!personal_scope_allows(
-            token,
-            &["ci-cd:write".into()],
-            "GET"
-        ));
-        assert!(!personal_scope_allows(token, &[], "POST"));
-        assert!(!personal_scope_allows(token, &["api:write".into()], "POST"));
-        assert!(personal_scope_allows("browser-session", &[], "POST"));
+        // Eighteen original checks plus two human PAT scope checks.
+        assert_eq!(identity_calls.load(Ordering::SeqCst), 20);
     }
 }
 
@@ -431,15 +481,17 @@ fn effective_human_role(current: Option<&str>) -> &'static str {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("Invalid application access requirement")]
+pub(crate) struct InvalidApplicationPolicy;
+
 /// Independent from space policy; malformed deployment configuration fails closed.
-pub(crate) fn application_policy_required() -> Result<bool, crate::api::ApiError> {
+pub(crate) fn application_policy_required() -> Result<bool, InvalidApplicationPolicy> {
     match std::env::var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_REQUIRED") {
         Ok(value) if value == "true" => Ok(true),
         Ok(value) if value == "false" => Ok(false),
         Err(std::env::VarError::NotPresent) => Ok(false),
-        _ => Err(crate::api::ApiError::service_unavailable(
-            "Invalid application access requirement",
-        )),
+        _ => Err(InvalidApplicationPolicy),
     }
 }
 

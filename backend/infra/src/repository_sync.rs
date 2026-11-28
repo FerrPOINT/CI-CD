@@ -5,6 +5,7 @@ use cicd_domain::repository_sync::{
     Connection, Direction, RefResult, SaveConnection, Settings, SyncRun,
 };
 use sqlx::{Acquire, PgExecutor, PgPool, Postgres, Row, postgres::PgArguments, query::QueryScalar};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 // Both periodic scheduling and global clock changes respect the same resource gates.
@@ -112,15 +113,41 @@ impl PgSyncStore {
         Ok(None)
     }
     pub async fn authorize(&self, id: Uuid, access: Access, write: bool) -> Result<(), Error> {
-        if access.machine && access.project_id.is_none() {
-            return Err(Error::Forbidden);
-        }
-        let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM repository_catalog r WHERE r.id=$1 AND r.kind='hosted' AND ($2::uuid IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=$2 AND p.repository_id=r.id)) AND ($3 OR $4 OR (NOT $5 AND EXISTS(SELECT 1 FROM forge_space_catalog s WHERE s.group_id=r.group_id)) OR EXISTS(SELECT 1 FROM projects p JOIN project_memberships m ON m.project_id=p.id WHERE p.repository_id=r.id AND m.user_id=$6 AND (NOT $7 OR m.role IN ('developer','maintainer','admin')))))")
-            .bind(id).bind(access.project_id).bind(access.admin).bind(access.machine && access.project_id.is_some()).bind(access.machine).bind(access.actor_id).bind(write).fetch_one(&self.pool).await.map_err(db)?;
-        if !allowed || (write && !access.writable) {
+        if !self
+            .authorized_repositories(&[id], access, write)
+            .await?
+            .contains(&id)
+        {
             return Err(Error::Forbidden);
         }
         Ok(())
+    }
+
+    pub async fn authorized_repositories(
+        &self,
+        ids: &[Uuid],
+        access: Access,
+        write: bool,
+    ) -> Result<HashSet<Uuid>, Error> {
+        if access.machine && access.project_id.is_none() {
+            return Err(Error::Forbidden);
+        }
+        if ids.is_empty() || (write && !access.writable) {
+            return Ok(HashSet::new());
+        }
+        let allowed: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT r.id FROM repository_catalog r WHERE r.id=ANY($1) AND r.kind='hosted'
+             AND ($2::uuid IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=$2 AND p.repository_id=r.id))
+             AND ($3 OR $4
+                  OR (NOT $5 AND EXISTS(SELECT 1 FROM forge_space_catalog s WHERE s.group_id=r.group_id))
+                  OR EXISTS(SELECT 1 FROM projects p JOIN project_memberships m ON m.project_id=p.id
+                            WHERE p.repository_id=r.id AND m.user_id=$6
+                              AND (NOT $7 OR m.role IN ('developer','maintainer','admin'))))",
+        )
+        .bind(ids).bind(access.project_id).bind(access.admin)
+        .bind(access.machine && access.project_id.is_some()).bind(access.machine)
+        .bind(access.actor_id).bind(write).fetch_all(&self.pool).await.map_err(db)?;
+        Ok(allowed.into_iter().collect())
     }
     pub async fn connection(&self, id: Uuid, access: Access) -> Result<Option<Connection>, Error> {
         self.connection_at(id, id, access).await
@@ -300,8 +327,7 @@ impl PgSyncStore {
         decode(value)
     }
     pub async fn signal(&self, repository: Uuid) -> Result<(), Error> {
-        sqlx::query("UPDATE repository_sync_connections SET dirty=true WHERE repository_id=$1 AND (settings->>'automatic')::boolean AND settings->>'direction'<>'disabled'").bind(repository).execute(&self.pool).await.map_err(db)?;
-        Ok(())
+        mark_repository_dirty(&self.pool, repository).await
     }
     pub async fn schedule(&self, on_change: bool) -> Result<(), Error> {
         let mut tx = self.pool.begin().await.map_err(db)?;
@@ -676,4 +702,13 @@ impl Store for ConnectionStore<'_> {
         tx.commit().await.map_err(db)?;
         decode(value)
     }
+}
+
+pub async fn mark_repository_dirty(pool: &PgPool, repository: Uuid) -> Result<(), Error> {
+    sqlx::query("UPDATE repository_sync_connections SET dirty=true WHERE repository_id=$1 AND (settings->>'automatic')::boolean AND settings->>'direction'<>'disabled'")
+        .bind(repository)
+        .execute(pool)
+        .await
+        .map_err(db)?;
+    Ok(())
 }

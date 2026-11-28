@@ -1,4 +1,5 @@
 import { api } from "./client";
+import { readConfiguration } from "./delivery-configurations";
 import type { components } from "./schema";
 import type { NamespaceLocation } from "@pdlc/ui/lib";
 
@@ -50,11 +51,7 @@ export const developmentWorkspaces = {
       `/delivery-configurations?managed=true&registry_instance_id=${encodeURIComponent(ref.registry_instance_id)}&namespace_id=${encodeURIComponent(ref.namespace_id)}&limit=20&offset=${offset}&search=${encodeURIComponent(search)}`,
       { signal },
     ),
-  configuration: (id: string, signal?: AbortSignal) =>
-    api<components["schemas"]["DeliveryConfig"]>(
-      `/delivery-configurations/${encodeURIComponent(id)}`,
-      { signal },
-    ),
+  configuration: readConfiguration,
   repository: (id: string, signal?: AbortSignal) =>
     api<components["schemas"]["CatalogRepository"]>(
       `/catalog/repositories/${encodeURIComponent(id)}`,

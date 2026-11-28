@@ -29,11 +29,7 @@ import { useParams, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, FileDiff, GitPullRequest, Plus } from "lucide-react";
 
-import {
-  useCreatePullRequest,
-  listPullRequests,
-  useRepositoryRefs,
-} from "@/api/hooks";
+import { useRepositoryRefs } from "@/api/hooks";
 import { currentSession } from "@/api/auth";
 import type { PullRequest, PullRequestStatus } from "@/api/types";
 import { formatDate } from "@/shared/lib/format";
@@ -42,7 +38,7 @@ import { QueryState } from "@/shared/ui/query-state";
 
 import { useDebouncedValue } from "@pdlc/ui/lib";
 
-import { PullRequestActions } from "./actions";
+import { PullRequestActions, listPullRequests, pullRequestKey, useCreatePullRequest } from "@/features/pull-request";
 
 const pullRequestStatuses: PullRequestStatus[] = ["open", "closed", "merged"];
 
@@ -396,7 +392,7 @@ export function PullRequestsPage() {
     );
   }, [setSearchParams]);
   const { ref, minHeight, ...pulls } = useOffsetResults({
-    key: ["pull-requests", repo, "list", status, urlSearch],
+    key: [...pullRequestKey(repo), "list", status, urlSearch],
     anchor,
     enabled: !!repo,
     rowHeight: 78,

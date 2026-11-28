@@ -470,10 +470,11 @@ async fn delivery_pg_retained_variables_current_child_lock_and_http_denial_witho
             .await.expect("namespace guard must not acquire another pool slot").unwrap_err();
         // The fixture deliberately has no process-wide owner configuration.
         // Pool saturation must preserve that fail-closed policy result.
-        assert_eq!(denied.status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(denied.message, "namespace_owner_not_configured");
+        let http = ApiError::from(denied);
+        assert_eq!(http.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(http.message, "space_owner_not_configured");
         drop(occupied);
-        let (_, actual) = current(&mut tx, &identity, pipeline).await.unwrap();
+        let (_, _, actual) = current(&mut tx, &identity, pipeline).await.unwrap();
         assert_eq!(canonical_hash(&actual).unwrap(), canonical_hash(&variables.forge_task_delivery).unwrap());
         let mut competing = pool.begin().await.unwrap();
         sqlx::query("SET LOCAL lock_timeout='50ms'").execute(&mut *competing).await.unwrap();
@@ -488,7 +489,7 @@ async fn delivery_pg_retained_variables_current_child_lock_and_http_denial_witho
         let state = Arc::new(AppState { pool: Some(pool.clone()), namespace_admission_pool: None,
             auth_secret: Some("synthetic-delivery-signing".into()), git: config.git.to_git_config(), config,
             running_jobs: None, rate_limiter: Arc::new(crate::rate_limit::RateLimiter::default()) });
-        let app = sdlc_workspace::routes().with_state(state).layer(Extension(identity.clone()));
+        let app = crate::api::sdlc_workspace::routes().with_state(state).layer(Extension(identity.clone()));
         let command = &variables.forge_task_delivery.command;
         let path = format!("/api/v1/projects/{}/sdlc/workspace-operations/{}/delivery-operations", context.project_id, command.workspace_operation_key);
         let request = || Request::post(&path).header("content-type", "application/json").body(Body::from(serde_json::to_string(command).unwrap())).unwrap();

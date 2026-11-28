@@ -1,6 +1,7 @@
 use super::*;
 use crate::delegated_credentials::TaskCredentialContext;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 pub(crate) fn fixture() -> (
     EvidenceQuery,

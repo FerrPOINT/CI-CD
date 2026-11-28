@@ -27,7 +27,12 @@ import {
 import { useSessionCommand } from "@pdlc/ui/lib";
 import { api, ApiError } from "@/api/client";
 import { catalogErrorMessage } from "@/api/catalog-errors";
-import { listConfigurations, type Configuration } from "@/api/workspaces";
+import {
+  configurationKeys,
+  readConfiguration,
+  listConfigurations,
+  type Configuration,
+} from "@/api/delivery-configurations";
 import { useOffsetResults } from "@/shared/lib/offset-results";
 import type { components } from "@/api/schema";
 import { useAuth } from "@/shared/auth/auth-provider";
@@ -52,7 +57,7 @@ function AdministrativeRepositoryConfigurations({
   const { session } = useAuth();
   const [offset, setOffset] = useState(0);
   const { ref: listRef, minHeight, ...configs } = useOffsetResults({
-    key: ["delivery-configurations", repositoryId],
+    key: [...configurationKeys.lists, repositoryId],
     anchor: offset,
     rowHeight: 72,
     onOffsetChange: setOffset,
@@ -63,7 +68,7 @@ function AdministrativeRepositoryConfigurations({
   const [unboundSearch, setUnboundSearch] = useState("");
   const unbound = useQuery({
     queryKey: [
-      "delivery-configurations",
+      ...configurationKeys.lists,
       undefined,
       unboundOffset,
       unboundSearch,
@@ -83,7 +88,7 @@ function AdministrativeRepositoryConfigurations({
   const [search, setSearch] = useState("");
   const [choiceOffset, setChoiceOffset] = useState(0);
   const choices = useQuery({
-    queryKey: ["push-config-choices", repositoryId, search, choiceOffset],
+    queryKey: [...configurationKeys.lists, repositoryId, "push-choices", search, choiceOffset],
     queryFn: ({ signal }) =>
       listConfigurations(repositoryId, 50, choiceOffset, search, "", signal),
   });
@@ -109,24 +114,17 @@ function AdministrativeRepositoryConfigurations({
     queryKey: ["delivery-config-label", selectedPush],
     enabled: !!selectedPush,
     queryFn: ({ signal }) =>
-      api<Configuration>(`/delivery-configurations/${selectedPush}`, {
-        signal,
-      }),
+      readConfiguration(selectedPush, signal),
   });
   const selectedAttach = useQuery({
     queryKey: ["delivery-config-label", attachConfiguration],
     enabled: !!attachConfiguration,
     queryFn: ({ signal }) =>
-      api<Configuration>(`/delivery-configurations/${attachConfiguration}`, {
-        signal,
-      }),
+      readConfiguration(attachConfiguration, signal),
   });
   async function refresh() {
     await Promise.all([
-      cache.invalidateQueries({ queryKey: ["delivery-configurations"] }),
-      cache.invalidateQueries({
-        queryKey: ["push-config-choices", repositoryId],
-      }),
+      cache.invalidateQueries({ queryKey: configurationKeys.lists }),
       cache.invalidateQueries({ queryKey: ["push-config", repositoryId] }),
       cache.invalidateQueries({ queryKey: ["workspace-summary"] }),
       cache.invalidateQueries({ queryKey: ["execution-empty-configurations"] }),

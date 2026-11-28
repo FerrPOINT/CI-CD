@@ -24,12 +24,16 @@ fn current(authority: &SpaceOwnerAuthority) -> Result<(), ApiError> {
         Err(ApiError::unauthorized())
     }
 }
-pub(crate) fn configured(key: &str) -> Result<Uuid, ApiError> {
+#[derive(Debug, thiserror::Error)]
+#[error("space_owner_not_configured")]
+pub struct OwnerConfigError;
+
+pub(crate) fn configured(key: &str) -> Result<Uuid, OwnerConfigError> {
     std::env::var(key)
         .ok()
         .and_then(|s| s.parse::<Uuid>().ok())
         .filter(|id| !id.is_nil())
-        .ok_or_else(|| ApiError::service_unavailable("space_owner_not_configured"))
+        .ok_or(OwnerConfigError)
 }
 fn database(error: sqlx::Error) -> ApiError {
     match error.as_database_error().and_then(|e| e.code()).as_deref() {
@@ -386,12 +390,15 @@ pub async fn attach_group(
             .execute(&mut *tx).await.map_err(database)?;
         sqlx::query("UPDATE forge_space_catalog SET group_id=$3 WHERE registry_instance_id=$1 AND space_id=$2")
             .bind(registry).bind(space_id).bind(input.group_id).execute(&mut *tx).await.map_err(database)?;
-        sqlx::query("INSERT INTO audit_log(action,resource_type,resource_id,actor,evidence)
-                     VALUES('space.group_attached','git_group',$1,$2,$3)")
-            .bind(input.group_id).bind(&authority.identity().subject)
-            .bind(serde_json::json!({"space": space, "space_revision": revision,
-                "slug": input.slug, "owner_issuer": authority.identity().issuer}))
-            .execute(&mut *tx).await.map_err(database)?;
+        cicd_infra::audit_log::record_group_attachment(
+            &mut tx,
+            input.group_id,
+            &authority.identity().subject,
+            serde_json::json!({"space": space, "space_revision": revision,
+                "slug": input.slug, "owner_issuer": authority.identity().issuer}),
+        )
+        .await
+        .map_err(database)?;
     }
     current(&authority)?;
     tx.commit().await.map_err(database)?;

@@ -17,6 +17,9 @@ use uuid::Uuid;
 use crate::{
     api::ApiError,
     config::{ArtifactsConfig, RunnerMode, RuntimeConfig, SecretsConfig},
+    execution::task_pipeline::attempt as task_attempt,
+    git_host::GitDeadline,
+    runner_workspace::CancellationWorkspaces,
 };
 
 #[cfg(test)]
@@ -26,21 +29,47 @@ mod image_build_admission_tests;
 #[path = "runner_kubernetes.rs"]
 mod kubernetes;
 
+#[path = "runner_host.rs"]
+pub(crate) mod host;
+
 #[cfg(all(test, feature = "integration"))]
 #[path = "runner_image_build_terminal_tests.rs"]
 mod image_build_terminal_tests;
 
 const RUNNER_RECONCILE_INTERVAL_SECONDS: u64 = 2;
 const RUNNER_STALE_OFFLINE_AFTER_SECONDS: i64 = 120;
-/// Job processes currently executed by the embedded runner.
-/// Maps job_id -> child process id; zero reserves preparation/cleanup.
-pub type RunningJobs = Arc<Mutex<HashMap<Uuid, u32>>>;
+/// Local reservations keep preparation and native custody fenced against retry.
+pub type RunningJobs = Arc<Mutex<HashMap<Uuid, ExecutionReservation>>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutionReservation {
+    Preparing,
+    Native {
+        attempt: Uuid,
+        // Integration fixtures observe the exact local child during cleanup.
+        #[cfg(feature = "integration")]
+        child_pid: Option<u32>,
+    },
+}
 
 #[derive(Debug)]
-struct EmbeddedJobLease {
+pub(crate) struct EmbeddedJobLease {
     id: Uuid,
-    attempt_id: Uuid,
+    pub(crate) attempt_id: Uuid,
     generation: i64,
+}
+
+impl EmbeddedJobLease {
+    pub(crate) fn from_identity(id: Uuid, attempt_id: Uuid, generation: i64) -> Self {
+        Self { id, attempt_id, generation }
+    }
+}
+
+pub(crate) enum EmbeddedDispatch<'a> {
+    Docker,
+    ImageBuild,
+    Kubernetes,
+    Host(&'a host::HostIdentity),
 }
 
 #[derive(Clone, Debug)]
@@ -100,7 +129,7 @@ pub async fn run_job_with_config(
         if guard.contains_key(&job_id) {
             return;
         }
-        guard.insert(job_id, 0);
+        guard.insert(job_id, ExecutionReservation::Preparing);
     }
     let outcome = match run_job_inner(pool.clone(), job_id, running.clone(), &config).await {
         Ok(outcome) => outcome,
@@ -129,11 +158,25 @@ async fn execution_error_outcome(running: &RunningJobs, job_id: Uuid) -> Executi
         .lock()
         .await
         .get(&job_id)
-        .is_some_and(|pid| *pid != 0)
+        .is_some_and(|reservation| matches!(reservation, ExecutionReservation::Native { .. }))
     {
         ExecutionOutcome::Held
     } else {
         ExecutionOutcome::Finished
+    }
+}
+
+pub(crate) async fn release_recovered_reservation(
+    running: &RunningJobs,
+    job_id: Uuid,
+    attempt_id: Uuid,
+) {
+    let mut reserved = running.lock().await;
+    if matches!(
+        reserved.get(&job_id),
+        Some(ExecutionReservation::Native { attempt, .. }) if *attempt == attempt_id
+    ) {
+        reserved.remove(&job_id);
     }
 }
 
@@ -142,8 +185,13 @@ async fn release_execution_reservation(
     job_id: Uuid,
     outcome: ExecutionOutcome,
 ) {
-    if outcome == ExecutionOutcome::Finished {
-        running.lock().await.remove(&job_id);
+    let mut reserved = running.lock().await;
+    // Preparation ended when the worker returned. The original lease and
+    // adapter journal retain custody even if no local child was spawned.
+    if outcome == ExecutionOutcome::Finished
+        || reserved.get(&job_id) == Some(&ExecutionReservation::Preparing)
+    {
+        reserved.remove(&job_id);
     }
 }
 
@@ -292,7 +340,8 @@ async fn claim_embedded_job_lease(
                 runner_name,
                 lease_status,
                 generation,
-                lease_expires_at
+                lease_expires_at,
+                embedded_dispatch
             )
             SELECT
                 $2,
@@ -301,7 +350,8 @@ async fn claim_embedded_job_lease(
                 'embedded',
                 'active',
                 next_generation.generation,
-                now() + ((q.lease_ttl_seconds + 60) * interval '1 second')
+                now() + ((q.lease_ttl_seconds + 60) * interval '1 second'),
+                'pending'
             FROM queue_row q
             CROSS JOIN claimed_attempt
             CROSS JOIN next_generation
@@ -438,128 +488,283 @@ pub async fn complete_active_lease_for_job(
     Ok(result.rows_affected())
 }
 
-pub async fn cancel_active_leases_for_pipeline(
+async fn embedded_cancellation_requested(
     pool: &PgPool,
-    pipeline_id: Uuid,
-    reason: &str,
-) -> Result<u64, sqlx::Error> {
-    let bounded_reason = truncate_error_tail(reason.to_owned());
-    let signaled_external = sqlx::query(
-        "UPDATE job_leases \
-         SET cancel_requested_at = COALESCE(cancel_requested_at, now()), \
-             error_tail = COALESCE(error_tail, $2) \
-         WHERE lease_status = 'active' \
-           AND cancel_requested_at IS NULL \
-           AND runner_id IS NOT NULL \
-           AND lease_token_hash IS NOT NULL \
-           AND job_id IN ( \
-             SELECT j.id \
-             FROM jobs j \
-             JOIN stages s ON s.id = j.stage_id \
-             WHERE s.pipeline_id = $1 \
-           )",
+    lease: &EmbeddedJobLease,
+) -> Result<bool, ApiError> {
+    sqlx::query_scalar(
+        "SELECT cancel_requested_at IS NOT NULL FROM job_leases
+         WHERE id=$1 AND attempt_id=$2 AND generation=$3 AND runner_id IS NULL",
     )
-    .bind(pipeline_id)
-    .bind(&bounded_reason)
-    .execute(pool)
-    .await?;
-    let closed_embedded = sqlx::query(
-        "UPDATE job_leases \
-         SET lease_status = 'canceled', \
-             completed_at = COALESCE(completed_at, now()), \
-             terminal_status = 'canceled', \
-             error_tail = COALESCE(error_tail, $2) \
-         WHERE lease_status = 'active' \
-           AND NOT (runner_id IS NOT NULL AND lease_token_hash IS NOT NULL) \
-           AND job_id IN ( \
-             SELECT j.id \
-             FROM jobs j \
-             JOIN stages s ON s.id = j.stage_id \
-             WHERE s.pipeline_id = $1 \
-           )",
-    )
-    .bind(pipeline_id)
-    .bind(bounded_reason)
-    .execute(pool)
-    .await?;
-    crate::store::close_job_queue_for_pipeline(pool, pipeline_id, "canceled").await?;
-    Ok(signaled_external.rows_affected() + closed_embedded.rows_affected())
+    .bind(lease.id)
+    .bind(lease.attempt_id)
+    .bind(lease.generation)
+    .fetch_one(pool)
+    .await
+    .map_err(ApiError::internal)
 }
 
-pub async fn force_cancel_active_leases_for_pipeline(
+async fn wait_for_embedded_cancellation(pool: &PgPool, lease: &EmbeddedJobLease) {
+    loop {
+        match embedded_cancellation_requested(pool, lease).await {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(lease_id = %lease.id, ?error, "embedded cancellation read unavailable");
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(RUNNER_RECONCILE_INTERVAL_SECONDS)).await;
+    }
+}
+
+pub(crate) async fn authorize_embedded_dispatch(
     pool: &PgPool,
-    pipeline_id: Uuid,
-    reason: &str,
-) -> Result<u64, sqlx::Error> {
-    let bounded_reason = truncate_error_tail(reason.to_owned());
+    lease: &EmbeddedJobLease,
+    dispatch: EmbeddedDispatch<'_>,
+) -> Result<bool, sqlx::Error> {
+    let (mode, host_process) = match dispatch {
+        EmbeddedDispatch::Docker => ("docker", None),
+        EmbeddedDispatch::ImageBuild => ("image-build", None),
+        EmbeddedDispatch::Kubernetes => ("kubernetes", None),
+        EmbeddedDispatch::Host(identity) => ("host", Some(identity)),
+    };
+    let updated = sqlx::query(
+        "UPDATE job_leases SET embedded_dispatch=$4, host_process=$5
+         WHERE id=$1 AND attempt_id=$2 AND generation=$3 AND lease_status='active'
+           AND lease_expires_at > clock_timestamp()
+           AND embedded_dispatch='pending' AND cancel_requested_at IS NULL",
+    )
+    .bind(lease.id)
+    .bind(lease.attempt_id)
+    .bind(lease.generation)
+    .bind(mode)
+    .bind(host_process.map(sqlx::types::Json))
+    .execute(pool)
+    .await?;
+    Ok(updated.rows_affected() == 1)
+}
+
+async fn reconcile_preparation_and_build_cancellations(
+    pool: &PgPool,
+    config: &RuntimeRunnerConfig,
+    running: &RunningJobs,
+) -> Result<(), sqlx::Error> {
+    let docker = config.mode == RunnerMode::Docker;
+    let pending: Vec<(Uuid, Uuid, Uuid, i64, String)> = sqlx::query_as(
+        "SELECT id,job_id,attempt_id,generation,embedded_dispatch FROM job_leases
+         WHERE lease_status='active' AND cancel_requested_at IS NOT NULL
+           AND (embedded_dispatch='pending' OR ($1 AND embedded_dispatch='image-build'))",
+    )
+    .bind(docker)
+    .fetch_all(pool)
+    .await?;
+    let root = workspace_root(config).join(".compose-control");
+    let mut workspaces = CancellationWorkspaces::new(workspace_root(config));
+    for (id, job, attempt_id, generation, dispatch) in pending {
+        let prepared_only = dispatch == "pending";
+        if prepared_only && running.lock().await.contains_key(&job) {
+            continue;
+        }
+        let mut stopped = false;
+        if docker {
+            match crate::runner_image_build::observe_cancellation(
+                &root, job, attempt_id, id, generation,
+            )
+            .await
+            {
+                Ok(result) => stopped = result,
+                Err(error) => {
+                    tracing::warn!(%job, %attempt_id, %error, "image build termination unconfirmed");
+                    continue;
+                }
+            }
+        }
+        if prepared_only && !stopped {
+            // Pending fenced native dispatch. The adapter must still release
+            // any custody published during preparation.
+            let held = match config.mode {
+                RunnerMode::Docker => {
+                    crate::runner_docker::retry_unconfirmed(job, attempt_id).await
+                }
+                RunnerMode::Kubernetes => crate::execution::kubernetes::retry_unconfirmed(
+                    &workspace_root(config),
+                    attempt_id,
+                )
+                .map_err(std::io::Error::other),
+                RunnerMode::HostShell => Ok(false),
+            };
+            match held {
+                Ok(held) => stopped = !held,
+                Err(error) => {
+                    tracing::warn!(%job, %attempt_id, %error, "cancellation custody unavailable");
+                }
+            }
+        }
+        let lease = EmbeddedJobLease {
+            id,
+            attempt_id,
+            generation,
+        };
+        if stopped && confirm_embedded_cancellation(
+            pool, &mut workspaces, config.keep_workspace, &lease, job, &dispatch,
+        ).await? {
+            release_recovered_reservation(running, job, attempt_id).await;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn confirm_embedded_cancellation(
+    pool: &PgPool,
+    workspaces: &mut CancellationWorkspaces,
+    keep_workspace: bool,
+    lease: &EmbeddedJobLease,
+    job: Uuid,
+    dispatch: &str,
+) -> Result<bool, sqlx::Error> {
+    if let Err(error) = recover_canceled_workspace(workspaces, keep_workspace, lease).await {
+        tracing::warn!(%job, attempt = %lease.attempt_id, %error, "canceled workspace recovery held");
+        return Ok(false);
+    }
     let result = sqlx::query(
-        "UPDATE job_leases \
-         SET lease_status = 'canceled', \
-             completed_at = COALESCE(completed_at, now()), \
-             terminal_status = 'canceled', \
-             error_tail = COALESCE(error_tail, $2) \
-         WHERE lease_status = 'active' \
-           AND job_id IN ( \
-             SELECT j.id \
-             FROM jobs j \
-             JOIN stages s ON s.id = j.stage_id \
-             WHERE s.pipeline_id = $1 \
-           )",
+        "UPDATE job_leases SET lease_status='canceled',terminal_status='canceled',
+         completed_at=COALESCE(completed_at,now()),
+         acknowledged_at=COALESCE(acknowledged_at,now()),
+         completion_received_at=COALESCE(completion_received_at,now())
+         WHERE id=$1 AND job_id=$2 AND attempt_id=$3 AND runner_id IS NULL
+           AND lease_status IN ('active','canceled') AND cancel_requested_at IS NOT NULL
+           AND embedded_dispatch=$4 AND generation=$5",
     )
-    .bind(pipeline_id)
-    .bind(bounded_reason)
+    .bind(lease.id)
+    .bind(job)
+    .bind(lease.attempt_id)
+    .bind(dispatch)
+    .bind(lease.generation)
     .execute(pool)
     .await?;
-    crate::store::close_job_queue_for_pipeline(pool, pipeline_id, "canceled").await?;
-    Ok(result.rows_affected())
+    Ok(result.rows_affected() == 1)
 }
 
-async fn cancel_active_leases_for_canceled_pipelines(pool: &PgPool) -> Result<u64, sqlx::Error> {
-    let signaled_external = sqlx::query(
-        "UPDATE job_leases \
-         SET cancel_requested_at = COALESCE(cancel_requested_at, now()), \
-             error_tail = COALESCE(error_tail, 'pipeline canceled') \
-         WHERE lease_status = 'active' \
-           AND cancel_requested_at IS NULL \
-           AND runner_id IS NOT NULL \
-           AND lease_token_hash IS NOT NULL \
-           AND job_id IN ( \
-             SELECT j.id \
-             FROM jobs j \
-             JOIN stages s ON s.id = j.stage_id \
-             JOIN pipelines p ON p.id = s.pipeline_id \
-             WHERE p.status = 'canceled' \
-           )",
+async fn recover_canceled_workspace(
+    workspaces: &mut CancellationWorkspaces,
+    keep_workspace: bool,
+    lease: &EmbeddedJobLease,
+) -> anyhow::Result<()> {
+    use crate::runner_workspace::OwnedWorkspace;
+
+    let EmbeddedJobLease {
+        id,
+        attempt_id,
+        generation,
+    } = *lease;
+    let effect = crate::quiescence::enter(false)?;
+    let Some((root, name)) = workspaces.locate(attempt_id, generation).await? else {
+        return Ok(());
+    };
+    let workspace = tokio::task::spawn_blocking(move || {
+        let _effect = effect;
+        let workspace = OwnedWorkspace::reopen(&root, &name)?;
+        workspace.verify_identity(attempt_id, id, generation)?;
+        workspace
+            .record_completion("canceled")
+            .or_else(|_| workspace.record_recovered_termination("canceled"))?;
+        workspace.acknowledge_completion("canceled")?;
+        Ok::<_, anyhow::Error>(workspace)
+    })
+    .await??;
+    if !keep_workspace {
+        workspace.cleanup_after_ack().await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn canceled_workspace_recovery_is_exact_and_resumes_after_completion() {
+    use crate::runner_workspace::OwnedWorkspace;
+
+    let root = tempfile::tempdir().unwrap();
+    for index in 0..4097 {
+        std::fs::create_dir(root.path().join(format!("other-{index}"))).unwrap();
+    }
+    let mut workspaces = CancellationWorkspaces::new(root.path().into());
+    let lease = EmbeddedJobLease {
+        id: Uuid::new_v4(),
+        attempt_id: Uuid::new_v4(),
+        generation: 2,
+    };
+    let workspace = OwnedWorkspace::create(root.path(), lease.attempt_id, lease.id, 2).unwrap();
+    workspace.create_empty_checkout().unwrap();
+    workspace.record_completion("canceled").unwrap();
+    let wrong = EmbeddedJobLease {
+        id: Uuid::new_v4(),
+        ..lease
+    };
+    assert!(
+        recover_canceled_workspace(&mut workspaces, false, &wrong)
+            .await
+            .is_err()
+    );
+    assert!(workspace.checkout().is_dir());
+
+    recover_canceled_workspace(&mut workspaces, true, &lease)
+        .await
+        .unwrap();
+    let retained = OwnedWorkspace::inventory(root.path()).unwrap();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].terminal_status.as_deref(), Some("canceled"));
+    assert!(retained[0].acknowledged);
+    recover_canceled_workspace(&mut workspaces, false, &lease)
+        .await
+        .unwrap();
+    let mut workspaces = CancellationWorkspaces::new(root.path().into());
+    recover_canceled_workspace(&mut workspaces, false, &lease)
+        .await
+        .unwrap();
+    assert!(OwnedWorkspace::inventory(root.path()).unwrap().is_empty());
+
+    for _ in 0..2 {
+        OwnedWorkspace::create(root.path(), lease.attempt_id, lease.id, lease.generation).unwrap();
+    }
+    let mut workspaces = CancellationWorkspaces::new(root.path().into());
+    assert!(recover_canceled_workspace(&mut workspaces, false, &lease).await.is_err());
+}
+
+async fn reconcile_host_cancellations(
+    pool: &PgPool,
+    config: &RuntimeRunnerConfig,
+    running: &RunningJobs,
+) -> Result<(), sqlx::Error> {
+    let pending: Vec<(Uuid, Uuid, Uuid, i64, sqlx::types::Json<host::HostIdentity>)> =
+        sqlx::query_as(
+            "SELECT id,job_id,attempt_id,generation,host_process FROM job_leases
+         WHERE embedded_dispatch='host' AND cancel_requested_at IS NOT NULL
+           AND lease_status IN ('active','canceled') AND completion_received_at IS NULL",
     )
-    .execute(pool)
+    .fetch_all(pool)
     .await?;
-    let closed_embedded = sqlx::query(
-        "UPDATE job_leases \
-         SET lease_status = 'canceled', \
-             completed_at = COALESCE(completed_at, now()), \
-             terminal_status = 'canceled', \
-             error_tail = COALESCE(error_tail, 'pipeline canceled') \
-         WHERE lease_status = 'active' \
-           AND NOT (runner_id IS NOT NULL AND lease_token_hash IS NOT NULL) \
-           AND job_id IN ( \
-             SELECT j.id \
-             FROM jobs j \
-             JOIN stages s ON s.id = j.stage_id \
-             JOIN pipelines p ON p.id = s.pipeline_id \
-             WHERE p.status = 'canceled' \
-           )",
-    )
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        "UPDATE job_queue \
-         SET state = 'canceled', completed_at = COALESCE(completed_at, now()), updated_at = now() \
-         WHERE state IN ('queued','leased') \
-           AND pipeline_id IN (SELECT id FROM pipelines WHERE status = 'canceled')",
-    )
-    .execute(pool)
-    .await?;
-    Ok(signaled_external.rows_affected() + closed_embedded.rows_affected())
+    let mut workspaces = CancellationWorkspaces::new(workspace_root(config));
+    for (id, job, attempt_id, generation, identity) in pending {
+        match identity.stopped() {
+            Ok(true) => {
+                let lease = EmbeddedJobLease {
+                    id,
+                    attempt_id,
+                    generation,
+                };
+                if confirm_embedded_cancellation(
+                    pool, &mut workspaces, config.keep_workspace, &lease, job, "host",
+                ).await? {
+                    release_recovered_reservation(running, job, attempt_id).await;
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%job, %attempt_id, %error, "host termination readback unavailable");
+            }
+        }
+    }
+    Ok(())
 }
 
 pub async fn reconcile_expired_leases(pool: &PgPool) -> Result<u64, sqlx::Error> {
@@ -571,6 +776,8 @@ pub async fn reconcile_expired_leases(pool: &PgPool) -> Result<u64, sqlx::Error>
                  terminal_status = CASE WHEN cancel_requested_at IS NOT NULL THEN 'canceled' ELSE 'failed' END, \
                  error_tail = COALESCE(error_tail, CASE WHEN cancel_requested_at IS NOT NULL THEN 'pipeline canceled' ELSE 'runner lease expired' END) \
              WHERE lease_status = 'active' AND lease_expires_at <= now() \
+               AND NOT (runner_id IS NULL AND runner_name='embedded' AND lease_token_hash IS NULL \
+                        AND cancel_requested_at IS NOT NULL) \
              RETURNING id AS lease_id, job_id, attempt_id, terminal_status \
          ), updated_attempts AS ( \
              UPDATE execution_attempts a \
@@ -602,7 +809,7 @@ pub async fn reconcile_expired_leases(pool: &PgPool) -> Result<u64, sqlx::Error>
     .await?;
 
     for (job_id, stage_id) in &expired_jobs {
-        if let Err(error) = crate::api::refresh_statuses(pool, *stage_id).await {
+        if let Err(error) = crate::execution::pipeline_status::refresh(pool, *stage_id).await {
             tracing::warn!(%job_id, %stage_id, error = ?error, "could not refresh statuses after lease expiry");
         }
     }
@@ -625,6 +832,7 @@ pub async fn reconcile_unacknowledged_leases(pool: &PgPool) -> Result<u64, sqlx:
              JOIN pipelines p ON p.id = s.pipeline_id \
              WHERE l.lease_status = 'active' \
                AND l.acknowledged_at IS NULL \
+               AND l.cancel_requested_at IS NULL \
                AND l.ack_deadline IS NOT NULL \
                AND l.ack_deadline <= now() \
                AND q.state = 'leased' \
@@ -663,7 +871,7 @@ pub async fn reconcile_unacknowledged_leases(pool: &PgPool) -> Result<u64, sqlx:
     .await?;
 
     for (job_id, stage_id) in &requeued_jobs {
-        if let Err(error) = crate::api::refresh_statuses(pool, *stage_id).await {
+        if let Err(error) = crate::execution::pipeline_status::refresh(pool, *stage_id).await {
             tracing::warn!(%job_id, %stage_id, error = ?error, "could not refresh statuses after unacknowledged lease reconciliation");
         }
     }
@@ -693,9 +901,8 @@ pub async fn reconcile_stale_runners(pool: &PgPool) -> Result<u64, sqlx::Error> 
     Ok(result.rows_affected())
 }
 
-/// Cancels queue entries that can no longer run because their pipeline already
-/// reached a terminal state. Terminal pipeline transitions can leave later DAG
-/// stages queued; they must not remain visible as runnable work forever.
+/// Closes unstarted work when a pipeline has succeeded or failed.
+/// Pipeline cancellation, including recovery, belongs to execution::job_control.
 pub async fn reconcile_terminal_pipeline_queues(pool: &PgPool) -> Result<u64, sqlx::Error> {
     let reconciled: i64 = sqlx::query_scalar(
         "WITH terminal_queues AS ( \
@@ -703,7 +910,7 @@ pub async fn reconcile_terminal_pipeline_queues(pool: &PgPool) -> Result<u64, sq
              FROM job_queue q \
              JOIN pipelines p ON p.id = q.pipeline_id \
              WHERE q.state = 'queued' \
-               AND p.status IN ('success', 'failed', 'canceled') \
+               AND p.status IN ('success', 'failed') \
          ), updated_attempts AS ( \
              UPDATE execution_attempts a \
              SET status = 'canceled', \
@@ -851,7 +1058,7 @@ pub async fn reconcile_queue_timeouts_with_config(
     .await?;
 
     for (job_id, stage_id) in &timed_out_jobs {
-        if let Err(error) = crate::api::refresh_statuses(pool, *stage_id).await {
+        if let Err(error) = crate::execution::pipeline_status::refresh(pool, *stage_id).await {
             tracing::warn!(%job_id, %stage_id, error = ?error, "could not refresh statuses after queue timeout reconciliation");
         }
     }
@@ -899,7 +1106,7 @@ async fn reconcile_unleased_running_jobs(pool: &PgPool) -> Result<u64, sqlx::Err
     .await?;
 
     for (job_id, stage_id) in &stale_jobs {
-        if let Err(error) = crate::api::refresh_statuses(pool, *stage_id).await {
+        if let Err(error) = crate::execution::pipeline_status::refresh(pool, *stage_id).await {
             tracing::warn!(%job_id, %stage_id, error = ?error, "could not refresh statuses after missing lease reconciliation");
         }
     }
@@ -1042,7 +1249,6 @@ async fn task_job_source(
     let storage = crate::repository_catalog::local_storage_for_project(pool, job.project_id)
         .await?
         .ok_or_else(|| ApiError::conflict("Hosted source unavailable"))?;
-    let storage = crate::git_host::validate_repo_name(&storage).map_err(ApiError::conflict)?;
     Ok(crate::runner_workspace::preparation::PreparationSource {
         project_id: job.project_id,
         repository_id: record.intent.repository_id,
@@ -1242,12 +1448,13 @@ async fn run_job_inner(
     }
 
     if !matches!(
-        crate::api::sdlc_workspace::task_pipeline::already_submitted(
+        task_attempt::already_submitted(
             &pool,
             job.pipeline_id,
             attempt_id,
         )
-        .await,
+        .await
+        .map_err(ApiError::from),
         Ok(false)
     ) {
         return Ok(ExecutionOutcome::Held);
@@ -1384,7 +1591,7 @@ async fn run_job_inner(
     )
     .await?;
     let deployment_until = if deployment.is_some() {
-        match crate::api::sdlc_workspace::task_pipeline::before_spawn(
+        match task_attempt::before_spawn(
             &pool,
             job.pipeline_id,
             attempt_id,
@@ -1392,8 +1599,9 @@ async fn run_job_inner(
             &config.secrets,
         )
         .await
+        .map_err(ApiError::from)
         {
-            Ok(crate::api::sdlc_workspace::task_pipeline::Spawn::Permit(until)) => Some(until),
+            Ok(task_attempt::Spawn::Permit(until)) => Some(until),
             _ => return Ok(ExecutionOutcome::Held),
         }
     } else {
@@ -1401,25 +1609,26 @@ async fn run_job_inner(
     };
 
     let mut remote_job = if image_build.is_none() && config.mode == RunnerMode::Docker {
-        Some(if let Some(deployment) = &deployment {
-            match crate::runner_docker::RemoteJob::prepare_deployment(
-                job_id, attempt_id, &workspace, deployment, &pool, config,
-            )
-            .await
-            {
-                Ok(remote) => remote,
-                Err(_) => return Ok(ExecutionOutcome::Held),
+        match crate::runner_docker::RemoteJob::prepare(
+            job_id,
+            &lease,
+            &workspace,
+            deployment.as_ref(),
+            &pool,
+            config,
+        )
+        .await
+        {
+            Ok(Some(remote)) => Some(remote),
+            Ok(None) => return Ok(ExecutionOutcome::Finished),
+            Err(_) if deployment.is_some() => return Ok(ExecutionOutcome::Held),
+            Err(error) => {
+                return Err(ApiError::bad_request(mask_secrets(
+                    &format!("runner: isolated Docker preparation failed: {error}"),
+                    &masks,
+                )));
             }
-        } else {
-            crate::runner_docker::RemoteJob::prepare(job_id, attempt_id, &workspace)
-                .await
-                .map_err(|error| {
-                    ApiError::bad_request(mask_secrets(
-                        &format!("runner: isolated Docker preparation failed: {error}"),
-                        &masks,
-                    ))
-                })?
-        })
+        }
     } else {
         None
     };
@@ -1488,11 +1697,11 @@ async fn run_job_inner(
     };
 
     let task_until = if let Some(until) = deployment_until {
-        Ok(crate::api::sdlc_workspace::task_pipeline::Spawn::Permit(
+        Ok(task_attempt::Spawn::Permit(
             until,
         ))
     } else {
-        crate::api::sdlc_workspace::task_pipeline::before_spawn(
+        task_attempt::before_spawn(
             &pool,
             job.pipeline_id,
             attempt_id,
@@ -1500,13 +1709,14 @@ async fn run_job_inner(
             &config.secrets,
         )
         .await
+        .map_err(ApiError::from)
     };
     let task_until = match task_until {
-        Err(_) | Ok(crate::api::sdlc_workspace::task_pipeline::Spawn::Held) => {
+        Err(_) | Ok(task_attempt::Spawn::Held) => {
             return Ok(ExecutionOutcome::Held);
         }
-        Ok(crate::api::sdlc_workspace::task_pipeline::Spawn::Legacy) => None,
-        Ok(crate::api::sdlc_workspace::task_pipeline::Spawn::Permit(until)) => until,
+        Ok(task_attempt::Spawn::NotTaskPipeline) => None,
+        Ok(task_attempt::Spawn::Permit(until)) => until,
     };
     if let Some(clock) = owner_clock {
         clock.require()?;
@@ -1530,6 +1740,17 @@ async fn run_job_inner(
     }
     if !active {
         drop(guard);
+        if embedded_cancellation_requested(&pool, &lease).await? {
+            return finish_canceled_execution(
+                &pool,
+                job_id,
+                &lease,
+                owned_workspace,
+                remote_job.as_mut(),
+                config.keep_workspace,
+            )
+            .await;
+        }
         return Ok(finish_workspace_retention(
             &pool,
             &lease,
@@ -1538,6 +1759,32 @@ async fn run_job_inner(
             config.keep_workspace,
         )
         .await);
+    }
+    if task_until.is_some_and(|until| std::time::Instant::now() >= until) {
+        return Ok(ExecutionOutcome::Held);
+    }
+    let mut host_process = if config.mode == RunnerMode::HostShell || image_build.is_some() {
+        Some(host::HostProcess::prepare(&mut child).map_err(|err| ApiError::internal(err.into()))?)
+    } else {
+        None
+    };
+    if remote_job.is_none() {
+        let dispatch = if image_build.is_some() {
+            EmbeddedDispatch::ImageBuild
+        } else {
+            EmbeddedDispatch::Host(
+                host_process
+                    .as_ref()
+                    .expect("host execution group")
+                    .identity(),
+            )
+        };
+        if !authorize_embedded_dispatch(&pool, &lease, dispatch)
+            .await
+            .map_err(ApiError::internal)?
+        {
+            return Ok(ExecutionOutcome::Finished);
+        }
     }
     if task_until.is_some_and(|until| std::time::Instant::now() >= until) {
         return Ok(ExecutionOutcome::Held);
@@ -1589,7 +1836,6 @@ async fn run_job_inner(
     let mut child = match child.spawn() {
         Ok(child) => child,
         Err(_) if image_build.is_some() => {
-            let _ = image_build.as_ref().expect("build scope").hold_unknown();
             return Ok(ExecutionOutcome::Held);
         }
         Err(_) if deployment.is_some() => {
@@ -1604,9 +1850,14 @@ async fn run_job_inner(
         Err(error) => return Err(ApiError::internal(sqlx::Error::Io(error))),
     };
 
-    if let Some(pid) = child.id() {
-        guard.insert(job_id, pid);
-    }
+    guard.insert(
+        job_id,
+        ExecutionReservation::Native {
+            attempt: attempt_id,
+            #[cfg(feature = "integration")]
+            child_pid: child.id(),
+        },
+    );
     drop(guard);
 
     let mut stdout_task = child.stdout.take().map(|stdout| {
@@ -1630,8 +1881,12 @@ async fn run_job_inner(
     let command_timeout = deployment_deadline.map_or(command_timeout, |until| {
         command_timeout.min(until.saturating_duration_since(std::time::Instant::now()))
     });
-    let exit_status = tokio::select! {
-        status = child.wait() => status,
+    let (exit_status, canceled) = tokio::select! {
+        status = child.wait() => (status, false),
+        () = wait_for_embedded_cancellation(&pool, &lease) => {
+            let _ = child.start_kill();
+            (child.wait().await, true)
+        }
         _ = tokio::time::sleep(command_timeout) => {
             let message = if deployment_deadline.is_some_and(|until|std::time::Instant::now()>=until) {
                 "runner: original deployment authority deadline reached; stopping owned services".to_owned()
@@ -1640,8 +1895,10 @@ async fn run_job_inner(
             if confirmed_process_exit(child.wait().await, job_id, attempt_id).is_none() {
                 return Ok(ExecutionOutcome::Held);
             }
-            if let Some(build) = &image_build {
-                let _ = build.complete(crate::runner_image_build::BuildExit::TimedOut).await;
+            if let Some(process) = &mut host_process {
+                process.stop().await.map_err(|err| ApiError::internal(err.into()))?;
+            }
+            if image_build.is_some() {
                 append_attempt_log(&pool, job_id, attempt_id,
                     "runner: build timeout; remote solver termination unconfirmed, attempt held").await?;
                 return Ok(ExecutionOutcome::Held);
@@ -1694,11 +1951,26 @@ async fn run_job_inner(
     };
 
     let Some(exit_status) = confirmed_process_exit(exit_status, job_id, attempt_id) else {
-        if let Some(build) = &image_build {
-            let _ = build.hold_unknown();
-        }
         return Ok(ExecutionOutcome::Held);
     };
+    if let Some(process) = &mut host_process {
+        process.stop().await.map_err(|err| ApiError::internal(err.into()))?;
+    }
+    if canceled || embedded_cancellation_requested(&pool, &lease).await? {
+        if image_build.is_some() {
+            // A stopped CLI is not proof that a remote solver stopped.
+            return Ok(ExecutionOutcome::Held);
+        }
+        return finish_canceled_execution(
+            &pool,
+            job_id,
+            &lease,
+            owned_workspace,
+            remote_job.as_mut(),
+            config.keep_workspace,
+        )
+        .await;
+    }
     if let Some(remote) = &mut remote_job {
         let stopped = if let Some(deployment) = &deployment {
             remote.complete_deployment(deployment, exit_status).await
@@ -1730,7 +2002,7 @@ async fn run_job_inner(
     let mut exit_code = exit_code;
     let mut error_tail = error_tail;
     if image_build.is_none()
-        && crate::api::sdlc_workspace::task_pipeline::before_delegated_effect(
+        && confirm_publication_authority(
             &pool,
             job.pipeline_id,
             attempt_id,
@@ -1755,32 +2027,23 @@ async fn run_job_inner(
         }
     }
     let completed_build = if let Some(build) = &image_build {
-        use crate::runner_image_build::{BuildCompletion, BuildExit};
         if !image_build_attempt_active(&pool, &lease).await? {
-            let _ = build.complete(BuildExit::Cancelled).await;
             return Ok(ExecutionOutcome::Held);
         }
-        let observation = if exit_status.success() {
-            BuildExit::Success
-        } else {
-            BuildExit::Failed
-        };
-        match build.complete(observation).await {
-            BuildCompletion::Complete(completed) => {
-                if completed.descriptor.source_commit.as_str()
-                    != job.commit_sha.as_deref().unwrap_or("")
-                    || completed.artifact_path
-                        != completed.artifact_root.join(&job.artifact_paths[0])
-                {
-                    return Ok(ExecutionOutcome::Held);
-                }
-                Some(completed)
-            }
-            BuildCompletion::Held(reason) => {
-                tracing::warn!(%job_id, %attempt_id, ?reason, "image build held for original readback");
-                return Ok(ExecutionOutcome::Held);
-            }
+        if !exit_status.success() {
+            tracing::warn!(%job_id, %attempt_id, "image build client failed; attempt held");
+            return Ok(ExecutionOutcome::Held);
         }
+        let Ok(completed) = build.complete_success().await else {
+            tracing::warn!(%job_id, %attempt_id, "image build output verification unavailable; attempt held");
+            return Ok(ExecutionOutcome::Held);
+        };
+        if completed.descriptor.source_commit.as_str() != job.commit_sha.as_deref().unwrap_or("")
+            || completed.artifact_path != completed.artifact_root.join(&job.artifact_paths[0])
+        {
+            return Ok(ExecutionOutcome::Held);
+        }
+        Some(completed)
     } else {
         None
     };
@@ -1798,7 +2061,7 @@ async fn run_job_inner(
         }
     }
     if completed_build.is_some() {
-        let until = match crate::api::sdlc_workspace::task_pipeline::verify_submitted_attempt(
+        let until = match task_attempt::verify_submitted_attempt(
             &pool,
             job.pipeline_id,
             attempt_id,
@@ -1806,6 +2069,7 @@ async fn run_job_inner(
             &config.secrets,
         )
         .await
+        .map_err(ApiError::from)
         {
             Ok(until) => until,
             Err(_) => return Ok(ExecutionOutcome::Held),
@@ -1833,7 +2097,7 @@ async fn run_job_inner(
     let artifact_clock = if let Some(until) = publication_until {
         Some(crate::git_host::GitDeadline::native(until)?)
     } else {
-        match crate::api::sdlc_workspace::task_pipeline::before_delegated_effect(
+        match confirm_publication_authority(
             &pool,
             job.pipeline_id,
             attempt_id,
@@ -1897,7 +2161,7 @@ async fn run_job_inner(
         return Ok(outcome);
     }
     if image_build.is_none()
-        && crate::api::sdlc_workspace::task_pipeline::before_delegated_effect(
+        && confirm_publication_authority(
             &pool,
             job.pipeline_id,
             attempt_id,
@@ -1991,6 +2255,25 @@ fn confirmed_process_exit(
             None
         }
     }
+}
+
+async fn finish_canceled_execution(
+    pool: &PgPool,
+    job_id: Uuid,
+    lease: &EmbeddedJobLease,
+    workspace: crate::runner_workspace::OwnedWorkspace,
+    mut remote_job: Option<&mut crate::runner_docker::RemoteJob>,
+    keep_workspace: bool,
+) -> Result<ExecutionOutcome, ApiError> {
+    if let Some(remote) = remote_job.as_mut()
+        && let Err(error) = remote.stop_execution().await
+    {
+        tracing::error!(%job_id, attempt_id = %lease.attempt_id, %error, "Compose cancellation unconfirmed");
+        return Ok(ExecutionOutcome::Held);
+    }
+    complete_embedded_job_lease(pool, lease.id, "canceled", None).await?;
+    refresh_stage(pool.clone(), job_id).await?;
+    Ok(finish_workspace_retention(pool, lease, workspace, remote_job, keep_workspace).await)
 }
 
 async fn finish_workspace_retention(
@@ -2244,13 +2527,30 @@ struct JobRow {
 }
 
 /// Creates a fresh lease-owned checkout and verifies a supplied commit pin.
+async fn confirm_publication_authority(
+    pool: &PgPool,
+    pipeline: Uuid,
+    attempt: Uuid,
+    config: &RuntimeRunnerConfig,
+) -> Result<Option<GitDeadline>, ApiError> {
+    let owner_clock = crate::pipeline_authority::confirm(
+        &mut *pool.acquire().await.map_err(ApiError::internal)?,
+        pipeline,
+        attempt,
+    )
+    .await?;
+    task_attempt::publication_clock(pool, pipeline, attempt, config, owner_clock)
+        .await
+        .map_err(Into::into)
+}
+
 async fn prepare_workspace(
     pool: &PgPool,
     job: &JobRow,
     lease: &EmbeddedJobLease,
     config: &RuntimeRunnerConfig,
 ) -> Result<crate::runner_workspace::OwnedWorkspace, ApiError> {
-    if let Some(workspace) = crate::api::sdlc_workspace::task_pipeline::prepare(
+    if let Some(workspace) = task_attempt::prepare(
         pool,
         job.pipeline_id,
         job.id,
@@ -2304,8 +2604,7 @@ async fn prepare_workspace(
     let storage_name =
         crate::repository_catalog::local_storage_for_project(pool, job.project_id).await?;
     let repository = if let Some(storage) = storage_name {
-        let name = crate::git_host::validate_repo_name(&storage).map_err(ApiError::conflict)?;
-        let path = config.git_root.join(format!("{name}.git"));
+        let path = config.git_root.join(format!("{storage}.git"));
         if !path.is_dir() {
             return Err(ApiError::conflict("hosted_repository_storage_unavailable"));
         }
@@ -2330,7 +2629,9 @@ async fn refresh_stage(pool: PgPool, job_id: Uuid) -> Result<(), ApiError> {
         .await
         .map_err(ApiError::internal)?;
     if let Some(stage_id) = stage_id {
-        crate::api::refresh_statuses(&pool, stage_id).await?;
+        crate::execution::pipeline_status::refresh(&pool, stage_id)
+            .await
+            .map_err(ApiError::internal)?;
     }
     Ok(())
 }
@@ -2371,13 +2672,44 @@ pub async fn supervisor_loop_with_config(
     running: RunningJobs,
     config: RuntimeRunnerConfig,
 ) {
-    loop {
-        match poll_and_dispatch_with_config(&pool, running.clone(), &config).await {
-            Ok(()) => {}
-            Err(error) => tracing::error!(%error, "runner poll failed"),
+    let dispatch = async {
+        loop {
+            if let Err(error) = poll_and_dispatch_with_config(&pool, running.clone(), &config).await
+            {
+                tracing::error!(%error, "runner poll failed");
+            }
+            tokio::time::sleep(Duration::from_secs(RUNNER_RECONCILE_INTERVAL_SECONDS)).await;
         }
-        tokio::time::sleep(Duration::from_secs(RUNNER_RECONCILE_INTERVAL_SECONDS)).await;
+    };
+    if config.mode != RunnerMode::Docker {
+        dispatch.await;
+        return;
     }
+    // Keep native recovery under the same supervisor and quiescence gate.
+    // Waiting on one adapter must not stop either dispatch or the other adapter.
+    let compose_recovery = async {
+        loop {
+            if let Ok(_effect) = crate::quiescence::enter(false) {
+                if let Err(error) = crate::runner_docker::reconcile(&pool, Some(&running), config.keep_workspace).await {
+                    tracing::error!(%error, "Compose reconciliation failed");
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(RUNNER_RECONCILE_INTERVAL_SECONDS)).await;
+        }
+    };
+    let build_recovery = async {
+        loop {
+            if let Ok(_effect) = crate::quiescence::enter(false) {
+                if let Err(error) =
+                    reconcile_preparation_and_build_cancellations(&pool, &config, &running).await
+                {
+                    tracing::error!(%error, "image build reconciliation failed");
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(RUNNER_RECONCILE_INTERVAL_SECONDS)).await;
+        }
+    };
+    tokio::join!(dispatch, compose_recovery, build_recovery);
 }
 
 /// Reconciles leases and runner health when the embedded executor is disabled.
@@ -2390,6 +2722,11 @@ pub async fn maintenance_loop_with_config(pool: PgPool, config: RuntimeRunnerCon
         match reconcile_runtime_state_with_config(&pool, &config, None).await {
             Ok(()) => {}
             Err(error) => tracing::error!(%error, "runner maintenance failed"),
+        }
+        if config.mode == RunnerMode::Docker
+            && let Err(error) = crate::runner_docker::reconcile(&pool, None, config.keep_workspace).await
+        {
+            tracing::error!(%error, "Compose maintenance failed");
         }
         drop(_effect);
         tokio::time::sleep(Duration::from_secs(RUNNER_RECONCILE_INTERVAL_SECONDS)).await;
@@ -2471,9 +2808,7 @@ async fn reconcile_runtime_state_with_config(
     config: &RuntimeRunnerConfig,
     running: Option<&RunningJobs>,
 ) -> Result<(), sqlx::Error> {
-    if config.mode == RunnerMode::Docker {
-        crate::runner_docker::reconcile(pool).await?;
-    }
+    crate::execution::job_control::reconcile_cancellations(pool, running).await?;
     let unacknowledged = reconcile_unacknowledged_leases(pool).await?;
     if unacknowledged > 0 {
         tracing::warn!(
@@ -2513,58 +2848,13 @@ async fn reconcile_runtime_state_with_config(
         );
     }
 
-    let canceled_leases = cancel_active_leases_for_canceled_pipelines(pool).await?;
-    if canceled_leases > 0 {
-        tracing::info!(
-            canceled_leases,
-            "runner signaled or closed active leases for canceled pipelines"
-        );
+    if let Some(running) = running {
+        if config.mode != RunnerMode::Docker {
+            reconcile_preparation_and_build_cancellations(pool, config, running).await?;
+        }
+        reconcile_host_cancellations(pool, config, running).await?;
     }
-
-    cancel_jobs_for_canceled_pipelines(pool).await?;
     crate::platform::reconcile_deployment_results(pool, running).await?;
-    Ok(())
-}
-
-async fn cancel_jobs_for_canceled_pipelines(pool: &PgPool) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE jobs SET status = 'canceled', finished_at = now() \
-         WHERE status IN ('queued','running') AND stage_id IN \
-         (SELECT id FROM stages WHERE pipeline_id IN \
-          (SELECT id FROM pipelines WHERE status = 'canceled'))",
-    )
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        "UPDATE execution_attempts \
-         SET status = 'canceled', \
-             finished_at = COALESCE(finished_at, now()), \
-             error_tail = COALESCE(error_tail, 'pipeline canceled') \
-         WHERE status IN ('queued','running') \
-           AND job_id IN ( \
-             SELECT j.id FROM jobs j \
-             JOIN stages s ON s.id = j.stage_id \
-             JOIN pipelines p ON p.id = s.pipeline_id \
-             WHERE p.status = 'canceled' \
-           )",
-    )
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        "UPDATE stages SET status = 'canceled' \
-         WHERE status IN ('queued','running') \
-           AND pipeline_id IN (SELECT id FROM pipelines WHERE status = 'canceled')",
-    )
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        "UPDATE job_queue \
-         SET state = 'canceled', completed_at = COALESCE(completed_at, now()), updated_at = now() \
-         WHERE state IN ('queued','leased') \
-           AND pipeline_id IN (SELECT id FROM pipelines WHERE status = 'canceled')",
-    )
-    .execute(pool)
-    .await?;
     Ok(())
 }
 
@@ -2738,18 +3028,57 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn unconfirmed_embedded_outcome_keeps_pid_and_blocks_duplicate_execution() {
+    async fn unavailable_cancellation_read_leaves_the_execution_waiting() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://qa:qa@127.0.0.1:1/unused")
+            .unwrap();
+        pool.close().await;
+        let lease = EmbeddedJobLease {
+            id: Uuid::new_v4(),
+            attempt_id: Uuid::new_v4(),
+            generation: 1,
+        };
+
+        assert!(
+            embedded_cancellation_requested(&pool, &lease)
+                .await
+                .is_err()
+        );
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(25),
+                wait_for_embedded_cancellation(&pool, &lease),
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    fn native_reservation(attempt: Uuid) -> ExecutionReservation {
+        ExecutionReservation::Native {
+            attempt,
+            #[cfg(feature = "integration")]
+            child_pid: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn unconfirmed_embedded_outcome_keeps_reservation_and_blocks_duplicate_execution() {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://qa:qa@127.0.0.1:1/unused")
             .unwrap();
         pool.close().await;
         let job_id = Uuid::new_v4();
         let running = RunningJobs::default();
-        running.lock().await.insert(job_id, 42);
+        let reservation = native_reservation(Uuid::new_v4());
+        running.lock().await.insert(job_id, reservation);
 
         release_execution_reservation(&running, job_id, ExecutionOutcome::Held).await;
 
-        assert_eq!(running.lock().await.get(&job_id).copied(), Some(42));
+        assert_eq!(
+            running.lock().await.get(&job_id).copied(),
+            Some(reservation)
+        );
         run_job_with_config(
             pool,
             job_id,
@@ -2757,7 +3086,10 @@ mod tests {
             RuntimeRunnerConfig::from_config(&RuntimeConfig::test_default()),
         )
         .await;
-        assert_eq!(running.lock().await.get(&job_id).copied(), Some(42));
+        assert_eq!(
+            running.lock().await.get(&job_id).copied(),
+            Some(reservation)
+        );
     }
 
     #[tokio::test]
@@ -2765,13 +3097,20 @@ mod tests {
         let job_id = Uuid::new_v4();
         let neighbor = Uuid::new_v4();
         let running = RunningJobs::default();
-        running.lock().await.extend([(job_id, 42), (neighbor, 43)]);
+        let attempt = Uuid::new_v4();
+        let other = native_reservation(Uuid::new_v4());
+        running.lock().await.extend([
+            (job_id, native_reservation(attempt)),
+            (neighbor, other),
+        ]);
 
+        release_recovered_reservation(&running, job_id, Uuid::new_v4()).await;
+        assert!(running.lock().await.contains_key(&job_id));
         release_execution_reservation(&running, job_id, ExecutionOutcome::Finished).await;
 
         let guard = running.lock().await;
         assert!(!guard.contains_key(&job_id));
-        assert_eq!(guard.get(&neighbor).copied(), Some(43));
+        assert_eq!(guard.get(&neighbor).copied(), Some(other));
     }
 
     #[tokio::test]
@@ -2783,7 +3122,8 @@ mod tests {
         let job_id = Uuid::new_v4();
         let neighbor = Uuid::new_v4();
         let running = RunningJobs::default();
-        running.lock().await.insert(neighbor, 43);
+        let other = native_reservation(Uuid::new_v4());
+        running.lock().await.insert(neighbor, other);
 
         run_job_with_config(
             pool,
@@ -2795,28 +3135,36 @@ mod tests {
 
         let guard = running.lock().await;
         assert!(!guard.contains_key(&job_id));
-        assert_eq!(guard.get(&neighbor).copied(), Some(43));
+        assert_eq!(guard.get(&neighbor).copied(), Some(other));
     }
 
     #[tokio::test]
-    async fn held_execution_keeps_physical_identity_and_preparation_reservation() {
-        for pid in [0, 4242] {
+    async fn held_execution_keeps_only_the_native_reservation_after_return() {
+        for reservation in [
+            ExecutionReservation::Preparing,
+            native_reservation(Uuid::new_v4()),
+        ] {
             let job = Uuid::new_v4();
             let neighbor = Uuid::new_v4();
-            let running = Arc::new(Mutex::new(HashMap::from([(job, pid), (neighbor, 77)])));
+            let other = native_reservation(Uuid::new_v4());
+            let running = Arc::new(Mutex::new(HashMap::from([
+                (job, reservation),
+                (neighbor, other),
+            ])));
             assert_eq!(
                 execution_error_outcome(&running, job).await,
-                if pid == 0 {
+                if reservation == ExecutionReservation::Preparing {
                     ExecutionOutcome::Finished
                 } else {
                     ExecutionOutcome::Held
                 }
             );
             release_execution_reservation(&running, job, ExecutionOutcome::Held).await;
-            assert_eq!(running.lock().await.get(&job), Some(&pid));
+            let native = (reservation != ExecutionReservation::Preparing).then_some(&reservation);
+            assert_eq!(running.lock().await.get(&job), native);
             release_execution_reservation(&running, job, ExecutionOutcome::Finished).await;
             assert!(!running.lock().await.contains_key(&job));
-            assert_eq!(running.lock().await.get(&neighbor), Some(&77));
+            assert_eq!(running.lock().await.get(&neighbor), Some(&other));
         }
     }
 
