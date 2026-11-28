@@ -1968,14 +1968,14 @@ async fn reconcile_at(
     pool: &sqlx::PgPool,
     running: Option<&crate::runner::RunningJobs>,
 ) -> Result<(), sqlx::Error> {
-    if !root.is_dir() {
-        return Ok(());
-    }
-    let entries = std::fs::read_dir(root).map_err(sqlx::Error::Io)?;
-    for entry in entries {
-        let directory = entry.map_err(sqlx::Error::Io)?.path();
-        if !directory.is_dir()
-            || directory.is_symlink()
+    let mut entries = match tokio::fs::read_dir(root).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(sqlx::Error::Io(error)),
+    };
+    while let Some(entry) = entries.next_entry().await.map_err(sqlx::Error::Io)? {
+        let directory = entry.path();
+        if !entry.file_type().await.map_err(sqlx::Error::Io)?.is_dir()
             || !directory
                 .file_name()
                 .and_then(|name| name.to_str())

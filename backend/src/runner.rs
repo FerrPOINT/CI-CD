@@ -537,52 +537,79 @@ pub(crate) async fn authorize_embedded_dispatch(
     Ok(updated.rows_affected() == 1)
 }
 
-async fn reconcile_undispatched_cancellations(
+async fn reconcile_preparation_and_build_cancellations(
     pool: &PgPool,
     config: &RuntimeRunnerConfig,
     running: &RunningJobs,
 ) -> Result<(), sqlx::Error> {
-    let pending: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
-        "SELECT id,job_id,attempt_id FROM job_leases WHERE runner_id IS NULL AND runner_name='embedded'
-          AND lease_token_hash IS NULL AND lease_status='active' AND cancel_requested_at IS NOT NULL
-          AND embedded_dispatch='pending'",
+    let docker = config.mode == RunnerMode::Docker;
+    let pending: Vec<(Uuid, Uuid, Uuid, i64, String)> = sqlx::query_as(
+        "SELECT id,job_id,attempt_id,generation,embedded_dispatch FROM job_leases
+         WHERE lease_status='active' AND cancel_requested_at IS NOT NULL
+           AND (embedded_dispatch='pending' OR ($1 AND embedded_dispatch='image-build'))",
     )
+    .bind(docker)
     .fetch_all(pool)
     .await?;
-    for (lease, job, attempt) in pending {
-        if running.lock().await.contains_key(&job) {
+    let root = workspace_root(config).join(".compose-control");
+    for (id, job, attempt_id, generation, dispatch) in pending {
+        let prepared_only = dispatch == "pending";
+        if prepared_only && running.lock().await.contains_key(&job) {
             continue;
         }
-        // Pending means the lease fenced every native effect. Let the adapter
-        // close any prepared journal before releasing the cancellation.
-        let held = match config.mode {
-            RunnerMode::Docker => crate::runner_docker::retry_unconfirmed(job, attempt).await,
-            RunnerMode::Kubernetes => {
-                crate::execution::kubernetes::retry_unconfirmed(&workspace_root(config), attempt)
-                    .map_err(std::io::Error::other)
+        let mut stopped = false;
+        if docker {
+            match crate::runner_image_build::observe_cancellation(
+                &root, job, attempt_id, id, generation,
+            )
+            .await
+            {
+                Ok(result) => stopped = result,
+                Err(error) => {
+                    tracing::warn!(%job, %attempt_id, %error, "image build termination unconfirmed");
+                    continue;
+                }
             }
-            RunnerMode::HostShell => Ok(false),
-        };
-        match held {
-            Ok(true) => continue,
-            Err(error) => {
-                tracing::warn!(%job, %attempt, %error, "cancellation custody unavailable");
-                continue;
-            }
-            Ok(false) => {}
         }
-        confirm_embedded_cancellation(pool, lease, job, attempt, "pending").await?;
+        if prepared_only && !stopped {
+            // Pending fenced native dispatch. The adapter must still release
+            // any custody published during preparation.
+            let held = match config.mode {
+                RunnerMode::Docker => crate::runner_docker::retry_unconfirmed(job, attempt_id).await,
+                RunnerMode::Kubernetes => {
+                    crate::execution::kubernetes::retry_unconfirmed(&workspace_root(config), attempt_id)
+                        .map_err(std::io::Error::other)
+                }
+                RunnerMode::HostShell => Ok(false),
+            };
+            match held {
+                Ok(held) => stopped = !held,
+                Err(error) => {
+                    tracing::warn!(%job, %attempt_id, %error, "cancellation custody unavailable");
+                }
+            }
+        }
+        let lease = EmbeddedJobLease { id, attempt_id, generation };
+        if stopped && confirm_embedded_cancellation(pool, config, &lease, job, &dispatch).await? {
+            release_recovered_reservation(running, job, attempt_id).await;
+        }
     }
     Ok(())
 }
 
 async fn confirm_embedded_cancellation(
     pool: &PgPool,
-    lease: Uuid,
+    config: &RuntimeRunnerConfig,
+    lease: &EmbeddedJobLease,
     job: Uuid,
-    attempt: Uuid,
     dispatch: &str,
 ) -> Result<bool, sqlx::Error> {
+    if let Err(error) =
+        recover_canceled_workspace(workspace_root(config), config.keep_workspace, lease).await
+    {
+        tracing::warn!(%job, attempt = %lease.attempt_id, %error, "canceled workspace recovery held");
+        return Ok(false);
+    }
     let result = sqlx::query(
         "UPDATE job_leases SET lease_status='canceled',terminal_status='canceled',
          completed_at=COALESCE(completed_at,now()),
@@ -590,71 +617,96 @@ async fn confirm_embedded_cancellation(
          completion_received_at=COALESCE(completion_received_at,now())
          WHERE id=$1 AND job_id=$2 AND attempt_id=$3 AND runner_id IS NULL
            AND lease_status IN ('active','canceled') AND cancel_requested_at IS NOT NULL
-           AND embedded_dispatch=$4 AND completion_received_at IS NULL",
+           AND embedded_dispatch=$4 AND generation=$5 AND completion_received_at IS NULL",
     )
-    .bind(lease)
+    .bind(lease.id)
     .bind(job)
-    .bind(attempt)
+    .bind(lease.attempt_id)
     .bind(dispatch)
+    .bind(lease.generation)
     .execute(pool)
     .await?;
     Ok(result.rows_affected() == 1)
 }
 
+async fn recover_canceled_workspace(
+    root: PathBuf,
+    keep_workspace: bool,
+    lease: &EmbeddedJobLease,
+) -> anyhow::Result<()> {
+    use crate::runner_workspace::OwnedWorkspace;
+
+    let EmbeddedJobLease { id, attempt_id, generation } = *lease;
+    let effect = crate::quiescence::enter(false)?;
+    let workspace = tokio::task::spawn_blocking(move || {
+        let _effect = effect;
+        let workspace = OwnedWorkspace::find_attempt(&root, attempt_id, id, generation)?;
+        if let Some(workspace) = &workspace {
+            workspace
+                .record_completion("canceled")
+                .or_else(|_| workspace.record_recovered_termination("canceled"))?;
+            workspace.acknowledge_completion("canceled")?;
+        }
+        Ok::<_, anyhow::Error>(workspace)
+    })
+    .await??;
+    if !keep_workspace && let Some(workspace) = workspace {
+        workspace.cleanup_after_ack().await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn canceled_workspace_recovery_is_exact_and_resumes_after_completion() {
+    use crate::runner_workspace::OwnedWorkspace;
+
+    let root = tempfile::tempdir().unwrap();
+    let lease = EmbeddedJobLease {
+        id: Uuid::new_v4(),
+        attempt_id: Uuid::new_v4(),
+        generation: 2,
+    };
+    let workspace = OwnedWorkspace::create(root.path(), lease.attempt_id, lease.id, 2).unwrap();
+    workspace.create_empty_checkout().unwrap();
+    workspace.record_completion("canceled").unwrap();
+    let wrong = EmbeddedJobLease { id: Uuid::new_v4(), ..lease };
+    assert!(recover_canceled_workspace(root.path().into(), false, &wrong).await.is_err());
+    assert!(workspace.checkout().is_dir());
+
+    recover_canceled_workspace(root.path().into(), true, &lease).await.unwrap();
+    let retained = OwnedWorkspace::inventory(root.path()).unwrap();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].terminal_status.as_deref(), Some("canceled"));
+    assert!(retained[0].acknowledged);
+    recover_canceled_workspace(root.path().into(), false, &lease).await.unwrap();
+    recover_canceled_workspace(root.path().into(), false, &lease).await.unwrap();
+    assert!(OwnedWorkspace::inventory(root.path()).unwrap().is_empty());
+}
+
 async fn reconcile_host_cancellations(
     pool: &PgPool,
+    config: &RuntimeRunnerConfig,
     running: &RunningJobs,
 ) -> Result<(), sqlx::Error> {
-    let pending: Vec<(Uuid, Uuid, Uuid, sqlx::types::Json<host::HostIdentity>)> = sqlx::query_as(
-        "SELECT id,job_id,attempt_id,host_process FROM job_leases
+    let pending: Vec<(Uuid, Uuid, Uuid, i64, sqlx::types::Json<host::HostIdentity>)> = sqlx::query_as(
+        "SELECT id,job_id,attempt_id,generation,host_process FROM job_leases
          WHERE embedded_dispatch='host' AND cancel_requested_at IS NOT NULL
            AND lease_status IN ('active','canceled') AND completion_received_at IS NULL",
     )
     .fetch_all(pool)
     .await?;
-    for (lease, job, attempt, identity) in pending {
+    for (id, job, attempt_id, generation, identity) in pending {
         match identity.stopped() {
             Ok(true) => {
-                if confirm_embedded_cancellation(pool, lease, job, attempt, "host").await? {
-                    release_recovered_reservation(running, job, attempt).await;
+                let lease = EmbeddedJobLease { id, attempt_id, generation };
+                if confirm_embedded_cancellation(pool, config, &lease, job, "host").await? {
+                    release_recovered_reservation(running, job, attempt_id).await;
                 }
             }
             Ok(false) => {}
             Err(error) => {
-                tracing::warn!(%job, %attempt, %error, "host termination readback unavailable");
-            }
-        }
-    }
-    Ok(())
-}
-
-async fn reconcile_image_build_cancellations(
-    pool: &PgPool,
-    config: &RuntimeRunnerConfig,
-    running: &RunningJobs,
-) -> Result<(), sqlx::Error> {
-    let pending: Vec<(Uuid, Uuid, Uuid, i64, String)> = sqlx::query_as(
-        "SELECT id,job_id,attempt_id,generation,embedded_dispatch FROM job_leases
-         WHERE embedded_dispatch IN ('pending','image-build') AND lease_status='active'
-           AND cancel_requested_at IS NOT NULL",
-    )
-    .fetch_all(pool)
-    .await?;
-    let root = workspace_root(config).join(".compose-control");
-    for (lease, job, attempt, generation, dispatch) in pending {
-        match crate::runner_image_build::observe_cancellation(
-            &root, job, attempt, lease, generation,
-        )
-        .await
-        {
-            Ok(true) => {
-                if confirm_embedded_cancellation(pool, lease, job, attempt, &dispatch).await? {
-                    release_recovered_reservation(running, job, attempt).await;
-                }
-            }
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(%job, %attempt, %error, "image build termination unconfirmed");
+                tracing::warn!(%job, %attempt_id, %error, "host termination readback unavailable");
             }
         }
     }
@@ -2579,13 +2631,25 @@ pub async fn supervisor_loop_with_config(
         dispatch.await;
         return;
     }
-    // BuildKit readback can wait on the engine. Keep it under the same
-    // supervisor and quiescence gate, independent of the dispatch clock.
+    // Keep native recovery under the same supervisor and quiescence gate.
+    // Waiting on one adapter must not stop either dispatch or the other adapter.
+    let compose_recovery = async {
+        loop {
+            if let Ok(_effect) = crate::quiescence::enter(false) {
+                if let Err(error) = crate::runner_docker::reconcile(&pool, Some(&running)).await {
+                    tracing::error!(%error, "Compose reconciliation failed");
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(RUNNER_RECONCILE_INTERVAL_SECONDS)).await;
+        }
+    };
     let build_recovery = async {
         loop {
             if let Ok(_effect) = crate::quiescence::enter(false) {
-                if let Err(error) =
-                    reconcile_image_build_cancellations(&pool, &config, &running).await
+                if let Err(error) = reconcile_preparation_and_build_cancellations(
+                    &pool, &config, &running,
+                )
+                .await
                 {
                     tracing::error!(%error, "image build reconciliation failed");
                 }
@@ -2593,7 +2657,7 @@ pub async fn supervisor_loop_with_config(
             tokio::time::sleep(Duration::from_secs(RUNNER_RECONCILE_INTERVAL_SECONDS)).await;
         }
     };
-    tokio::join!(dispatch, build_recovery);
+    tokio::join!(dispatch, compose_recovery, build_recovery);
 }
 
 /// Reconciles leases and runner health when the embedded executor is disabled.
@@ -2606,6 +2670,11 @@ pub async fn maintenance_loop_with_config(pool: PgPool, config: RuntimeRunnerCon
         match reconcile_runtime_state_with_config(&pool, &config, None).await {
             Ok(()) => {}
             Err(error) => tracing::error!(%error, "runner maintenance failed"),
+        }
+        if config.mode == RunnerMode::Docker
+            && let Err(error) = crate::runner_docker::reconcile(&pool, None).await
+        {
+            tracing::error!(%error, "Compose maintenance failed");
         }
         drop(_effect);
         tokio::time::sleep(Duration::from_secs(RUNNER_RECONCILE_INTERVAL_SECONDS)).await;
@@ -2688,9 +2757,6 @@ async fn reconcile_runtime_state_with_config(
     running: Option<&RunningJobs>,
 ) -> Result<(), sqlx::Error> {
     crate::execution::job_control::reconcile_cancellations(pool, running).await?;
-    if config.mode == RunnerMode::Docker {
-        crate::runner_docker::reconcile(pool, running).await?;
-    }
     let unacknowledged = reconcile_unacknowledged_leases(pool).await?;
     if unacknowledged > 0 {
         tracing::warn!(
@@ -2731,8 +2797,10 @@ async fn reconcile_runtime_state_with_config(
     }
 
     if let Some(running) = running {
-        reconcile_undispatched_cancellations(pool, config, running).await?;
-        reconcile_host_cancellations(pool, running).await?;
+        if config.mode != RunnerMode::Docker {
+            reconcile_preparation_and_build_cancellations(pool, config, running).await?;
+        }
+        reconcile_host_cancellations(pool, config, running).await?;
     }
     crate::platform::reconcile_deployment_results(pool, running).await?;
     Ok(())

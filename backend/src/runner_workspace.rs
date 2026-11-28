@@ -214,23 +214,21 @@ impl OwnedWorkspace {
 
     fn write_record(&self, name: &str, record: &Completion) -> anyhow::Result<()> {
         let path = self.directory.join(name);
-        match OpenOptions::new().create_new(true).write(true).open(&path) {
-            Ok(mut file) => {
-                file.write_all(&serde_json::to_vec(record)?)?;
-                file.sync_all()?;
-                #[cfg(unix)]
-                fs::File::open(&self.directory)?.sync_all()?;
-                Ok(())
+        let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
+        serde_json::to_writer(&mut file, record)?;
+        file.as_file().sync_all()?;
+        if let Err(error) = file.persist_noclobber(path) {
+            if error.error.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(error.into());
             }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                ensure!(
-                    self.read_record(name)? == *record,
-                    "workspace completion conflict"
-                );
-                Ok(())
-            }
-            Err(error) => Err(error.into()),
+            ensure!(
+                self.read_record(name)? == *record,
+                "workspace completion conflict"
+            );
         }
+        #[cfg(unix)]
+        fs::File::open(&self.directory)?.sync_all()?;
+        Ok(())
     }
 
     pub fn reopen(root: &Path, workspace_id: &str) -> anyhow::Result<Self> {
@@ -324,6 +322,33 @@ impl OwnedWorkspace {
         }
         inventory.sort_by(|a, b| a.workspace_id.cmp(&b.workspace_id));
         Ok(inventory)
+    }
+
+    pub(super) fn find_attempt(
+        root: &Path,
+        attempt: Uuid,
+        lease: Uuid,
+        generation: i64,
+    ) -> anyhow::Result<Option<Self>> {
+        check_ancestors(root)?;
+        if !root.try_exists()? {
+            return Ok(None);
+        }
+        let prefix = format!("attempt-{attempt}-{generation}-");
+        let mut workspace = None;
+        for (index, entry) in fs::read_dir(root)?.enumerate() {
+            ensure!(index < MAX_INVENTORY_ENTRIES, "workspace inventory exceeds safety limit");
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_str().context("invalid workspace directory name")?;
+            if name.starts_with(&prefix) {
+                ensure!(workspace.is_none(), "duplicate workspace for the original attempt");
+                let found = Self::reopen(root, name)?;
+                found.verify_identity(attempt, lease, generation)?;
+                workspace = Some(found);
+            }
+        }
+        Ok(workspace)
     }
 
     pub fn create_empty_checkout(&self) -> anyhow::Result<()> {
@@ -485,7 +510,20 @@ impl OwnedWorkspace {
                     == self.read_record(self.completion_paths().1)?,
                 "workspace terminal acknowledgement missing"
             );
-            fs::remove_dir_all(&self.directory).context("remove acknowledged attempt workspace")
+            // Keep ownership and completion intact while removing the large payload.
+            // Retire the remaining receipt atomically so a restart sees a full
+            // receipt or no workspace, even if its final deletion was interrupted.
+            if self.checkout.try_exists()? {
+                fs::remove_dir_all(&self.checkout).context("remove acknowledged checkout")?;
+            }
+            let retired = tempfile::tempdir_in(&self.root)?;
+            fs::rename(&self.directory, retired.path().join("receipt"))?;
+            #[cfg(unix)]
+            {
+                fs::File::open(retired.path())?.sync_all()?;
+                fs::File::open(&self.root)?.sync_all()?;
+            }
+            retired.close().context("remove retired attempt receipt")
         })
         .await
         .context("join workspace cleanup")?

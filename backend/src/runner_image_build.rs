@@ -313,7 +313,7 @@ pub(crate) async fn observe_cancellation(
     }
     private_directory(root)?;
     private_directory(&directory)?;
-    let Some(_lock) = try_build_lock(&directory)? else {
+    let Some(lock) = try_build_lock(&directory)? else {
         return Ok(false);
     };
     let bytes = read_private(&directory.join("intent.json"), 8192)?;
@@ -370,7 +370,12 @@ pub(crate) async fn observe_cancellation(
         file.persist_noclobber(directory.join("canceled.json"))?;
         sync_directory(&directory)?;
     }
-    cleanup_disposable(&directory)?;
+    let effect = crate::quiescence::enter(false)?;
+    tokio::task::spawn_blocking(move || {
+        let (_lock, _effect) = (lock, effect);
+        cleanup_disposable(&directory)
+    })
+    .await??;
     Ok(true)
 }
 

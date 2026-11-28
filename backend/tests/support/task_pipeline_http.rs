@@ -627,6 +627,18 @@ async fn task_http_image_build_gateway_denial_allows_cancellation() {
     let _ = supervisor.await;
     recovered
         .expect("blocked gateway preparation must release the pending lease after cancellation");
+    let (lease, attempt, generation): (Uuid, Uuid, i64) = sqlx::query_as(
+        "SELECT id,attempt_id,generation FROM job_leases WHERE job_id=$1",
+    )
+    .bind(job)
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap();
+    let retained = cicd::runner_workspace::OwnedWorkspace::inventory(Path::new("/workspaces"))
+        .unwrap();
+    assert!(retained.iter().filter(|entry| {
+        entry.lease_id == lease && entry.attempt_id == attempt && entry.generation == generation
+    }).all(|entry| entry.acknowledged && entry.terminal_status.as_deref() == Some("canceled")));
     fixture.cleanup().await.unwrap();
 }
 
