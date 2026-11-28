@@ -6,6 +6,7 @@ pub mod trigger;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{FromRow, PgConnection, PgPool};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
@@ -104,22 +105,29 @@ pub async fn fetch_detail_on(
     .bind(pipeline_id)
     .fetch_all(&mut *connection)
     .await?;
-    let mut details = Vec::with_capacity(stages.len());
-    for stage in stages {
-        let jobs = sqlx::query_as::<_, Job>(
-            "SELECT id, stage_id, name, image, command, required_tags, required_secrets, \
-                    artifact_paths, position, status, started_at, finished_at \
-             FROM jobs WHERE stage_id = $1 ORDER BY position",
-        )
-        .bind(stage.id)
-        .fetch_all(&mut *connection)
-        .await?;
-        details.push(StageDetail { stage, jobs });
+    let stage_ids: Vec<_> = stages.iter().map(|stage| stage.id).collect();
+    let jobs = sqlx::query_as::<_, Job>(
+        "SELECT id, stage_id, name, image, command, required_tags, required_secrets, \
+                artifact_paths, position, status, started_at, finished_at \
+         FROM jobs WHERE stage_id = ANY($1) ORDER BY stage_id, position",
+    )
+    .bind(&stage_ids)
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut jobs_by_stage = HashMap::<Uuid, Vec<Job>>::new();
+    for job in jobs {
+        jobs_by_stage.entry(job.stage_id).or_default().push(job);
     }
     Ok(PipelineDetail {
         pipeline,
         plan,
-        stages: details,
+        stages: stages
+            .into_iter()
+            .map(|stage| StageDetail {
+                jobs: jobs_by_stage.remove(&stage.id).unwrap_or_default(),
+                stage,
+            })
+            .collect(),
     })
 }
 
