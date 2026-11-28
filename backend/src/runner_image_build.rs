@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -31,6 +31,8 @@ const MAX_TREE: usize = 32 * 1024 * 1024;
 const MAX_FILES: usize = 100_000;
 const MAX_FILE: usize = 128 * 1024 * 1024;
 const MAX_TOTAL: usize = 2 * 1024 * 1024 * 1024;
+const BUILD_LOCK: &str = ".build.lock";
+const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -175,9 +177,17 @@ pub(crate) async fn prepare(
     require_dockerfile(&entries, &spec)?;
 
     let directory = control_root.join(format!("image-build-{}", scope.attempt_id.simple()));
-    let staging = tempfile::Builder::new()
-        .prefix(".image-prepare-")
-        .tempdir_in(control_root)?;
+    let mut staging = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        staging.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let staging = staging.prefix(".image-prepare-").tempdir_in(
+        control_root
+            .parent()
+            .context("control root parent missing")?,
+    )?;
     let docker_config = staging.path().join("docker-config");
     create_directory(&docker_config)?;
     write_new(&docker_config.join("config.json"), b"{\"auths\":{}}", 0o600)?;
@@ -194,7 +204,7 @@ pub(crate) async fn prepare(
     ensure!(bytes.len() <= 8192, "build intent exceeds bound");
     let request_sha256 = digest(&bytes);
     write_new(&staging.path().join("intent.json"), &bytes, 0o600)?;
-    write_new(&staging.path().join(".build.lock"), b"", 0o600)?;
+    write_new(&staging.path().join(BUILD_LOCK), &fs::read(BOOT_ID)?, 0o600)?;
     let lock = try_build_lock(staging.path())?.context("new image build custody is busy")?;
     // Publish the lock and its exact attempt together, before exporting any payload.
     publish_directory(staging.path(), &directory)?;
@@ -256,15 +266,18 @@ pub(crate) fn retry_unconfirmed(
             "image build retry custody differs from job/attempt"
         );
         let request = digest(&bytes);
-        if (canceled_build(&directory, &request)?
-            && missing(&directory.join("tree"))?
-            && missing(&directory.join("output"))?)
-            || cleanup_is_complete(&directory, &intent, &request)?
-        {
+        if custody_is_cleaned(&directory, &intent, &request)? {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+fn custody_is_cleaned(directory: &Path, intent: &Intent, request: &str) -> anyhow::Result<bool> {
+    if canceled_build(directory, request)? {
+        return Ok(missing(&directory.join("tree"))? && missing(&directory.join("output"))?);
+    }
+    cleanup_is_complete(directory, intent, request)
 }
 
 fn canceled_build(directory: &Path, request: &str) -> anyhow::Result<bool> {
@@ -321,6 +334,14 @@ pub(crate) async fn observe_cancellation(
         // Buildx registers its ref before invoking Solve. A stopped client with
         // no ref could not reach the solver. An existing ref needs terminal history.
         let build_ref = read_build_ref(&directory, &intent)?;
+        if build_ref.is_none()
+            && !missing(&directory.join("started.json"))?
+            && read_private(&directory.join(BUILD_LOCK), 64)? != fs::read(BOOT_ID)?
+        {
+            // A remote engine can survive a backend host reboot. Buildx's
+            // local ref may not have survived that reboot with it.
+            return Ok(false);
+        }
         if let Some(build_ref) = &build_ref {
             ensure!(
                 read_private(&directory.join("started.json"), 64)? == request.as_bytes()
@@ -363,29 +384,41 @@ fn read_build_ref(directory: &Path, intent: &Intent) -> anyhow::Result<Option<St
         }
         private_directory(&refs)?;
     }
-    let mut entries = fs::read_dir(&refs)?;
-    let Some(entry) = entries.next().transpose()? else {
+    let mut saved = None;
+    for (index, entry) in fs::read_dir(&refs)?.enumerate() {
+        ensure!(index < 2, "multiple Buildx references for one attempt");
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_str().context("invalid Buildx reference")?;
+        if let Some((ref_part, suffix)) = name
+            .strip_prefix(".tmp-")
+            .and_then(|part| part.split_at_checked(25))
+            && valid_build_ref(ref_part)
+            && (1..=10).contains(&suffix.len())
+            && suffix.bytes().all(|byte| byte.is_ascii_digit())
+            && entry.file_type()?.is_file()
+        {
+            // The pinned writer never calls Solve before renaming this temporary file.
+            continue;
+        }
+        ensure!(
+            valid_build_ref(name) && saved.is_none(),
+            "invalid or repeated Buildx reference"
+        );
+        saved = Some((name.to_owned(), entry.path()));
+    }
+    let Some((build_ref, path)) = saved else {
         return Ok(None);
     };
-    let name = entry.file_name();
-    let build_ref = name
-        .to_str()
-        .filter(|name| valid_build_ref(name))
-        .context("invalid Buildx reference")?;
-    ensure!(
-        entries.next().is_none(),
-        "multiple Buildx references for one attempt"
-    );
     // Buildx writes a 0644 record inside its 0700 reference directory.
-    let local: serde_json::Value =
-        serde_json::from_slice(&read_owned(&entry.path(), 8192, false)?)?;
+    let local: serde_json::Value = serde_json::from_slice(&read_owned(&path, 8192, false)?)?;
     let context = context_path(directory, &intent.spec);
     ensure!(
         local["LocalPath"].as_str() == context.to_str()
             && local["DockerfilePath"].as_str() == context.join(&intent.spec.dockerfile).to_str(),
         "Buildx reference differs from the original context"
     );
-    Ok(Some(build_ref.into()))
+    Ok(Some(build_ref))
 }
 
 impl PreparedImageBuild {
@@ -430,9 +463,11 @@ impl PreparedImageBuild {
             attempt: self.intent.scope.attempt_id,
             request_sha256: &self.request_sha256,
         })?;
-        // Docker forwards its stdin file to the Buildx plugin. The empty file
-        // carries the same lock until the last local client process has exited.
-        command.stdin(Stdio::from(self.lock.try_clone()?));
+        // Docker forwards this file to the plugin. Pass it at EOF so it
+        // carries the lock and offers no stdin to the build itself.
+        let mut stdin = self.lock.try_clone()?;
+        stdin.seek(SeekFrom::End(0))?;
+        command.stdin(Stdio::from(stdin));
         Ok(command)
     }
 
@@ -1076,7 +1111,7 @@ fn try_build_lock(directory: &Path) -> anyhow::Result<Option<File>> {
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
-        let file = open_owned(&directory.join(".build.lock"), 0, true)?;
+        let file = open_owned(&directory.join(BUILD_LOCK), 64, true)?;
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
             return Ok(Some(file));
         }
@@ -1157,7 +1192,7 @@ pub(crate) fn quiescence_idle(directory: &Path) -> anyhow::Result<()> {
     intent.scope.validate()?;
     ensure!(
         intent.schema == "forge/backend-image-build/v1"
-            && cleanup_is_complete(directory, &intent, &digest(&bytes))?,
+            && custody_is_cleaned(directory, &intent, &digest(&bytes))?,
         "image-build custody remains unresolved"
     );
     Ok(())
@@ -1234,7 +1269,10 @@ mod tests {
     #[tokio::test]
     async fn cancellation_before_buildx_registration_waits_for_client_and_cleans_context()
     -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()?;
         for started in [false, true] {
             let job = Uuid::new_v4();
             let attempt = Uuid::new_v4();
@@ -1249,10 +1287,21 @@ mod tests {
             let bytes = serde_json::to_vec(&intent)?;
             let hash = digest(&bytes);
             write_new(&directory.join("intent.json"), &bytes, 0o600)?;
-            write_new(&directory.join(".build.lock"), b"", 0o600)?;
+            write_new(&directory.join(BUILD_LOCK), &fs::read(BOOT_ID)?, 0o600)?;
             if started {
                 write_new(&directory.join("exported.json"), hash.as_bytes(), 0o600)?;
                 write_new(&directory.join("started.json"), hash.as_bytes(), 0o600)?;
+                let refs = directory.join("docker-config/buildx/refs/default/default");
+                for ancestor in refs
+                    .ancestors()
+                    .take(4)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                {
+                    create_directory(ancestor)?;
+                }
+                write_new(&refs.join(format!(".tmp-{}1", "a".repeat(25))), b"{", 0o600)?;
             }
             let lock = try_build_lock(&directory)?.context("expected available lock")?;
             let child_lock = lock.try_clone()?;
@@ -1263,6 +1312,12 @@ mod tests {
             assert!(retry_unconfirmed(root.path(), job, attempt)?);
             assert!(directory.join("tree/Dockerfile").is_file());
             drop(child_lock);
+            if started {
+                fs::write(directory.join(BUILD_LOCK), b"previous boot")?;
+                assert!(!observe().await?);
+                assert!(directory.join("tree/Dockerfile").is_file());
+                fs::write(directory.join(BUILD_LOCK), fs::read(BOOT_ID)?)?;
+            }
 
             // A torn temporary receipt is invisible to readers of the published path.
             let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
@@ -1272,6 +1327,7 @@ mod tests {
             assert!(canceled_build(&directory, &hash)?);
             assert!(!directory.join("tree").exists());
             assert!(!retry_unconfirmed(root.path(), job, attempt)?);
+            quiescence_idle(&directory)?;
             let proof = read_private(&directory.join("canceled.json"), 512)?;
             assert!(observe().await?);
             assert_eq!(read_private(&directory.join("canceled.json"), 512)?, proof);
