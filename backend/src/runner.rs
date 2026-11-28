@@ -137,25 +137,6 @@ pub async fn run_job_with_config(
             outcome
         }
     };
-    // A canceled preparation can leave a protected journal, even though it
-    // never handed off a child. The durable lease keeps retry fenced while
-    // the supervisor reconciles the original custody.
-    let preparing = running.lock().await.get(&job_id) == Some(&ExecutionReservation::Preparing);
-    let outcome = if outcome == ExecutionOutcome::Held
-        && preparing
-        && sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM job_leases WHERE job_id=$1 AND runner_id IS NULL
-                 AND lease_status='active' AND cancel_requested_at IS NOT NULL)",
-        )
-        .bind(job_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap_or(false)
-    {
-        ExecutionOutcome::Finished
-    } else {
-        outcome
-    };
     release_execution_reservation(&running, job_id, outcome).await;
 }
 
@@ -197,8 +178,13 @@ async fn release_execution_reservation(
     job_id: Uuid,
     outcome: ExecutionOutcome,
 ) {
-    if outcome == ExecutionOutcome::Finished {
-        running.lock().await.remove(&job_id);
+    let mut reserved = running.lock().await;
+    // Preparation ended when the worker returned. The original lease and
+    // adapter journal retain custody even if no local child was spawned.
+    if outcome == ExecutionOutcome::Finished
+        || reserved.get(&job_id) == Some(&ExecutionReservation::Preparing)
+    {
+        reserved.remove(&job_id);
     }
 }
 
@@ -647,22 +633,22 @@ async fn reconcile_image_build_cancellations(
     config: &RuntimeRunnerConfig,
     running: &RunningJobs,
 ) -> Result<(), sqlx::Error> {
-    let pending: Vec<(Uuid, Uuid, Uuid, i64)> = sqlx::query_as(
-        "SELECT id,job_id,attempt_id,generation FROM job_leases
-         WHERE embedded_dispatch='image-build' AND lease_status='active'
+    let pending: Vec<(Uuid, Uuid, Uuid, i64, String)> = sqlx::query_as(
+        "SELECT id,job_id,attempt_id,generation,embedded_dispatch FROM job_leases
+         WHERE embedded_dispatch IN ('pending','image-build') AND lease_status='active'
            AND cancel_requested_at IS NOT NULL",
     )
     .fetch_all(pool)
     .await?;
     let root = workspace_root(config).join(".compose-control");
-    for (lease, job, attempt, generation) in pending {
+    for (lease, job, attempt, generation, dispatch) in pending {
         match crate::runner_image_build::observe_cancellation(
             &root, job, attempt, lease, generation,
         )
         .await
         {
             Ok(true) => {
-                if confirm_embedded_cancellation(pool, lease, job, attempt, "image-build").await? {
+                if confirm_embedded_cancellation(pool, lease, job, attempt, &dispatch).await? {
                     release_recovered_reservation(running, job, attempt).await;
                 }
             }
@@ -1744,7 +1730,6 @@ async fn run_job_inner(
     let mut child = match child.spawn() {
         Ok(child) => child,
         Err(_) if image_build.is_some() => {
-            let _ = image_build.as_ref().expect("build scope").hold_unknown();
             return Ok(ExecutionOutcome::Held);
         }
         Err(_) if deployment.is_some() => {
@@ -1807,8 +1792,7 @@ async fn run_job_inner(
             if let Some(process) = &mut host_process {
                 process.stop().await.map_err(|err| ApiError::internal(err.into()))?;
             }
-            if let Some(build) = &image_build {
-                let _ = build.complete(crate::runner_image_build::BuildExit::TimedOut).await;
+            if image_build.is_some() {
                 append_attempt_log(&pool, job_id, attempt_id,
                     "runner: build timeout; remote solver termination unconfirmed, attempt held").await?;
                 return Ok(ExecutionOutcome::Held);
@@ -1861,19 +1845,13 @@ async fn run_job_inner(
     };
 
     let Some(exit_status) = confirmed_process_exit(exit_status, job_id, attempt_id) else {
-        if let Some(build) = &image_build {
-            let _ = build.hold_unknown();
-        }
         return Ok(ExecutionOutcome::Held);
     };
     if let Some(process) = &mut host_process {
         process.stop().await.map_err(|err| ApiError::internal(err.into()))?;
     }
     if canceled || embedded_cancellation_requested(&pool, &lease).await? {
-        if let Some(build) = &image_build {
-            let _ = build
-                .complete(crate::runner_image_build::BuildExit::Cancelled)
-                .await;
+        if image_build.is_some() {
             // A stopped CLI is not proof that a remote solver stopped.
             return Ok(ExecutionOutcome::Held);
         }
@@ -1943,32 +1921,23 @@ async fn run_job_inner(
         }
     }
     let completed_build = if let Some(build) = &image_build {
-        use crate::runner_image_build::{BuildCompletion, BuildExit};
         if !image_build_attempt_active(&pool, &lease).await? {
-            let _ = build.complete(BuildExit::Cancelled).await;
             return Ok(ExecutionOutcome::Held);
         }
-        let observation = if exit_status.success() {
-            BuildExit::Success
-        } else {
-            BuildExit::Failed
-        };
-        match build.complete(observation).await {
-            BuildCompletion::Complete(completed) => {
-                if completed.descriptor.source_commit.as_str()
-                    != job.commit_sha.as_deref().unwrap_or("")
-                    || completed.artifact_path
-                        != completed.artifact_root.join(&job.artifact_paths[0])
-                {
-                    return Ok(ExecutionOutcome::Held);
-                }
-                Some(completed)
-            }
-            BuildCompletion::Held(reason) => {
-                tracing::warn!(%job_id, %attempt_id, ?reason, "image build held for original readback");
-                return Ok(ExecutionOutcome::Held);
-            }
+        if !exit_status.success() {
+            tracing::warn!(%job_id, %attempt_id, "image build client failed; attempt held");
+            return Ok(ExecutionOutcome::Held);
         }
+        let Ok(completed) = build.complete_success().await else {
+            tracing::warn!(%job_id, %attempt_id, "image build output verification unavailable; attempt held");
+            return Ok(ExecutionOutcome::Held);
+        };
+        if completed.descriptor.source_commit.as_str() != job.commit_sha.as_deref().unwrap_or("")
+            || completed.artifact_path != completed.artifact_root.join(&job.artifact_paths[0])
+        {
+            return Ok(ExecutionOutcome::Held);
+        }
+        Some(completed)
     } else {
         None
     };
@@ -2597,13 +2566,34 @@ pub async fn supervisor_loop_with_config(
     running: RunningJobs,
     config: RuntimeRunnerConfig,
 ) {
-    loop {
-        match poll_and_dispatch_with_config(&pool, running.clone(), &config).await {
-            Ok(()) => {}
-            Err(error) => tracing::error!(%error, "runner poll failed"),
+    let dispatch = async {
+        loop {
+            if let Err(error) = poll_and_dispatch_with_config(&pool, running.clone(), &config).await
+            {
+                tracing::error!(%error, "runner poll failed");
+            }
+            tokio::time::sleep(Duration::from_secs(RUNNER_RECONCILE_INTERVAL_SECONDS)).await;
         }
-        tokio::time::sleep(Duration::from_secs(RUNNER_RECONCILE_INTERVAL_SECONDS)).await;
+    };
+    if config.mode != RunnerMode::Docker {
+        dispatch.await;
+        return;
     }
+    // BuildKit readback can wait on the engine. Keep it under the same
+    // supervisor and quiescence gate, independent of the dispatch clock.
+    let build_recovery = async {
+        loop {
+            if let Ok(_effect) = crate::quiescence::enter(false) {
+                if let Err(error) =
+                    reconcile_image_build_cancellations(&pool, &config, &running).await
+                {
+                    tracing::error!(%error, "image build reconciliation failed");
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(RUNNER_RECONCILE_INTERVAL_SECONDS)).await;
+        }
+    };
+    tokio::join!(dispatch, build_recovery);
 }
 
 /// Reconciles leases and runner health when the embedded executor is disabled.
@@ -2743,9 +2733,6 @@ async fn reconcile_runtime_state_with_config(
     if let Some(running) = running {
         reconcile_undispatched_cancellations(pool, config, running).await?;
         reconcile_host_cancellations(pool, running).await?;
-        if config.mode == RunnerMode::Docker {
-            reconcile_image_build_cancellations(pool, config, running).await?;
-        }
     }
     crate::platform::reconcile_deployment_results(pool, running).await?;
     Ok(())
@@ -3032,7 +3019,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn held_execution_keeps_native_custody_and_preparation_reservation() {
+    async fn held_execution_keeps_only_the_native_reservation_after_return() {
         for reservation in [
             ExecutionReservation::Preparing,
             native_reservation(Uuid::new_v4()),
@@ -3053,7 +3040,8 @@ mod tests {
                 }
             );
             release_execution_reservation(&running, job, ExecutionOutcome::Held).await;
-            assert_eq!(running.lock().await.get(&job), Some(&reservation));
+            let native = (reservation != ExecutionReservation::Preparing).then_some(&reservation);
+            assert_eq!(running.lock().await.get(&job), native);
             release_execution_reservation(&running, job, ExecutionOutcome::Finished).await;
             assert!(!running.lock().await.contains_key(&job));
             assert_eq!(running.lock().await.get(&neighbor), Some(&other));

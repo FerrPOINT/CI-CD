@@ -158,8 +158,10 @@ Embedded lease создаётся с `embedded_dispatch='pending'`. До пер�
 исходный адаптер с журналом этой попытки. Отсутствие журнала в другом режиме
 или на новом томе не подтверждает остановку. Миграция 0125 требует завершить
 старые активные embedded leases. У исторических закрытых записей `NULL`
-сохраняется. Сборки образов получают подтверждение из терминальной записи
-BuildKit для исходного build ref.
+сохраняется. После завершения локального клиента Forge проверяет приватную
+запись Buildx исходной попытки. Отсутствие build ref подтверждает отсутствие
+запуска solver. Сохранённый ref требует терминальной записи BuildKit. Lease
+закрывается после атомарной записи подтверждения и очистки временного контекста.
 
 Docker создаёт job-контейнер без запуска и передаёт точный ID команде запуска.
 При остановке адаптер удаляет остановленный job-контейнер по этому ID, чтобы
@@ -797,7 +799,7 @@ Durable ledger владения execution attempt. Текущий MVP испол
 | `ack_deadline` | TIMESTAMPTZ | NULL | — | Deadline подтверждения lease external runner-ом |
 | `acknowledged_at` | TIMESTAMPTZ | NULL | — | Время успешного ack |
 | `cancel_requested_at` | TIMESTAMPTZ | NULL | — | Сохранённый запрос остановки исполнения. Embedded runner подтверждает итог в `completion_received_at` после остановки или проверки отсутствия запуска. |
-| `embedded_dispatch` | TEXT | NULL | — | `pending` до допуска, затем `docker`, `kubernetes` или `host`. NULL у внешних и исторических leases. |
+| `embedded_dispatch` | TEXT | NULL | — | `pending` до допуска, затем `docker`, `image-build`, `kubernetes` или `host`. NULL у внешних и исторических leases. |
 | `host_process` | JSONB | NULL | — | Идентичность группы Linux для локального режима `host`. Включает boot ID, PID namespace и PGID. |
 | `runner_protocol_version` | INTEGER | NULL | — | Версия runner protocol, выдавшего lease |
 

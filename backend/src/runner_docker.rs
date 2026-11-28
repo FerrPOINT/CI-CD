@@ -801,7 +801,7 @@ fn publish_prepared(directory: &Path, mut manifest: Value, journal: &Value) -> i
 }
 
 #[cfg(target_os = "linux")]
-fn publish_directory(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn publish_directory(from: &Path, to: &Path) -> io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
@@ -825,7 +825,7 @@ fn publish_directory(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn publish_directory(_from: &Path, _to: &Path) -> io::Result<()> {
+pub(super) fn publish_directory(_from: &Path, _to: &Path) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "Compose attempt custody requires Linux",
@@ -2040,17 +2040,16 @@ async fn reconcile_at(
         .bind(id)
         .fetch_one(pool)
         .await?;
-        if live_owner && journal["stopped"] != true && !requested {
-            return Err(sqlx::Error::Io(invalid(
-                "live owner has unconfirmed execution; dispatch held",
-            )));
-        }
         let client = Client::from_env().map_err(sqlx::Error::Io)?;
         client.verify().await.map_err(sqlx::Error::Io)?;
         if journal["daemon_id"] != client.daemon_id {
             return Err(sqlx::Error::Io(invalid(
                 "journal endpoint ownership differs",
             )));
+        }
+        if live_owner && journal["stopped"] != true && !requested {
+            tracing::warn!(job_id=%id, attempt_id=%attempt, "Compose execution still has a live owner");
+            continue;
         }
         let deployment_witness =
             match crate::runner_image_build::workspace_deploy::read_observation(&directory).await {
@@ -2078,11 +2077,8 @@ async fn reconcile_at(
         };
         // Fresh Engine termination precedes releasing the project's lease.
         if let Err(error) = job.stop_execution().await {
-            if requested {
-                tracing::warn!(job_id=%id, attempt_id=%attempt, %error, "Compose cancellation still held");
-                continue;
-            }
-            return Err(sqlx::Error::Io(error));
+            tracing::warn!(job_id=%id, attempt_id=%attempt, %error, "Compose termination unconfirmed; attempt held");
+            continue;
         }
         // Mark only the old attempt terminal; an explicit newer retry is untouched.
         let mut tx = pool.begin().await?;
@@ -2108,11 +2104,8 @@ async fn reconcile_at(
             crate::execution::pipeline_status::refresh(pool, stage).await?;
         }
         if let Err(error) = job.cleanup(pool).await {
-            if requested {
-                tracing::warn!(job_id=%id, attempt_id=%attempt, %error, "Compose cancellation cleanup still held");
-                continue;
-            }
-            return Err(sqlx::Error::Io(error));
+            tracing::warn!(job_id=%id, attempt_id=%attempt, %error, "Compose cleanup still held");
+            continue;
         }
         if let Some(running) = running {
             crate::runner::release_recovered_reservation(running, id, attempt).await;

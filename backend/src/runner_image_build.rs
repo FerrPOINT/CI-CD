@@ -1,7 +1,7 @@
 //! Backend-owned build primitive. The existing runner owns admission, spawn and monitoring.
 //! Started/partial custody is never permission to rebuild or clean up a possibly live build.
 use crate::{
-    runner_docker::{Client, ImageBuildCommand},
+    runner_docker::{Client, ImageBuildCommand, publish_directory},
     runner_workspace::preparation::{self, PreparationSource},
 };
 use anyhow::{Context, ensure};
@@ -11,11 +11,9 @@ use cicd_domain::image_build::{
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
-#[cfg(unix)]
-use std::fs::File;
 use std::{
     collections::BTreeSet,
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
     process::Stdio,
@@ -75,26 +73,7 @@ struct CleanupAcknowledgement {
 #[serde(deny_unknown_fields)]
 struct CanceledBuild {
     request_sha256: String,
-    build_ref: String,
-}
-
-/// These are monitor observations, not evidence that a remote BuildKit solver stopped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BuildExit {
-    Success,
-    Failed,
-    TimedOut,
-    Cancelled,
-    Unknown,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BuildHoldReason {
-    CliFailed,
-    TimedOut,
-    Cancelled,
-    Unknown,
-    VerificationUnavailable,
+    build_ref: Option<String>,
 }
 
 #[derive(Debug)]
@@ -104,13 +83,8 @@ pub(crate) struct CompletedImageBuild {
     pub artifact_path: PathBuf,
 }
 
-#[derive(Debug)]
-pub(crate) enum BuildCompletion {
-    Complete(CompletedImageBuild),
-    Held(BuildHoldReason),
-}
-
 pub(crate) struct PreparedImageBuild {
+    lock: File,
     client: Client,
     directory: PathBuf,
     intent: Intent,
@@ -201,10 +175,10 @@ pub(crate) async fn prepare(
     require_dockerfile(&entries, &spec)?;
 
     let directory = control_root.join(format!("image-build-{}", scope.attempt_id.simple()));
-    // Any retained/partial attempt is Held by the caller, never a second build command.
-    create_directory(&directory)
-        .context("image build custody exists or could not be created; Held")?;
-    let docker_config = directory.join("docker-config");
+    let staging = tempfile::Builder::new()
+        .prefix(".image-prepare-")
+        .tempdir_in(control_root)?;
+    let docker_config = staging.path().join("docker-config");
     create_directory(&docker_config)?;
     write_new(&docker_config.join("config.json"), b"{\"auths\":{}}", 0o600)?;
     let client = Client::for_image_build(&docker_config).await?;
@@ -219,7 +193,13 @@ pub(crate) async fn prepare(
     let bytes = serde_json::to_vec(&intent)?;
     ensure!(bytes.len() <= 8192, "build intent exceeds bound");
     let request_sha256 = digest(&bytes);
-    write_new(&directory.join("intent.json"), &bytes, 0o600)?;
+    write_new(&staging.path().join("intent.json"), &bytes, 0o600)?;
+    write_new(&staging.path().join(".build.lock"), b"", 0o600)?;
+    let lock = try_build_lock(staging.path())?.context("new image build custody is busy")?;
+    // Publish the lock and its exact attempt together, before exporting any payload.
+    publish_directory(staging.path(), &directory)?;
+    sync_directory(control_root)?;
+    let docker_config = directory.join("docker-config");
     let tree = directory.join("tree");
     create_directory(&tree)?;
     export_objects(&source.repository, &tree, &entries).await?;
@@ -232,6 +212,7 @@ pub(crate) async fn prepare(
         0o600,
     )?;
     Ok(PreparedImageBuild {
+        lock,
         client,
         directory,
         intent,
@@ -275,7 +256,9 @@ pub(crate) fn retry_unconfirmed(
             "image build retry custody differs from job/attempt"
         );
         let request = digest(&bytes);
-        if canceled_build(&directory, &request)?
+        if (canceled_build(&directory, &request)?
+            && missing(&directory.join("tree"))?
+            && missing(&directory.join("output"))?)
             || cleanup_is_complete(&directory, &intent, &request)?
         {
             return Ok(false);
@@ -291,7 +274,7 @@ fn canceled_build(directory: &Path, request: &str) -> anyhow::Result<bool> {
     }
     let proof: CanceledBuild = serde_json::from_slice(&read_private(&path, 512)?)?;
     ensure!(
-        proof.request_sha256 == request && valid_build_ref(&proof.build_ref),
+        proof.request_sha256 == request && proof.build_ref.as_deref().is_none_or(valid_build_ref),
         "canceled build proof differs from the original attempt"
     );
     Ok(true)
@@ -311,9 +294,15 @@ pub(crate) async fn observe_cancellation(
     lease: Uuid,
     generation: i64,
 ) -> anyhow::Result<bool> {
-    private_directory(root)?;
     let directory = root.join(format!("image-build-{}", attempt.simple()));
+    if missing(&directory)? {
+        return Ok(false);
+    }
+    private_directory(root)?;
     private_directory(&directory)?;
+    let Some(_lock) = try_build_lock(&directory)? else {
+        return Ok(false);
+    };
     let bytes = read_private(&directory.join("intent.json"), 8192)?;
     let intent: Intent = serde_json::from_slice(&bytes)?;
     intent.scope.validate()?;
@@ -327,27 +316,56 @@ pub(crate) async fn observe_cancellation(
         "build intent differs from the canceled lease"
     );
     let request = digest(&bytes);
-    if canceled_build(&directory, &request)? {
-        return Ok(true);
+    if !canceled_build(&directory, &request)? {
+        let docker_config = directory.join("docker-config");
+        // Buildx registers its ref before invoking Solve. A stopped client with
+        // no ref could not reach the solver. An existing ref needs terminal history.
+        let build_ref = read_build_ref(&directory, &intent)?;
+        if let Some(build_ref) = &build_ref {
+            ensure!(
+                read_private(&directory.join("started.json"), 64)? == request.as_bytes()
+                    && read_private(&directory.join("exported.json"), 64)? == request.as_bytes(),
+                "build start/export custody differs from the original attempt"
+            );
+            let client = Client::for_image_build(&docker_config).await?;
+            ensure!(
+                client.image_build_daemon_id() == intent.daemon_id,
+                "image build daemon changed"
+            );
+            if !client
+                .image_build_ended(&docker_config, build_ref, attempt, &request)
+                .await?
+            {
+                return Ok(false);
+            }
+        }
+        let proof = CanceledBuild {
+            request_sha256: request,
+            build_ref,
+        };
+        let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+        serde_json::to_writer(&mut file, &proof)?;
+        file.as_file().sync_all()?;
+        file.persist_noclobber(directory.join("canceled.json"))?;
+        sync_directory(&directory)?;
     }
-    if missing(&directory.join("started.json"))? {
-        return Ok(false);
-    }
-    ensure!(
-        read_private(&directory.join("started.json"), 64)? == request.as_bytes()
-            && read_private(&directory.join("exported.json"), 64)? == request.as_bytes(),
-        "build start/export custody differs from the original attempt"
-    );
-    let docker_config = directory.join("docker-config");
-    // Pinned Buildx writes one local state record for this private config before Solve.
-    let refs = docker_config.join("buildx/refs/default/default");
-    if missing(&refs)? {
-        return Ok(false);
-    }
+    cleanup_disposable(&directory)?;
+    Ok(true)
+}
+
+fn read_build_ref(directory: &Path, intent: &Intent) -> anyhow::Result<Option<String>> {
+    let mut refs = directory.join("docker-config");
     private_directory(&refs)?;
+    for component in ["buildx", "refs", "default", "default"] {
+        refs.push(component);
+        if missing(&refs)? {
+            return Ok(None);
+        }
+        private_directory(&refs)?;
+    }
     let mut entries = fs::read_dir(&refs)?;
     let Some(entry) = entries.next().transpose()? else {
-        return Ok(false);
+        return Ok(None);
     };
     let name = entry.file_name();
     let build_ref = name
@@ -359,34 +377,15 @@ pub(crate) async fn observe_cancellation(
         "multiple Buildx references for one attempt"
     );
     // Buildx writes a 0644 record inside its 0700 reference directory.
-    let local: serde_json::Value = serde_json::from_slice(&read_owned(&entry.path(), 8192, false)?)?;
-    let context = context_path(&directory, &intent.spec);
+    let local: serde_json::Value =
+        serde_json::from_slice(&read_owned(&entry.path(), 8192, false)?)?;
+    let context = context_path(directory, &intent.spec);
     ensure!(
         local["LocalPath"].as_str() == context.to_str()
             && local["DockerfilePath"].as_str() == context.join(&intent.spec.dockerfile).to_str(),
         "Buildx reference differs from the original context"
     );
-    let client = Client::for_image_build(&docker_config).await?;
-    ensure!(
-        client.image_build_daemon_id() == intent.daemon_id,
-        "image build daemon changed"
-    );
-    if !client
-        .image_build_ended(&docker_config, build_ref, attempt, &request)
-        .await?
-    {
-        return Ok(false);
-    }
-    let proof = CanceledBuild {
-        request_sha256: request,
-        build_ref: build_ref.into(),
-    };
-    write_new(
-        &directory.join("canceled.json"),
-        &serde_json::to_vec(&proof)?,
-        0o600,
-    )?;
-    Ok(true)
+    Ok(Some(build_ref.into()))
 }
 
 impl PreparedImageBuild {
@@ -421,7 +420,7 @@ impl PreparedImageBuild {
         );
         let context = context_path(&self.directory, &self.intent.spec);
         let dockerfile = context.join(&self.intent.spec.dockerfile);
-        Ok(self.client.image_build_command(ImageBuildCommand {
+        let mut command = self.client.image_build_command(ImageBuildCommand {
             spec: &self.intent.spec,
             context: &context,
             dockerfile: &dockerfile,
@@ -430,7 +429,11 @@ impl PreparedImageBuild {
             source_commit: &self.intent.source_commit,
             attempt: self.intent.scope.attempt_id,
             request_sha256: &self.request_sha256,
-        })?)
+        })?;
+        // Docker forwards its stdin file to the Buildx plugin. The empty file
+        // carries the same lock until the last local client process has exited.
+        command.stdin(Stdio::from(self.lock.try_clone()?));
+        Ok(command)
     }
 
     /// Call after the task attempt claims submission and the live lease check, just before spawn.
@@ -447,22 +450,6 @@ impl PreparedImageBuild {
         Ok(())
     }
 
-    /// The returned proof is not a job completion/dispatch permit. MAIN rechecks current task,
-    /// active attempt and cancellation before existing artifact publication and DB completion.
-    pub(crate) async fn complete(&self, exit: BuildExit) -> BuildCompletion {
-        if let Some(reason) = hold_reason(exit) {
-            return BuildCompletion::Held(reason);
-        }
-        match self.complete_success().await {
-            Ok(completed) => BuildCompletion::Complete(completed),
-            Err(_) => BuildCompletion::Held(BuildHoldReason::VerificationUnavailable),
-        }
-    }
-
-    pub(crate) fn hold_unknown(&self) -> BuildCompletion {
-        BuildCompletion::Held(hold_reason(BuildExit::Unknown).expect("unknown cannot complete"))
-    }
-
     /// ONLY after MAIN has durably acknowledged the exact DB job/attempt/lease completion.
     /// This is not a DB acknowledgement writer. Unknown builds have no valid completion proof.
     pub(crate) fn acknowledge_and_cleanup(&self) -> anyhow::Result<()> {
@@ -470,7 +457,9 @@ impl PreparedImageBuild {
         acknowledge_cleanup(&self.directory, &self.intent, &self.request_sha256)
     }
 
-    async fn complete_success(&self) -> anyhow::Result<CompletedImageBuild> {
+    /// Observe output only after a successful client exit. The caller still
+    /// owns authorization, publication and database completion.
+    pub(crate) async fn complete_success(&self) -> anyhow::Result<CompletedImageBuild> {
         self.verify_intent()?;
         ensure!(
             self.started
@@ -629,6 +618,12 @@ fn acknowledge_cleanup(
             "build acknowledgement differs"
         );
     }
+    cleanup_disposable(directory)?;
+    write_new(&directory.join("cleaned.json"), &proof, 0o600)?;
+    Ok(())
+}
+
+fn cleanup_disposable(directory: &Path) -> anyhow::Result<()> {
     let paths = [directory.join("tree"), directory.join("output")];
     let mut entries = 0usize;
     // Validate the complete exact write-set before deleting either target.
@@ -647,7 +642,6 @@ fn acknowledge_cleanup(
         }
     }
     sync_directory(directory)?;
-    write_new(&directory.join("cleaned.json"), &proof, 0o600)?;
     Ok(())
 }
 
@@ -687,16 +681,6 @@ fn verify_disposable(
         }
     }
     Ok(())
-}
-
-fn hold_reason(exit: BuildExit) -> Option<BuildHoldReason> {
-    match exit {
-        BuildExit::Success => None,
-        BuildExit::Failed => Some(BuildHoldReason::CliFailed),
-        BuildExit::TimedOut => Some(BuildHoldReason::TimedOut),
-        BuildExit::Cancelled => Some(BuildHoldReason::Cancelled),
-        BuildExit::Unknown => Some(BuildHoldReason::Unknown),
-    }
 }
 
 fn context_path(directory: &Path, spec: &ImageBuildSpec) -> PathBuf {
@@ -1043,6 +1027,15 @@ fn read_private(path: &Path, bound: usize) -> anyhow::Result<Vec<u8>> {
 }
 
 fn read_owned(path: &Path, bound: usize, private_mode: bool) -> anyhow::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    open_owned(path, bound, private_mode)?
+        .take(bound as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= bound, "build custody exceeds bound");
+    Ok(bytes)
+}
+
+fn open_owned(path: &Path, bound: usize, private_mode: bool) -> anyhow::Result<File> {
     private_directory(path.parent().context("file parent missing")?)?;
     let before = fs::symlink_metadata(path)?;
     ensure!(
@@ -1056,7 +1049,7 @@ fn read_owned(path: &Path, bound: usize, private_mode: bool) -> anyhow::Result<V
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
     }
-    let mut file = options.open(path)?;
+    let file = options.open(path)?;
     let after = file.metadata()?;
     ensure!(
         after.is_file() && after.len() <= bound as u64,
@@ -1074,14 +1067,30 @@ fn read_owned(path: &Path, bound: usize, private_mode: bool) -> anyhow::Result<V
             "linked/non-private build custody file"
         );
     }
-    let mut bytes = Vec::new();
     #[cfg(not(unix))]
     let _ = private_mode;
-    Read::by_ref(&mut file)
-        .take(bound as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= bound, "build custody exceeds bound");
-    Ok(bytes)
+    Ok(file)
+}
+
+fn try_build_lock(directory: &Path) -> anyhow::Result<Option<File>> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let file = open_owned(&directory.join(".build.lock"), 0, true)?;
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(Some(file));
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            return Ok(None);
+        }
+        Err(error.into())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = directory;
+        anyhow::bail!("image build custody requires Unix file locking")
+    }
 }
 
 fn sync_directory(path: &Path) -> anyhow::Result<()> {
@@ -1197,14 +1206,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn synthetic_completed_custody(
-        root: &Path,
-        job: Uuid,
-        attempt: Uuid,
-    ) -> anyhow::Result<(PathBuf, Intent, String)> {
-        let directory = root.join(format!("image-build-{}", attempt.simple()));
-        create_directory(&directory)?;
-        let intent = Intent {
+    fn synthetic_intent(job: Uuid, attempt: Uuid) -> Intent {
+        Intent {
             schema: "forge/backend-image-build/v1".into(),
             scope: ImageBuildScope {
                 project_id: Uuid::new_v4(),
@@ -1224,7 +1227,67 @@ mod tests {
                 readable_schema_versions: vec![1],
             },
             daemon_id: "fixture-daemon-not-live".into(),
-        };
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancellation_before_buildx_registration_waits_for_client_and_cleans_context()
+    -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        for started in [false, true] {
+            let job = Uuid::new_v4();
+            let attempt = Uuid::new_v4();
+            let directory = root
+                .path()
+                .join(format!("image-build-{}", attempt.simple()));
+            create_directory(&directory)?;
+            create_directory(&directory.join("docker-config"))?;
+            create_directory(&directory.join("tree"))?;
+            write_new(&directory.join("tree/Dockerfile"), b"FROM scratch", 0o644)?;
+            let intent = synthetic_intent(job, attempt);
+            let bytes = serde_json::to_vec(&intent)?;
+            let hash = digest(&bytes);
+            write_new(&directory.join("intent.json"), &bytes, 0o600)?;
+            write_new(&directory.join(".build.lock"), b"", 0o600)?;
+            if started {
+                write_new(&directory.join("exported.json"), hash.as_bytes(), 0o600)?;
+                write_new(&directory.join("started.json"), hash.as_bytes(), 0o600)?;
+            }
+            let lock = try_build_lock(&directory)?.context("expected available lock")?;
+            let child_lock = lock.try_clone()?;
+            drop(lock);
+            let observe =
+                || observe_cancellation(root.path(), job, attempt, intent.scope.lease_id, 1);
+            assert!(!observe().await?);
+            assert!(retry_unconfirmed(root.path(), job, attempt)?);
+            assert!(directory.join("tree/Dockerfile").is_file());
+            drop(child_lock);
+
+            // A torn temporary receipt is invisible to readers of the published path.
+            let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
+            temporary.write_all(b"{\"request_sha256\":")?;
+            assert!(!canceled_build(&directory, &hash)?);
+            assert!(observe().await?);
+            assert!(canceled_build(&directory, &hash)?);
+            assert!(!directory.join("tree").exists());
+            assert!(!retry_unconfirmed(root.path(), job, attempt)?);
+            let proof = read_private(&directory.join("canceled.json"), 512)?;
+            assert!(observe().await?);
+            assert_eq!(read_private(&directory.join("canceled.json"), 512)?, proof);
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn synthetic_completed_custody(
+        root: &Path,
+        job: Uuid,
+        attempt: Uuid,
+    ) -> anyhow::Result<(PathBuf, Intent, String)> {
+        let directory = root.join(format!("image-build-{}", attempt.simple()));
+        create_directory(&directory)?;
+        let intent = synthetic_intent(job, attempt);
         let bytes = serde_json::to_vec(&intent)?;
         let hash = digest(&bytes);
         write_new(&directory.join("intent.json"), &bytes, 0o600)?;
@@ -1469,19 +1532,6 @@ mod tests {
             assert!(blob_length(format!("{oid} {suffix}").as_bytes(), oid).is_err());
         }
         assert!(blob_length(format!("{} blob 0\n", "b".repeat(40)).as_bytes(), oid).is_err());
-    }
-
-    #[test]
-    fn image_build_unknown_cancel_timeout_and_cli_failure_are_not_cleanable_failure() {
-        for (exit, reason) in [
-            (BuildExit::Unknown, BuildHoldReason::Unknown),
-            (BuildExit::Cancelled, BuildHoldReason::Cancelled),
-            (BuildExit::TimedOut, BuildHoldReason::TimedOut),
-            (BuildExit::Failed, BuildHoldReason::CliFailed),
-        ] {
-            assert_eq!(hold_reason(exit), Some(reason));
-        }
-        assert_eq!(hold_reason(BuildExit::Success), None);
     }
 
     #[test]
