@@ -4,7 +4,7 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 import { useEffect } from "react";
-import { alignPageOffset, usePageCapacity } from "@pdlc/ui/ui";
+import { alignPageOffset, countedPageBounds, usePageCapacity } from "@pdlc/ui/ui";
 import { ApiError } from "@/api/client";
 import { sessionRevision } from "@/api/auth";
 
@@ -41,10 +41,11 @@ export function useOffsetResults<
   retainOnRefreshFailure?: boolean;
   onOffsetChange: (offset: number, replace?: boolean) => void;
 }) {
+  const revision = sessionRevision();
   const { ref, size, height, ready, mobile } = usePageCapacity(
     rowHeight,
     rowLimit,
-    { measureRows },
+    { measureRows, measurementKey: JSON.stringify([key, revision]) },
   );
   const offset = alignPageOffset(anchor, size);
   const query = useInfiniteQuery<
@@ -56,7 +57,7 @@ export function useOffsetResults<
   >({
     queryKey: [
       ...key,
-      sessionRevision(),
+      revision,
       mobile,
       mobile ? 0 : offset,
       mobile ? 0 : size,
@@ -87,8 +88,7 @@ export function useOffsetResults<
   const pages =
     !enabled || unavailable || pending ? [] : (query.data?.pages ?? []);
   const total = pages[0]?.total;
-  const pageCount = total === undefined ? undefined : Math.max(1, Math.ceil(total / size));
-  const lastOffset = pageCount === undefined ? undefined : (pageCount - 1) * size;
+  const { pageCount, lastOffset } = total === undefined ? {} : countedPageBounds(total, size);
   useEffect(() => {
     if (!mobile && total !== undefined && lastOffset !== undefined && offset > lastOffset) {
       // Keep the last record visible when the measured page size changes.

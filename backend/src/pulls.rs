@@ -1,7 +1,12 @@
-use std::{collections::HashMap, path::PathBuf, process::Stdio};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Arc, Mutex},
+};
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path as AxumPath, Query, State},
 };
 use chrono::{DateTime, Utc};
@@ -9,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Arguments, FromRow, PgPool, postgres::PgArguments};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use crate::api::{ApiError, AppState};
@@ -382,13 +388,75 @@ pub struct CompareFilesParams {
     pub offset: Option<usize>,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
+#[derive(Clone, Serialize, utoipa::ToSchema)]
 pub struct DiffFile {
     pub path: String,
     pub status: String,
     pub additions: u32,
     pub deletions: u32,
     pub binary: bool,
+}
+
+const MAX_CACHED_COMPARISONS: usize = 16;
+const MAX_COMPARISON_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(PartialEq, Eq)]
+struct DiffIdentity {
+    repository: PathBuf,
+    base: String,
+    head: String,
+}
+
+struct DiffIndex {
+    files: Arc<[DiffFile]>,
+    bytes: usize,
+}
+
+type DiffEntry = Arc<OnceCell<DiffIndex>>;
+
+#[derive(Default)]
+pub(crate) struct CompareFilesCache {
+    entries: Mutex<VecDeque<(DiffIdentity, DiffEntry)>>,
+}
+
+impl CompareFilesCache {
+    async fn read_or_insert(
+        &self,
+        repository: &Path,
+        base: &str,
+        head: &str,
+        load: impl Future<Output = Result<Vec<DiffFile>, ApiError>> + Send,
+    ) -> Result<Arc<[DiffFile]>, ApiError> {
+        let key = DiffIdentity {
+            repository: repository.to_owned(),
+            base: base.to_owned(),
+            head: head.to_owned(),
+        };
+        let slot = {
+            let mut entries = self.entries.lock().expect("comparison cache lock");
+            let entry = entries.iter().position(|(stored, _)| stored == &key)
+                .and_then(|index| entries.remove(index))
+                .unwrap_or_else(|| (key, Arc::new(OnceCell::new())));
+            let slot = entry.1.clone();
+            entries.push_back(entry);
+            if entries.len() > MAX_CACHED_COMPARISONS {
+                entries.pop_front();
+            }
+            slot
+        };
+        let index = slot.get_or_try_init(|| async {
+            let files = load.await?;
+            let bytes = std::mem::size_of_val(files.as_slice()) + files.iter()
+                .map(|file| file.path.capacity() + file.status.capacity())
+                .sum::<usize>();
+            Ok::<_, ApiError>(DiffIndex { files: Arc::from(files), bytes })
+        }).await?;
+        if index.bytes > MAX_COMPARISON_BYTES {
+            self.entries.lock().expect("comparison cache lock")
+                .retain(|(_, entry)| !Arc::ptr_eq(entry, &slot));
+        }
+        Ok(index.files.clone())
+    }
 }
 
 fn parse_diff_files(numstat: &[u8], name_status: &[u8]) -> Result<Vec<DiffFile>, &'static str> {
@@ -490,8 +558,9 @@ async fn read_patch(
     params(CompareParams, ("repo" = String, Path, description = "Repository name")),
     responses((status = 200, body = DiffResult), (status = 400), (status = 404)),
 )]
-pub async fn compare_refs(
-    State(state): State<std::sync::Arc<AppState>>,
+pub(crate) async fn compare_refs(
+    State(state): State<Arc<AppState>>,
+    Extension(comparisons): Extension<Arc<CompareFilesCache>>,
     AxumPath(repo): AxumPath<String>,
     Query(params): Query<CompareParams>,
 ) -> Result<Json<DiffResult>, ApiError> {
@@ -511,7 +580,9 @@ pub async fn compare_refs(
     let merge_base = String::from_utf8_lossy(&output.stdout).trim().to_owned();
 
     let (files, (patch, patch_truncated)) = tokio::try_join!(
-        read_diff_files(git, &merge_base, &head),
+        comparisons.read_or_insert(&path, &merge_base, &head, async {
+            read_diff_files(git, &merge_base, &head).await
+        }),
         read_patch(&path, &merge_base, &head),
     )?;
     Ok(Json(DiffResult {
@@ -563,8 +634,9 @@ async fn read_diff_files(
     params(CompareFilesParams, ("repo" = String, Path, description = "Repository name")),
     responses((status = 200, body = GitPage<DiffFile>), (status = 400), (status = 404)),
 )]
-pub async fn compare_files(
-    State(state): State<std::sync::Arc<AppState>>,
+pub(crate) async fn compare_files(
+    State(state): State<Arc<AppState>>,
+    Extension(comparisons): Extension<Arc<CompareFilesCache>>,
     AxumPath(repo): AxumPath<String>,
     Query(params): Query<CompareFilesParams>,
 ) -> Result<Json<GitPage<DiffFile>>, ApiError> {
@@ -578,9 +650,11 @@ pub async fn compare_files(
         return Err(ApiError::bad_request("Compare files requires full commit IDs"));
     }
     let limit = params.limit.unwrap_or(50).clamp(1, MAX_REF_LIMIT);
-    let files = read_diff_files(git, &base, &head).await?;
+    let files = comparisons
+        .read_or_insert(&path, &base, &head, read_diff_files(git, &base, &head))
+        .await?;
     let total = files.len();
-    let items = files.into_iter().skip(params.offset.unwrap_or(0)).take(limit).collect();
+    let items = files.iter().skip(params.offset.unwrap_or(0)).take(limit).cloned().collect();
     Ok(Json(GitPage { items, total }))
 }
 
@@ -2492,6 +2566,51 @@ mod tests {
     fn rejects_mismatched_git_outputs() {
         assert!(parse_diff_files(b"1\t0\tnew.txt\0", b"A\0other.txt\0").is_err());
         assert!(parse_diff_files(b"1\t0\tnew.txt\0", b"A\0new.txt\0D\0old.txt\0").is_err());
+    }
+
+    #[tokio::test]
+    async fn compare_pages_share_one_diff_for_the_same_repository_and_commit_pair() {
+        use super::{CompareFilesCache, DiffFile};
+        use std::{
+            path::Path,
+            sync::{Arc, atomic::{AtomicUsize, Ordering}},
+        };
+
+        let cache = CompareFilesCache::default();
+        let reads = AtomicUsize::new(0);
+        let load = || async {
+            reads.fetch_add(1, Ordering::Relaxed);
+            tokio::task::yield_now().await;
+            Ok(vec![DiffFile {
+                path: "file.txt".into(),
+                status: "M".into(),
+                additions: 1,
+                deletions: 0,
+                binary: false,
+            }])
+        };
+        let repo = Path::new("first.git");
+        let (summary, page) = tokio::join!(
+            cache.read_or_insert(repo, "base", "head", load()),
+            cache.read_or_insert(repo, "base", "head", load()),
+        );
+        let next = cache
+            .read_or_insert(repo, "base", "head", load())
+            .await
+            .unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        assert!(Arc::ptr_eq(&summary.unwrap(), &page.unwrap()));
+        assert_eq!(next[0].path, "file.txt");
+
+        cache
+            .read_or_insert(repo, "base", "other", load())
+            .await
+            .unwrap();
+        cache
+            .read_or_insert(Path::new("second.git"), "base", "head", load())
+            .await
+            .unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed), 3);
     }
     async fn run_git(directory: &std::path::Path, args: &[&str]) {
         let status = tokio::process::Command::new("git")
