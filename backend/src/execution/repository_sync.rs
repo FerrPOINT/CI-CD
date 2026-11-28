@@ -355,10 +355,7 @@ pub(crate) async fn list(
     writable_ids.sort_unstable();
     writable_ids.dedup();
     let writable = if bearer_token_has_scope(claims, "git:write") {
-        store
-            .authorized_repositories(&writable_ids, access, true)
-            .await
-            .unwrap_or_default()
+        store.authorized_repositories(&writable_ids, access, true).await?
     } else {
         Default::default()
     };

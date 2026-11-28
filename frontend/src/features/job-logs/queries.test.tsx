@@ -83,6 +83,10 @@ it('reads every final page while preserving the loaded history', async () => {
   await waitFor(() => expect(client.isFetching()).toBe(0))
   request.mockClear()
   newest = 550
+  const refresh = { queryKey: ['logs', 'job', 'attempt', 'page', '', 'updates'], exact: true }
+  await act(async () => { await client.refetchQueries(refresh) })
+  await waitFor(() => expect(result.current.data?.pages[0].items.at(-1)?.sequence).toBe(300))
+  expect(request).toHaveBeenCalledTimes(1)
   rerender({ live: false })
   await waitFor(() => expect(result.current.data?.pages[0].items.at(-1)?.sequence).toBe(550))
   expect(result.current.data?.pages[1].items).toEqual([{ sequence: 99 }])

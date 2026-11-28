@@ -1090,10 +1090,9 @@ fn workspace_idle_bound(
     if control.try_exists()? {
         plain(&control, true)?;
         let mut count = 0;
-        for entry in fs::read_dir(control)? {
+        for path in crate::runner_docker::compose_custody_entries(&control)? {
             count += 1;
             ensure!(count <= 4096, "Compose custody inventory overflow");
-            let path = entry?.path();
             plain(&path, true)?;
             if path
                 .file_name()
@@ -1273,12 +1272,11 @@ pub async fn adoption_preflight(
         if !control.try_exists()? {
             continue;
         }
-        for entry in std::fs::read_dir(&control)? {
+        for path in crate::runner_docker::compose_custody_entries(&control)? {
             ensure!(
                 seals.len() < 4096,
                 "retired Compose custody inventory overflow"
             );
-            let path = entry?.path();
             let name = path
                 .file_name()
                 .and_then(|p| p.to_str())

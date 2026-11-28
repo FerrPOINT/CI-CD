@@ -39,11 +39,13 @@ export function JobLogPanel({
   const appliedLogSearch = debouncedLogSearch.trim();
   const selectedAttempt =
     attempts.find((a) => a.id === selectedAttemptId) ?? attempts[0];
+  const selectedAttemptLive = live &&
+    (selectedAttempt?.status === "queued" || selectedAttempt?.status === "running");
   const logPages = useJobLogPages(
     jobId,
     selectedAttempt?.id,
     appliedLogSearch,
-    live,
+    selectedAttemptLive,
   );
   const tailMode = appliedLogSearch.length === 0;
   const logs = useMemo(() => {

@@ -19,6 +19,7 @@ use crate::{
     config::{ArtifactsConfig, RunnerMode, RuntimeConfig, SecretsConfig},
     execution::task_pipeline::attempt as task_attempt,
     git_host::GitDeadline,
+    runner_workspace::CancellationWorkspaces,
 };
 
 #[cfg(test)]
@@ -558,6 +559,7 @@ async fn reconcile_preparation_and_build_cancellations(
     .fetch_all(pool)
     .await?;
     let root = workspace_root(config).join(".compose-control");
+    let mut workspaces = CancellationWorkspaces::new(workspace_root(config));
     for (id, job, attempt_id, generation, dispatch) in pending {
         let prepared_only = dispatch == "pending";
         if prepared_only && running.lock().await.contains_key(&job) {
@@ -604,7 +606,7 @@ async fn reconcile_preparation_and_build_cancellations(
             generation,
         };
         if stopped && confirm_embedded_cancellation(
-            pool, workspace_root(config), config.keep_workspace, &lease, job, &dispatch,
+            pool, &mut workspaces, config.keep_workspace, &lease, job, &dispatch,
         ).await? {
             release_recovered_reservation(running, job, attempt_id).await;
         }
@@ -614,13 +616,13 @@ async fn reconcile_preparation_and_build_cancellations(
 
 pub(crate) async fn confirm_embedded_cancellation(
     pool: &PgPool,
-    root: PathBuf,
+    workspaces: &mut CancellationWorkspaces,
     keep_workspace: bool,
     lease: &EmbeddedJobLease,
     job: Uuid,
     dispatch: &str,
 ) -> Result<bool, sqlx::Error> {
-    if let Err(error) = recover_canceled_workspace(root, keep_workspace, lease).await {
+    if let Err(error) = recover_canceled_workspace(workspaces, keep_workspace, lease).await {
         tracing::warn!(%job, attempt = %lease.attempt_id, %error, "canceled workspace recovery held");
         return Ok(false);
     }
@@ -644,7 +646,7 @@ pub(crate) async fn confirm_embedded_cancellation(
 }
 
 async fn recover_canceled_workspace(
-    root: PathBuf,
+    workspaces: &mut CancellationWorkspaces,
     keep_workspace: bool,
     lease: &EmbeddedJobLease,
 ) -> anyhow::Result<()> {
@@ -656,19 +658,21 @@ async fn recover_canceled_workspace(
         generation,
     } = *lease;
     let effect = crate::quiescence::enter(false)?;
+    let Some((root, name)) = workspaces.locate(attempt_id, generation).await? else {
+        return Ok(());
+    };
     let workspace = tokio::task::spawn_blocking(move || {
         let _effect = effect;
-        let workspace = OwnedWorkspace::find_attempt(&root, attempt_id, id, generation)?;
-        if let Some(workspace) = &workspace {
-            workspace
-                .record_completion("canceled")
-                .or_else(|_| workspace.record_recovered_termination("canceled"))?;
-            workspace.acknowledge_completion("canceled")?;
-        }
+        let workspace = OwnedWorkspace::reopen(&root, &name)?;
+        workspace.verify_identity(attempt_id, id, generation)?;
+        workspace
+            .record_completion("canceled")
+            .or_else(|_| workspace.record_recovered_termination("canceled"))?;
+        workspace.acknowledge_completion("canceled")?;
         Ok::<_, anyhow::Error>(workspace)
     })
     .await??;
-    if !keep_workspace && let Some(workspace) = workspace {
+    if !keep_workspace {
         workspace.cleanup_after_ack().await?;
     }
     Ok(())
@@ -680,6 +684,10 @@ async fn canceled_workspace_recovery_is_exact_and_resumes_after_completion() {
     use crate::runner_workspace::OwnedWorkspace;
 
     let root = tempfile::tempdir().unwrap();
+    for index in 0..4097 {
+        std::fs::create_dir(root.path().join(format!("other-{index}"))).unwrap();
+    }
+    let mut workspaces = CancellationWorkspaces::new(root.path().into());
     let lease = EmbeddedJobLease {
         id: Uuid::new_v4(),
         attempt_id: Uuid::new_v4(),
@@ -693,23 +701,24 @@ async fn canceled_workspace_recovery_is_exact_and_resumes_after_completion() {
         ..lease
     };
     assert!(
-        recover_canceled_workspace(root.path().into(), false, &wrong)
+        recover_canceled_workspace(&mut workspaces, false, &wrong)
             .await
             .is_err()
     );
     assert!(workspace.checkout().is_dir());
 
-    recover_canceled_workspace(root.path().into(), true, &lease)
+    recover_canceled_workspace(&mut workspaces, true, &lease)
         .await
         .unwrap();
     let retained = OwnedWorkspace::inventory(root.path()).unwrap();
     assert_eq!(retained.len(), 1);
     assert_eq!(retained[0].terminal_status.as_deref(), Some("canceled"));
     assert!(retained[0].acknowledged);
-    recover_canceled_workspace(root.path().into(), false, &lease)
+    recover_canceled_workspace(&mut workspaces, false, &lease)
         .await
         .unwrap();
-    recover_canceled_workspace(root.path().into(), false, &lease)
+    let mut workspaces = CancellationWorkspaces::new(root.path().into());
+    recover_canceled_workspace(&mut workspaces, false, &lease)
         .await
         .unwrap();
     assert!(OwnedWorkspace::inventory(root.path()).unwrap().is_empty());
@@ -728,6 +737,7 @@ async fn reconcile_host_cancellations(
     )
     .fetch_all(pool)
     .await?;
+    let mut workspaces = CancellationWorkspaces::new(workspace_root(config));
     for (id, job, attempt_id, generation, identity) in pending {
         match identity.stopped() {
             Ok(true) => {
@@ -737,7 +747,7 @@ async fn reconcile_host_cancellations(
                     generation,
                 };
                 if confirm_embedded_cancellation(
-                    pool, workspace_root(config), config.keep_workspace, &lease, job, "host",
+                    pool, &mut workspaces, config.keep_workspace, &lease, job, "host",
                 ).await? {
                     release_recovered_reservation(running, job, attempt_id).await;
                 }

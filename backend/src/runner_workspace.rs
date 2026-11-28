@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -20,6 +21,7 @@ const ACK: &str = ".forge-completion-ack.json";
 const RECOVERY_COMPLETION: &str = ".forge-recovery-completion.json";
 const RECOVERY_ACK: &str = ".forge-recovery-completion-ack.json";
 const MAX_INVENTORY_ENTRIES: usize = 4096;
+const WORKSPACE_GENERATION_START: usize = "attempt-00000000-0000-0000-0000-000000000000-".len();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,6 +57,55 @@ pub struct OwnedWorkspace {
     directory: PathBuf,
     checkout: PathBuf,
     owner: Owner,
+}
+
+/// A single directory listing for the cancellation candidates of one recovery pass.
+pub(crate) struct CancellationWorkspaces {
+    root: PathBuf,
+    names: Option<HashMap<String, Option<String>>>,
+}
+
+impl CancellationWorkspaces {
+    pub(crate) fn new(root: PathBuf) -> Self {
+        Self { root, names: None }
+    }
+
+    pub(super) async fn locate(
+        &mut self,
+        attempt: Uuid,
+        generation: i64,
+    ) -> anyhow::Result<Option<(PathBuf, String)>> {
+        if self.names.is_none() {
+            let root = self.root.clone();
+            self.names = Some(tokio::task::spawn_blocking(move || {
+                check_ancestors(&root)?;
+                let mut names = HashMap::new();
+                if root.try_exists()? {
+                    for entry in fs::read_dir(&root)? {
+                        let name = entry?.file_name();
+                        let name = name.to_string_lossy();
+                        if !name.starts_with("attempt-") {
+                            continue;
+                        }
+                        if let Some((generation, _)) = name.get(WORKSPACE_GENERATION_START..)
+                            .and_then(|tail| tail.split_once('-'))
+                        {
+                            names.entry(name[..WORKSPACE_GENERATION_START + generation.len()].to_owned())
+                                .and_modify(|saved| *saved = None)
+                                .or_insert_with(|| Some(name.into_owned()));
+                        }
+                    }
+                }
+                Ok::<_, anyhow::Error>(names)
+            }).await??);
+        }
+        let key = format!("attempt-{attempt}-{generation}");
+        match self.names.as_ref().and_then(|names| names.get(&key)) {
+            None => Ok(None),
+            Some(Some(name)) => Ok(Some((self.root.clone(), name.clone()))),
+            Some(None) => bail!("duplicate workspace for the original attempt"),
+        }
+    }
 }
 
 impl OwnedWorkspace {
@@ -278,11 +329,7 @@ impl OwnedWorkspace {
             return Ok(Vec::new());
         }
         let mut inventory = Vec::new();
-        for (index, entry) in fs::read_dir(&root)?.enumerate() {
-            ensure!(
-                index < MAX_INVENTORY_ENTRIES,
-                "workspace inventory exceeds safety limit"
-            );
+        for entry in fs::read_dir(&root)? {
             let entry = entry?;
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
@@ -291,6 +338,10 @@ impl OwnedWorkspace {
             if !name.starts_with("attempt-") {
                 continue;
             }
+            ensure!(
+                inventory.len() < MAX_INVENTORY_ENTRIES,
+                "workspace inventory exceeds safety limit"
+            );
             let workspace = Self::reopen(&root, name)?;
             let (completion_path, ack_path) = workspace.completion_paths();
             let terminal_status =
@@ -322,39 +373,6 @@ impl OwnedWorkspace {
         }
         inventory.sort_by(|a, b| a.workspace_id.cmp(&b.workspace_id));
         Ok(inventory)
-    }
-
-    pub(super) fn find_attempt(
-        root: &Path,
-        attempt: Uuid,
-        lease: Uuid,
-        generation: i64,
-    ) -> anyhow::Result<Option<Self>> {
-        check_ancestors(root)?;
-        if !root.try_exists()? {
-            return Ok(None);
-        }
-        let prefix = format!("attempt-{attempt}-{generation}-");
-        let mut workspace = None;
-        for (index, entry) in fs::read_dir(root)?.enumerate() {
-            ensure!(
-                index < MAX_INVENTORY_ENTRIES,
-                "workspace inventory exceeds safety limit"
-            );
-            let entry = entry?;
-            let name = entry.file_name();
-            let name = name.to_str().context("invalid workspace directory name")?;
-            if name.starts_with(&prefix) {
-                ensure!(
-                    workspace.is_none(),
-                    "duplicate workspace for the original attempt"
-                );
-                let found = Self::reopen(root, name)?;
-                found.verify_identity(attempt, lease, generation)?;
-                workspace = Some(found);
-            }
-        }
-        Ok(workspace)
     }
 
     pub fn create_empty_checkout(&self) -> anyhow::Result<()> {

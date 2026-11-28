@@ -13,6 +13,8 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use uuid::Uuid;
 
+const COMPLETED_JOURNALS: &str = ".completed";
+
 const IMAGE_BUILD_INSPECT_FORMAT: &str = r#"{"id":{{json .Id}},"revision":{{json (index .Config.Labels "org.opencontainers.image.revision")}},"attempt":{{json (index .Config.Labels "sdlc.attempt")}},"request":{{json (index .Config.Labels "forge.image-build-request")}},"os":{{json .Os}},"volumes":{{json (index .Config "Volumes")}}}"#;
 const RUNTIME_IMAGE_FORMAT: &str = r#"{"image_id":{{json .Id}},"os":{{json .Os}},"architecture":{{json .Architecture}},"default_user":{{json (index .Config "User")}},"volumes":{{json (index .Config "Volumes")}}}"#;
 
@@ -269,7 +271,14 @@ async fn retry_unconfirmed_at(
         return Ok(true);
     }
     let project = format!("sdlc-build-job-{}", attempt.simple());
-    for path in [root.to_path_buf(), root.join(&project)] {
+    let directory = tokio::task::spawn_blocking({
+        let root = root.to_path_buf();
+        let project = project.clone();
+        move || compose_custody_path(&root, &project)
+    })
+    .await
+    .map_err(io::Error::other)??;
+    for path in [root.to_path_buf(), directory.clone()] {
         match tokio::fs::symlink_metadata(&path).await {
             // Legacy/shell and preparation failures before any Docker effect
             // have no Compose journal. Existing directories must be complete.
@@ -281,7 +290,6 @@ async fn retry_unconfirmed_at(
             Ok(_) => {}
         }
     }
-    let directory = root.join(&project);
     let manifest_path = directory.join("compose.json");
     let journal = recovery_json(&directory.join("journal.json"), 64 * 1024).await?;
     let manifest = recovery_json(&manifest_path, 1024 * 1024).await?;
@@ -290,7 +298,7 @@ async fn retry_unconfirmed_at(
         || control_volume.is_empty()
         || journal["project"] != project
         || journal["daemon_id"] != daemon
-        || journal["manifest"].as_str() != manifest_path.to_str()
+        || journal["manifest"].as_str() != root.join(&project).join("compose.json").to_str()
         || manifest["name"] != project
         || labels["sdlc.job"] != job.to_string()
         || labels["sdlc.attempt"] != attempt.to_string()
@@ -309,6 +317,108 @@ async fn retry_unconfirmed_at(
     // Owner death and a terminal DB projection do not prove Engine termination.
     // Only the existing owner reconciliation may publish the cleaned journal.
     Ok(true)
+}
+
+fn custody_directory(path: &Path) -> io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => Ok(true),
+        Ok(_) => Err(invalid("recovery directory ownership is unavailable")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Resolve the one physical record for an attempt, whether active or completed.
+pub(crate) fn compose_custody_path(root: &Path, name: &str) -> io::Result<PathBuf> {
+    if Path::new(name).file_name().and_then(|part| part.to_str()) != Some(name) {
+        return Err(invalid("invalid Compose custody name"));
+    }
+    let active = root.join(name);
+    let completed = root.join(COMPLETED_JOURNALS);
+    if !custody_directory(root)? || !name.starts_with("sdlc-build-job-")
+        || !custody_directory(&completed)?
+    {
+        return Ok(active);
+    }
+    let archived = completed.join(name);
+    if custody_directory(&archived)? {
+        if custody_directory(&active)? {
+            return Err(invalid("duplicate Compose custody"));
+        }
+        return Ok(archived);
+    }
+    Ok(active)
+}
+
+pub(crate) fn compose_custody_entries(root: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut entries = Vec::new();
+    if custody_directory(root)? {
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            if entry.file_name() != COMPLETED_JOURNALS {
+                entries.push(entry.path());
+            }
+        }
+        let completed = root.join(COMPLETED_JOURNALS);
+        if custody_directory(&completed)? {
+            for entry in std::fs::read_dir(completed)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let name = name.to_str().ok_or_else(|| invalid("invalid Compose custody name"))?;
+                if compose_custody_path(root, name)? != entry.path() {
+                    return Err(invalid("invalid archived Compose custody"));
+                }
+                entries.push(entry.path());
+            }
+        }
+    }
+    Ok(entries)
+}
+
+async fn archive_completed(directory: PathBuf) -> io::Result<()> {
+    let effect = crate::quiescence::enter(false).map_err(|_| invalid("Forge backup fence held"))?;
+    tokio::task::spawn_blocking(move || {
+        let _effect = effect;
+        let root = directory.parent().ok_or_else(|| invalid("Compose control root missing"))?;
+        let archive = root.join(COMPLETED_JOURNALS);
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&archive) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        if !custody_directory(&archive)? {
+            return Err(invalid("completed Compose custody directory missing"));
+        }
+        let name = directory.file_name().ok_or_else(|| invalid("Compose project name missing"))?;
+        #[cfg(unix)]
+        std::fs::File::open(&directory)?.sync_all()?;
+        publish_directory(&directory, &archive.join(name))?;
+        #[cfg(unix)]
+        {
+            std::fs::File::open(&archive)?.sync_all()?;
+            std::fs::File::open(root)?.sync_all()?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+fn strip_job_environment(manifest: &mut Value) -> io::Result<bool> {
+    let services = manifest["services"].as_object_mut()
+        .ok_or_else(|| invalid("Compose manifest services missing"))?;
+    let mut changed = false;
+    for service in services.values_mut() {
+        let fields = service.as_object_mut().ok_or_else(|| invalid("invalid Compose service"))?;
+        changed |= fields.remove("environment").is_some();
+    }
+    Ok(changed)
 }
 
 async fn recovery_json(path: &Path, limit: u64) -> io::Result<Value> {
@@ -1919,17 +2029,14 @@ impl RemoteJob {
                 return Err(invalid("Compose storage remains after cleanup"));
             }
         }
+        // Erase per-job environment only after successful cleanup. Keep safe recovery journal.
+        strip_job_environment(&mut self.manifest)?;
+        self.save_manifest().await?;
+        #[cfg(unix)]
+        tokio::fs::File::open(&self.directory).await?.sync_all().await?;
         self.record("cleaned").await?;
         self.active = false;
-        // Erase per-job environment only after successful cleanup. Keep safe recovery journal.
-        for service in self.manifest["services"]
-            .as_object_mut()
-            .unwrap()
-            .values_mut()
-        {
-            service.as_object_mut().unwrap().remove("environment");
-        }
-        self.save_manifest().await?;
+        archive_completed(self.directory.clone()).await?;
         Ok(())
     }
 }
@@ -1975,16 +2082,26 @@ async fn reconcile_at(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(sqlx::Error::Io(error)),
     };
+    let mut candidates = Vec::new();
     while let Some(entry) = entries.next_entry().await.map_err(sqlx::Error::Io)? {
         let directory = entry.path();
-        if !entry.file_type().await.map_err(sqlx::Error::Io)?.is_dir()
-            || !directory
+        if !directory
                 .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.starts_with("sdlc-build-job-"))
+            || !entry.file_type().await.map_err(sqlx::Error::Io)?.is_dir()
         {
             continue;
         }
+        candidates.push(directory);
+    }
+    // A job publishes its attempt workspace before its Compose journal.
+    // Limit this pass to journals present before the workspace listing.
+    let workspace = root
+        .parent()
+        .ok_or_else(|| sqlx::Error::Io(invalid("Compose workspace root missing")))?;
+    let mut workspaces = crate::runner_workspace::CancellationWorkspaces::new(workspace.into());
+    for directory in candidates {
         let evidence = async {
             let journal = match recovery_json(&directory.join("journal.json"), 64 * 1024).await {
                 Ok(journal) => journal,
@@ -1992,8 +2109,7 @@ async fn reconcile_at(
                 Err(error) => return Err(error),
             };
             let live_owner = journal["owner"].as_str().is_some_and(owner_alive);
-            if journal["phase"] == "cleaned"
-                || (live_owner && journal["phase"] != "cleanup-required")
+            if live_owner && !matches!(journal["phase"].as_str(), Some("cleaned" | "cleanup-required"))
             {
                 return Ok(None);
             }
@@ -2011,7 +2127,7 @@ async fn reconcile_at(
             let project = format!("sdlc-build-job-{}", attempt.simple());
             if !matches!(
                 journal["phase"].as_str(),
-                Some("prepared" | "execution-started" | "execution-stopped" | "cleanup-required")
+                Some("prepared" | "execution-started" | "execution-stopped" | "cleanup-required" | "cleaned")
             ) || journal["project"] != project
                 || journal["daemon_id"].as_str().is_none_or(str::is_empty)
                 || journal["owner"].as_str().is_none_or(str::is_empty)
@@ -2025,7 +2141,7 @@ async fn reconcile_at(
             Ok(Some((journal, manifest, project, attempt, job, live_owner)))
         }
         .await;
-        let (journal, manifest, project, attempt, id, live_owner) = match evidence {
+        let (journal, mut manifest, project, attempt, id, live_owner) = match evidence {
             Ok(Some(evidence)) => evidence,
             Ok(None) => continue,
             Err(error) => {
@@ -2033,6 +2149,31 @@ async fn reconcile_at(
                 continue;
             }
         };
+        if journal["phase"] == "cleaned" {
+            let archive = async {
+                if journal["stopped"] != true {
+                    return Err(invalid("completed Compose journal has no stop proof"));
+                }
+                if strip_job_environment(&mut manifest)? {
+                    if crate::quiescence::retired_compose_binding(workspace, &project)
+                        .map_err(io::Error::other)?.is_some()
+                    {
+                        return Err(invalid("sealed Compose manifest requires owner review"));
+                    }
+                    write_private_async(directory.join("compose.json"), manifest, Arc::default()).await?;
+                }
+                archive_completed(directory).await
+            }.await;
+            match archive {
+                Ok(()) => {
+                    if let Some(running) = running {
+                        crate::runner::release_recovered_reservation(running, id, attempt).await;
+                    }
+                }
+                Err(error) => tracing::warn!(job_id = %id, attempt_id = %attempt, %error, "completed Compose custody held"),
+            }
+            continue;
+        }
         let requested: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM job_leases WHERE attempt_id=$1 AND job_id=$2
              AND runner_id IS NULL AND runner_name='embedded' AND lease_token_hash IS NULL
@@ -2045,9 +2186,8 @@ async fn reconcile_at(
         let client = Client::from_env().map_err(sqlx::Error::Io)?;
         client.verify().await.map_err(sqlx::Error::Io)?;
         if journal["daemon_id"] != client.daemon_id {
-            return Err(sqlx::Error::Io(invalid(
-                "journal endpoint ownership differs",
-            )));
+            tracing::warn!(job_id = %id, attempt_id = %attempt, "Compose journal daemon differs; attempt held");
+            continue;
         }
         if live_owner && journal["stopped"] != true && !requested {
             tracing::warn!(job_id=%id, attempt_id=%attempt, "Compose execution still has a live owner");
@@ -2106,11 +2246,8 @@ async fn reconcile_at(
         if let Some((lease_id, generation, dispatch, true)) = recovered {
             let dispatch = dispatch
                 .ok_or_else(|| sqlx::Error::Io(invalid("Compose dispatch scope missing")))?;
-            let workspace = root
-                .parent()
-                .ok_or_else(|| sqlx::Error::Io(invalid("Compose workspace root missing")))?;
             let lease = crate::runner::EmbeddedJobLease::from_identity(lease_id, attempt, generation);
-            if !crate::runner::confirm_embedded_cancellation(pool, workspace.to_path_buf(), keep_workspace, &lease, id, &dispatch).await? {
+            if !crate::runner::confirm_embedded_cancellation(pool, &mut workspaces, keep_workspace, &lease, id, &dispatch).await? {
                 continue;
             }
         }
@@ -2573,6 +2710,43 @@ mod tests {
         let (manifest, mut containers) = execution_fixture();
         containers[2]["Id"] = json!("short");
         assert!(execution_containers(&manifest, &containers).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn completed_journal_moves_once_with_its_stop_and_retry_evidence() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().join(".compose-control");
+        let job = Uuid::new_v4();
+        let attempt = Uuid::new_v4();
+        let project = format!("sdlc-build-job-{}", attempt.simple());
+        let directory = root.join(&project);
+        let manifest_path = directory.join("compose.json");
+        std::fs::create_dir_all(&directory).unwrap();
+        write_private(&manifest_path, &json!({
+            "name": project, "services": {
+                "job": { "environment": { "FIXTURE": "old value" } },
+                "transfer": { "labels": {
+                    "sdlc.job": job, "sdlc.attempt": attempt, "sdlc.task": format!("job-{job}"),
+                    "sdlc.purpose": "cicd-job", "sdlc.control-volume": "control"
+                }}
+            }
+        })).unwrap();
+        write_private(&directory.join("journal.json"), &json!({
+            "project": project, "daemon_id": "daemon", "phase": "cleaned",
+            "owner": "99999999:1", "stopped": true, "manifest": manifest_path
+        })).unwrap();
+        let pool = sqlx::PgPool::connect_lazy("postgres://unused@localhost/unused").unwrap();
+        pool.close().await;
+        reconcile_at(&root, &pool, None, false).await.unwrap();
+        let archived = compose_custody_path(&root, &project).unwrap();
+        assert_eq!(archived, root.join(COMPLETED_JOURNALS).join(&project));
+        assert!(!directory.exists());
+        let manifest = recovery_json(&archived.join("compose.json"), 1024 * 1024).await.unwrap();
+        assert!(manifest["services"]["job"].get("environment").is_none());
+        assert!(!retry_unconfirmed_at(&root, job, attempt, "daemon", "control").await.unwrap());
+        reconcile_at(&root, &pool, None, false).await.unwrap();
+        assert_eq!(compose_custody_entries(&root).unwrap(), vec![archived]);
     }
 
     #[tokio::test]

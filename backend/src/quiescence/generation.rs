@@ -1000,7 +1000,9 @@ impl Coordinator {
         if let Some((state, _)) = load(&self.gate)? {
             for entry in &state.retired_compose {
                 ensure!(
-                    custody_files(&entry.root.join(".compose-control").join(&entry.name))?
+                    custody_files(&crate::runner_docker::compose_custody_path(
+                        &entry.root.join(".compose-control"), &entry.name,
+                    )?)?
                         == entry.files,
                     "retired custody seal changed"
                 );
@@ -1147,7 +1149,9 @@ pub fn inherited_compose(
             let mut next = entry.clone();
             next.root = mapping.destination.path.clone();
             ensure!(
-                custody_files(&next.root.join(".compose-control").join(&next.name))? == next.files,
+                custody_files(&crate::runner_docker::compose_custody_path(
+                    &next.root.join(".compose-control"), &next.name,
+                )?)? == next.files,
                 "inherited retired custody changed"
             );
             result.push(next);
@@ -1171,7 +1175,9 @@ pub fn retired_compose_binding(root: &Path, name: &str) -> anyhow::Result<Option
         .into_iter()
         .find(|entry| entry.root == root && entry.name == name);
     if let Some(entry) = &selected {
-        let actual = custody_files(&root.join(".compose-control").join(name))?;
+        let actual = custody_files(&crate::runner_docker::compose_custody_path(
+            &root.join(".compose-control"), name,
+        )?)?;
         ensure!(actual == entry.files, "retired Compose custody changed");
     }
     Ok(selected)

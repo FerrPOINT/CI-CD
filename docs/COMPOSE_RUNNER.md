@@ -24,8 +24,11 @@ Fallback на другой Docker context запрещён.
 смонтированного в backend как `/workspaces`. Каталог имеет mode 0700, файлы —
 0600. Manifest может содержать job secrets; его нельзя публиковать как artifact.
 После успешного `compose down --remove-orphans --volumes` environment удаляется
-из сохранённого manifest. Удаляются только volumes данного attempt; immutable
-sources объявлены external и сохраняются.
+из сохранённого manifest. Runner сохраняет очищенный manifest до публикации
+`cleaned` и переносит каталог в `.compose-control/.completed`. Retry и drain
+читают ту же запись по идентификатору попытки. Регулярное восстановление
+перебирает активные журналы. Удаляются только volumes данного attempt.
+Immutable sources объявлены external и сохраняются.
 
 Compose создаёт job-контейнер без запуска. Forge получает его ID из Engine и
 вызывает `docker start --attach` по этому ID. Отмена и timeout останавливают
