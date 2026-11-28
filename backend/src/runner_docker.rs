@@ -278,18 +278,9 @@ async fn retry_unconfirmed_at(
     })
     .await
     .map_err(io::Error::other)??;
-    for path in [root.to_path_buf(), directory.clone()] {
-        match tokio::fs::symlink_metadata(&path).await {
-            // Legacy/shell and preparation failures before any Docker effect
-            // have no Compose journal. Existing directories must be complete.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error),
-            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-                return Err(invalid("recovery directory ownership is unavailable"));
-            }
-            Ok(_) => {}
-        }
-    }
+    let Some(directory) = directory else {
+        return Ok(false);
+    };
     let manifest_path = directory.join("compose.json");
     let journal = recovery_json(&directory.join("journal.json"), 64 * 1024).await?;
     let manifest = recovery_json(&manifest_path, 1024 * 1024).await?;
@@ -329,23 +320,27 @@ fn custody_directory(path: &Path) -> io::Result<bool> {
 }
 
 /// Resolve the one physical record for an attempt, whether active or completed.
-pub(crate) fn compose_custody_path(root: &Path, name: &str) -> io::Result<PathBuf> {
+pub(crate) fn compose_custody_path(root: &Path, name: &str) -> io::Result<Option<PathBuf>> {
     if Path::new(name).file_name().and_then(|part| part.to_str()) != Some(name) {
         return Err(invalid("invalid Compose custody name"));
     }
+    if !custody_directory(root)? {
+        return Ok(None);
+    }
+    // Read active first. An atomic move can make both reads present, but
+    // cannot make both absent while the recovery proof is being relocated.
     let active = root.join(name);
+    let active = custody_directory(&active)?.then_some(active);
     let completed = root.join(COMPLETED_JOURNALS);
-    if !custody_directory(root)? || !name.starts_with("sdlc-build-job-")
-        || !custody_directory(&completed)?
-    {
+    if !name.starts_with("sdlc-build-job-") || !custody_directory(&completed)? {
         return Ok(active);
     }
     let archived = completed.join(name);
     if custody_directory(&archived)? {
-        if custody_directory(&active)? {
+        if active.is_some() {
             return Err(invalid("duplicate Compose custody"));
         }
-        return Ok(archived);
+        return Ok(Some(archived));
     }
     Ok(active)
 }
@@ -365,7 +360,7 @@ pub(crate) fn compose_custody_entries(root: &Path) -> io::Result<Vec<PathBuf>> {
                 let entry = entry?;
                 let name = entry.file_name();
                 let name = name.to_str().ok_or_else(|| invalid("invalid Compose custody name"))?;
-                if compose_custody_path(root, name)? != entry.path() {
+                if compose_custody_path(root, name)?.as_deref() != Some(entry.path().as_path()) {
                     return Err(invalid("invalid archived Compose custody"));
                 }
                 entries.push(entry.path());
@@ -2739,7 +2734,7 @@ mod tests {
         let pool = sqlx::PgPool::connect_lazy("postgres://unused@localhost/unused").unwrap();
         pool.close().await;
         reconcile_at(&root, &pool, None, false).await.unwrap();
-        let archived = compose_custody_path(&root, &project).unwrap();
+        let archived = compose_custody_path(&root, &project).unwrap().unwrap();
         assert_eq!(archived, root.join(COMPLETED_JOURNALS).join(&project));
         assert!(!directory.exists());
         let manifest = recovery_json(&archived.join("compose.json"), 1024 * 1024).await.unwrap();

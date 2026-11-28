@@ -722,6 +722,12 @@ async fn canceled_workspace_recovery_is_exact_and_resumes_after_completion() {
         .await
         .unwrap();
     assert!(OwnedWorkspace::inventory(root.path()).unwrap().is_empty());
+
+    for _ in 0..2 {
+        OwnedWorkspace::create(root.path(), lease.attempt_id, lease.id, lease.generation).unwrap();
+    }
+    let mut workspaces = CancellationWorkspaces::new(root.path().into());
+    assert!(recover_canceled_workspace(&mut workspaces, false, &lease).await.is_err());
 }
 
 async fn reconcile_host_cancellations(

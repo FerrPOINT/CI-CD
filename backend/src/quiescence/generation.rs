@@ -1002,7 +1002,7 @@ impl Coordinator {
                 ensure!(
                     custody_files(&crate::runner_docker::compose_custody_path(
                         &entry.root.join(".compose-control"), &entry.name,
-                    )?)?
+                    )?.context("retired custody record missing")?)?
                         == entry.files,
                     "retired custody seal changed"
                 );
@@ -1151,7 +1151,7 @@ pub fn inherited_compose(
             ensure!(
                 custody_files(&crate::runner_docker::compose_custody_path(
                     &next.root.join(".compose-control"), &next.name,
-                )?)? == next.files,
+            )?.context("inherited custody record missing")?)? == next.files,
                 "inherited retired custody changed"
             );
             result.push(next);
@@ -1177,7 +1177,7 @@ pub fn retired_compose_binding(root: &Path, name: &str) -> anyhow::Result<Option
     if let Some(entry) = &selected {
         let actual = custody_files(&crate::runner_docker::compose_custody_path(
             &root.join(".compose-control"), name,
-        )?)?;
+        )?.context("retired Compose record missing")?)?;
         ensure!(actual == entry.files, "retired Compose custody changed");
     }
     Ok(selected)
