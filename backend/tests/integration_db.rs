@@ -8820,6 +8820,22 @@ async fn audit_log_page_reads_beyond_legacy_limit_and_applies_filters() {
             .all(|event| event["action"] == "audit.page.even")
     );
 
+    let past_end = app
+        .clone()
+        .oneshot(
+            Request::get(format!(
+                "/api/v1/audit-log/page?limit=3&offset=102&action=audit.page.even&q={marker}"
+            ))
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(past_end.status(), StatusCode::OK);
+    let past_end = response_json(past_end).await;
+    assert_eq!(past_end["total"], 102);
+    assert!(past_end["items"].as_array().unwrap().is_empty());
+
     let invalid = app
         .oneshot(
             Request::get("/api/v1/audit-log/page?offset=-1")

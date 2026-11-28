@@ -3034,7 +3034,7 @@ async fn project_report(
     Ok(Json(sqlx::query_as("SELECT count(*)::bigint AS total_pipelines, count(*) FILTER (WHERE status = 'success')::bigint AS successful_pipelines, count(*) FILTER (WHERE status = 'failed')::bigint AS failed_pipelines, COALESCE(count(*) FILTER (WHERE status = 'success')::float8 / NULLIF(count(*) FILTER (WHERE status IN ('success', 'failed', 'canceled')), 0), 0)::float8 AS success_rate, COALESCE(avg(EXTRACT(EPOCH FROM (finished_at - started_at))) FILTER (WHERE finished_at IS NOT NULL AND started_at IS NOT NULL), 0)::float8 AS average_duration_seconds FROM pipelines WHERE project_id = $1").bind(project_id).fetch_one(pool(&state)?).await.map_err(ApiError::internal)?))
 }
 
-#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
+#[derive(Debug, Serialize, Deserialize, FromRow, utoipa::ToSchema)]
 pub(crate) struct AuditEvent {
     id: i64,
     action: String,
@@ -3146,75 +3146,45 @@ pub(crate) async fn list_audit_log_page(
 ) -> ApiResult<AuditLogPage> {
     let db = pool(&state)?;
     let params = params.normalize()?;
-    let action = params.action.as_deref();
-    let search_pattern = params.search_pattern.as_deref();
-    let (items, total, actions) = tokio::try_join!(
-        audit_log_items(db, params.limit, params.offset, action, search_pattern,),
-        audit_log_count(db, action, search_pattern),
-        audit_log_actions(db),
+    let (items, total, actions) = sqlx::query_as::<_, (
+        sqlx::types::Json<Vec<AuditEvent>>,
+        i64,
+        Vec<String>,
+    )>(
+        "WITH matching AS NOT MATERIALIZED (
+             SELECT id, action, resource_type, resource_id, actor, created_at
+             FROM audit_log
+             WHERE ($1::text IS NULL OR action = $1)
+               AND ($2::text IS NULL
+                 OR action ILIKE $2 ESCAPE '\\'
+                 OR resource_type ILIKE $2 ESCAPE '\\'
+                 OR COALESCE(actor, '') ILIKE $2 ESCAPE '\\'
+                 OR COALESCE(resource_id::text, '') ILIKE $2 ESCAPE '\\')
+         ), page AS (
+             SELECT * FROM matching ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4
+         )
+         SELECT COALESCE(
+                    (SELECT jsonb_agg(page ORDER BY created_at DESC, id DESC) FROM page),
+                    '[]'::jsonb
+                ),
+                (SELECT count(*) FROM matching),
+                ARRAY(SELECT DISTINCT action FROM audit_log ORDER BY action)",
     )
+    .bind(params.action.as_deref())
+    .bind(params.search_pattern.as_deref())
+    .bind(i64::from(params.limit))
+    .bind(i64::from(params.offset))
+    .fetch_one(db)
+    .await
     .map_err(ApiError::internal)?;
 
     Ok(Json(AuditLogPage {
-        items,
+        items: items.0,
         total,
         limit: params.limit,
         offset: i64::from(params.offset),
         actions,
     }))
-}
-
-async fn audit_log_items(
-    db: &PgPool,
-    limit: u32,
-    offset: u32,
-    action: Option<&str>,
-    search_pattern: Option<&str>,
-) -> Result<Vec<AuditEvent>, sqlx::Error> {
-    sqlx::query_as::<_, AuditEvent>(
-        "SELECT id, action, resource_type, resource_id, actor, created_at \
-         FROM audit_log \
-         WHERE ($1::text IS NULL OR action = $1) \
-           AND ($2::text IS NULL \
-             OR action ILIKE $2 ESCAPE '\\' \
-             OR resource_type ILIKE $2 ESCAPE '\\' \
-             OR COALESCE(actor, '') ILIKE $2 ESCAPE '\\' \
-             OR COALESCE(resource_id::text, '') ILIKE $2 ESCAPE '\\') \
-         ORDER BY created_at DESC, id DESC \
-         LIMIT $3 OFFSET $4",
-    )
-    .bind(action)
-    .bind(search_pattern)
-    .bind(i64::from(limit))
-    .bind(i64::from(offset))
-    .fetch_all(db)
-    .await
-}
-
-async fn audit_log_count(
-    db: &PgPool,
-    action: Option<&str>,
-    search_pattern: Option<&str>,
-) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT count(*)::bigint FROM audit_log \
-         WHERE ($1::text IS NULL OR action = $1) \
-           AND ($2::text IS NULL \
-             OR action ILIKE $2 ESCAPE '\\' \
-             OR resource_type ILIKE $2 ESCAPE '\\' \
-             OR COALESCE(actor, '') ILIKE $2 ESCAPE '\\' \
-             OR COALESCE(resource_id::text, '') ILIKE $2 ESCAPE '\\')",
-    )
-    .bind(action)
-    .bind(search_pattern)
-    .fetch_one(db)
-    .await
-}
-
-async fn audit_log_actions(db: &PgPool) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar("SELECT DISTINCT action FROM audit_log ORDER BY action")
-        .fetch_all(db)
-        .await
 }
 
 pub(crate) async fn audit(

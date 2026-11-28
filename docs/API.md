@@ -1816,6 +1816,7 @@ GET списков раннеров, секретов, артефактов, о�
 | GET | `/audit-log/page` | Полный журнал с серверной пагинацией, поиском и action-фильтром |
 
 `GET /audit-log/page` сортирует события стабильно по `created_at DESC, id DESC`.
+Строки страницы, итог по фильтру и список действий читаются одним SQL-запросом.
 `action` сравнивается точно, а `q` выполняет case-insensitive literal substring
 search по raw-полям `action`, `resource_type`, `actor` и `resource_id`. Символы
 `%`, `_` и `\` в `q` не являются SQL wildcard. Endpoint требует maintainer role
