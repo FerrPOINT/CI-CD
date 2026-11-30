@@ -80,6 +80,7 @@ describe('PipelinesPage', () => {
     expect(label).toHaveAttribute('data-tone', tone)
     expect(label).toHaveAttribute('data-appearance', 'inline')
     expect(label.closest('a')).toHaveAttribute('href', `/pipelines/${pipeline(1).id}`)
+    expect(screen.getByText('baseUi.page 1 baseUi.of 1')).toBeVisible()
     expect(mocks.trigger).not.toHaveBeenCalled()
   })
   it('uses the exact total and jumps directly to the last server page', async () => {

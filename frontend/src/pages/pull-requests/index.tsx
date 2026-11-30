@@ -584,14 +584,13 @@ export function PullRequestsPage() {
             );
           }}
         </QueryState>
-        {pulls.first && (
+        {pulls.first && pulls.items.length > 0 && (
           <AdaptivePageNavigation
             className="shrink-0"
             {...pulls.navigation}
             label={t("pulls.pages")}
             previousLabel={t("pulls.previous")}
             nextLabel={t("pulls.next")}
-            hideSinglePage
           />
         )}
       </div>

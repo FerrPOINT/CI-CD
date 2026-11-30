@@ -472,10 +472,9 @@ export function EnvironmentsPage() {
               )}
             </QueryState>
           </div>
-          {environments.first && (
+          {environments.first && environments.items.length > 0 && (
             <AdaptivePageNavigation
               className="mt-auto pt-3"
-              hideSinglePage
               {...environments.navigation}
               label={t("environments.pages")}
               previousLabel={t("environments.previous")}
@@ -860,10 +859,9 @@ function DeploymentsSection({
             )}
           </QueryState>
         </div>
-        {deployments.first && (
+        {deployments.first && deployments.items.length > 0 && (
           <AdaptivePageNavigation
             className="mt-auto pt-3"
-            hideSinglePage
             {...deployments.navigation}
             label={t("deployments.pages")}
             previousLabel={t("deployments.previous")}

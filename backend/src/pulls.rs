@@ -398,7 +398,7 @@ pub struct DiffFile {
 }
 
 const MAX_CACHED_COMPARISONS: usize = 16;
-const MAX_COMPARISON_BYTES: usize = 2 * 1024 * 1024;
+const MAX_CACHED_COMPARISON_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(PartialEq, Eq)]
 struct DiffIdentity {
@@ -451,9 +451,25 @@ impl CompareFilesCache {
                 .sum::<usize>();
             Ok::<_, ApiError>(DiffIndex { files: Arc::from(files), bytes })
         }).await?;
-        if index.bytes > MAX_COMPARISON_BYTES {
-            self.entries.lock().expect("comparison cache lock")
-                .retain(|(_, entry)| !Arc::ptr_eq(entry, &slot));
+        let mut entries = self.entries.lock().expect("comparison cache lock");
+        if index.bytes > MAX_CACHED_COMPARISON_BYTES {
+            entries.retain(|(_, entry)| !Arc::ptr_eq(entry, &slot));
+        } else {
+            let mut bytes = entries
+                .iter()
+                .filter_map(|(_, entry)| entry.get().map(|index| index.bytes))
+                .sum::<usize>();
+            while bytes > MAX_CACHED_COMPARISON_BYTES {
+                let (position, size) = entries
+                    .iter()
+                    .enumerate()
+                    .find_map(|(position, (_, entry))| {
+                        entry.get().map(|index| (position, index.bytes))
+                    })
+                    .expect("positive comparison cache size");
+                entries.remove(position);
+                bytes -= size;
+            }
         }
         Ok(index.files.clone())
     }
@@ -2581,13 +2597,16 @@ mod tests {
         let load = || async {
             reads.fetch_add(1, Ordering::Relaxed);
             tokio::task::yield_now().await;
-            Ok(vec![DiffFile {
-                path: "file.txt".into(),
-                status: "M".into(),
-                additions: 1,
-                deletions: 0,
-                binary: false,
-            }])
+            let directory = "subdirectory/".repeat(9);
+            Ok((0..16_000)
+                .map(|index| DiffFile {
+                    path: format!("{directory}{index:05}.txt"),
+                    status: "M".into(),
+                    additions: 1,
+                    deletions: 0,
+                    binary: false,
+                })
+                .collect())
         };
         let repo = Path::new("first.git");
         let (summary, page) = tokio::join!(
@@ -2600,7 +2619,8 @@ mod tests {
             .unwrap();
         assert_eq!(reads.load(Ordering::Relaxed), 1);
         assert!(Arc::ptr_eq(&summary.unwrap(), &page.unwrap()));
-        assert_eq!(next[0].path, "file.txt");
+        assert_eq!(next.len(), 16_000);
+        assert!(next[8_000].path.ends_with("08000.txt"));
 
         cache
             .read_or_insert(repo, "base", "other", load())

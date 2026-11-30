@@ -362,10 +362,9 @@ export function SchedulesPage() {
               )}
             </QueryState>
           </div>
-          {list.first && (
+          {list.first && list.items.length > 0 && (
             <AdaptivePageNavigation
               className="mt-auto pt-3"
-              hideSinglePage
               {...list.navigation}
               label={t("schedules.pages")}
               previousLabel={t("schedules.previous")}

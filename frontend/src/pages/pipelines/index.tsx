@@ -225,7 +225,6 @@ export function PipelinesPage() {
               label={t("pipelines.title")}
               previousLabel={t("projects.previous")}
               nextLabel={t("projects.next")}
-              hideSinglePage
             />
           )}
       </div>

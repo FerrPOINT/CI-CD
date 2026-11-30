@@ -354,12 +354,11 @@ export function CatalogRepositoryPage() {
                   </ResourceList>
                 )}
               </div>
-              {pulls.first && (
+              {pulls.first && pulls.items.length > 0 && (
                 <AdaptivePageNavigation
                   className="shrink-0"
                   label={t("pulls.pages")}
                   {...pulls.navigation}
-                  hideSinglePage
                 />
               )}
             </div>

@@ -2065,7 +2065,7 @@ attempt directory. Wire API не меняется, новый SDLC receipt endpo
 | GET | `/repos/{repo}/refs?limit=&offset=&search=&kind=` | `items` и точный `total` после поиска и фильтра по типу ссылки |
 | GET | `/repos/{repo}/commits?branch=&limit=&offset=` | Порция `items` и точный `total` истории выбранной ревизии |
 | GET | `/repos/{repo}/compare?from=&to=` | Merge-base, SHA сравниваемого коммита, количество файлов, суммарные добавления и удаления, признак текстовых изменений и unified patch до 512 КиБ с признаком усечения |
-| GET | `/repos/{repo}/compare/files?base=&head=&limit=&offset=` | `{items,total}` с изменёнными файлами для точных SHA `merge_base` и `head` из сравнения. Сводка и страницы переиспользуют список файлов из ограниченного кэша сравнения |
+| GET | `/repos/{repo}/compare/files?base=&head=&limit=&offset=` | `{items,total}` с изменёнными файлами для точных SHA `merge_base` и `head` из сравнения. Сводка и страницы переиспользуют список файлов из кэша с общим бюджетом 32 МиБ и максимумом 16 сравнений |
 | GET | `/repos/{repo}/pulls?limit=&offset=&status=&search=` | Страница pull requests по имени репозитория |
 | GET | `/catalog/repositories/{id}/pulls?limit=&offset=&status=&search=` | Та же страница по идентификатору репозитория в каталоге |
 | POST | `/repos/{repo}/pulls` | Создание pull request |

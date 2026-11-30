@@ -392,10 +392,9 @@ export function SecretsPage() {
               )}
             </QueryState>
           </div>
-          {list.first && (
+          {list.first && list.items.length > 0 && (
             <AdaptivePageNavigation
               className="mt-auto pt-3"
-              hideSinglePage
               {...list.navigation}
               label={t("secrets.pages")}
               previousLabel={t("secrets.previous")}

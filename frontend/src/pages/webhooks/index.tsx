@@ -323,8 +323,8 @@ export function WebhooksPage() {
             )}
           </QueryState>
           </div>
-          {webhooksQuery.first && (
-            <AdaptivePageNavigation className="shrink-0" hideSinglePage
+          {webhooksQuery.first && webhooksQuery.items.length > 0 && (
+            <AdaptivePageNavigation className="shrink-0"
               label={t("webhooks.title")} previousLabel={t("common.previous")}
               nextLabel={t("common.next")} {...webhooksQuery.navigation} />
           )}
@@ -675,14 +675,13 @@ function DeliveryHistorySection() {
         }}
       </QueryState>
       </div>
-      {deliveries.first && (
+      {deliveries.first && deliveries.items.length > 0 && (
         <AdaptivePageNavigation
           className="shrink-0"
           {...deliveries.navigation}
           label={t("deliveries.pages")}
           previousLabel={t("deliveries.previous")}
           nextLabel={t("deliveries.next")}
-          hideSinglePage
         />
       )}
       </div>
@@ -1116,8 +1115,8 @@ function NotificationHistorySection() {
           </Notice>
         )}
       </div>
-        {eventsQuery.first && (
-          <AdaptivePageNavigation className="shrink-0" hideSinglePage
+        {eventsQuery.first && eventsQuery.items.length > 0 && (
+          <AdaptivePageNavigation className="shrink-0"
             {...eventsQuery.navigation} label={t("notifications.eventsPages")}
             previousLabel={t("common.previous")} nextLabel={t("common.next")} />
         )}
