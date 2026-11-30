@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { queryOptions, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { writeProjectCatalogSelection, type ViewSelection } from '@pdlc/ui/lib'
 import { api } from './client'
 import type { components } from './schema'
@@ -6,7 +6,9 @@ import type { components } from './schema'
 import type { SpaceViewCatalogQuery, ViewCatalogQuery } from '@pdlc/ui/ui'
 type ViewProjectPage = components['schemas']['ViewProjectPage']
 type PlatformSpacePage = components['schemas']['VisibleSpaceCatalogV2']
-type WorkspacePage = components['schemas']['WorkspaceSpacePage']
+
+export const projectReference = (project: components['schemas']['ProjectRef']) =>
+  project.tracker_instance_id + '/' + project.project_id
 
 function catalogQuery(query: ViewCatalogQuery, name: 'q' | 'search', selection: ViewSelection) {
   const params = new URLSearchParams({
@@ -19,7 +21,7 @@ function catalogQuery(query: ViewCatalogQuery, name: 'q' | 'search', selection: 
 
 export const viewProjectOptions = (page?: ViewProjectPage) =>
   page?.items.map(({ project, name, key }) => ({
-    value: project.tracker_instance_id + '/' + project.project_id,
+    value: projectReference(project),
     label: name,
     detail: key,
     projectKey: key,
@@ -29,13 +31,17 @@ export function readViewProjects(query: ViewCatalogQuery, view: ViewSelection, s
   return api<ViewProjectPage>('/view-projects?' + catalogQuery(query, 'q', view), { signal })
 }
 
-export function useViewProjects(query: ViewCatalogQuery, view: ViewSelection | null) {
-  return useQuery({
+function viewProjectsQuery(query: ViewCatalogQuery, view: ViewSelection | null) {
+  return queryOptions({
     queryKey: ['view-projects', query, view],
     enabled: view !== null,
     retry: false,
     queryFn: ({ signal }) => readViewProjects(query, view!, signal),
   })
+}
+
+export function useViewProjects(query: ViewCatalogQuery, view: ViewSelection | null) {
+  return useQuery(viewProjectsQuery(query, view))
 }
 
 export function useViewSpaces(query: SpaceViewCatalogQuery, enabled = true) {
@@ -49,15 +55,18 @@ export function useViewSpaces(query: SpaceViewCatalogQuery, enabled = true) {
   })
 }
 
-export function useWorkspaceNavigationPage(query: ViewCatalogQuery, view: ViewSelection | null) {
-  return useQuery({
-    queryKey: ['view-spaces', query, view],
+export function useProjectNavigation(view: ViewSelection | null) {
+  const client = useQueryClient()
+  return useInfiniteQuery({
+    queryKey: ['project-navigation', view],
     enabled: view !== null,
     retry: false,
-    queryFn: ({ signal }) => {
-      const params = catalogQuery(query, 'search', view!)
-      params.set('include_metrics', 'false')
-      return api<WorkspacePage>('/workspace-spaces?' + params, { signal })
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
+      client.fetchQuery(viewProjectsQuery({ limit: 10, offset: pageParam, q: '' }, view)),
+    getNextPageParam: ({ total, items }, _pages, offset) => {
+      const next = offset + items.length
+      return next > offset && next < total ? next : undefined
     },
   })
 }

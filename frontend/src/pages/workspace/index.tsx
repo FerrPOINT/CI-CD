@@ -18,7 +18,7 @@ import {
 } from "@pdlc/ui/ui";
 import { transportViewSelection, withNamespaceLocation } from "@pdlc/ui/lib";
 import { useViewSearch } from "@pdlc/ui/lib";
-import { useWorkspace, workspaceKey, workspacePath } from "@/api/workspaces";
+import { useWorkspace, workspaceKey, workspacePath, workspaceSections } from "@/api/workspaces";
 import { api } from "@/api/client";
 import type { components } from "@/api/schema";
 import { useNamespaceRef } from "@/widgets/namespace-context";
@@ -59,14 +59,6 @@ export function WorkspacePage() {
       <ErrorState message={"Пространство недоступно: " + project.error.message} />
     );
   const data = project.data;
-  const sections = [
-    ["", "Обзор"],
-    ["repositories", "Репозитории"],
-    ["syncs", "Синхронизации"],
-    ["pipelines", "Пайплайны"],
-    ["deployments", "Деплои"],
-    ["development-workspaces", "Рабочие окружения"],
-  ];
   return (
     <div className="space-y-5">
       <TextLink asChild>
@@ -91,7 +83,7 @@ export function WorkspacePage() {
       />
       <WorkspaceLinks space={data} />
       <SectionNavigation aria-label="Разделы пространства">
-        {sections.map(([path, label]) => (
+        {workspaceSections.map(([path, label]) => (
           <SectionNavigationItem asChild active={section === path} key={path}>
             <Link
               key={path}

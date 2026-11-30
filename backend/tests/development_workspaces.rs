@@ -32,6 +32,49 @@ struct Fixture {
     other_actor: Uuid,
 }
 
+#[tokio::test]
+async fn workspace_list_filters_tracker_project_pairs_before_pagination() {
+    let f = Fixture::new().await;
+    let first = (Uuid::new_v4(), Uuid::new_v4());
+    let second = (Uuid::new_v4(), Uuid::new_v4());
+    for (workspace, (tracker, project)) in [(f.workspace, first), (f.other_workspace, second)] {
+        sqlx::query(
+            "UPDATE development_workspaces SET tracker_instance_id=$2, tracker_project_id=$3 WHERE id=$1",
+        )
+        .bind(workspace)
+        .bind(tracker)
+        .bind(project)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    }
+
+    let all = store::list(&f.pool, f.project, None, 1, 0).await.unwrap();
+    assert_eq!((all.0.len(), all.1), (1, 2));
+    let selected = store::list(&f.pool, f.project, Some(&[second]), 1, 0)
+        .await
+        .unwrap();
+    assert_eq!(selected.1, 1);
+    assert_eq!(selected.0[0].id, f.other_workspace);
+    let beyond = store::list(&f.pool, f.project, Some(&[second]), 1, 1)
+        .await
+        .unwrap();
+    assert_eq!((beyond.0.len(), beyond.1), (0, 1));
+    let crossed = store::list(
+        &f.pool,
+        f.project,
+        Some(&[(first.0, second.1), (second.0, first.1)]),
+        10,
+        0,
+    )
+    .await
+    .unwrap();
+    assert_eq!((crossed.0.len(), crossed.1), (0, 0));
+    let none = store::list(&f.pool, f.project, Some(&[]), 10, 0).await.unwrap();
+    assert_eq!((none.0.len(), none.1), (0, 0));
+    f.close().await;
+}
+
 async fn http(
     app: &axum::Router,
     method: &str,

@@ -13,6 +13,24 @@ export const workspaceKey = (ref: NamespaceLocation) =>
   `${ref.registry_instance_id}/${ref.namespace_id}`;
 export const workspacePath = (ref: NamespaceLocation, section = "") =>
   `/workspaces/${workspaceKey(ref)}${section ? "/" + section : ""}`;
+
+export const workspaceSections = [
+  ['', 'Обзор'],
+  ['repositories', 'Репозитории'],
+  ['syncs', 'Синхронизации'],
+  ['pipelines', 'Пайплайны'],
+  ['deployments', 'Деплои'],
+  ['development-workspaces', 'Рабочие окружения'],
+] as const
+
+export function readWorkspaceSection(value: string | undefined) {
+  return workspaceSections.find(([section]) => section === (value ?? ''))?.[0]
+}
+
+export function projectSpacesPath(section = '') {
+  return `/spaces/${section || 'overview'}`
+}
+
 export function useWorkspace(ref: NamespaceLocation | null) {
   return useQuery({
     queryKey: ["workspace", ref?.registry_instance_id, ref?.namespace_id],

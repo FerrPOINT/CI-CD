@@ -103,6 +103,22 @@ impl Page {
     }
 }
 
+#[derive(Deserialize, utoipa::IntoParams)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceProjectPage {
+    limit: Option<i64>,
+    offset: Option<i64>,
+    view_projects: Option<String>,
+}
+
+impl WorkspaceProjectPage {
+    fn scope(self) -> Result<(i64, i64, Option<Vec<ProjectRef>>), ApiError> {
+        let (limit, offset) = Page { limit: self.limit, offset: self.offset }.bounds()?;
+        let view = crate::workspace_spaces::parse_view_selection(None, self.view_projects)?;
+        Ok((limit, offset, view.projects))
+    }
+}
+
 pub(crate) fn error(error: store::Error) -> ApiError {
     match error {
         store::Error::Conflict(message) => ApiError::conflict(message),
@@ -289,16 +305,22 @@ pub fn routes() -> Router<Arc<AppState>> {
         ))
 }
 
-#[utoipa::path(get,path="/api/v1/projects/{project_id}/development-workspaces",params(("project_id"=Uuid,Path),Page),responses((status=200,body=DevelopmentWorkspacePage)),tag="development-workspaces")]
+#[utoipa::path(get,path="/api/v1/projects/{project_id}/development-workspaces",params(("project_id"=Uuid,Path),WorkspaceProjectPage),responses((status=200,body=DevelopmentWorkspacePage)),tag="development-workspaces")]
 pub(crate) async fn list(
     State(state): State<Arc<AppState>>,
     Path(project): Path<Uuid>,
-    Query(page): Query<Page>,
+    Query(page): Query<WorkspaceProjectPage>,
     Extension(identity): Extension<VerifiedRequestIdentity>,
 ) -> Result<Json<DevelopmentWorkspacePage>, ApiError> {
     principal_access(&identity, false)?;
-    let (limit, offset) = page.bounds()?;
-    let (items, total) = store::list(pool(&state)?, project, limit, offset)
+    let (limit, offset, selected) = page.scope()?;
+    let selected = selected.map(|projects| {
+        projects
+            .into_iter()
+            .map(|item| (item.tracker_instance_id, item.project_id))
+            .collect::<Vec<_>>()
+    });
+    let (items, total) = store::list(pool(&state)?, project, selected.as_deref(), limit, offset)
         .await
         .map_err(error)?;
     Ok(Json(DevelopmentWorkspacePage { items, total }))
@@ -331,11 +353,11 @@ pub(crate) async fn profiles(
     }))
 }
 
-#[utoipa::path(get,path="/api/v1/projects/{project_id}/development-workspace-tracker-projects",params(("project_id"=Uuid,Path),Page),responses((status=200,body=WorkspaceTrackerProjectPage)),tag="development-workspaces")]
+#[utoipa::path(get,path="/api/v1/projects/{project_id}/development-workspace-tracker-projects",params(("project_id"=Uuid,Path),WorkspaceProjectPage),responses((status=200,body=WorkspaceTrackerProjectPage)),tag="development-workspaces")]
 pub(crate) async fn registration_projects(
     State(state): State<Arc<AppState>>,
     Path(project): Path<Uuid>,
-    Query(page): Query<Page>,
+    Query(page): Query<WorkspaceProjectPage>,
     Extension(identity): Extension<VerifiedRequestIdentity>,
 ) -> Result<axum::response::Response, ApiError> {
     use axum::response::IntoResponse;
@@ -343,7 +365,7 @@ pub(crate) async fn registration_projects(
     if machine::principal(&identity) || !can_maintain(pool(&state)?, &identity, project).await? {
         return Err(ApiError::forbidden());
     }
-    let (limit, offset) = page.bounds()?;
+    let (limit, offset, selected) = page.scope()?;
     let offset = u32::try_from(offset).map_err(|_| ApiError::bad_request("invalid_page"))?;
     let repository = configuration_repository(&state, project).await?;
     let space = workspace_space(pool(&state)?, repository).await?;
@@ -359,7 +381,7 @@ pub(crate) async fn registration_projects(
         return Err(ApiError::forbidden());
     }
     let result = tracker::registration_projects(
-        space, actor, admission.policy_revision, limit as u32, offset,
+        space, selected, actor, admission.policy_revision, limit as u32, offset,
     ).await?;
     let page = WorkspaceTrackerProjectPage {
         items: result.projects.into_iter().map(|item| WorkspaceTrackerProject {

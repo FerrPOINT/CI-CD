@@ -252,7 +252,7 @@ it.each(["configuration", "repository", "list"] as const)(
         ? keys.configuration(configuration)
         : boundary === "repository"
           ? keys.repository(repository)
-          : keys.list(configuration);
+          : keys.list(configuration, "");
     await act(async () => {
       await cache.invalidateQueries({ queryKey });
     });
@@ -283,13 +283,24 @@ it("shows the named session owner and opens its real Tracker task", async () => 
       },
     }),
   );
-  mount(undefined, `/?workspace_configuration=${configuration}&development_workspace=${id}&view_projects=none`);
+  const project = new URLSearchParams({ view_projects: workspace.tracker_instance_id + "/" + workspace.tracker_project_id });
+  mount(undefined, `/?workspace_configuration=${configuration}&development_workspace=${id}&${project}`);
   const task = await screen.findByRole("link", { name: "DEV-7" });
   expect(task).toHaveAttribute(
     "href",
-    "https://platform.example.invalid/tracker/issues/DEV-7?view_projects=none",
+    "https://platform.example.invalid/tracker/issues/DEV-7?" + project,
   );
   expect(screen.getByText(/Владелец: session-developer/)).toBeVisible();
+  expect(service.list).toHaveBeenCalledWith(configuration, expect.any(Number), 0, "&" + project, expect.any(AbortSignal));
+});
+
+it("withholds workspace details and actions for another Tracker project on the same configuration", async () => {
+  const selection = new URLSearchParams({ view_projects: workspace.tracker_instance_id + "/" + repository });
+  vi.mocked(service.list).mockResolvedValue({ items: [], total: 0 });
+  mount(undefined, `/?workspace_configuration=${configuration}&development_workspace=${id}&${selection}`);
+  expect(await screen.findByText("Окружение не входит в выбранный проект и конфигурацию.")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Включить" })).not.toBeInTheDocument();
+  expect(service.operations).not.toHaveBeenCalled();
 });
 
 it("hides cached registration controls when profile access is revoked", async () => {
@@ -544,6 +555,7 @@ it("keeps a return action when a paged workspace catalog shrinks", async () => {
     configuration,
     4,
     4,
+    "",
     expect.any(AbortSignal),
   );
   const previous = within(
@@ -556,6 +568,7 @@ it("keeps a return action when a paged workspace catalog shrinks", async () => {
       configuration,
       expect.any(Number),
       0,
+      "",
       expect.any(AbortSignal),
     ),
   );

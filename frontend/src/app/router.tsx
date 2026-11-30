@@ -171,6 +171,7 @@ export const appRoutes = [
               },
               { path: "/", element: withSuspense(<DashboardPage />) },
               { path: "/spaces", element: withSuspense(<SpacesPage />) },
+              { path: "/spaces/:section", element: withSuspense(<SpacesPage />) },
               {
                 path: "/delivery-configs/:projectId/pipelines",
                 element: withSuspense(

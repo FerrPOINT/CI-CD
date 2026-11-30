@@ -282,13 +282,14 @@ pub(crate) async fn require_project(space: &SpaceRef, project: ProjectRef) -> Re
 
 pub(super) async fn registration_projects(
     space: SpaceRef,
+    projects: Option<Vec<ProjectRef>>,
     actor: SpaceReadDelegation,
     policy_revision: i64,
     limit: u32,
     offset: u32,
 ) -> Result<ProjectSpaceContextBatch, ApiError> {
     project_contexts(ProjectContextSelector::Catalog {
-        selection: ViewSelection { spaces: Some(vec![space]), projects: None },
+        selection: ViewSelection { spaces: Some(vec![space]), projects },
         limit,
         offset,
         all_matching_spaces: false,

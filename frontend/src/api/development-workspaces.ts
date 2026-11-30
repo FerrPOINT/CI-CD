@@ -1,6 +1,6 @@
 import { api } from "./client";
 import type { components } from "./schema";
-import type { NamespaceLocation } from "@pdlc/ui/lib";
+import { transportViewSelection, type NamespaceLocation } from "@pdlc/ui/lib";
 
 export type DevelopmentWorkspace =
   components["schemas"]["DevelopmentWorkspace"];
@@ -19,6 +19,7 @@ export const developmentWorkspaceKeys = {
     ref: NamespaceLocation | null,
     search: string,
     offset: number,
+    view: string,
   ) =>
     [
       "development-workspace-configurations",
@@ -26,17 +27,18 @@ export const developmentWorkspaceKeys = {
       ref?.namespace_id,
       search,
       offset,
+      view,
     ] as const,
   configuration: (id: string) =>
     ["development-workspace-configuration", id] as const,
   repository: (id: string) => ["development-workspace-repository", id] as const,
-  list: (project: string) =>
-    ["development-workspaces", project] as const,
+  list: (project: string, projects: string) =>
+    ["development-workspaces", project, projects] as const,
   detail: (id: string) => ["development-workspace", id] as const,
   targets: (project: string) =>
     ["development-workspace-targets", project] as const,
-  trackerProjects: (project: string, offset: number) =>
-    ["development-workspace-tracker-projects", project, offset] as const,
+  trackerProjects: (project: string, offset: number, projects: string) =>
+    ["development-workspace-tracker-projects", project, offset, projects] as const,
   operations: (id: string) => ["development-workspace-operations", id] as const,
 };
 export const developmentWorkspaces = {
@@ -44,10 +46,14 @@ export const developmentWorkspaces = {
     ref: NamespaceLocation,
     search: string,
     offset: number,
+    view: string,
     signal?: AbortSignal,
   ) =>
     api<components["schemas"]["ConfigPage"]>(
-      `/delivery-configurations?managed=true&registry_instance_id=${encodeURIComponent(ref.registry_instance_id)}&namespace_id=${encodeURIComponent(ref.namespace_id)}&limit=20&offset=${offset}&search=${encodeURIComponent(search)}`,
+      transportViewSelection(
+        `/delivery-configurations?managed=true&registry_instance_id=${encodeURIComponent(ref.registry_instance_id)}&namespace_id=${encodeURIComponent(ref.namespace_id)}&limit=20&offset=${offset}&search=${encodeURIComponent(search)}`,
+        view,
+      ),
       { signal },
     ),
   configuration: (id: string, signal?: AbortSignal) =>
@@ -60,9 +66,9 @@ export const developmentWorkspaces = {
       `/catalog/repositories/${encodeURIComponent(id)}`,
       { signal },
     ),
-  list: (project: string, limit: number, offset: number, signal: AbortSignal) =>
+  list: (project: string, limit: number, offset: number, projects: string, signal: AbortSignal) =>
     api<components["schemas"]["DevelopmentWorkspacePage"]>(
-      `/projects/${encodeURIComponent(project)}/development-workspaces?limit=${limit}&offset=${offset}`,
+      `/projects/${encodeURIComponent(project)}/development-workspaces?limit=${limit}&offset=${offset}${projects}`,
       { signal },
     ),
   targets: (project: string, signal?: AbortSignal) =>
@@ -70,9 +76,9 @@ export const developmentWorkspaces = {
       `/projects/${encodeURIComponent(project)}/development-workspace-profiles`,
       { signal },
     ),
-  trackerProjects: (project: string, offset: number, signal?: AbortSignal) =>
+  trackerProjects: (project: string, offset: number, projects: string, signal?: AbortSignal) =>
     api<components["schemas"]["WorkspaceTrackerProjectPage"]>(
-      `/projects/${encodeURIComponent(project)}/development-workspace-tracker-projects?limit=20&offset=${offset}`,
+      `/projects/${encodeURIComponent(project)}/development-workspace-tracker-projects?limit=20&offset=${offset}${projects}`,
       { signal },
     ),
   detail: (id: string, signal?: AbortSignal) =>
