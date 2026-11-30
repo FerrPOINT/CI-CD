@@ -56,6 +56,10 @@ receipt возвращается как `result.state:"unknown"` с
 проверки и original-key async lifecycle. [Контракт и recovery](DEVELOPMENT_WORKSPACES.md).
 `GET /api/v1/projects/{project_id}/development-workspace-tracker-projects`
 возвращает страницы проектов Tracker для регистрации в пространстве репозитория.
+`GET /api/v1/projects/{project_id}/development-workspaces` возвращает окружения
+CI-конфигурации. Оба списка применяют `view_projects` до подсчёта и пагинации.
+Фильтр принимает пары UUID экземпляра Tracker и проекта через `/`, разделённые
+запятыми, или `none`. При отсутствии фильтра действуют обычные права на ресурс.
 `POST /api/v1/projects/{project_id}/development-workspaces` требует точный
 `tracker_project` (`tracker_instance_id`, `project_id`). Повтор регистрации
 проверяет ту же привязку и исходный идентификатор операции.

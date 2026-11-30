@@ -135,17 +135,32 @@ pub async fn operation(pool: &PgPool, workspace: Uuid, id: Uuid) -> Result<Opera
 pub async fn list(
     pool: &PgPool,
     project: Uuid,
+    selected: Option<&[(Uuid, Uuid)]>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<Workspace>, i64), Error> {
     let mut tx = crate::read_snapshot(pool).await?;
+    let (trackers, projects) = selected
+        .map(|pairs| pairs.iter().copied().unzip::<_, _, Vec<_>, Vec<_>>())
+        .unzip();
+    let scope = "FROM development_workspaces WHERE project_id=$1
+        AND ($2::uuid[] IS NULL OR (tracker_instance_id, tracker_project_id)
+            IN (SELECT * FROM unnest($2::uuid[], $3::uuid[])))";
     let total =
-        sqlx::query_scalar("SELECT count(*) FROM development_workspaces WHERE project_id=$1")
+        sqlx::query_scalar(&format!("SELECT count(*) {scope}"))
             .bind(project)
+            .bind(trackers.as_deref())
+            .bind(projects.as_deref())
             .fetch_one(&mut *tx)
             .await?;
-    let items = sqlx::query_as("SELECT * FROM development_workspaces WHERE project_id=$1 ORDER BY created_at,id LIMIT $2 OFFSET $3")
-        .bind(project).bind(limit).bind(offset).fetch_all(&mut *tx).await?;
+    let items = sqlx::query_as(&format!("SELECT * {scope} ORDER BY created_at,id LIMIT $4 OFFSET $5"))
+        .bind(project)
+        .bind(trackers.as_deref())
+        .bind(projects.as_deref())
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok((items, total))
 }

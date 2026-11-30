@@ -14,10 +14,7 @@ import {
 
 import { ForgeViewSelection } from "./view-selection-header";
 import { transportViewSelection } from "@pdlc/ui/lib";
-import {
-  useProjectDisclosures,
-  WorkspaceNavigation,
-} from "./workspace-navigation";
+import { ProjectNavigation } from "./project-navigation";
 import { NavLink, Outlet, useLocation } from "react-router";
 import {
   Cpu,
@@ -35,7 +32,6 @@ import { useAuth } from "@/shared/auth/auth-provider";
 type NavigationListProps = {
   onNavigate?: () => void;
   compact?: boolean;
-  disclosures: ReturnType<typeof useProjectDisclosures>;
   utilities: ReturnType<typeof useSidebarDisclosure>;
   utilityActive: boolean;
 };
@@ -43,7 +39,6 @@ type NavigationListProps = {
 function NavigationList({
   onNavigate,
   compact = false,
-  disclosures,
   utilities,
   utilityActive,
 }: NavigationListProps) {
@@ -92,8 +87,7 @@ function NavigationList({
       {links(
         navItems.filter((item) => canAdmin || item.to !== "/repository-syncs"),
       )}
-      <WorkspaceNavigation
-        {...disclosures}
+      <ProjectNavigation
         compact={compact}
         onNavigate={onNavigate}
       />
@@ -115,7 +109,6 @@ export function AppShell() {
   const { session, logout } = useAuth();
   const { t } = useTranslation();
   const location = useLocation();
-  const disclosures = useProjectDisclosures();
   const utilityActive = [
     "/runners",
     "/audit-log",
@@ -147,7 +140,6 @@ export function AppShell() {
         <NavigationList
           utilities={utilities}
           utilityActive={utilityActive}
-          disclosures={disclosures}
           compact={compact}
           onNavigate={onNavigate}
         />
