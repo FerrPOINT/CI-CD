@@ -15,7 +15,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { PlatformServicesProvider } from "@pdlc/ui/lib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SpacesPage } from "./index";
@@ -39,7 +39,12 @@ function project(index: number) {
     latest_status: null,
   };
 }
-function mount() {
+function Destination() {
+  const { pathname, search } = useLocation();
+  return <output>{pathname + search}</output>;
+}
+
+function mount(path = "/spaces?view_projects=none") {
   vi.stubGlobal(
     "fetch",
     vi.fn(() =>
@@ -67,8 +72,11 @@ function mount() {
       }
     >
       <PlatformServicesProvider catalogUrl="https://admin.own.test/api/v1/runtime/services">
-        <MemoryRouter initialEntries={["/spaces?view_projects=none"]}>
-          <SpacesPage />
+        <MemoryRouter initialEntries={[path]}>
+          <Routes>
+            <Route path="/spaces/:section?" element={<SpacesPage />} />
+            <Route path="/workspaces/:registry/:namespace/*" element={<Destination />} />
+          </Routes>
         </MemoryRouter>
       </PlatformServicesProvider>
     </QueryClientProvider>,
@@ -86,6 +94,29 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe("shared workspace catalog", () => {
+  it("opens a single linked space in the requested section with the project selection", async () => {
+    vi.mocked(api).mockResolvedValue({ items: [project(1)], total: 1 });
+    const selection = new URLSearchParams({ view_projects: registry + "/" + namespaces[0] });
+    mount("/spaces/deployments?" + selection);
+    expect(await screen.findByText(
+      `/workspaces/${registry}/${namespaces[1]}/deployments?${selection}`,
+    )).toBeVisible();
+    expect(vi.mocked(api).mock.calls[0]?.[0]).toContain(selection.toString());
+  });
+
+  it("lets the user choose between linked spaces without losing the requested section", async () => {
+    vi.mocked(api).mockResolvedValue({ items: [project(0), project(1)], total: 2 });
+    const selection = new URLSearchParams({ view_projects: registry + "/" + namespaces[0] });
+    mount("/spaces/repositories?" + selection);
+    const links = await screen.findAllByRole("link", { name: /Same name/ });
+    expect(links).toHaveLength(2);
+    fireEvent.click(links[1]);
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      `/workspaces/${registry}/${namespaces[1]}/repositories?`,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(selection.toString());
+  });
+
   it("uses slugs and stable SpaceRef routes for equally named spaces", async () => {
     accessActor.role = "admin";
     accessActor.applications = ["ci-cd", "task-tracker"];
