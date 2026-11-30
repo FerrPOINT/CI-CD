@@ -8637,6 +8637,7 @@ export interface operations {
             query?: {
                 limit?: number | null;
                 offset?: number | null;
+                view_projects?: string | null;
             };
             header?: never;
             path: {
@@ -8661,6 +8662,7 @@ export interface operations {
             query?: {
                 limit?: number | null;
                 offset?: number | null;
+                view_projects?: string | null;
             };
             header?: never;
             path: {

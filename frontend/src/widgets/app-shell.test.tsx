@@ -270,18 +270,19 @@ describe("AppShell navigation", () => {
     ).toHaveAttribute("href", "/");
     expect(container.querySelector("aside")).not.toContainElement(header);
     expect(container.querySelector("aside")).not.toHaveTextContent("admin");
-    expect(await screen.findByRole("navigation", { name: "Пространства" })).toBeInTheDocument();
+    expect(await screen.findByRole("navigation", { name: "Проекты" })).toBeInTheDocument();
     expect(workspaceRequest).toHaveBeenCalledWith(
       expect.stringMatching(/^\/view-spaces\?limit=10&offset=0&q=$/),
       { signal: expect.any(AbortSignal) },
     );
     expect(workspaceRequest).toHaveBeenCalledWith(
-      expect.stringMatching(/^\/workspace-spaces\?.*include_metrics=false$/),
+      expect.stringMatching(/^\/view-projects\?limit=10&offset=0&q=$/),
       { signal: expect.any(AbortSignal) },
     );
-    for (const endpoint of ["/view-spaces?", "/workspace-spaces?"]) {
+    for (const endpoint of ["/view-spaces?", "/view-projects?"]) {
       expect(workspaceRequest.mock.calls.filter(([path]) => path.startsWith(endpoint))).toHaveLength(1);
     }
+    expect(workspaceRequest.mock.calls.some(([path]) => path.startsWith("/workspace-spaces?"))).toBe(false);
   });
 
   it("keeps a long identity outside header layout and closes the account menu with Escape", () => {

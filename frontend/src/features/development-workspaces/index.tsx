@@ -21,8 +21,9 @@ import {
   NamespaceLink as Link,
   usePlatformServices,
 } from "@pdlc/ui/ui";
-import { transportViewSelection, useViewSearch, type NamespaceLocation } from "@pdlc/ui/lib";
+import { readViewSelection, transportViewSelection, useViewSearch, type NamespaceLocation } from "@pdlc/ui/lib";
 import { ApiError } from "@/api/client";
+import { projectReference } from "@/api/view-catalog";
 import {
   developmentWorkspaces as service,
   developmentWorkspaceKeys as keys,
@@ -64,6 +65,11 @@ const active = (state?: string) =>
 
 export function DevelopmentWorkspacesPage({ namespace: ref }: { namespace: NamespaceLocation }) {
   const [params, setParams] = useSearchParams();
+  const view = useViewSearch();
+  const selection = readViewSelection(view);
+  const selectedProjects = selection.ok ? selection.selection.projects : [];
+  const projects = new URLSearchParams(view).get("view_projects");
+  const projectFilter = projects === null ? "" : `&${new URLSearchParams({ view_projects: projects })}`;
   const project = params.get("workspace_configuration") ?? "";
   const selected = params.get("development_workspace") ?? "";
   const offset = Math.max(
@@ -73,9 +79,9 @@ export function DevelopmentWorkspacesPage({ namespace: ref }: { namespace: Names
   const [search, setSearch] = useState("");
   const [configOffset, setConfigOffset] = useState(0);
   const configurations = useQuery({
-    queryKey: keys.configurations(ref, search, configOffset),
+    queryKey: keys.configurations(ref, search, configOffset, view),
     queryFn: ({ signal }) =>
-      service.configurations(ref, search, configOffset, signal),
+      service.configurations(ref, search, configOffset, view, signal),
   });
   const onlyConfigurationId =
     !search &&
@@ -110,6 +116,8 @@ export function DevelopmentWorkspacesPage({ namespace: ref }: { namespace: Names
     retry: false,
   });
   const correctProject =
+    selection.ok &&
+    selectedProjects?.length !== 0 &&
     !configuration.isError &&
     !repository.isError &&
     repository.data?.namespace?.namespace_id === ref.namespace_id &&
@@ -120,12 +128,12 @@ export function DevelopmentWorkspacesPage({ namespace: ref }: { namespace: Names
     minHeight,
     ...list
   } = useOffsetResults({
-    key: keys.list(project),
+    key: keys.list(project, projectFilter),
     anchor: offset,
     rowHeight: 171,
     measureRows: true,
     enabled: !!project && correctProject,
-    load: (limit, at, signal) => service.list(project, limit, at, signal),
+    load: (limit, at, signal) => service.list(project, limit, at, projectFilter, signal),
     refetchInterval: 10000,
     onOffsetChange: (value, replace) =>
       select("development_workspace_offset", value ? String(value) : "", replace),
@@ -197,8 +205,9 @@ export function DevelopmentWorkspacesPage({ namespace: ref }: { namespace: Names
         )}
       {project && correctProject && (
         <Registration
-          key={project}
+          key={project + projectFilter}
           project={project}
+          projectFilter={projectFilter}
           onRegistered={(id) => select("development_workspace", id)}
         />
       )}
@@ -276,7 +285,7 @@ export function DevelopmentWorkspacesPage({ namespace: ref }: { namespace: Names
         </div>
       )}
       {selected && correctProject && !list.unavailable && (
-        <WorkspaceCard key={selected} id={selected} configuration={project} />
+        <WorkspaceCard key={selected} id={selected} configuration={project} selectedProjects={selectedProjects} />
       )}
     </section>
   );
@@ -284,9 +293,11 @@ export function DevelopmentWorkspacesPage({ namespace: ref }: { namespace: Names
 
 function Registration({
   project,
+  projectFilter,
   onRegistered,
 }: {
   project: string;
+  projectFilter: string;
   onRegistered: (id: string) => void;
 }) {
   const cache = useQueryClient();
@@ -300,10 +311,10 @@ function Registration({
     useState<WorkspaceTrackerProject>();
   const [projectOffset, setProjectOffset] = useState(0);
   const projects = useQuery({
-    queryKey: keys.trackerProjects(project, projectOffset),
+    queryKey: keys.trackerProjects(project, projectOffset, projectFilter),
     enabled: targets.data?.can_register === true,
     queryFn: ({ signal }) =>
-      service.trackerProjects(project, projectOffset, signal),
+      service.trackerProjects(project, projectOffset, projectFilter, signal),
     retry: false,
   });
   const [name, setName] = useState("");
@@ -453,9 +464,11 @@ function Registration({
 function WorkspaceCard({
   id,
   configuration,
+  selectedProjects,
 }: {
   id: string;
   configuration: string;
+  selectedProjects: readonly string[] | null;
 }) {
   const { services } = usePlatformServices();
   const view = useViewSearch();
@@ -467,8 +480,15 @@ function WorkspaceCard({
     refetchInterval: (query) =>
       active(query.state.data?.latest_operation?.state) ? 3000 : 15000,
   });
+  const currentWorkspace = detail.data?.workspace;
+  const inScope = currentWorkspace?.project_id === configuration &&
+    (selectedProjects === null || selectedProjects.includes(projectReference({
+      tracker_instance_id: currentWorkspace.tracker_instance_id,
+      project_id: currentWorkspace.tracker_project_id,
+    })));
   const history = useQuery({
     queryKey: keys.operations(id),
+    enabled: inScope,
     queryFn: ({ signal }) => service.operations(id, signal),
     retry: false,
     refetchInterval: 10000,
@@ -483,8 +503,8 @@ function WorkspaceCard({
   );
   if (detail.isPending) return <LoadingState message="Загружаем карточку…" />;
   if (detail.isError) return <ErrorState message={message(detail.error)} />;
-  if (detail.data.workspace.project_id !== configuration)
-    return <ErrorState message="Окружение принадлежит другой конфигурации." />;
+  if (!inScope)
+    return <ErrorState message="Окружение не входит в выбранный проект и конфигурацию." />;
   const data = detail.data,
     workspace = data.workspace,
     session = data.session,

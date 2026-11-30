@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Navigate, useParams } from "react-router";
 import {
   Button,
   ResourceListDescription,
@@ -15,16 +16,26 @@ import {
   LoadingState,
   ErrorState,
 } from "@pdlc/ui/ui";
-import { transportViewSelection, useViewSearch, withNamespaceLocation } from "@pdlc/ui/lib";
+import { readViewSelection, transportViewSelection, useViewSearch, withNamespaceLocation } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
 import type { components } from "@/api/schema";
-import { workspaceKey, workspaceLocation, workspacePath } from "@/api/workspaces";
+import { readWorkspaceSection, workspaceKey, workspaceLocation, workspacePath } from "@/api/workspaces";
 import { useOffsetResults } from "@/shared/lib/offset-results";
 import { WorkspaceLinks } from "@/widgets/workspace-links";
 export function SpacesPage() {
+  const { section } = useParams();
+  const view = useViewSearch();
+  const selected = readViewSelection(view);
+  const target = readWorkspaceSection(section === "overview" ? "" : section);
+  if (section && (target === undefined || !selected.ok || selected.selection.projects?.length !== 1)) {
+    return <ErrorState message="Некорректная ссылка на раздел проекта." />;
+  }
+  return <SpaceCatalog key={section ? view : "spaces"} section={section ? target : undefined} view={view} />;
+}
+
+function SpaceCatalog({ section, view }: { section?: string; view: string }) {
   const { t } = useTranslation();
   const [search, setSearch] = useState("");
-  const view = useViewSearch();
   const [page, setPage] = useState({ view, offset: 0 });
   const setOffset = (offset: number) => setPage({ view, offset });
   const { ref: resultsRef, minHeight, ...catalog } = useOffsetResults({
@@ -50,10 +61,14 @@ export function SpacesPage() {
       };
     },
   });
+  if (section !== undefined && catalog.total === 1 && !search && catalog.items.length === 1) {
+    const ref = workspaceLocation(catalog.items[0]);
+    return <Navigate replace to={transportViewSelection(workspacePath(ref, section), view)} />;
+  }
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Пространства"
+        title={section === undefined ? "Пространства" : "Пространства проекта"}
         actions={
           <>
             <WorkspaceLinks />
@@ -99,7 +114,7 @@ export function SpacesPage() {
                       <Link
                         className="flex min-w-0 flex-1 flex-wrap items-center gap-3"
                         to={withNamespaceLocation(
-                          workspacePath(workspaceLocation(space)),
+                          workspacePath(workspaceLocation(space), section),
                           workspaceLocation(space),
                         )}
                       >
@@ -160,7 +175,9 @@ export function SpacesPage() {
               </ul>
             </ResourceList>
             {catalog.items.length === 0 && (
-              <EmptyState message="В каталоге Forge пока нет пространств." />
+              <EmptyState message={section === undefined
+                ? "В каталоге Forge пока нет пространств."
+                : "Нет доступных пространств проекта."} />
             )}
           </>
         )}

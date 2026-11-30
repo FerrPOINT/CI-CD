@@ -3662,6 +3662,13 @@ paths:
           - integer
           - 'null'
           format: int64
+      - name: view_projects
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       responses:
         '200':
           description: ''
@@ -3697,6 +3704,13 @@ paths:
           - integer
           - 'null'
           format: int64
+      - name: view_projects
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       responses:
         '200':
           description: ''
