@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PullComments } from "./comments";
@@ -11,7 +11,10 @@ vi.mock("@/api/client", async (original) => ({ ...await original<typeof import("
 const base = "a".repeat(40), head = "b".repeat(40);
 function show(repositoryId = "repo-id", number = 3) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<QueryClientProvider client={client}><PullComments repositoryId={repositoryId} number={number} repo="group/repo" /></QueryClientProvider>);
+  const view = render(<QueryClientProvider client={client}><PullComments repositoryId={repositoryId} number={number} repo="group/repo" /></QueryClientProvider>);
+  const composer = screen.queryByRole("button", { name: "Новое замечание" });
+  if (composer) fireEvent.click(composer);
+  return view;
 }
 beforeEach(() => {
   sessionStorage.clear(); actor.subject = "reviewer-one";
@@ -20,7 +23,7 @@ beforeEach(() => {
   request.mockImplementation(async (url: string, init?: RequestInit) => {
     if (init?.method === "POST") return { ...JSON.parse(init.body as string), id: "new-comment" };
     if (url.endsWith("/review-context")) return { base_sha: base, head_sha: head, merge_base: base };
-    return [];
+    return { items: [], total: 0 };
   });
 });
 
@@ -33,7 +36,7 @@ describe("PR comments", () => {
         saved = { ...JSON.parse(init.body as string), id: "accepted" };
         throw new ApiError({ kind: status === "network" ? "network" : "api", status: status === "network" ? 0 : status, message: "Unknown outcome" });
       }
-      if (url.includes("operation_id=")) return [saved];
+      if (url.includes("operation_id=")) return { items: [saved], total: 1 };
       return normal(url, init);
     });
     const view = show();
@@ -82,7 +85,7 @@ describe("PR comments", () => {
         submitted = JSON.parse(init.body as string);
         throw new ApiError({ kind: "api", status: 408, message: "Timeout" });
       }
-      if (url.includes("operation_id=")) return [{ ...submitted, body: "Different finding" }];
+      if (url.includes("operation_id=")) return { items: [{ ...submitted, body: "Different finding" }], total: 1 };
       return normal(url, init);
     });
     show();
@@ -171,9 +174,9 @@ describe("PR comments", () => {
   it("retains a deleted-line anchor and marks a comment on an older revision", async () => {
     const normal = request.getMockImplementation()!;
     request.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (url.includes("/comments?")) return [{ id: "old", operation_id: "op", body: "Deleted check",
+      if (url.includes("/comments?")) return { total: 1, items: [{ id: "old", operation_id: "op", body: "Deleted check",
         severity: "P1", author: "Reviewer", created_at: "2026-11-08T10:00:00Z",
-        base_sha: base, head_sha: "c".repeat(40), anchor: { path: "src/auth.rs", side: "old", line: 17 } }];
+        base_sha: base, head_sha: "c".repeat(40), anchor: { path: "src/auth.rs", side: "old", line: 17 } }] };
       return normal(url, init);
     });
     show();
@@ -190,18 +193,56 @@ describe("PR comments", () => {
     expect(downloadPatch).toHaveBeenCalledWith("repo-id", 3, base, head);
   });
 
-  it("reads every page of CI for the pinned SHA without executing a check", async () => {
+  it("reads the requested CI page for the pinned SHA without executing a check", async () => {
+    const rows = Array.from({ length: 101 }, (_, i) => ({
+      pipeline_id: i === 100 ? "last-check" : `check-${i}`,
+      commit_sha: head,
+      status: i === 100 ? "failed" : "success",
+    }));
     const normal = request.getMockImplementation()!;
     request.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (url.includes("/checks?")) return url.includes("offset=100")
-        ? [{ pipeline_id: "last-check", commit_sha: head, status: "failed" }]
-        : Array.from({ length: 100 }, (_, i) => ({ pipeline_id: `check-${i}`, commit_sha: head, status: "success" }));
+      if (url.includes("/checks?")) {
+        const params = new URL(url, "http://forge.test").searchParams;
+        const offset = Number(params.get("offset"));
+        return { total: rows.length, items: rows.slice(offset, offset + Number(params.get("limit"))) };
+      }
       return normal(url, init);
     });
     show();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Проверки" }), { button: 0, ctrlKey: false });
+    const pagination = await screen.findByRole("navigation", { name: "Страницы проверок" });
+    const pageButtons = within(pagination).getAllByRole("button", { name: /^(Page|Страница) \d+$/ });
+    expect(pageButtons.length).toBeGreaterThan(1);
+    expect(screen.queryByRole("link", { name: "Проверка last-che" })).toBeNull();
+    expect(request.mock.calls.filter(([url]) => url.includes("/checks?")).every(([url]) => url.endsWith("offset=0"))).toBe(true);
+    fireEvent.click(pageButtons.at(-1)!);
     expect(await screen.findByRole("link", { name: "Проверка last-che" })).toHaveAttribute("href", "/pipelines/last-check");
     expect(request.mock.calls.filter(([url]) => url.includes("/checks?")).every(([url]) => url.includes(`head_sha=${head}`))).toBe(true);
     expect(request.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
   });
 
+  it("preserves the comment draft across direct page navigation", async () => {
+    const rows = Array.from({ length: 31 }, (_, i) => ({
+      id: String(i), body: `Finding ${i}`, base_sha: base, head_sha: head,
+      created_at: "2026-11-08T10:00:00Z", severity: "note",
+    }));
+    const normal = request.getMockImplementation()!;
+    request.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.includes("/comments?")) {
+        const params = new URL(url, "http://forge.test").searchParams;
+        const offset = Number(params.get("offset"));
+        return { total: rows.length, items: rows.slice(offset, offset + Number(params.get("limit"))) };
+      }
+      return normal(url, init);
+    });
+    show();
+    expect(await screen.findByText("Finding 0")).toBeVisible();
+    const draft = screen.getByRole("textbox", { name: /Замечание/ });
+    fireEvent.change(draft, { target: { value: "New draft" } });
+    const pagination = screen.getByRole("navigation", { name: "Страницы замечаний" });
+    fireEvent.click(within(pagination).getAllByRole("button", { name: /^(Page|Страница) \d+$/ }).at(-1)!);
+    expect(await screen.findByText("Finding 30")).toBeVisible();
+    expect(draft).toHaveValue("New draft");
+    expect(screen.queryByText("Finding 0")).toBeNull();
+  });
 });

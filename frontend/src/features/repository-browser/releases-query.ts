@@ -1,46 +1,51 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
-import type { operations } from "@/api/schema";
+import type { components } from "@/api/schema";
+import { useOffsetResults } from "@/shared/lib/offset-results";
 
-export type Release =
-  operations["get_release"]["responses"][200]["content"]["application/json"];
-type CreateRelease =
-  operations["create_release"]["requestBody"]["content"]["application/json"];
+export type Release = components['schemas']['Release'];
+const releaseKey = (repo: string) => ['releases', repo] as const;
 
-function releaseKey(repo: string) {
-  return ["releases", repo] as const;
+export function useReleasePages(
+  repo: string,
+  anchor: number,
+  onOffsetChange: (offset: number) => void,
+) {
+  return useOffsetResults({
+    key: releaseKey(repo),
+    anchor,
+    onOffsetChange,
+    rowHeight: 84,
+    measureRows: true,
+    load: (limit, offset, signal) =>
+      api<components['schemas']['ReleasePage']>(
+        `/repos/${encodeURIComponent(repo)}/releases?limit=${limit}&offset=${offset}`,
+        { signal },
+      ),
+  })
 }
 
-function releasePath(repo: string) {
-  return `/repos/${encodeURIComponent(repo)}/releases`;
-}
-
-export function useReleases(repo: string) {
-  return useQuery({
-    queryKey: releaseKey(repo),
-    queryFn: () => api<Release[]>(releasePath(repo)),
-    enabled: Boolean(repo),
-  });
-}
-
-export function useCreateRelease(repo: string) {
-  const client = useQueryClient();
+export function useSaveRelease(repo: string, editingTag: string | null) {
+  const qc = useQueryClient()
   return useMutation({
-    mutationFn: (input: CreateRelease) => api<Release>(releasePath(repo), {
-      method: "POST",
-      body: JSON.stringify(input),
-    }),
-    onSuccess: () => client.invalidateQueries({ queryKey: releaseKey(repo) }),
-  });
+    mutationFn: ({ tag_name, ...metadata }: components['schemas']['CreateRelease']) => {
+      const path = `/repos/${encodeURIComponent(repo)}/releases`
+      return editingTag === null
+        ? api<Release>(path, { method: 'POST', body: JSON.stringify({ tag_name, ...metadata }) })
+        : api<Release>(`${path}/${encodeURIComponent(editingTag)}`, {
+            method: 'PUT',
+            body: JSON.stringify(metadata),
+          })
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: releaseKey(repo) }),
+  })
 }
 
-export function useDeleteRelease(repo: string) {
-  const client = useQueryClient();
+export function useDeleteRelease(repo: string | undefined) {
+  const qc = useQueryClient()
   return useMutation({
-    mutationFn: (tag: string) => api<{ deleted: string }>(
-      `${releasePath(repo)}/${encodeURIComponent(tag)}`,
-      { method: "DELETE" },
-    ),
-    onSuccess: () => client.invalidateQueries({ queryKey: releaseKey(repo) }),
-  });
+    mutationFn: (tag: string) =>
+      api<{ deleted: string }>(`/repos/${encodeURIComponent(repo ?? '')}/releases/${encodeURIComponent(tag)}`, { method: 'DELETE' }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: releaseKey(repo ?? '') }),
+  })
 }

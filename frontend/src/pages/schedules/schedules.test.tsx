@@ -19,7 +19,7 @@ function renderSchedulesPage(requests: string[]) {
     const url = typeof input === 'string' ? input : input.toString()
     requests.push(`${init?.method ?? 'GET'} ${url}`)
     if (new URL(url, 'https://fixture.invalid').pathname === `/api/v1/projects/${projectId}/schedules`) {
-      return json([
+      return json({ items: [
         {
           id: '33333333-3333-4333-8333-333333333333',
           project_id: projectId,
@@ -42,7 +42,7 @@ function renderSchedulesPage(requests: string[]) {
           last_fire_error: 'cron must have five fields',
           created_at: '2026-08-30T10:00:00Z',
         },
-      ])
+      ], total: 2 })
     }
     return Promise.resolve(new Response('not found', { status: 404 }))
   }))
@@ -89,6 +89,6 @@ describe('SchedulesPage', () => {
     fireEvent.click(screen.getByText('schedules.errorPaused'))
     expect(screen.getByText('cron must have five fields')).toBeVisible()
     expect(screen.getByRole('button', { name: /schedules.editFor bad cron/ })).toHaveClass('h-10', 'w-10')
-    expect(requests).toContain(`GET /api/v1/projects/${projectId}/schedules?limit=7&offset=0&q=`)
+    expect(requests).toContain(`GET /api/v1/projects/${projectId}/schedules?limit=6&offset=0&q=`)
   })
 })

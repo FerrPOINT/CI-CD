@@ -25,7 +25,7 @@ pub(crate) async fn list(
     offset: i64,
     search: &str,
     status: Option<&str>,
-) -> Result<Vec<Runner>, InventoryError> {
+) -> Result<(Vec<Runner>, i64), InventoryError> {
     if status.is_some_and(|value| !matches!(value, "online" | "offline" | "paused")) {
         return Err(InventoryError::Invalid("invalid list status"));
     }

@@ -1,3 +1,4 @@
+import { sessionRevision } from '@/api/auth'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import type { PropsWithChildren } from 'react'
@@ -37,7 +38,7 @@ it.each([1, 10])('refreshes only the cursor after the newest log with %i pages c
     await act(async () => { await result.current.fetchNextPage() })
   }
   await waitFor(() => expect(result.current.data?.pages).toHaveLength(pageCount))
-  const refresh = { queryKey: ['logs', 'job', 'attempt', 'page', '', 'updates'], exact: true }
+  const refresh = { queryKey: ['logs', 'job', 'attempt', 'page', '', sessionRevision(), 'updates'], exact: true }
   await waitFor(() => expect(client.isFetching(refresh)).toBe(0))
   request.mockClear()
   newest++
@@ -83,7 +84,7 @@ it('reads every final page while preserving the loaded history', async () => {
   await waitFor(() => expect(client.isFetching()).toBe(0))
   request.mockClear()
   newest = 550
-  const refresh = { queryKey: ['logs', 'job', 'attempt', 'page', '', 'updates'], exact: true }
+  const refresh = { queryKey: ['logs', 'job', 'attempt', 'page', '', sessionRevision(), 'updates'], exact: true }
   await act(async () => { await client.refetchQueries(refresh) })
   await waitFor(() => expect(result.current.data?.pages[0].items.at(-1)?.sequence).toBe(300))
   expect(request).toHaveBeenCalledTimes(1)

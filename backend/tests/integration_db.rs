@@ -325,7 +325,7 @@ async fn manual_runner_inventory_registers_lists_and_deletes_without_heartbeat_a
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let listed = response_json(response).await;
-    let unchanged = listed
+    let unchanged = listed["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -391,7 +391,8 @@ async fn runner_list_applies_search_and_status_before_limit_and_offset() {
         ).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let body = response_json(response).await;
-        let items = body.as_array().unwrap();
+        assert_eq!(body["total"], 2);
+        let items = body["items"].as_array().unwrap();
         assert_eq!(items.len(), usize::from(expected.is_some()));
         assert_eq!(items.first().and_then(|row| row["name"].as_str()), expected);
     }
@@ -4227,8 +4228,9 @@ async fn artifact_retention_expires_download_and_purges_file() {
     assert_eq!(response.status(), StatusCode::OK);
     let listed = response_json(response).await;
     let artifact_id_text = artifact_id.to_string();
-    assert_eq!(listed[0]["id"].as_str(), Some(artifact_id_text.as_str()));
-    assert!(listed[0]["purged_at"].as_str().is_some());
+    assert_eq!(listed["total"], 1);
+    assert_eq!(listed["items"][0]["id"].as_str(), Some(artifact_id_text.as_str()));
+    assert!(listed["items"][0]["purged_at"].as_str().is_some());
 
     fixture_cleanup::projects(&pool).await;
     let _ = std::fs::remove_dir_all(&artifact_root);
@@ -4502,7 +4504,7 @@ async fn job_retry_preserves_attempt_logs_and_appends_to_new_attempt() {
         .clone()
         .oneshot(
             Request::get(format!(
-                "/api/v1/jobs/{job_id}/attempts/{first_attempt_id}/logs"
+                "/api/v1/jobs/{job_id}/attempts/{first_attempt_id}/logs/page"
             ))
             .body(Body::empty())
             .unwrap(),
@@ -4511,20 +4513,23 @@ async fn job_retry_preserves_attempt_logs_and_appends_to_new_attempt() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let old_logs = response_json(response).await;
-    assert_eq!(old_logs.as_array().unwrap().len(), 1);
-    assert_eq!(old_logs[0]["message"], "old failure");
+    assert_eq!(old_logs["total"], 1);
+    assert_eq!(old_logs["items"].as_array().unwrap().len(), 1);
+    assert_eq!(old_logs["items"][0]["message"], "old failure");
 
     let response = app
         .clone()
         .oneshot(
-            Request::get(format!("/api/v1/jobs/{job_id}/logs"))
+            Request::get(format!("/api/v1/jobs/{job_id}/logs/page"))
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert!(response_json(response).await.as_array().unwrap().is_empty());
+    let newest_logs = response_json(response).await;
+    assert_eq!(newest_logs["total"], 0);
+    assert!(newest_logs["items"].as_array().unwrap().is_empty());
 
     let response = app
         .oneshot(
@@ -7681,11 +7686,7 @@ async fn webhook_pages_keep_project_scope_and_stable_order() {
     expected.sort_unstable_by(|a, b| b.cmp(a));
 
     let app = authenticated_app(pool).await;
-    for (offset, expected_ids, has_next) in [
-        (0, &expected[..2], true),
-        (2, &expected[2..], false),
-        (4, &expected[..0], false),
-    ] {
+    for (offset, expected_ids) in [(0, &expected[..2]), (2, &expected[2..]), (4, &expected[..0])] {
         let response = app
             .clone()
             .oneshot(
@@ -7697,7 +7698,7 @@ async fn webhook_pages_keep_project_scope_and_stable_order() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let page = response_json(response).await;
-        assert_eq!(page["hasNext"], has_next);
+        assert_eq!(page["total"], 3);
         let items = page["items"].as_array().unwrap();
         assert_eq!(items.len(), expected_ids.len());
         for (item, id) in items.iter().zip(expected_ids) {
@@ -7783,8 +7784,10 @@ async fn in_app_notification_events_are_fanned_out_and_delivered() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let events = response_json(response).await;
-    assert_eq!(events.as_array().unwrap().len(), 1);
+    let page = response_json(response).await;
+    assert_eq!(page["total"], 1);
+    let events = page["items"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
     assert_eq!(events[0]["event_id"], event_id.to_string());
     assert_eq!(events[0]["channel"], "in_app");
     assert_eq!(events[0]["target"], "dashboard");
@@ -7800,14 +7803,20 @@ async fn in_app_notification_events_are_fanned_out_and_delivered() {
         .bind(next_pipeline).bind(project_id).execute(&pool).await.unwrap();
     let newer = cicd::outbox::emit_pipeline_event(&pool, project_id, next_pipeline, "pipeline.failed", "failed")
         .await.unwrap();
-    for (offset, expected) in [newer, event_id].into_iter().enumerate() {
+    for (offset, expected) in [Some(newer), Some(event_id), None].into_iter().enumerate() {
         let response = app.clone().oneshot(Request::get(format!(
             "/api/v1/projects/{project_id}/notification-events?limit=1&offset={offset}"
         )).body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let events = response_json(response).await;
-        assert_eq!(events.as_array().unwrap().len(), 1);
-        assert_eq!(events[0]["event_id"], expected.to_string());
+        let page = response_json(response).await;
+        assert_eq!(page["total"], 2);
+        let events = page["items"].as_array().unwrap();
+        if let Some(expected) = expected {
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0]["event_id"], expected.to_string());
+        } else {
+            assert!(events.is_empty());
+        }
     }
     fixture_cleanup::projects(&pool).await;
 }
@@ -8147,8 +8156,10 @@ async fn failed_outbox_delivery_records_attempt_and_can_be_requeued() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let deliveries = response_json(response).await;
-    assert_eq!(deliveries.as_array().unwrap().len(), 1);
+    let page = response_json(response).await;
+    assert_eq!(page["total"], 1);
+    let deliveries = page["items"].as_array().unwrap();
+    assert_eq!(deliveries.len(), 1);
     assert_eq!(deliveries[0]["id"], message_id.to_string());
     assert_eq!(deliveries[0]["status"], "failed");
     assert_eq!(deliveries[0]["attempts"], cicd::outbox::MAX_ATTEMPTS);
@@ -8158,7 +8169,7 @@ async fn failed_outbox_delivery_records_attempt_and_can_be_requeued() {
         .clone()
         .oneshot(
             Request::get(format!(
-                "/api/v1/projects/{project_id}/outbox-deliveries/page?status=failed&channel=notification&limit=1&offset=0"
+                "/api/v1/projects/{project_id}/outbox-deliveries?status=failed&channel=notification&limit=1&offset=1"
             ))
             .body(Body::empty())
             .unwrap(),
@@ -8168,11 +8179,7 @@ async fn failed_outbox_delivery_records_attempt_and_can_be_requeued() {
     assert_eq!(page.status(), StatusCode::OK);
     let page = response_json(page).await;
     assert_eq!(page["total"], 1);
-    assert_eq!(page["limit"], 1);
-    assert_eq!(page["offset"], 0);
-    assert_eq!(page["items"].as_array().unwrap().len(), 1);
-    assert_eq!(page["items"][0]["id"], message_id.to_string());
-    assert_eq!(page["items"][0]["status"], "failed");
+    assert!(page["items"].as_array().unwrap().is_empty());
 
     let detail = app
         .clone()
@@ -8237,14 +8244,15 @@ async fn failed_outbox_delivery_records_attempt_and_can_be_requeued() {
         .unwrap();
     assert_eq!(pending.status(), StatusCode::OK);
     let pending = response_json(pending).await;
-    assert_eq!(pending.as_array().unwrap().len(), 1);
-    assert_eq!(pending[0]["id"], replay_id.to_string());
+    assert_eq!(pending["total"], 1);
+    assert_eq!(pending["items"].as_array().unwrap().len(), 1);
+    assert_eq!(pending["items"][0]["id"], replay_id.to_string());
 
     let second_page = app
         .clone()
         .oneshot(
             Request::get(format!(
-                "/api/v1/projects/{project_id}/outbox-deliveries/page?limit=1&offset=1"
+                "/api/v1/projects/{project_id}/outbox-deliveries?limit=1&offset=1"
             ))
             .body(Body::empty())
             .unwrap(),
@@ -9234,6 +9242,157 @@ async fn project_dispatch_limit_defers_work_beyond_cap() {
 }
 
 #[tokio::test]
+async fn audit_migration_preserves_populated_production_baseline() {
+    let catalog = cicd::migrations().await.unwrap();
+    let prior = migration_catalog_subset(&catalog, 123);
+    let (pool, admin, schema) = migration_catalog_empty_pool().await;
+    prior.run(&pool).await.unwrap();
+    let audit_id: i64 = sqlx::query_scalar(
+        "INSERT INTO audit_log (action, resource_type) VALUES ('audit.upgrade', 'fixture') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let heap: i64 = sqlx::query_scalar("SELECT pg_relation_filenode('audit_log'::regclass)::bigint")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    catalog.run(&pool).await.unwrap();
+    let preserved: (String, bool, bool, i64) = sqlx::query_as(
+        "SELECT action, inserted_xid = '0'::xid8, inserted_epoch = '-infinity',
+                pg_relation_filenode('audit_log'::regclass)::bigint
+         FROM audit_log WHERE id = $1",
+    )
+    .bind(audit_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(preserved, ("audit.upgrade".into(), true, true, heap));
+    migration_catalog_cleanup(pool, admin, schema).await;
+}
+
+#[tokio::test]
+async fn audit_cursor_continues_through_original_rows_during_repeated_writes() {
+    let pool = test_pool().await;
+    let marker = format!("audit-cursor-{}", Uuid::new_v4().simple());
+    // Reserve an earlier audit ID in a subtransaction that commits after page one.
+    let mut delayed = pool.begin().await.unwrap();
+    sqlx::query("SAVEPOINT delayed_audit")
+        .execute(&mut *delayed)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO audit_log (action, resource_type, actor, created_at)
+         VALUES ('audit.cursor', 'fixture', $1, TIMESTAMPTZ '2025-01-02')",
+    )
+    .bind(format!("{marker}-delayed"))
+    .execute(&mut *delayed)
+    .await
+    .unwrap();
+    sqlx::query("RELEASE SAVEPOINT delayed_audit")
+        .execute(&mut *delayed)
+        .await
+        .unwrap();
+    let mut delayed = Some(delayed);
+    sqlx::query(
+        "INSERT INTO audit_log (action, resource_type, actor, created_at)
+         SELECT 'audit.cursor', 'fixture', $1 || '-' || n, TIMESTAMPTZ '2026-01-01'
+         FROM generate_series(1, 7) AS n ORDER BY n",
+    )
+    .bind(&marker)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE audit_log SET inserted_epoch = '-infinity', inserted_xid = '18446744073709551615'
+         WHERE actor = $1",
+    )
+    .bind(format!("{marker}-1"))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = authenticated_app(pool.clone()).await;
+    let mut cursor = None::<String>;
+    let mut actors = Vec::new();
+    for (page_index, expected_count) in [2, 2, 2, 1].into_iter().enumerate() {
+        let mut path = format!("/api/v1/audit-log/page?limit=2&q={marker}");
+        if let Some(cursor) = &cursor {
+            if let Some(delayed) = delayed.take() {
+                delayed.commit().await.unwrap();
+            }
+            sqlx::query(
+                "INSERT INTO audit_log (action, resource_type, actor, created_at)
+                 VALUES ('audit.cursor', 'fixture', $1, TIMESTAMPTZ '2025-01-01')",
+            )
+            .bind(format!("{marker}-new-{page_index}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+            path.push_str(&format!("&cursor={cursor}"));
+        }
+        let page = app
+            .clone()
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+        let body = response_json(page).await;
+        if page_index == 0 {
+            assert_eq!(body["total"], 7);
+            assert!(
+                body["actions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|action| action == "audit.cursor")
+            );
+        } else {
+            assert!(body.get("total").is_none());
+            assert!(body.get("actions").is_none());
+        }
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(items.len(), expected_count);
+        actors.extend(
+            items
+                .iter()
+                .map(|event| event["actor"].as_str().unwrap().to_owned()),
+        );
+        cursor = body["next_cursor"].as_str().map(str::to_owned);
+        assert_eq!(cursor.is_some(), page_index < 3);
+        if page_index == 0 {
+            let (_, rest) = cursor.as_deref().unwrap().split_once(':').unwrap();
+            let stale = app
+                .clone()
+                .oneshot(
+                    Request::get(format!("/api/v1/audit-log/page?limit=2&q={marker}&cursor=1:{rest}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(stale.status(), StatusCode::BAD_REQUEST);
+        }
+    }
+    assert_eq!(
+        actors,
+        (1..=7)
+            .rev()
+            .map(|n| format!("{marker}-{n}"))
+            .collect::<Vec<_>>(),
+    );
+    let refreshed = app
+        .oneshot(
+            Request::get(format!("/api/v1/audit-log/page?limit=2&q={marker}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(refreshed.status(), StatusCode::OK);
+    assert_eq!(response_json(refreshed).await["total"], 11);
+}
+
+#[tokio::test]
 async fn audit_log_page_reads_beyond_legacy_limit_and_applies_filters() {
     let pool = test_pool().await;
     let marker = format!("audit-page-{}", Uuid::new_v4().simple());
@@ -9323,6 +9482,22 @@ async fn audit_log_page_reads_beyond_legacy_limit_and_applies_filters() {
             .iter()
             .all(|event| event["action"] == "audit.page.even")
     );
+
+    let past_end = app
+        .clone()
+        .oneshot(
+            Request::get(format!(
+                "/api/v1/audit-log/page?limit=3&offset=102&action=audit.page.even&q={marker}"
+            ))
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(past_end.status(), StatusCode::OK);
+    let past_end = response_json(past_end).await;
+    assert_eq!(past_end["total"], 102);
+    assert!(past_end["items"].as_array().unwrap().is_empty());
 
     let invalid = app
         .oneshot(
@@ -9883,6 +10058,165 @@ async fn tenants_crud_and_project_scoping() {
 }
 
 #[tokio::test]
+async fn repository_release_pages_preserve_tag_uniqueness() {
+    let pool = test_pool().await;
+    let repository = format!("releases-{}", Uuid::new_v4().simple());
+    let neighbor = format!("releases-{}", Uuid::new_v4().simple());
+    for name in [&repository, &neighbor] {
+        sqlx::query("INSERT INTO repositories (id, name) VALUES ($1, $2)")
+            .bind(Uuid::new_v4())
+            .bind(name)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    for (repo, n) in [(&repository, 1), (&repository, 2), (&repository, 3), (&neighbor, 1)] {
+        sqlx::query(
+            "INSERT INTO releases (id,repository_name,tag_name,name,created_at) \
+             VALUES ($1,$2,$3,$3,now()+$4::integer*interval '1 second')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(repo)
+        .bind(format!("v{n}"))
+        .bind(n)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let app = authenticated_app(pool).await;
+    let releases = format!("/api/v1/repos/{repository}/releases");
+    for (offset, expected) in [(0, Some("v3")), (2, Some("v1")), (3, None)] {
+        let response = app
+            .clone()
+            .oneshot(Request::get(format!("{releases}?limit=1&offset={offset}"))
+                .body(Body::empty()).unwrap())
+            .await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = response_json(response).await;
+        assert_eq!(page["total"], 3);
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(items.len(), usize::from(expected.is_some()));
+        assert_eq!(items.first().and_then(|item| item["tag_name"].as_str()), expected);
+    }
+
+    let duplicate = app.clone().oneshot(
+        Request::post(&releases)
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"tag_name":" v1 ","name":"Unexpected replacement"}"#))
+            .unwrap(),
+    ).await.unwrap();
+    assert_eq!(duplicate.status(), StatusCode::CONFLICT);
+    assert_eq!(response_json(duplicate).await["error"]["message"], "release_tag_already_exists");
+    let unchanged = app.clone().oneshot(Request::get(format!("{releases}/v1"))
+        .body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response_json(unchanged).await["name"], "v1");
+
+    for (tag, expected) in [("v1", StatusCode::OK), ("missing", StatusCode::NOT_FOUND)] {
+        let response = app.clone().oneshot(
+            Request::put(format!("{releases}/{tag}"))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"name":"Updated metadata"}"#))
+                .unwrap(),
+        ).await.unwrap();
+        assert_eq!(response.status(), expected);
+        if expected == StatusCode::OK {
+            let updated = response_json(response).await;
+            assert_eq!(updated["name"], "Updated metadata");
+            assert_eq!(updated["tag_name"], "v1");
+        }
+    }
+}
+
+#[tokio::test]
+async fn pull_review_pages_count_selected_pull_head_and_author() {
+    let pool = test_pool().await;
+    let (root, project, worktree, _) = pipeline_recipe_project(
+        &pool,
+        "version: 1\njobs:\n  build:\n    commands: [echo build]\n",
+    )
+    .await;
+    let (repository, storage): (Uuid, String) = sqlx::query_as(
+        "SELECT r.id,r.storage_name FROM repository_catalog r JOIN projects p ON p.repository_id=r.id WHERE p.id=$1",
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let head = tokio::process::Command::new("git")
+        .current_dir(&worktree)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .await
+        .unwrap();
+    assert!(head.status.success());
+    let head = std::str::from_utf8(&head.stdout).unwrap().trim();
+    let other_head = "e".repeat(40);
+    let pull = pull_fixture::insert(&pool, &storage, 1, "Review", ("main", "main"), "open", "fixture").await;
+    let neighbor = pull_fixture::insert(&pool, &storage, 2, "Neighbor", ("main", "main"), "open", "fixture").await;
+    let author: Uuid = sqlx::query_scalar("SELECT created_by_user_id FROM pull_task_links WHERE pull_request_id=$1")
+        .bind(pull)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let operation = Uuid::new_v4();
+    for (pull_id, count) in [(pull, 3), (neighbor, 1)] {
+        for number in 1..=count {
+            sqlx::query(
+                "INSERT INTO pull_comments(id,pull_request_id,author_id,operation_id,base_sha,head_sha,severity,body) \
+                 VALUES($1,$2,$3,$4,$5,$5,'note',$6)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(pull_id)
+            .bind(author)
+            .bind(if number == 1 { operation } else { Uuid::new_v4() })
+            .bind(head)
+            .bind(format!("Comment {number}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    }
+    for (commit, count) in [(head, 3), (other_head.as_str(), 1)] {
+        for _ in 0..count {
+            sqlx::query(
+                "INSERT INTO pipelines(id,project_id,git_ref,commit_sha,status) VALUES($1,$2,'main',$3,'success')",
+            )
+            .bind(Uuid::now_v7())
+            .bind(project)
+            .bind(commit)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    }
+    let app = authenticated_app_with_git(
+        pool,
+        cicd::git_host::GitConfig { root: root.path().into(), ..Default::default() },
+    )
+    .await;
+    let read = |path: String| {
+        let app = app.clone();
+        async move { app.oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap() }
+    };
+    let route = format!("/api/v1/catalog/repositories/{repository}/pulls/1");
+    for list in [format!("{route}/comments?"), format!("{route}/checks?head_sha={head}&")] {
+        for (offset, expected) in [(0, 2), (2, 1), (4, 0)] {
+            let response = read(format!("{list}limit=2&offset={offset}")).await;
+            assert_eq!(response.status(), StatusCode::OK, "{list}");
+            let page = response_json(response).await;
+            assert_eq!(page["total"], 3);
+            assert_eq!(page["items"].as_array().unwrap().len(), expected);
+        }
+        assert_eq!(read(format!("{list}limit=101")).await.status(), StatusCode::BAD_REQUEST);
+    }
+    let foreign_readback = read(format!("{route}/comments?operation_id={operation}")).await;
+    assert_eq!(foreign_readback.status(), StatusCode::OK);
+    assert_eq!(response_json(foreign_readback).await, serde_json::json!({"items": [], "total": 0}));
+    let stale = read(format!("{route}/checks?head_sha={other_head}")).await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
 async fn pull_requests_are_paged_filtered_and_readable_by_number() {
     let pool = test_pool().await;
     let repository_name = format!("pulls-{}", Uuid::new_v4().simple());
@@ -9913,7 +10247,7 @@ async fn pull_requests_are_paged_filtered_and_readable_by_number() {
     }
 
     let app = authenticated_app(pool).await;
-    let legacy = app
+    let default_page = app
         .clone()
         .oneshot(
             Request::get(format!("/api/v1/repos/{repository_name}/pulls"))
@@ -9922,14 +10256,16 @@ async fn pull_requests_are_paged_filtered_and_readable_by_number() {
         )
         .await
         .unwrap();
-    assert_eq!(legacy.status(), StatusCode::OK);
-    assert_eq!(response_json(legacy).await.as_array().unwrap().len(), 25);
+    assert_eq!(default_page.status(), StatusCode::OK);
+    let default_page = response_json(default_page).await;
+    assert_eq!(default_page["total"], 25);
+    assert_eq!(default_page["items"].as_array().unwrap().len(), 20);
 
     let page = app
         .clone()
         .oneshot(
             Request::get(format!(
-                "/api/v1/repos/{repository_name}/pulls/page?limit=5&offset=5&status=open"
+                "/api/v1/repos/{repository_name}/pulls?limit=5&offset=5&status=open"
             ))
             .body(Body::empty())
             .unwrap(),
@@ -9939,8 +10275,6 @@ async fn pull_requests_are_paged_filtered_and_readable_by_number() {
     assert_eq!(page.status(), StatusCode::OK);
     let page = response_json(page).await;
     assert_eq!(page["total"], 20);
-    assert_eq!(page["limit"], 5);
-    assert_eq!(page["offset"], 5);
     assert_eq!(page["items"].as_array().unwrap().len(), 5);
     assert_eq!(page["items"][0]["number"], 18);
 
@@ -9948,7 +10282,7 @@ async fn pull_requests_are_paged_filtered_and_readable_by_number() {
         .clone()
         .oneshot(
             Request::get(format!(
-                "/api/v1/repos/{repository_name}/pulls/page?search=RELEASE"
+                "/api/v1/repos/{repository_name}/pulls?search=RELEASE"
             ))
             .body(Body::empty())
             .unwrap(),
@@ -9976,7 +10310,7 @@ async fn pull_requests_are_paged_filtered_and_readable_by_number() {
     let invalid = app
         .oneshot(
             Request::get(format!(
-                "/api/v1/repos/{repository_name}/pulls/page?status=draft"
+                "/api/v1/repos/{repository_name}/pulls?status=draft"
             ))
             .body(Body::empty())
             .unwrap(),
@@ -10232,7 +10566,7 @@ async fn migration_catalog_accepts_historical_data_and_rejects_missing_versions(
         .unwrap();
     assert_eq!(deployments.status(), StatusCode::OK);
     assert_eq!(
-        response_json(deployments).await[0]["id"],
+        response_json(deployments).await["items"][0]["id"],
         deployment.to_string()
     );
     migration_catalog_cleanup(pool, admin, schema).await;
@@ -10883,7 +11217,7 @@ async fn deployment_approval_states_match_environment_history() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let rows = response_json(response).await;
-        for row in rows.as_array().unwrap() {
+        for row in rows["items"].as_array().unwrap() {
             canonical.insert(
                 row["id"].as_str().unwrap().to_owned(),
                 row["approval_state"].as_str().unwrap().to_owned(),
@@ -11035,8 +11369,9 @@ async fn deployment_maintenance_follows_owned_execution_and_preserves_manual_his
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let rows = response_json(response).await;
-    assert_eq!(rows.as_array().unwrap().len(), expected.len());
-    for row in rows.as_array().unwrap() {
+    assert_eq!(rows["total"].as_u64(), Some(expected.len() as u64));
+    assert_eq!(rows["items"].as_array().unwrap().len(), expected.len());
+    for row in rows["items"].as_array().unwrap() {
         assert_eq!(
             row["status"].as_str().unwrap(),
             expected[row["id"].as_str().unwrap()]

@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ThemeProvider } from "@pdlc/ui/lib";
 import { appRoutes } from "./router";
 import { acceptSso, clearSession, currentSession } from "@/api/auth";
-import type { WebhookPage } from "@/api/types";
 import { ssoConfig } from "@/shared/auth/auth-provider";
 import { browserToken } from "@/test/application-access";
 
@@ -73,12 +72,12 @@ const job = {
 };
 
 const comparison = {
-  from: "main",
-  to: "feature/route-smoke",
-  merge_base: "abc0000abc0000abc0000abc0000abc0000abc0",
-  files: [
-    { path: "src/main.rs", status: "modified", additions: 12, deletions: 3 },
-  ],
+  head: "b".repeat(40),
+  merge_base: "a".repeat(40),
+  total: 1,
+  has_text: true,
+  additions: 12,
+  deletions: 3,
   patch:
     "diff --git a/src/main.rs b/src/main.rs\n@@ -1 +1 @@\n-route smoke old\n+route smoke new\n",
   patch_truncated: false,
@@ -368,7 +367,7 @@ function mockFetch(
       ],
     });
   if (path === "/projects") return json([project]);
-  if (path === `/projects/${projectId}/pipelines`) return json([pipeline]);
+  if (path === `/projects/${projectId}/pipelines`) return json({ items: [pipeline], total: 1 });
   if (path === `/pipelines/${pipelineId}`) {
     return json({
       pipeline,
@@ -395,20 +394,19 @@ function mockFetch(
     });
   }
   if (path === `/jobs/${jobId}/attempts`) {
-    return json([
-      {
-        id: attemptId,
-        job_id: jobId,
-        attempt_no: 1,
-        status: "running",
-        trigger: "initial",
-        exit_code: null,
-        error_tail: null,
-        created_at: now,
-        started_at: now,
-        finished_at: null,
-      },
-    ]);
+    const latest = {
+      id: attemptId,
+      job_id: jobId,
+      attempt_no: 1,
+      status: "running",
+      trigger: "initial",
+      exit_code: null,
+      error_tail: null,
+      created_at: now,
+      started_at: now,
+      finished_at: null,
+    };
+    return json({ items: [latest], total: 1, latest, latest_diagnostic: null });
   }
   if (path === `/jobs/${jobId}/attempts/${attemptId}/logs/page`) {
     return json({
@@ -426,25 +424,25 @@ function mockFetch(
     });
   }
   if (path === `/jobs/${jobId}/test-report`) {
-    return json([
-      {
+    const summary = { tests_total: 24, tests_passed: 24, tests_failed: 0, tests_skipped: 0 };
+    return json({
+      items: [{
         id: "test-report-1",
         job_id: jobId,
         suite_name: "unit",
-        tests_total: 24,
-        tests_passed: 24,
-        tests_failed: 0,
-        tests_skipped: 0,
+        ...summary,
         duration_ms: 1200,
         created_at: now,
-      },
-    ]);
+      }],
+      total: 1,
+      summary,
+    });
   }
   if (path === "/repositories") {
     return json([{ id: "repo-1", name: repoName, created_at: now }]);
   }
   if (path === `/repos/${repoName}/refs`) {
-    return json([
+    return json({ items: [
       {
         name: "main",
         kind: "branch",
@@ -457,10 +455,10 @@ function mockFetch(
         sha: "fedcba0987654321",
         target: "refs/heads/feature/route-smoke",
       },
-    ]);
+    ], total: 2 });
   }
   if (path === `/repos/${repoName}/commits`) {
-    return json([
+    return json({ items: [
       {
         sha: "abcdef1234567890abcdef1234567890abcdef12",
         short_sha: "abcdef1",
@@ -469,21 +467,26 @@ function mockFetch(
         message: "Add route smoke",
         date: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/repos/${repoName}/compare`) return json(comparison);
-  if (path === `/repos/${repoName}/pulls/page`) {
-    return json({ items: [pullRequest], total: 1, limit: 20, offset: 0 });
+  if (path === `/repos/${repoName}/compare/files`) {
+    return json({
+      items: [{ path: "src/main.rs", status: "modified", additions: 12, deletions: 3, binary: false }],
+      total: 1,
+    });
+  }
+  if (path === `/repos/${repoName}/pulls`) {
+    return json({ items: [pullRequest], total: 1 });
   }
   if (path === `/repos/${repoName}/pulls/7`) return json(pullRequest);
   if (path === `/catalog/repositories/${repositoryId}/pulls/7/review-context`) return json(reviewContext);
   if (
     path === `/catalog/repositories/${repositoryId}/pulls/7/comments` ||
     path === `/catalog/repositories/${repositoryId}/pulls/7/checks`
-  ) return json([]);
-  if (path === `/repos/${repoName}/pulls`) return json([pullRequest]);
+  ) return json({ items: [], total: 0 });
   if (path === `/repos/${repoName}/tree`) {
-    return json([
+    return json({ items: [
       {
         path: "src/main.rs",
         name: "main.rs",
@@ -491,7 +494,7 @@ function mockFetch(
         size: 42,
         sha: "abcdef1234567890",
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/repos/${repoName}/blob`) {
     return json({
@@ -504,12 +507,12 @@ function mockFetch(
     });
   }
   if (path === `/repos/${repoName}/tags`) {
-    return json([
+    return json({ items: [
       { name: "v0.1.0", sha: "abcdef1234567890", message: "Initial release" },
-    ]);
+    ], total: 1 });
   }
   if (path === `/repos/${repoName}/releases`) {
-    return json([
+    return json({ items: [
       {
         id: "release-1",
         repository_name: repoName,
@@ -520,10 +523,10 @@ function mockFetch(
         created_by: userId,
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === "/runners") {
-    return json([
+    return json({ items: [
       {
         id: "runner-1",
         name: "linux-runner-1",
@@ -532,10 +535,10 @@ function mockFetch(
         last_seen_at: now,
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/projects/${projectId}/secrets`) {
-    return json([
+    return json({ items: [
       {
         id: "secret-1",
         project_id: projectId,
@@ -543,7 +546,7 @@ function mockFetch(
         created_at: now,
         updated_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === "/users") {
     return json([
@@ -569,7 +572,7 @@ function mockFetch(
     ]);
   }
   if (path === `/jobs/${jobId}/artifacts`) {
-    return json([
+    return json({ items: [
       {
         id: "66666666-6666-4666-8666-666666666666",
         job_id: jobId,
@@ -582,10 +585,10 @@ function mockFetch(
         expires_at: "2026-09-30T12:00:00Z",
         purged_at: null,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/projects/${projectId}/environments`) {
-    return json([
+    return json({ items: [
       {
         id: environmentId,
         project_id: projectId,
@@ -596,10 +599,10 @@ function mockFetch(
         required_approvals: 1,
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/environments/${environmentId}/deployments`) {
-    return json([
+    return json({ items: [
       {
         id: "deploy-1",
         environment_id: environmentId,
@@ -613,10 +616,10 @@ function mockFetch(
         required_approvals: 1,
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/projects/${projectId}/schedules`) {
-    return json([
+    return json({ items: [
       {
         id: "schedule-1",
         project_id: projectId,
@@ -628,25 +631,23 @@ function mockFetch(
         last_fire_error: null,
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/projects/${projectId}/webhooks`) {
     return json({
-      hasNext: false,
-      items: [
-        {
-          id: "webhook-1",
-          project_id: projectId,
-          url: "https://hooks.example.com/ci",
-          events: ["pipeline.failed"],
-          enabled: true,
-          created_at: now,
-        },
-      ],
-    } satisfies WebhookPage);
+      items: [{
+        id: "webhook-1",
+        project_id: projectId,
+        url: "https://hooks.example.com/ci",
+        events: ["pipeline.failed"],
+        enabled: true,
+        created_at: now,
+      }],
+      total: 1,
+    });
   }
   if (path === `/projects/${projectId}/outbox-deliveries`) {
-    return json([
+    return json({ items: [
       {
         id: "delivery-1",
         project_id: projectId,
@@ -667,7 +668,7 @@ function mockFetch(
         last_error: "receiver returned 500",
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/projects/${projectId}/notifications`) {
     return json([
@@ -680,7 +681,7 @@ function mockFetch(
     ]);
   }
   if (path === `/projects/${projectId}/notification-events`) {
-    return json([
+    return json({ items: [
       {
         id: "notification-event-1",
         event_id: "event-1",
@@ -696,7 +697,7 @@ function mockFetch(
         last_error: null,
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/projects/${projectId}/reports/summary`) {
     return json({

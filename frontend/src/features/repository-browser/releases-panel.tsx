@@ -1,53 +1,27 @@
 import {
-  ActionGroup,
-  Prose,
-  AutocompleteInput,
-  ResourceListTitle,
-  Badge,
-  Button,
-  Checkbox,
-  ResourceList,
-  ResourceListRow,
-  toast,
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-  Input,
-  Label,
-  Textarea,
-  ConfirmDialog,
-  Notice,
-  FormField,
+  ActionGroup, AdaptivePageNavigation, AutocompleteInput, Badge, Button,
+  Checkbox, ConfirmDialog, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle,
+  FormField, Input, Label, Notice, Prose, ResourceList, ResourceListRow, ResourceListTitle,
+  Textarea, toast,
 } from "@pdlc/ui/ui";
-import { Package, Pencil, Plus, Tag, Trash2 } from "lucide-react";
+import { useDebouncedValue } from "@pdlc/ui/lib";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useDebouncedValue } from "@pdlc/ui/lib";
+import { Package, Pencil, Plus, Tag, Trash2 } from "lucide-react";
+import { ApiError } from "@/api/client";
 import { useRepositoryTags } from "@/api/hooks";
-import { QueryState } from "@/shared/ui/query-state";
 import { formatDate } from "@/shared/lib/format";
-import {
-  useCreateRelease,
-  useDeleteRelease,
-  useReleases,
-  type Release,
-} from "./releases-query";
+import { QueryState } from "@/shared/ui/query-state";
+import { useDeleteRelease, useReleasePages, useSaveRelease, type Release } from "./releases-query";
 
-export function ReleasesList({
-  repo,
-  suggestionLimit,
-}: {
-  repo: string;
-  suggestionLimit: number;
-}) {
+export function ReleasesList({ repo, suggestionLimit }: { repo: string; suggestionLimit: number }) {
   const { t, i18n } = useTranslation();
-  const releasesQuery = useReleases(repo);
-  const createRelease = useCreateRelease(repo);
-  const deleteRelease = useDeleteRelease(repo);
+  const [anchor, setAnchor] = useState(0);
+  const { ref, minHeight, ...releases } = useReleasePages(repo, anchor, setAnchor);
   const [open, setOpen] = useState(false);
   const [editingTag, setEditingTag] = useState<string | null>(null);
+  const saveRelease = useSaveRelease(repo, editingTag);
+  const deleteRelease = useDeleteRelease(repo);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [tagError, setTagError] = useState<string | null>(null);
   const [form, setForm] = useState({
@@ -83,24 +57,13 @@ export function ReleasesList({
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!editingTag && (!releasesQuery.data || releasesQuery.error)) {
-      setTagError(t("releases.listUnavailable"));
-      return;
-    }
     const tagName = form.tag_name.trim();
     if (!tagName) {
       setTagError(t("releases.tagRequired"));
       return;
     }
-    if (
-      !editingTag &&
-      releasesQuery.data?.some((release) => release.tag_name === tagName)
-    ) {
-      setTagError(t("releases.alreadyExists"));
-      return;
-    }
     setTagError(null);
-    createRelease.mutate(
+    saveRelease.mutate(
       {
         tag_name: tagName,
         name: form.name.trim() || tagName,
@@ -114,7 +77,14 @@ export function ReleasesList({
           );
           setOpen(false);
         },
-        onError: (err) => toast.error(err.message),
+        onError: (err) => {
+          if (editingTag === null && err instanceof ApiError && err.status === 409 &&
+              err.message === "release_tag_already_exists") {
+            setTagError(t("releases.alreadyExists"));
+          } else {
+            toast.error(err.message);
+          }
+        },
       },
     );
   }
@@ -125,102 +95,126 @@ export function ReleasesList({
         <Button
           type="button"
 
-          disabled={!releasesQuery.data || Boolean(releasesQuery.error)}
+          disabled={!releases.first}
           onClick={openCreate}
         >
           <Plus className="h-4 w-4" aria-hidden />
           {t("releases.create")}
         </Button>
       </div>
-      <QueryState
-        data={releasesQuery.data}
-        isLoading={releasesQuery.isLoading}
-        error={releasesQuery.error}
-        errorMessage={t("repositoryBrowser.releasesLoadError")}
-        onRetry={() => void releasesQuery.refetch()}
-        isEmpty={(releases) => releases.length === 0}
-        empty={{ title: t("releases.none") }}
+      <div
+        ref={ref}
+        className="flex flex-col sm:max-h-[max(15rem,calc(100dvh_-_12rem))]"
+        style={{
+          height: releases.total > releases.size || releases.navigation.page > 1
+            ? minHeight
+            : undefined,
+        }}
       >
-        {(releases) => (
-          <ResourceList asChild variant="bordered">
-            <ul>
-              {releases.map((rel) => (
-                <ResourceListRow asChild key={rel.id}>
-                  <li className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-1 text-sm sm:flex-nowrap">
-                    <Package
-                      className="mt-1 h-4 w-4 shrink-0 text-accent"
-                      aria-hidden
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                        <ResourceListTitle
-                          asChild
-                          className="min-w-0 break-words"
+        <div
+          data-page-viewport
+          className={releases.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}
+        >
+          <QueryState
+            data={releases.first ? releases.items : undefined}
+            isLoading={releases.pending}
+            error={releases.error}
+            errorMessage={t("repositoryBrowser.releasesLoadError")}
+            onRetry={releases.retry}
+            isEmpty={(items) => items.length === 0}
+            empty={{ title: t("releases.none") }}
+          >
+            {(items) => (
+              <ResourceList asChild variant="bordered">
+                <ul data-page-rows>
+                  {items.map((rel) => (
+                    <ResourceListRow asChild key={rel.id}>
+                      <li className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-1 text-sm sm:flex-nowrap">
+                        <Package
+                          className="mt-1 h-4 w-4 shrink-0 text-accent"
+                          aria-hidden
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <ResourceListTitle
+                              asChild
+                              className="min-w-0 break-words"
+                            >
+                              <span>{rel.name}</span>
+                            </ResourceListTitle>
+                            {rel.prerelease && (
+                              <Badge tone="warning">
+                                {t("releases.prerelease")}
+                              </Badge>
+                            )}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
+                            <span className="flex min-w-0 items-center gap-1 break-all">
+                              <Tag className="h-3 w-3 shrink-0" aria-hidden />
+                              {rel.tag_name}
+                            </span>
+                            <time dateTime={rel.created_at}>
+                              {formatDate(rel.created_at, i18n.language)}
+                            </time>
+                          </div>
+                          {rel.description && (
+                            <Prose asChild>
+                              <p className="mt-2 whitespace-pre-wrap break-words">
+                                {rel.description}
+                              </p>
+                            </Prose>
+                          )}
+                        </div>
+                        <ActionGroup
+                          align="end"
+                          className="w-full shrink-0 sm:w-auto"
                         >
-                          <span>{rel.name}</span>
-                        </ResourceListTitle>
-                        {rel.prerelease && (
-                          <Badge tone="warning">
-                            {t("releases.prerelease")}
-                          </Badge>
-                        )}
-                      </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
-                        <span className="flex min-w-0 items-center gap-1 break-all">
-                          <Tag className="h-3 w-3 shrink-0" aria-hidden />
-                          {rel.tag_name}
-                        </span>
-                        <time dateTime={rel.created_at}>
-                          {formatDate(rel.created_at, i18n.language)}
-                        </time>
-                      </div>
-                      {rel.description && (
-                        <Prose asChild>
-                          <p className="mt-2 whitespace-pre-wrap break-words">
-                            {rel.description}
-                          </p>
-                        </Prose>
-                      )}
-                    </div>
-                    <ActionGroup
-                      align="end"
-                      className="w-full shrink-0 sm:w-auto"
-                    >
-                      <Button
-                        variant="ghost"
-                        type="button"
-                        size="icon"
-                        aria-label={`${t("releases.edit")} ${rel.tag_name}`}
-                        title={`${t("releases.edit")} ${rel.tag_name}`}
-                        onClick={() => openEdit(rel)}
-                      >
-                        <Pencil className="h-4 w-4" aria-hidden />
-                      </Button>
-                      <Button
-                        size="icon"
-                        variant="destructive-outline"
-                        type="button"
+                          <Button
+                            variant="ghost"
+                            type="button"
+                            size="icon"
+                            aria-label={`${t("releases.edit")} ${rel.tag_name}`}
+                            title={`${t("releases.edit")} ${rel.tag_name}`}
+                            onClick={() => openEdit(rel)}
+                          >
+                            <Pencil className="h-4 w-4" aria-hidden />
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="destructive-outline"
+                            type="button"
 
-                        aria-label={`${t("releases.deleteAction")} ${rel.tag_name}`}
-                        title={`${t("releases.deleteAction")} ${rel.tag_name}`}
-                        disabled={deleteRelease.isPending}
-                        onClick={() => setPendingDelete(rel.tag_name)}
-                      >
-                        <Trash2 className="h-4 w-4" aria-hidden />
-                      </Button>
-                    </ActionGroup>
-                  </li>
-                </ResourceListRow>
-              ))}
-            </ul>
-          </ResourceList>
+                            aria-label={`${t("releases.deleteAction")} ${rel.tag_name}`}
+                            title={`${t("releases.deleteAction")} ${rel.tag_name}`}
+                            disabled={deleteRelease.isPending}
+                            onClick={() => setPendingDelete(rel.tag_name)}
+                          >
+                            <Trash2 className="h-4 w-4" aria-hidden />
+                          </Button>
+                        </ActionGroup>
+                      </li>
+                    </ResourceListRow>
+                  ))}
+                </ul>
+              </ResourceList>
+            )}
+          </QueryState>
+        </div>
+        {releases.items.length > 0 && (
+          <AdaptivePageNavigation
+            {...releases.navigation}
+            className="shrink-0"
+            label={t("releases.pages")}
+            separated
+            hideSinglePage
+          />
         )}
-      </QueryState>
+      </div>
 
       <Dialog
         open={open}
         onOpenChange={(next) => {
-          if (!createRelease.isPending) setOpen(next);
+          if (!saveRelease.isPending) setOpen(next);
         }}
       >
         <DialogContent>
@@ -244,9 +238,7 @@ export function ReleasesList({
                   setTagError(null);
                 }}
                 options={
-                  tagsQuery.data
-                    ?.slice(0, suggestionLimit - 1)
-                    .map((tag) => ({ value: tag.name, label: tag.name })) ?? []
+                  tagsQuery.data?.items.map((tag) => ({ value: tag.name, label: tag.name })) ?? []
                 }
                 readOnly={!!editingTag}
                 aria-invalid={!!tagError}
@@ -271,7 +263,7 @@ export function ReleasesList({
                   {t("repositoryBrowser.loadingRefs")}
                 </Notice>
               )}
-              {(tagsQuery.data?.length ?? 0) > suggestionLimit - 1 && (
+              {(tagsQuery.data?.total ?? 0) > suggestionLimit && (
                 <Notice role="status" tone="warning" appearance="inline">
                   {t("repositoryBrowser.refSuggestionsLimited")}
                 </Notice>
@@ -333,13 +325,13 @@ export function ReleasesList({
               <Button
                 type="button"
                 variant="outline"
-                disabled={createRelease.isPending}
+                disabled={saveRelease.isPending}
                 onClick={() => setOpen(false)}
               >
                 {t("common.cancel")}
               </Button>
-              <Button type="submit" disabled={createRelease.isPending}>
-                {createRelease.isPending
+              <Button type="submit" disabled={saveRelease.isPending}>
+                {saveRelease.isPending
                   ? t("common.saving")
                   : t(editingTag ? "common.save" : "common.create")}
               </Button>

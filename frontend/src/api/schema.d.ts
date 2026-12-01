@@ -984,22 +984,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["list_attempt_logs"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page": {
         parameters: {
             query?: never;
@@ -1007,7 +991,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Bounded page of logs for a concrete attempt. Preserves the legacy array endpoint. */
+        /** Bounded page of logs for a concrete attempt. */
         get: operations["list_attempt_logs_page"];
         put?: never;
         post?: never;
@@ -1024,7 +1008,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["list_logs"];
+        get?: never;
         put?: never;
         post: operations["append_log"];
         delete?: never;
@@ -1565,22 +1549,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/projects/{project_id}/outbox-deliveries/page": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["list_outbox_delivery_page"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/projects/{project_id}/pipelines": {
         parameters: {
             query?: never;
@@ -1855,6 +1823,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/repos/{repo}/compare/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["compare_files"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/repos/{repo}/pulls": {
         parameters: {
             query?: never;
@@ -1865,22 +1849,6 @@ export interface paths {
         get: operations["list_pull_requests"];
         put?: never;
         post: operations["create_pull_request"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/repos/{repo}/pulls/page": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["list_pull_request_page"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1959,7 +1927,7 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_release"];
-        put?: never;
+        put: operations["update_release"];
         post?: never;
         delete: operations["delete_release"];
         options?: never;
@@ -2852,14 +2820,20 @@ export interface components {
             resource_type: string;
         };
         AuditLogPage: {
-            actions: string[];
+            /** @description Available action filters, returned when no continuation cursor was supplied. */
+            actions?: string[];
             items: components["schemas"]["AuditEvent"][];
             /** Format: int32 */
             limit: number;
+            /** @description Opaque continuation for reading older events in this view. */
+            next_cursor: string | null;
             /** Format: int64 */
             offset: number;
-            /** Format: int64 */
-            total: number;
+            /**
+             * Format: int64
+             * @description Exact match count, returned when no continuation cursor was supplied.
+             */
+            total?: number;
         };
         BlobContent: {
             binary: boolean;
@@ -3026,10 +3000,7 @@ export interface components {
             target_branch: string;
             title: string;
         };
-        CreateRelease: {
-            description?: string;
-            name: string;
-            prerelease?: boolean;
+        CreateRelease: components["schemas"]["ReleaseMetadata"] & {
             tag_name: string;
         };
         CreateRepository: {
@@ -3453,12 +3424,16 @@ export interface components {
             status: string;
         };
         DiffResult: {
-            files: components["schemas"]["DiffFile"][];
-            from: string;
+            /** Format: int64 */
+            additions: number;
+            /** Format: int64 */
+            deletions: number;
+            has_text: boolean;
+            head: string;
             merge_base: string;
             patch: string;
             patch_truncated: boolean;
-            to: string;
+            total: number;
         };
         /** @enum {string} */
         DiffSide: "old" | "new";
@@ -3515,6 +3490,57 @@ export interface components {
             /** Format: uuid */
             group_id: string;
             slug: string;
+        };
+        GitPage_CommitInfo: {
+            items: {
+                author: string;
+                date: string;
+                email: string;
+                message: string;
+                sha: string;
+                short_sha: string;
+            }[];
+            total: number;
+        };
+        GitPage_DiffFile: {
+            items: {
+                /** Format: int32 */
+                additions: number;
+                binary: boolean;
+                /** Format: int32 */
+                deletions: number;
+                path: string;
+                status: string;
+            }[];
+            total: number;
+        };
+        GitPage_RefInfo: {
+            items: {
+                kind: string;
+                name: string;
+                sha: string;
+                target: string;
+            }[];
+            total: number;
+        };
+        GitPage_TagInfo: {
+            items: {
+                message: string;
+                name: string;
+                sha: string;
+            }[];
+            total: number;
+        };
+        GitPage_TreeEntry: {
+            items: {
+                kind: string;
+                name: string;
+                path: string;
+                sha: string;
+                /** Format: int64 */
+                size?: number | null;
+            }[];
+            total: number;
         };
         GitPushEvent: {
             new_rev: string;
@@ -3594,6 +3620,13 @@ export interface components {
             started_at?: string | null;
             status: string;
             trigger: string;
+        };
+        JobAttemptPage: {
+            items: components["schemas"]["JobAttempt"][];
+            latest?: null | components["schemas"]["JobAttempt"];
+            latest_diagnostic?: string | null;
+            /** Format: int64 */
+            total: number;
         };
         JobLog: {
             /** Format: uuid */
@@ -3925,15 +3958,6 @@ export interface components {
             attempts: components["schemas"]["OutboxDeliveryAttempt"][];
             delivery: components["schemas"]["OutboxDelivery"];
         };
-        OutboxDeliveryPage: {
-            items: components["schemas"]["OutboxDelivery"][];
-            /** Format: int32 */
-            limit: number;
-            /** Format: int32 */
-            offset: number;
-            /** Format: int64 */
-            total: number;
-        };
         OwnerDeliverySelection: {
             action: components["schemas"]["OwnerDeliverySelectionAction"];
             artifact: components["schemas"]["CandidateArtifactEvidence"];
@@ -3963,6 +3987,11 @@ export interface components {
             pipeline: components["schemas"]["Pipeline"];
             plan?: null | components["schemas"]["PipelinePlan"];
             stages: components["schemas"]["StageDetail"][];
+        };
+        PipelinePage: {
+            items: components["schemas"]["Pipeline"][];
+            /** Format: int64 */
+            total: number;
         };
         PipelinePlan: {
             config_sha256: string;
@@ -4025,6 +4054,11 @@ export interface components {
             schema: string;
             sourceCommit: string;
         };
+        PullCheckPage: {
+            items: components["schemas"]["RepositoryCheckRef"][];
+            /** Format: int64 */
+            total: number;
+        };
         PullComment: {
             anchor?: null | components["schemas"]["CommentAnchor"];
             author?: string | null;
@@ -4042,6 +4076,11 @@ export interface components {
             /** Format: uuid */
             pull_request_id: string;
             severity: string;
+        };
+        PullCommentPage: {
+            items: components["schemas"]["PullComment"][];
+            /** Format: int64 */
+            total: number;
         };
         PullRequest: {
             /** Format: date-time */
@@ -4150,24 +4189,14 @@ export interface components {
             tag_name: string;
         };
         ReleaseMetadata: {
-            /** Format: uuid */
-            attemptId: string;
-            /** Format: uuid */
-            deploymentId: string;
-            /** Format: uuid */
-            environmentId: string;
+            description?: string;
+            name: string;
+            prerelease?: boolean;
+        };
+        ReleasePage: {
+            items: components["schemas"]["Release"][];
             /** Format: int64 */
-            generation: number;
-            images: {
-                [key: string]: string;
-            };
-            /** Format: uuid */
-            leaseId: string;
-            /** Format: uuid */
-            pipelineId: string;
-            /** Format: int64 */
-            pipelineOrder: number;
-            sourceCommit: string;
+            total: number;
         };
         RenewalReadback: {
             contextHash: string;
@@ -4336,6 +4365,232 @@ export interface components {
         };
         /** @enum {string} */
         ResourceKind: "tracker_project" | "wiki_space" | "git_group";
+        ResourcePage_Artifact: {
+            items: {
+                /** Format: uuid */
+                attempt_id?: string | null;
+                content_type: string;
+                /** Format: date-time */
+                created_at: string;
+                /** Format: date-time */
+                expires_at: string;
+                /** Format: uuid */
+                id: string;
+                /** Format: uuid */
+                job_id: string;
+                name: string;
+                /** Format: date-time */
+                purged_at?: string | null;
+                sha256?: string | null;
+                /** Format: int64 */
+                size_bytes: number;
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
+        ResourcePage_Deployment: {
+            items: {
+                /** Format: int64 */
+                approval_count: number;
+                approval_required: boolean;
+                approval_state: string;
+                /** Format: date-time */
+                created_at: string;
+                /** Format: uuid */
+                environment_id: string;
+                git_ref: string;
+                /** Format: uuid */
+                id: string;
+                /** Format: uuid */
+                pipeline_id?: string | null;
+                /** Format: int32 */
+                required_approvals: number;
+                /** Format: uuid */
+                rollback_of_id?: string | null;
+                runtime_phase?: string | null;
+                runtime_receipt?: unknown;
+                /** Format: uuid */
+                source_pipeline_id?: string | null;
+                status: string;
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
+        ResourcePage_Environment: {
+            items: {
+                /** Format: date-time */
+                created_at: string;
+                /** Format: uuid */
+                id: string;
+                kubernetes_target?: null | components["schemas"]["KubernetesTarget"];
+                name: string;
+                /** Format: uuid */
+                project_id: string;
+                protected: boolean;
+                purpose: string;
+                /** Format: int32 */
+                required_approvals: number;
+                status: string;
+                url?: string | null;
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
+        ResourcePage_NotificationEvent: {
+            items: {
+                /** Format: int32 */
+                attempts: number;
+                channel: string;
+                /** Format: date-time */
+                created_at: string;
+                /** Format: date-time */
+                delivered_at?: string | null;
+                /** Format: uuid */
+                event_id: string;
+                event_type: string;
+                /** Format: uuid */
+                id: string;
+                last_error?: string | null;
+                message: string;
+                /** Format: uuid */
+                pipeline_id: string;
+                status: string;
+                subscription_id: string;
+                target: string;
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
+        ResourcePage_OutboxDelivery: {
+            items: {
+                /** Format: uuid */
+                aggregate_id: string;
+                aggregate_type: string;
+                /** Format: int32 */
+                attempts: number;
+                channel: string;
+                /** Format: date-time */
+                created_at: string;
+                /** Format: date-time */
+                delivered_at?: string | null;
+                destination: string;
+                /** Format: uuid */
+                event_id: string;
+                event_type: string;
+                /** Format: date-time */
+                failed_at?: string | null;
+                /** Format: int32 */
+                generation: number;
+                /** Format: uuid */
+                id: string;
+                last_error?: string | null;
+                /** Format: date-time */
+                next_attempt_at: string;
+                /** Format: uuid */
+                project_id?: string | null;
+                /** Format: uuid */
+                replay_of_id?: string | null;
+                status: string;
+                subscription_id: string;
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
+        ResourcePage_PullRequest: {
+            items: {
+                /** Format: date-time */
+                created_at: string;
+                created_by: string;
+                description: string;
+                /** Format: uuid */
+                id: string;
+                merge_commit_sha?: string | null;
+                /** Format: date-time */
+                merged_at?: string | null;
+                /** Format: int32 */
+                number: number;
+                /** Format: uuid */
+                primary_task_id?: string | null;
+                /** Format: uuid */
+                primary_tracker_instance_id?: string | null;
+                /** Format: uuid */
+                repository_id?: string | null;
+                repository_name: string;
+                source_branch: string;
+                status: string;
+                target_branch: string;
+                title: string;
+                /** Format: date-time */
+                updated_at: string;
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
+        ResourcePage_Runner: {
+            items: {
+                /** Format: date-time */
+                created_at: string;
+                /** Format: uuid */
+                id: string;
+                /** Format: date-time */
+                last_seen_at?: string | null;
+                name: string;
+                status: string;
+                tags: string[];
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
+        ResourcePage_Schedule: {
+            items: {
+                /** Format: date-time */
+                created_at: string;
+                cron: string;
+                enabled: boolean;
+                git_ref: string;
+                /** Format: uuid */
+                id: string;
+                last_fire_error?: string | null;
+                /** Format: date-time */
+                last_fired_at?: string | null;
+                /** Format: date-time */
+                next_fire_at?: string | null;
+                /** Format: uuid */
+                project_id: string;
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
+        ResourcePage_SecretMetadata: {
+            items: {
+                /** Format: date-time */
+                created_at: string;
+                /** Format: uuid */
+                id: string;
+                key: string;
+                /** Format: uuid */
+                project_id: string;
+                /** Format: date-time */
+                updated_at: string;
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
+        ResourcePage_Webhook: {
+            items: {
+                /** Format: date-time */
+                created_at: string;
+                enabled: boolean;
+                events: string[];
+                /** Format: uuid */
+                id: string;
+                /** Format: uuid */
+                project_id: string;
+                url: string;
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
         ResourceRef: {
             /** Format: uuid */
             instance_id: string;
@@ -4751,6 +5006,12 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        /** @description Exact count of PRs visible to the confirmed task-space reader. */
+        TaskDeliveryEvidencePage: {
+            items: components["schemas"]["TaskPullEvidence"][];
+            /** Format: int64 */
+            total: number;
+        };
         TaskDeliveryFence: {
             /** Format: uuid */
             agentId: string;
@@ -4862,6 +5123,22 @@ export interface components {
             /** Format: int32 */
             tests_skipped: number;
             /** Format: int32 */
+            tests_total: number;
+        };
+        TestReportPage: {
+            items: components["schemas"]["TestReport"][];
+            summary: components["schemas"]["TestReportSummary"];
+            /** Format: int64 */
+            total: number;
+        };
+        TestReportSummary: {
+            /** Format: int64 */
+            tests_failed: number;
+            /** Format: int64 */
+            tests_passed: number;
+            /** Format: int64 */
+            tests_skipped: number;
+            /** Format: int64 */
             tests_total: number;
         };
         TokenPair: {
@@ -4983,10 +5260,6 @@ export interface components {
             /** Format: uuid */
             project_id: string;
             url: string;
-        };
-        WebhookPage: {
-            hasNext: boolean;
-            items: components["schemas"]["Webhook"][];
         };
         /** @enum {string} */
         WorkspaceAccess: "read_only" | "read_write";
@@ -5554,6 +5827,8 @@ export interface operations {
                 limit?: number | null;
                 /** @description Number of matching events to skip. */
                 offset?: number;
+                /** @description Opaque continuation from an earlier page. Mutually exclusive with offset. */
+                cursor?: string;
                 /** @description Optional exact action filter. */
                 action?: string | null;
                 /** @description Optional case-insensitive literal search across raw event fields. */
@@ -6091,7 +6366,12 @@ export interface operations {
     };
     forge_repository_catalog_pulls: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+                status?: "open" | "closed" | "merged";
+                search?: string;
+            };
             header?: never;
             path: {
                 id: string;
@@ -6105,7 +6385,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PullRequest"][];
+                    "application/json": components["schemas"]["ResourcePage_PullRequest"];
                 };
             };
         };
@@ -6204,8 +6484,20 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RepositoryCheckRef"][];
+                    "application/json": components["schemas"]["PullCheckPage"];
                 };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -6230,8 +6522,14 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PullComment"][];
+                    "application/json": components["schemas"]["PullCommentPage"];
                 };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -7135,7 +7433,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Deployment"][];
+                    "application/json": components["schemas"]["ResourcePage_Deployment"];
                 };
             };
             400: {
@@ -7370,7 +7668,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Artifact"][];
+                    "application/json": components["schemas"]["ResourcePage_Artifact"];
                 };
             };
             400: {
@@ -7423,7 +7721,11 @@ export interface operations {
     };
     list_job_attempts: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+                q?: string;
+            };
             header?: never;
             path: {
                 job_id: string;
@@ -7437,36 +7739,14 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["JobAttempt"][];
+                    "application/json": components["schemas"]["JobAttemptPage"];
                 };
             };
-            404: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-        };
-    };
-    list_attempt_logs: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                job_id: string;
-                attempt_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["JobLog"][];
-                };
             };
             404: {
                 headers: {
@@ -7519,27 +7799,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-        };
-    };
-    list_logs: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                job_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["JobLog"][];
-                };
             };
         };
     };
@@ -7749,7 +8008,11 @@ export interface operations {
     };
     get_test_report: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+                q?: string;
+            };
             header?: never;
             path: {
                 job_id: string;
@@ -7763,8 +8026,14 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TestReport"][];
+                    "application/json": components["schemas"]["TestReportPage"];
                 };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -8469,7 +8738,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Environment"][];
+                    "application/json": components["schemas"]["ResourcePage_Environment"];
                 };
             };
             400: {
@@ -8634,7 +8903,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["NotificationEvent"][];
+                    "application/json": components["schemas"]["ResourcePage_NotificationEvent"];
                 };
             };
             400: {
@@ -8898,43 +9167,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OutboxDelivery"][];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    list_outbox_delivery_page: {
-        parameters: {
-            query?: {
-                /** @description Maximum number of recent deliveries to return. */
-                limit?: number | null;
-                /** @description Number of matching deliveries to skip. */
-                offset?: number;
-                /** @description Optional status filter: pending, retry_scheduled, delivered or failed. */
-                status?: string | null;
-                /** @description Optional channel filter: webhook, notification or sse. */
-                channel?: string | null;
-            };
-            header?: never;
-            path: {
-                project_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OutboxDeliveryPage"];
+                    "application/json": components["schemas"]["ResourcePage_OutboxDelivery"];
                 };
             };
             400: {
@@ -8966,7 +9199,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Pipeline"][];
+                    "application/json": components["schemas"]["PipelinePage"];
                 };
             };
             400: {
@@ -9195,7 +9428,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Schedule"][];
+                    "application/json": components["schemas"]["ResourcePage_Schedule"];
                 };
             };
             400: {
@@ -9615,7 +9848,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SecretMetadata"][];
+                    "application/json": components["schemas"]["ResourcePage_SecretMetadata"];
                 };
             };
             400: {
@@ -9678,7 +9911,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WebhookPage"];
+                    "application/json": components["schemas"]["ResourcePage_Webhook"];
                 };
             };
         };
@@ -9795,7 +10028,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CommitInfo"][];
+                    "application/json": components["schemas"]["GitPage_CommitInfo"];
                 };
             };
             400: {
@@ -9849,9 +10082,14 @@ export interface operations {
             };
         };
     };
-    list_pull_requests: {
+    compare_files: {
         parameters: {
-            query?: never;
+            query: {
+                base: string;
+                head: string;
+                limit?: number;
+                offset?: number;
+            };
             header?: never;
             path: {
                 /** @description Repository name */
@@ -9866,8 +10104,53 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PullRequest"][];
+                    "application/json": components["schemas"]["GitPage_DiffFile"];
                 };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_pull_requests: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                status?: "open" | "closed" | "merged";
+                search?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Repository name */
+                repo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourcePage_PullRequest"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             404: {
                 headers: {
@@ -9899,39 +10182,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PullRequest"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    list_pull_request_page: {
-        parameters: {
-            query?: {
-                limit?: number;
-                offset?: number;
-                status?: "open" | "closed" | "merged";
-                search?: string;
-            };
-            header?: never;
-            path: {
-                /** @description Repository name */
-                repo: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PullRequestPage"];
                 };
             };
             400: {
@@ -10040,8 +10290,14 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RefInfo"][];
+                    "application/json": components["schemas"]["GitPage_RefInfo"];
                 };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             404: {
                 headers: {
@@ -10053,7 +10309,10 @@ export interface operations {
     };
     list_releases: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
             header?: never;
             path: {
                 repo: string;
@@ -10067,8 +10326,14 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Release"][];
+                    "application/json": components["schemas"]["ReleasePage"];
                 };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -10108,6 +10373,38 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Release"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_release: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repo: string;
+                tag: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReleaseMetadata"];
+            };
+        };
         responses: {
             200: {
                 headers: {
@@ -10171,8 +10468,14 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TagInfo"][];
+                    "application/json": components["schemas"]["GitPage_TagInfo"];
                 };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -10221,7 +10524,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TreeEntry"][];
+                    "application/json": components["schemas"]["GitPage_TreeEntry"];
                 };
             };
             /** @description Repository, ref or object not found */
@@ -11200,7 +11503,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Runner"][];
+                    "application/json": components["schemas"]["ResourcePage_Runner"];
                 };
             };
             400: {
@@ -11961,7 +12264,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TaskPullEvidence"][];
+                    "application/json": components["schemas"]["TaskDeliveryEvidencePage"];
                 };
             };
         };

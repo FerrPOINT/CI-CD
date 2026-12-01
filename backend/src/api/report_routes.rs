@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
 };
 use cicd_app::test_reports::parse_junit;
-use cicd_infra::reports::{self, Report, TestReport};
+use cicd_infra::reports::{self, Report, TestReport, TestReportPage};
 use uuid::Uuid;
 
-use super::{ApiError, ApiResult, AppState, pool};
+use super::{ApiError, ApiResult, AppState, dto::ResourceListParams, pool};
 
 #[utoipa::path(get, path = "/api/v1/projects/{project_id}/reports/summary", tag = "reports", params(("project_id" = Uuid, Path)), responses((status = 200, body = Report)))]
 pub(crate) async fn project_report(
@@ -23,12 +23,14 @@ pub(crate) async fn project_report(
         .map_err(ApiError::internal)
 }
 
-#[utoipa::path(get, path="/api/v1/jobs/{job_id}/test-report", tag="jobs", params(("job_id"=Uuid, Path)), responses((status=200, body=[TestReport])))]
+#[utoipa::path(get, path="/api/v1/jobs/{job_id}/test-report", tag="jobs", params(("job_id"=Uuid, Path), ResourceListParams), responses((status=200, body=TestReportPage), (status=400)))]
 pub(crate) async fn get_test_report(
     State(state): State<Arc<AppState>>,
     Path(job_id): Path<Uuid>,
-) -> ApiResult<Vec<TestReport>> {
-    reports::job_reports(pool(&state)?, job_id)
+    Query(page): Query<ResourceListParams>,
+) -> ApiResult<TestReportPage> {
+    let (limit, offset, search) = page.bounds()?;
+    reports::job_reports(pool(&state)?, job_id, limit, offset, search)
         .await
         .map(Json)
         .map_err(ApiError::internal)

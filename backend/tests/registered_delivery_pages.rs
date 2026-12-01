@@ -81,13 +81,27 @@ async fn registered_reader_limits_preserve_delivery_scope() {
     let evidence = format!("{root}/task-evidence/{tracker}/{task}");
     let mut observed = Vec::new();
     for offset in 0..2 {
-        let result: Vec<TaskPullEvidence> = http.get(format!("{evidence}?limit=1&offset={offset}"))
+        let result: serde_json::Value = http.get(format!("{evidence}?limit=1&offset={offset}"))
             .bearer_auth(TOKEN).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].space.space_id, space);
-        observed.push(result[0].pull_request_id);
+        assert_eq!(result["total"], 2);
+        let items: Vec<TaskPullEvidence> = serde_json::from_value(result["items"].clone()).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].space.space_id, space);
+        observed.push(items[0].pull_request_id);
     }
     assert!(observed.contains(&first_pull) && observed.contains(&second_pull));
+    let empty: serde_json::Value = http.get(format!("{evidence}?limit=1&offset=2"))
+        .bearer_auth(TOKEN).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(empty, serde_json::json!({"items": [], "total": 2}));
+    let other_task: serde_json::Value =
+        http.get(format!("{root}/task-evidence/{tracker}/{}", Uuid::new_v4()))
+            .bearer_auth(TOKEN).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(other_task, serde_json::json!({"items": [], "total": 0}));
+    let foreign_space = format!("{origin}/api/v2/spaces/{registry}/{}/task-evidence/{tracker}/{task}", Uuid::new_v4());
+    assert_eq!(
+        http.get(foreign_space).bearer_auth(TOKEN).send().await.unwrap().status(),
+        StatusCode::FORBIDDEN,
+    );
     for endpoint in [format!("{root}/repositories"), evidence] {
         assert_eq!(http.get(format!("{endpoint}?limit=0")).bearer_auth(TOKEN).send().await.unwrap().status(), StatusCode::BAD_REQUEST);
     }

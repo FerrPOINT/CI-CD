@@ -23,8 +23,10 @@ afterEach(() => {
 describe('workspace dashboard', () => {
   it('separately counts spaces, repositories and configurations without per-config requests', async () => {
     vi.mocked(api).mockImplementation(async (path) =>
-      path === '/runners'
-        ? []
+      path === '/runners?limit=1'
+        ? { items: [], total: 187 }
+        : path === '/runners?limit=1&status=online'
+          ? { items: [], total: 112 }
         : path === '/workspace-summary'
           ? { spaces: 2, repositories: 3, configurations: 4, queued: 5, running: 6, failed: 7 }
           : path.startsWith('/catalog')
@@ -36,11 +38,12 @@ describe('workspace dashboard', () => {
     expect(screen.getByText('Пространства').parentElement).toHaveTextContent('2')
     expect(screen.getByText('Репозитории').parentElement).toHaveTextContent('3')
     expect(screen.getByText('CI-конфигурации').parentElement).toHaveTextContent('4')
+    expect(await screen.findByText('Онлайн: 112 / 187')).toBeVisible()
     expect(vi.mocked(api).mock.calls.some(([path]) => path.startsWith('/projects'))).toBe(false)
   })
   it('reports unavailable counters while keeping independently available execution history', async () => {
     vi.mocked(api).mockImplementation(async (path) => {
-      if (path === '/runners') return []
+      if (path.startsWith('/runners?')) return { items: [], total: 0 }
       if (path === '/workspace-summary') throw new Error('unavailable')
       if (path.startsWith('/workspace-pipelines'))
         return {

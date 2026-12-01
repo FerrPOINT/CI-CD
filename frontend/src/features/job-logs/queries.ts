@@ -1,9 +1,9 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import { api } from '@/api/client'
+import { sessionRevision } from '@/api/auth'
 import type { components } from '@/api/schema'
 
-type JobAttempt = components['schemas']['JobAttempt']
 type JobLog = components['schemas']['JobLog']
 type JobLogPage = components['schemas']['JobLogPage']
 type JobLogPageCursor = { after: number } | { before: number }
@@ -28,11 +28,21 @@ function readLogPage(
   return api<JobLogPage>(`/jobs/${jobId}/attempts/${attemptId}/logs/page?${params}`, { signal })
 }
 
-export function useJobAttempts(jobId: string | undefined, live = false) {
+export function useJobAttempts(
+  jobId: string | undefined,
+  { live = false, limit = 1, offset = 0, search = '' } = {},
+) {
+  const revision = sessionRevision()
   return useQuery({
-    queryKey: attemptsKey(jobId ?? ''),
-    queryFn: ({ signal }) => api<JobAttempt[]>(`/jobs/${jobId}/attempts`, { signal }),
-    enabled: Boolean(jobId),
+    queryKey: [...attemptsKey(jobId ?? ''), revision, limit, offset, search],
+    queryFn: ({ signal }) => {
+      const params = new URLSearchParams({ limit: String(limit), offset: String(offset) })
+      if (search.trim()) params.set('q', search.trim())
+      return api<components['schemas']['JobAttemptPage']>(`/jobs/${jobId}/attempts?${params}`, { signal })
+    },
+    placeholderData: (previous, query) =>
+      query && query.queryKey[1] === jobId && query.queryKey[2] === revision ? previous : undefined,
+    enabled: !!jobId,
     refetchInterval: live ? 3000 : false,
   })
 }
@@ -45,7 +55,8 @@ export function useJobLogPages(
 ) {
   const client = useQueryClient()
   const tailMode = search.length === 0
-  const queryKey = [...logsKey(jobId), attemptId ?? '', 'page', search] as const
+  const revision = sessionRevision()
+  const queryKey = [...logsKey(jobId), attemptId ?? '', 'page', search, revision] as const
   const initialPageParam: JobLogPageCursor = tailMode ? { before: LOG_TAIL_CURSOR } : { after: 0 }
   const pages = useInfiniteQuery({
     queryKey,
@@ -90,7 +101,7 @@ export function useJobLogPages(
     },
   })
   const liveAttempt = useRef<string | undefined>(undefined)
-  const liveKey = attemptId ? JSON.stringify([jobId, attemptId, search]) : undefined
+  const liveKey = attemptId ? JSON.stringify([jobId, attemptId, search, revision]) : undefined
   const refresh = updates.refetch
   useEffect(() => {
     if (live || liveAttempt.current !== liveKey) {

@@ -16,7 +16,7 @@ function queryProvider() {
 
 beforeEach(() => {
   api.mockReset().mockImplementation(async (path: string) =>
-    path.includes('/pulls/page')
+    path.includes('/pulls?')
       ? { items: [], total: 0, limit: 25, offset: 50 }
       : { id: 'pr-7', number: 7 },
   )
@@ -38,14 +38,14 @@ it('uses the paged list contract and a dedicated detail endpoint', async () => {
 
   await waitFor(() => expect(api).toHaveBeenCalledTimes(2))
   expect(api).toHaveBeenCalledWith(
-    '/repos/platform%20core/pulls/page?limit=25&offset=50&status=closed&search=release+branch',
+    '/repos/platform%20core/pulls?limit=25&offset=50&status=closed&search=release+branch',
     { signal: expect.any(AbortSignal) },
   )
   expect(api).toHaveBeenCalledWith('/repos/platform%20core/pulls/7')
 })
 
 it('refreshes the affected repository only after a confirmed action', async () => {
-  const listPath = '/repos/alpha/pulls/page?limit=20&offset=0'
+  const listPath = '/repos/alpha/pulls?limit=20&offset=0'
   const detailPath = '/repos/alpha/pulls/7'
   const otherDetailPath = '/repos/beta/pulls/7'
   const { result } = renderHook(() => ({

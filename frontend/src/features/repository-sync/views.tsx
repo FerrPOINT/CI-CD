@@ -169,7 +169,6 @@ export function RepositorySyncsPage({
       return repositorySync.list(page, signal);
     },
     refetchInterval: 5000,
-    retry: false,
     retainOnRefreshFailure: true,
     onOffsetChange: (next) => update("offset", next ? String(next) : ""),
   });
@@ -1201,7 +1200,6 @@ function SyncHistory({
     rowHeight: 66,
     load: (limit, at, signal) => repositorySync.runs(repository, limit, at, signal, connectionId, view),
     refetchInterval: active ? 3000 : undefined,
-    retry: false,
     retainOnRefreshFailure: !view,
     onOffsetChange: (value) => update("runs_offset", String(value)),
   });
@@ -1215,7 +1213,6 @@ function SyncHistory({
       return { ...page, items: page.items.map((item) => ({ ...item, id: item.ref_name })) };
     },
     refetchInterval: active ? 3000 : undefined,
-    retry: false,
     retainOnRefreshFailure: true,
     onOffsetChange: (value) => update("refs_offset", String(value)),
   });

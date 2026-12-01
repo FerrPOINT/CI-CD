@@ -72,26 +72,27 @@ export function WebhooksPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const viewParam = searchParams.get("view");
   const view =
-    viewParam === "deliveries" || viewParam === "notifications"
+    viewParam === "deliveries" || viewParam === "notifications" || viewParam === "notification-channels"
       ? viewParam
       : "webhooks";
   const rawWebhookOffset = Number(searchParams.get("webhook_offset"));
   const webhookOffset =
     Number.isSafeInteger(rawWebhookOffset) && rawWebhookOffset >= 0 ? rawWebhookOffset : 0;
-  const setWebhookOffset = useCallback((offset: number) => {
+  const setWebhookOffset = useCallback((offset: number, replace = false) => {
     setSearchParams((current) => {
       const next = new URLSearchParams(current);
       if (offset) next.set("webhook_offset", String(offset));
       else next.delete("webhook_offset");
       return next;
-    });
+    }, { replace });
   }, [setSearchParams]);
   const { ref: webhookListRef, minHeight: webhookListHeight, ...webhooksQuery } = useOffsetResults({
     key: ["webhooks", projectId],
     anchor: webhookOffset,
     enabled: Boolean(projectId) && view === "webhooks",
     rowHeight: 66,
-    retry: false,
+    rowLimit: 200,
+    measureRows: true,
     load: (limit, offset, signal) => listWebhooks(projectId!, limit, offset, signal),
     onOffsetChange: setWebhookOffset,
   });
@@ -146,7 +147,7 @@ export function WebhooksPage() {
         leading={<Webhook className="h-5 w-5 text-accent" />}
       />
       <Tabs value={view} onValueChange={changeView}>
-        <TabsList className="grid h-auto w-full max-w-xl grid-cols-3">
+        <TabsList className="grid h-auto w-full max-w-3xl grid-cols-2 sm:grid-cols-4">
           <TabsTrigger value="webhooks" className="min-w-0 whitespace-normal">
             {t("webhooks.title")}
           </TabsTrigger>
@@ -158,6 +159,9 @@ export function WebhooksPage() {
             className="min-w-0 whitespace-normal"
           >
             {t("notifications.title")}
+          </TabsTrigger>
+          <TabsTrigger value="notification-channels" className="min-w-0 whitespace-normal">
+            {t("notifications.capabilityTitle")}
           </TabsTrigger>
         </TabsList>
 
@@ -226,7 +230,8 @@ export function WebhooksPage() {
           )}
 
           <section ref={webhookListRef} className="flex flex-col gap-4"
-            style={{ minHeight: webhookListHeight }}>
+            style={{ height: webhookListHeight }}>
+          <div data-page-viewport className={webhooksQuery.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}>
           <QueryState
             data={webhooksQuery.items}
             isLoading={webhooksQuery.pending}
@@ -239,7 +244,7 @@ export function WebhooksPage() {
             {(webhooks) => (
               <Card className="overflow-hidden">
                 <ResourceList asChild>
-                  <div className="md:hidden">
+                  <div data-page-rows className="md:hidden">
                     {webhooks.map((w) => (
                       <ResourceListRow asChild key={w.id}>
                         <div className="flex items-start gap-2">
@@ -284,7 +289,7 @@ export function WebhooksPage() {
                         </TableHead>
                       </TableRow>
                     </TableHeader>
-                    <TableBody>
+                    <TableBody data-page-rows>
                       {webhooks.map((w) => (
                         <TableRow key={w.id}>
                           <TableCell className="max-w-xl break-all" technical size="sm">
@@ -317,16 +322,22 @@ export function WebhooksPage() {
               </Card>
             )}
           </QueryState>
-          <AdaptivePageNavigation className="mt-auto" hideSinglePage
-            label={t("webhooks.title")} previousLabel={t("common.previous")}
-            nextLabel={t("common.next")} {...webhooksQuery.navigation} />
+          </div>
+          {webhooksQuery.first && webhooksQuery.items.length > 0 && (
+            <AdaptivePageNavigation className="shrink-0"
+              label={t("webhooks.title")} previousLabel={t("common.previous")}
+              nextLabel={t("common.next")} {...webhooksQuery.navigation} />
+          )}
           </section>
         </TabsContent>
         <TabsContent value="deliveries" className="mt-4">
           <DeliveryHistorySection />
         </TabsContent>
         <TabsContent value="notifications" className="mt-4">
-          <NotificationsSection />
+          <NotificationHistorySection />
+        </TabsContent>
+        <TabsContent value="notification-channels" className="mt-4">
+          <NotificationChannelsSection />
         </TabsContent>
       </Tabs>
 
@@ -402,13 +413,14 @@ function DeliveryHistorySection() {
     anchor,
     enabled: !!projectId,
     rowHeight: 78,
+    rowLimit: 200,
+    measureRows: true,
     load: (limit, offset, signal) => listOutboxDeliveries(projectId!, {
       limit, offset,
       status: status === "all" ? undefined : status,
       channel: channel === "all" ? undefined : channel,
     }, signal),
     refetchInterval: browserNotificationStreamEnabled() ? 10_000 : undefined,
-    retry: false,
     onOffsetChange: changeOffset,
   });
   const detail = useOutboxDelivery(selectedId);
@@ -417,11 +429,6 @@ function DeliveryHistorySection() {
   const hasFilters = status !== "all" || channel !== "all";
 
   useEffect(() => setSelectedId(null), [anchor, status, channel, projectId]);
-  useEffect(() => {
-    if (!deliveries.first || deliveries.navigation.mobile) return;
-    const last = Math.max(0, Math.ceil(deliveries.total / deliveries.size) - 1) * deliveries.size;
-    if (deliveries.offset > last) changeOffset(last, true);
-  }, [changeOffset, deliveries.first, deliveries.navigation.mobile, deliveries.offset, deliveries.size, deliveries.total]);
 
   function changeFilter(key: "status" | "channel", value: string) {
     setSearchParams(
@@ -506,7 +513,8 @@ function DeliveryHistorySection() {
                   )}
                 </FormField>
               </div>
-      <div ref={ref} className="flex flex-col" style={{ minHeight }}>
+      <div ref={ref} className="flex flex-col gap-3" style={{ height: minHeight }}>
+      <div data-page-viewport className={deliveries.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}>
       <QueryState
         data={deliveries.first}
         isLoading={deliveries.pending}
@@ -517,8 +525,9 @@ function DeliveryHistorySection() {
         empty={{ title: t("deliveries.empty") }}
       >
         {(result) => {
-          const firstItem = result.total === 0 ? 0 : result.offset + 1;
-          const lastItem = result.offset + deliveries.items.length;
+          const offset = deliveries.navigation.mobile ? 0 : deliveries.offset;
+          const firstItem = deliveries.items.length === 0 ? 0 : offset + 1;
+          const lastItem = deliveries.items.length === 0 ? 0 : offset + deliveries.items.length;
           return (
             <section
               aria-label={t("deliveries.title")}
@@ -548,7 +557,7 @@ function DeliveryHistorySection() {
               ) : (
                 <Card className="overflow-hidden">
                   <ResourceList asChild>
-                    <div className="md:hidden">
+                    <div data-page-rows className="md:hidden">
                       {deliveries.items.map((delivery) => (
                         <ResourceListRow asChild key={delivery.id}>
                           <div className="space-y-2">
@@ -609,7 +618,7 @@ function DeliveryHistorySection() {
                           </TableHead>
                         </TableRow>
                       </TableHeader>
-                      <TableBody>
+                      <TableBody data-page-rows>
                         {deliveries.items.map((delivery) => (
                           <TableRow key={delivery.id}>
                             <TableCell className="max-w-xl">
@@ -661,18 +670,20 @@ function DeliveryHistorySection() {
                   </div>
                 </Card>
               )}
-              <AdaptivePageNavigation
-                className="mt-auto pt-3"
-                {...deliveries.navigation}
-                label={t("deliveries.pages")}
-                previousLabel={t("deliveries.previous")}
-                nextLabel={t("deliveries.next")}
-                hideSinglePage
-              />
             </section>
           );
         }}
       </QueryState>
+      </div>
+      {deliveries.first && deliveries.items.length > 0 && (
+        <AdaptivePageNavigation
+          className="shrink-0"
+          {...deliveries.navigation}
+          label={t("deliveries.pages")}
+          previousLabel={t("deliveries.previous")}
+          nextLabel={t("deliveries.next")}
+        />
+      )}
       </div>
       {selectedId && (
         <Card id="delivery-details">
@@ -849,22 +860,10 @@ function DeliveryStatusBadge({ status }: { status: string }) {
   return <Badge tone={tone}>{t(labelKey)}</Badge>;
 }
 
-function NotificationsSection() {
+function NotificationChannelsSection() {
   const { t } = useTranslation();
   const { projectId } = useParams();
   const notificationsQuery = useNotifications(projectId);
-  const [params, setParams] = useSearchParams();
-  const rawOffset = Number(params.get("events_offset"));
-  const anchor = Number.isSafeInteger(rawOffset) && rawOffset >= 0 && rawOffset <= 0xffffffff ? rawOffset : 0;
-  const changeOffset = useCallback((offset: number) => {
-    setParams((current) => {
-      const next = new URLSearchParams(current);
-      if (offset) next.set("events_offset", String(offset));
-      else next.delete("events_offset");
-      return next;
-    });
-  }, [setParams]);
-  const { ref: eventsRef, minHeight: eventsHeight, ...eventsQuery } = useNotificationEvents(projectId, anchor, changeOffset);
   const save = useSaveNotifications(projectId);
   const [items, setItems] = useState<NotificationInput[]>([]);
   const [loadedData, setLoadedData] = useState<
@@ -900,7 +899,6 @@ function NotificationsSection() {
   }
 
   return (
-    <div className="space-y-3">
       <Card>
         <CardContent>
           <QueryState
@@ -1003,7 +1001,28 @@ function NotificationsSection() {
           </QueryState>
         </CardContent>
       </Card>
-      <div ref={eventsRef} className="flex flex-col" style={{ minHeight: eventsHeight }}>
+  );
+}
+
+function NotificationHistorySection() {
+  const { t } = useTranslation();
+  const { projectId } = useParams();
+  const [params, setParams] = useSearchParams();
+  const rawOffset = Number(params.get("events_offset"));
+  const anchor = Number.isSafeInteger(rawOffset) && rawOffset >= 0 && rawOffset <= 0xffffffff ? rawOffset : 0;
+  const changeOffset = useCallback((offset: number, replace = false) => {
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      if (offset) next.set("events_offset", String(offset));
+      else next.delete("events_offset");
+      return next;
+    }, { replace });
+  }, [setParams]);
+  const { ref: eventsRef, minHeight: eventsHeight, ...eventsQuery } = useNotificationEvents(projectId, anchor, changeOffset);
+
+  return (
+      <div ref={eventsRef} className="flex flex-col gap-3" style={{ height: eventsHeight }}>
+      <div data-page-viewport className={eventsQuery.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}>
       <QueryState
         data={eventsQuery.items}
         isLoading={eventsQuery.pending}
@@ -1017,7 +1036,7 @@ function NotificationsSection() {
           ) : (
             <Card className="overflow-hidden">
               <ResourceList asChild>
-                <div className="md:hidden">
+                <div data-page-rows className="md:hidden">
                   {events.map((event) => (
                     <ResourceListRow asChild key={event.id}>
                       <div className="space-y-2">
@@ -1057,7 +1076,7 @@ function NotificationsSection() {
                       <TableHead>{t("notifications.created")}</TableHead>
                     </TableRow>
                   </TableHeader>
-                  <TableBody>
+                  <TableBody data-page-rows>
                     {events.map((event) => (
                       <TableRow key={event.id}>
                         <TableCell>
@@ -1095,11 +1114,13 @@ function NotificationsSection() {
             <Button variant="outline" size="sm" onClick={eventsQuery.retry}>{t("common.retry")}</Button>
           </Notice>
         )}
-        <AdaptivePageNavigation className="mt-auto pt-3" hideSinglePage
-          {...eventsQuery.navigation} label={t("notifications.eventsPages")}
-          previousLabel={t("common.previous")} nextLabel={t("common.next")} />
       </div>
-    </div>
+        {eventsQuery.first && eventsQuery.items.length > 0 && (
+          <AdaptivePageNavigation className="shrink-0"
+            {...eventsQuery.navigation} label={t("notifications.eventsPages")}
+            previousLabel={t("common.previous")} nextLabel={t("common.next")} />
+        )}
+      </div>
   );
 }
 

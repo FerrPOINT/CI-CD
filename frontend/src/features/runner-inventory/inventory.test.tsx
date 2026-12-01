@@ -12,7 +12,7 @@ vi.mock('@pdlc/ui/ui', async importOriginal => ({
 }))
 
 it('refreshes the summary and the filtered list after inventory commands', async () => {
-  api.mockResolvedValue([])
+  api.mockResolvedValue({items: [], total: 0})
   const client = new QueryClient()
   const otherKey = ['secrets', 'project']
   client.setQueryData(otherKey, [])
@@ -32,10 +32,11 @@ it('refreshes the summary and the filtered list after inventory commands', async
     expect(result.current.summary.isSuccess).toBe(true)
     expect(result.current.list.pending).toBe(false)
   })
-  const listPath = '/runners?limit=21&offset=0&q=linux&status=online'
+  const listPath = '/runners?limit=20&offset=0&q=linux&status=online'
   const readsOf = (path: string) =>
     api.mock.calls.filter(([url, options]) => url === path && options?.method === undefined)
-  expect(readsOf('/runners')).toHaveLength(1)
+  expect(readsOf('/runners?limit=1')).toHaveLength(1)
+  expect(readsOf('/runners?limit=1&status=online')).toHaveLength(1)
   expect(readsOf(listPath)).toHaveLength(1)
 
   const runner = { name: 'build', tags: ['linux'] }
@@ -44,13 +45,16 @@ it('refreshes the summary and the filtered list after inventory commands', async
   })
   await act(async () => { await result.current.register.mutateAsync(runner) })
   expect(api).toHaveBeenCalledWith('/runners', { method: 'POST', body: JSON.stringify(runner) })
-  expect(readsOf('/runners')).toHaveLength(2)
+  expect(readsOf('/runners?limit=1')).toHaveLength(2)
+  expect(readsOf('/runners?limit=1&status=online')).toHaveLength(2)
   expect(readsOf(listPath)).toHaveLength(2)
 
   api.mockResolvedValueOnce({ deleted: 'runner-1' })
   await act(async () => { await result.current.remove.mutateAsync('runner-1') })
   expect(api).toHaveBeenCalledWith('/runners/runner-1', { method: 'DELETE' })
-  expect(readsOf('/runners')).toHaveLength(3)
+  expect(readsOf('/runners?limit=1')).toHaveLength(3)
+  expect(readsOf('/runners?limit=1&status=online')).toHaveLength(3)
   expect(readsOf(listPath)).toHaveLength(3)
+  expect(readsOf('/runners')).toHaveLength(0)
   expect(client.getQueryState(otherKey)?.isInvalidated).toBe(false)
 })

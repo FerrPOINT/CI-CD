@@ -1,16 +1,22 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api/client'
-import { readPlatformResults, usePlatformResults, type ResourceListOptions } from '@/api/platform-results'
+import { usePlatformResults, type ResourceListOptions } from '@/api/platform-results'
 import type { components } from '@/api/schema'
-import type { Runner } from '@/api/types'
+import type { ResourcePage, Runner } from '@/api/types'
 
 const runnersKey = ['runners'] as const
 const runnersPath = '/runners'
 
 export function useRunnerSummary() {
   return useQuery({
-    queryKey: runnersKey,
-    queryFn: ({ signal }) => readPlatformResults<Runner>(runnersPath, signal),
+    queryKey: [...runnersKey, 'overview'],
+    queryFn: async ({ signal }) => {
+      const [all, online] = await Promise.all([
+        api<ResourcePage<Runner>>(`${runnersPath}?limit=1`, { signal }),
+        api<ResourcePage<Runner>>(`${runnersPath}?limit=1&status=online`, { signal }),
+      ])
+      return { total: all.total, online: online.total }
+    },
   })
 }
 

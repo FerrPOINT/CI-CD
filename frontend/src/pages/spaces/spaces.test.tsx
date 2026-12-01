@@ -20,7 +20,10 @@ import { PlatformServicesProvider } from "@pdlc/ui/lib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SpacesPage } from "./index";
 import { api } from "@/api/client";
-vi.mock("@/api/client", () => ({ api: vi.fn() }));
+vi.mock("@/api/client", async (original) => ({
+  ...(await original<object>()),
+  api: vi.fn(),
+}));
 const registry = "11111111-1111-4111-8111-111111111111";
 const namespaces = [
   "22222222-2222-4222-8222-222222222222",
@@ -165,8 +168,10 @@ describe("shared workspace catalog", () => {
     }));
     mount();
     await screen.findByText("Репозитории: 3 · Git-группа git-group");
-    fireEvent.click(screen.getByRole("button", { name: "Далее" }));
+    expect(screen.getByText("Страница 1 из 2")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Страница 2" }));
     await screen.findByText("Git не подключён");
+    expect(screen.getByText("Страница 2 из 2")).toBeInTheDocument();
     expect(
       vi
         .mocked(api)

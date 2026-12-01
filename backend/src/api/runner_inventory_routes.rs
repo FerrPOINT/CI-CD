@@ -3,6 +3,7 @@
 use super::dto::{ResourceListParams, ResourceStatusParam};
 use super::{ApiError, ApiResult, AppState, pool};
 use crate::execution::runner_inventory::{self, InventoryError};
+use crate::platform::ResourcePage;
 use axum::{
     Json,
     extract::{Extension, Path, Query, State},
@@ -31,14 +32,14 @@ impl From<InventoryError> for ApiError {
     }
 }
 
-#[utoipa::path(get, path = "/api/v1/runners", tag = "runners", params(ResourceListParams, ResourceStatusParam), responses((status = 200, body = [Runner]), (status = 400)))]
+#[utoipa::path(get, path = "/api/v1/runners", tag = "runners", params(ResourceListParams, ResourceStatusParam), responses((status = 200, body = ResourcePage<Runner>), (status = 400)))]
 pub(crate) async fn list_runners(
     State(state): State<Arc<AppState>>,
     Query(params): Query<ResourceListParams>,
     Query(filter): Query<ResourceStatusParam>,
-) -> ApiResult<Vec<Runner>> {
+) -> ApiResult<ResourcePage<Runner>> {
     let (limit, offset, search) = params.bounds()?;
-    let runners = runner_inventory::list(
+    let (items, total) = runner_inventory::list(
         state.pool.as_ref(),
         limit,
         offset,
@@ -46,7 +47,7 @@ pub(crate) async fn list_runners(
         filter.status.as_deref(),
     )
     .await?;
-    Ok(Json(runners))
+    Ok(Json(ResourcePage { items, total }))
 }
 
 #[utoipa::path(post, path = "/api/v1/runners", tag = "runners", request_body = RegisterRunner, responses((status = 200, body = Runner), (status = 400)))]

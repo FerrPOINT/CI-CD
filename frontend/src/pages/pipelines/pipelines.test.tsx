@@ -74,24 +74,25 @@ describe('PipelinesPage', () => {
     ['canceled', 'muted'],
     ['future_state', 'neutral'],
   ])('preserves %s while delegating its semantic tone to Base', async (status, tone) => {
-    mocks.listPipelines.mockResolvedValue([{...pipeline(1),status}])
+    mocks.listPipelines.mockResolvedValue({ items: [{...pipeline(1),status}], total: 1 })
     setup()
     const label = await screen.findByText(`pipelines.${status}`)
     expect(label).toHaveAttribute('data-tone', tone)
     expect(label).toHaveAttribute('data-appearance', 'inline')
     expect(label.closest('a')).toHaveAttribute('href', `/pipelines/${pipeline(1).id}`)
+    expect(screen.getByText('baseUi.page 1 baseUi.of 1')).toBeVisible()
     expect(mocks.trigger).not.toHaveBeenCalled()
   })
-  it('shows 20 runs and fetches the next server page', async () => {
+  it('uses the exact total and jumps directly to the last server page', async () => {
     vi.stubGlobal('innerHeight', 1480)
     const rows = Array.from({ length: 21 }, (_, index) => pipeline(index + 1))
-    mocks.listPipelines.mockImplementation(async (_project: string, limit: number, offset: number) => rows.slice(offset, offset + limit))
+    mocks.listPipelines.mockImplementation(async (_project: string, limit: number, offset: number) => ({ items: rows.slice(offset, offset + limit), total: rows.length }))
     setup()
 
     expect(await screen.findAllByRole('link', { name: /#000000/ })).toHaveLength(20)
-    expect(mocks.listPipelines.mock.lastCall?.slice(0, 3)).toEqual(['project-1', 21, 0])
-    fireEvent.click(screen.getByRole('button', { name: 'projects.next' }))
-    await waitFor(() => expect(mocks.listPipelines.mock.lastCall?.slice(0, 3)).toEqual(['project-1', 21, 20]))
+    expect(mocks.listPipelines.mock.lastCall?.slice(0, 3)).toEqual(['project-1', 20, 0])
+    fireEvent.click(screen.getByRole('button', { name: 'baseUi.page 2' }))
+    await waitFor(() => expect(mocks.listPipelines.mock.lastCall?.slice(0, 3)).toEqual(['project-1', 20, 20]))
     expect(await screen.findAllByRole('link', { name: /#000000/ })).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'projects.next' })).toBeDisabled()
   })
@@ -99,15 +100,15 @@ describe('PipelinesPage', () => {
   it('starts from the first page when the project changes', async () => {
     vi.stubGlobal('innerHeight', 1480)
     const rows = Array.from({ length: 21 }, (_, index) => pipeline(index + 1))
-    mocks.listPipelines.mockImplementation(async (_project: string, limit: number, offset: number) => rows.slice(offset, offset + limit))
+    mocks.listPipelines.mockImplementation(async (_project: string, limit: number, offset: number) => ({ items: rows.slice(offset, offset + limit), total: rows.length }))
     setup()
     fireEvent.click(await screen.findByRole('button', { name: 'projects.next' }))
     fireEvent.click(screen.getByRole('link', { name: 'Switch project' }))
-    await waitFor(() => expect(mocks.listPipelines.mock.lastCall?.slice(0, 3)).toEqual(['project-2', 21, 0]))
+    await waitFor(() => expect(mocks.listPipelines.mock.lastCall?.slice(0, 3)).toEqual(['project-2', 20, 0]))
   })
 
   it('opens a newly triggered pipeline instead of leaving the user in the list', () => {
-    mocks.listPipelines.mockResolvedValue([])
+    mocks.listPipelines.mockResolvedValue({ items: [], total: 0 })
     mocks.trigger.mockImplementation(
       (_gitRef: string, callbacks: { onSuccess: (value: unknown) => void }) =>
         callbacks.onSuccess({ pipeline: { id: 'new-pipeline' } }),
@@ -131,9 +132,9 @@ describe('PipelinesPage', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('baseUi.readError')
     expect(screen.queryByText('offline')).not.toBeInTheDocument()
     expect(screen.queryByText('common.empty')).not.toBeInTheDocument()
-    mocks.listPipelines.mockResolvedValue([pipeline(1)])
+    mocks.listPipelines.mockResolvedValue({ items: [pipeline(1)], total: 1 })
     fireEvent.click(screen.getByRole('button', { name: 'common.retry' }))
     expect(await screen.findByText('pipelines.running')).toBeInTheDocument()
-    expect(mocks.listPipelines.mock.lastCall?.slice(0, 3)).toEqual(['project-1', 10, 0])
+    expect(mocks.listPipelines.mock.lastCall?.slice(0, 3)).toEqual(['project-1', 9, 0])
   })
 })

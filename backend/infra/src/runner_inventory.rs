@@ -21,21 +21,32 @@ pub async fn list(
     offset: i64,
     search: &str,
     status: Option<&str>,
-) -> Result<Vec<Runner>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT id, name, tags, status, last_seen_at, created_at
-         FROM runners
+) -> Result<(Vec<Runner>, i64), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx).await?;
+    let filter = "FROM runners
          WHERE strpos(lower(name || ' ' || array_to_string(tags, ' ')), lower($1)) > 0
-         AND ($2::text IS NULL OR status = $2)
+         AND ($2::text IS NULL OR status = $2)";
+    let total = sqlx::query_scalar(&format!("SELECT count(*) {filter}"))
+        .bind(search)
+        .bind(status)
+        .fetch_one(&mut *tx)
+        .await?;
+    let rows = sqlx::query_as(&format!(
+        "SELECT id, name, tags, status, last_seen_at, created_at
+         {filter}
          ORDER BY lower(name), id
          LIMIT $3 OFFSET $4",
-    )
+    ))
     .bind(search)
     .bind(status)
     .bind(limit)
     .bind(offset)
-    .fetch_all(db)
-    .await
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok((rows, total))
 }
 
 pub async fn insert(

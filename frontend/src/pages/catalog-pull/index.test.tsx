@@ -27,6 +27,8 @@ it("keeps review and diff links on the catalog public name, preserving stored PR
       return { number: 7, repository_name: "private-storage-id", title: "Review", source_branch: "feature", target_branch: "main", status: "open" };
     if (path.endsWith("/review-context"))
       return { base_sha: "a".repeat(40), head_sha: "b".repeat(40) };
+    if (path.includes("/comments?") || path.includes("/checks?"))
+      return { items: [], total: 0 };
     return [];
   });
   render(

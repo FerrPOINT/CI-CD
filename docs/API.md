@@ -158,6 +158,8 @@ Forge подтверждает тип субъекта и срок PAT чере�
 Каждая запись подтверждает тот же `SpaceRef` вместе с репозиторием,
 PR, коммитами и проверками. Смена адреса сохраняет архивные связи.
 
+Ответ содержит `items` и `total` по зарегистрированному читателю, точной задаче и пространству. Строки и итог относятся к одному снимку данных. При смещении за пределы выборки возвращается пустой массив с тем же итогом.
+
 Registered-reader `GET /api/v1/namespace-repositories/{id}/source` возвращает
 exact source readback и optional delivery configuration того же repository.
 Прежний GET без `/source` сохраняет catalog object с обязательным `kind`.
@@ -1041,7 +1043,10 @@ curl -sS -X DELETE http://127.0.0.1:22801/api/v1/projects/$PROJECT_ID
 
 #### GET /api/v1/projects/{project_id}/pipelines
 
-Возвращает пайплайны проекта, отсортированные по `created_at DESC`. Query params: `limit` и `offset`, лимит capped до 200.
+Возвращает страницу пайплайнов проекта и точный итог по текущей области доступа
+и выбранному представлению. Порядок `created_at DESC, id DESC`. Параметры `limit` и
+`offset` определяют порцию, предел `limit` равен 200. При смещении за концом
+списка `items` пуст, `total` сохраняет полный итог.
 
 **Path params:**
 
@@ -1051,17 +1056,20 @@ curl -sS -X DELETE http://127.0.0.1:22801/api/v1/projects/$PROJECT_ID
 
 **Response 200:**
 ```json
-[
-  {
-    "id": "a1b2c3d4-...",
-    "project_id": "550e8400-...",
-    "git_ref": "main",
-    "status": "queued",
-    "created_at": "2026-08-26T10:05:00Z",
-    "started_at": null,
-    "finished_at": null
-  }
-]
+{
+  "items": [
+    {
+      "id": "a1b2c3d4-...",
+      "project_id": "550e8400-...",
+      "git_ref": "main",
+      "status": "queued",
+      "created_at": "2026-08-26T10:05:00Z",
+      "started_at": null,
+      "finished_at": null
+    }
+  ],
+  "total": 1
+}
 ```
 
 **Errors:**
@@ -1176,11 +1184,15 @@ Git-клиент мог вызвать credential helper. Запрет по пр
 
 | Метод | Путь | Назначение |
 |---|---|---|
-| GET | `/repos/{repo}/tree?ref=&path=&limit=&offset=&search=` | Содержимое каталога bare-репозитория; bounded page/search опциональны |
+| GET | `/repos/{repo}/tree?ref=&path=&limit=&offset=&search=` | Порция `items` и итог `total` по содержимому выбранной папки |
 | GET | `/repos/{repo}/blob?ref=&path=` | Текст файла, до 512 KiB с bounded чтением Git stdout; полный `size` сохраняется, binary возвращает флаг без content |
 | GET | `/repos/{repo}/tags?limit=&offset=&search=` | Git tags, отсортированные по дате; optional bounded page/search |
-| GET/POST | `/repos/{repo}/releases` | Список / создание или обновление release metadata |
-| GET/DELETE | `/repos/{repo}/releases/{tag}` | Один release / удаление metadata (Git tag сохраняется) |
+| GET/POST | `/repos/{repo}/releases` | Порция релизов / создание релиза |
+| GET/PUT/DELETE | `/repos/{repo}/releases/{tag}` | Один релиз / изменение метаданных / удаление метаданных |
+
+Список возвращает `items` и точный `total` релизов доступного репозитория. `limit` принимает 1–100, по умолчанию 50. `offset` по умолчанию 0. Пустая порция за пределами списка сохраняет итог.
+
+Создание релиза для занятого тега возвращает HTTP 409 с сообщением `release_tag_already_exists`. Для изменения существующего релиза передайте `name`, `description` и `prerelease` в PUT по адресу тега. PUT возвращает HTTP 404, если релиз удалён. Удаление релиза сохраняет Git-тег.
 
 Чтение файлов, дерева и истории передаёт в Git выбранный `ref`/`branch`.
 Tree/blob возвращают HTTP 404, если репозиторий, ref или объект не найден;
@@ -1190,22 +1202,27 @@ Tree/blob возвращают HTTP 404, если репозиторий, ref и
 Явный ref остаётся доступен независимо от настройки `HEAD`.
 Правила Smart HTTP описаны в [Git hosting](GIT_HOSTING.md#4-smart-http).
 
-`GET /repos/{repo}/refs` и `GET /repos/{repo}/tags` сохраняют legacy-форму полного
-array, когда paging/search параметры отсутствуют. Любой `limit`, `offset`,
-непустой `search` или `kind` включает bounded streaming mode: `limit` по
-умолчанию равен 100 и ограничен диапазоном `1..200`, `offset` по умолчанию 0,
-а `search` регистронезависимо проверяет короткое имя. Для `/refs` фильтр `kind`
-принимает `branch`, `tag` или `other`; branch/tag дополнительно ограничивают сам
-`git for-each-ref` соответствующим namespace. Dashboard запрашивает 101 запись,
-показывает 100 и использует лишнюю запись как признак следующей страницы;
-подсказки форм запрашивают максимум 51 запись и показывают 50.
+`GET /repos/{repo}/refs` и `GET /repos/{repo}/tags` возвращают
+`{"items":[...],"total":N}`. `limit` по умолчанию равен 100 и ограничен
+диапазоном `1..200`. `offset` по умолчанию равен 0. `search` проверяет
+короткое имя без учёта регистра. Для `/refs` фильтр `kind` принимает
+`branch`, `tag` или `other`. Итог учитывает фильтры и сохраняется, если
+`offset` вышел за конец списка. Ссылки упорядочены по полному имени.
+Теги упорядочены от новых к старым с сортировкой по имени при совпадении даты.
+Экран передаёт рассчитанный размер порции, подсказки форм запрашивают до 50
+совпадений и уточняют поиск по мере ввода.
 
-`tree` сохраняет legacy-массив без ограничения, если `limit`, `offset` и `search`
-не переданы. При наличии хотя бы одного параметра stdout `git ls-tree` читается
-потоково, `limit` нормализуется в диапазоне `1..200` (по умолчанию 100),
-`offset` применяется после case-insensitive поиска по имени. Каталоги всегда
-идут перед файлами. Dashboard запрашивает 101 запись и показывает 100, используя
-дополнительную запись только как признак следующей страницы.
+`GET /repos/{repo}/tree` возвращает `{"items":[...],"total":N}` для
+непосредственного содержимого папки `path` на выбранной ревизии `ref`.
+Каталоги предшествуют файлам. `total` учитывает поиск без учёта регистра,
+а `offset` применяется к уже отфильтрованным записям. Значение `limit`
+по умолчанию равно 100, диапазон `1..200`. Пустая порция за концом
+сохраняет итог.
+
+`GET /repos/{repo}/commits` возвращает `{"items":[...],"total":N}` для
+истории, достижимой из одного коммита, на который указывает `branch`.
+Подсчёт и выборка используют одну разрешённую ревизию. По умолчанию
+`branch=HEAD`, `limit=50` (диапазон `1..200`) и `offset=0`.
 
 ### Дополнительные CI-результаты
 
@@ -1214,6 +1231,8 @@ array, когда paging/search параметры отсутствуют. Лю�
 | GET | `/pipelines/{pipeline_id}/badge.svg` | Public read-only SVG status badge |
 | GET | `/pipelines/{pipeline_id}/variables` | Сохранённые variables запуска |
 | GET/POST | `/jobs/{job_id}/test-report` | JUnit suite summaries / загрузка XML JSON-строкой |
+
+`GET /jobs/{job_id}/test-report` поддерживает `limit`, `offset` и поиск `q` по имени набора. Ответ содержит `items`, точное число наборов `total` и `summary` со счётчиками тестов по всей выборке. Запись JUnit заменяет наборы одного задания в одной транзакции.
 
 `POST /projects/{project_id}/pipelines` дополнительно принимает `{ "variables": { "deploy_env": "staging" } }`. Runner преобразует только в `CICD_VAR_DEPLOY_ENV`; исходные ключи не становятся произвольными process env. JUnit endpoint принимает JSON string с XML и сохраняет только имя suite, счётчики и длительность.
 
@@ -1225,9 +1244,7 @@ array, когда paging/search параметры отсутствуют. Лю�
 | POST | `/jobs/{job_id}/status` | Смена статуса задачи |
 | POST | `/jobs/{job_id}/start` | Старт manual job |
 | GET | `/jobs/{job_id}/attempts` | История execution attempts задачи |
-| GET | `/jobs/{job_id}/attempts/{attempt_id}/logs` | Логи конкретной attempt |
 | GET | `/jobs/{job_id}/attempts/{attempt_id}/logs/page` | Ограниченная страница логов конкретной attempt |
-| GET | `/jobs/{job_id}/logs` | Логи текущей или последней attempt задачи |
 | GET | `/jobs/{job_id}/logs/page` | Ограниченная страница логов текущей или последней attempt |
 | GET | `/jobs/{job_id}/logs/stream` | SSE stream логов текущей/последней attempt |
 | POST | `/jobs/{job_id}/logs` | Добавление строки лога в текущую/последнюю attempt |
@@ -1303,77 +1320,22 @@ curl -sS -X POST http://127.0.0.1:22801/api/v1/jobs/$JOB_ID/status \
 
 #### GET /api/v1/jobs/{job_id}/attempts
 
-Возвращает attempts задачи в порядке `attempt_no DESC`. Каждая попытка хранит собственные timestamps, terminal result и diagnostics.
+Возвращает попытки задания от последней к первой. Параметры `limit` и `offset` задают порцию, `q` ищет по номеру попытки. Ответ содержит `items`, точный итог поиска `total`, последнюю попытку `latest` и последнюю доступную диагностику `latest_diagnostic`. Последние два поля относятся ко всему заданию. Каждая попытка сохраняет свои даты и результат.
 
-**Path params:**
-
-| Параметр | Тип | Описание |
-|---|---|---|
-| `job_id` | UUID | ID задачи |
-
-**Response 200:**
-```json
-[
-  {
-    "id": "attempt-uuid-2",
-    "job_id": "job-uuid-1",
-    "attempt_no": 2,
-    "status": "queued",
-    "trigger": "job_retry",
-    "exit_code": null,
-    "error_tail": null,
-    "created_at": "2026-08-31T10:00:00Z",
-    "started_at": null,
-    "finished_at": null
-  }
-]
-```
-
-#### GET /api/v1/jobs/{job_id}/attempts/{attempt_id}/logs
-
-Возвращает логи конкретной attempt, отсортированные по `sequence`. Если attempt не принадлежит job, возвращается `404`.
-
-**Response 200:**
-```json
-[
-  {
-    "id": 1,
-    "job_id": "job-uuid-1",
-    "attempt_id": "attempt-uuid-1",
-    "sequence": 1,
-    "message": "Starting checkout...",
-    "created_at": "2026-08-26T10:06:01Z"
-  },
-  {
-    "id": 2,
-    "job_id": "job-uuid-1",
-    "attempt_id": "attempt-uuid-1",
-    "sequence": 2,
-    "message": "Fetching remotes",
-    "created_at": "2026-08-26T10:06:02Z"
-  }
-]
-```
-
-**Errors:**
-- `503` — БД недоступна.
-- `500` — ошибка БД.
-
-**curl:**
 ```bash
-curl -sS http://127.0.0.1:22801/api/v1/jobs/$JOB_ID/attempts
-curl -sS http://127.0.0.1:22801/api/v1/jobs/$JOB_ID/attempts/$ATTEMPT_ID/logs
+curl -sS 'http://127.0.0.1:22801/api/v1/jobs/'"$JOB_ID"'/attempts?limit=20&offset=0'
 ```
 
 #### GET /api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page
 
-Ограниченная страница логов конкретной attempt. Endpoint сохраняет совместимость старого array response и используется UI для длинных логов.
+Страница журнала указанной попытки. Строки и точное количество записей в окне читаются из одного снимка базы. Для попытки другого задания ответ содержит HTTP 404.
 
 **Query params:**
 
 | Параметр | Тип | Default | Описание |
 |---|---|---:|---|
 | `after` | integer | `0` | Вернуть строки с `sequence > after` |
+| `before` | integer | — | Вернуть последние строки с `sequence < before` в порядке возрастания. Используется отдельно от `after`. |
 | `limit` | integer | `200` | Размер страницы, `1..200` |
 | `q` | string | — | Case-insensitive substring search по `message`, максимум 128 символов |
 
@@ -1390,24 +1352,17 @@ curl -sS http://127.0.0.1:22801/api/v1/jobs/$JOB_ID/attempts/$ATTEMPT_ID/logs
       "created_at": "2026-08-26T10:06:02Z"
     }
   ],
-  "next_after": null
+  "next_after": null,
+  "total": 1,
+  "has_more_before": false
 }
 ```
 
-Если есть следующая страница, `next_after` содержит `sequence` последней строки текущей страницы; следующий запрос передаёт это значение в `after`. Невалидные `after`, `limit` или слишком длинный `q` возвращают `400`.
+При чтении вперёд следующий запрос передаёт `next_after` в `after`. При чтении назад `has_more_before` сообщает о более ранних строках, а следующий запрос передаёт номер первой строки в `before`. Невалидные параметры возвращают `400`.
 
 **curl:**
 ```bash
 curl -sS 'http://127.0.0.1:22801/api/v1/jobs/'"$JOB_ID"'/attempts/'"$ATTEMPT_ID"'/logs/page?limit=200&after=0&q=error'
-```
-
-#### GET /api/v1/jobs/{job_id}/logs
-
-Совместимый shortcut: возвращает логи текущей open attempt (`queued`/`running`), а если open attempt нет — последней по `attempt_no`. Для полного retry history используйте endpoint-ы attempts выше.
-
-**curl:**
-```bash
-curl -sS http://127.0.0.1:22801/api/v1/jobs/$JOB_ID/logs
 ```
 
 #### GET /api/v1/jobs/{job_id}/logs/page
@@ -1671,6 +1626,23 @@ curl -sS "http://127.0.0.1:22801/api/v1/pipelines/$(printf '%s' "$PIPELINE" | jq
 
 > **Security note:** auth/RBAC enforcement включается только при непустом `CICD_AUTH_SECRET`. Без него все endpoints ниже работают в trusted-network режиме; с ним применяются JWT/PAT, scoped PAT, session-bound access invalidation, refresh cookie + CSRF для browser flow, session-family reuse revocation, route roles и project memberships для project-owned ресурсов. Tenant isolation, service-account tokens и scoped Git credentials ещё target.
 
+### Страницы ресурсов
+
+GET списков раннеров, секретов, артефактов, окружений, деплоев окружения
+и расписаний возвращает объект `{items, total}`. Параметры `limit` и `offset`
+задают порцию, `q` задаёт поиск. `total` содержит число записей в области
+текущего маршрута с учётом всех фильтров. Итог сохраняется для смещения за
+границей выдачи. Порция и итог читаются из одного снимка PostgreSQL.
+
+| Список | Дополнительные фильтры |
+| --- | --- |
+| Раннеры | `status` |
+| Секреты | `exact_key` |
+| Артефакты | `status` |
+| Окружения | `status`, `id`, `exclude_workspace_targets` |
+| Деплои окружения | `confirmed` |
+| Расписания | Поиск по выражению cron и Git ref через `q` |
+
 ### Runners
 
 | Метод | Путь | Назначение |
@@ -1751,7 +1723,7 @@ curl -sS "http://127.0.0.1:22801/api/v1/pipelines/$(printf '%s' "$PIPELINE" | jq
 
 | Метод | Путь | Назначение |
 |---|---|---|
-| GET | `/projects/{project_id}/webhooks` | Список webhook-ов |
+| GET | `/projects/{project_id}/webhooks?limit=&offset=` | Подписки проекта с общим количеством, ответ `{items, total}` |
 | POST | `/projects/{project_id}/webhooks` | Создать (url, events[], enabled) |
 | DELETE | `/webhooks/{webhook_id}` | Удалить |
 
@@ -1761,12 +1733,11 @@ curl -sS "http://127.0.0.1:22801/api/v1/pipelines/$(printf '%s' "$PIPELINE" | jq
 
 | Метод | Путь | Назначение |
 |---|---|---|
-| GET | `/projects/{project_id}/outbox-deliveries?limit=&offset=&status=&channel=` | Legacy-массив delivery rows проекта |
-| GET | `/projects/{project_id}/outbox-deliveries/page?limit=&offset=&status=&channel=` | Страница delivery rows с общим количеством |
+| GET | `/projects/{project_id}/outbox-deliveries?limit=&offset=&status=&channel=` | Страница доставок проекта с общим количеством |
 | GET | `/outbox-deliveries/{delivery_id}` | Delivery detail + попытки |
 | POST | `/outbox-deliveries/{delivery_id}/requeue` | Явно поставить failed delivery в повтор новой generation |
 
-Оба list endpoint используют `limit` `1..200` (default `50`), `offset >= 0` (default `0`) и stable ordering `created_at DESC, id DESC`. Фильтры allowlisted: `status=pending|retry_scheduled|delivered|failed`, `channel=webhook|notification|sse`. Legacy endpoint сохраняет ответ-массив для обратной совместимости; Dashboard использует `/page`, чтобы показывать точное число совпадений и постраничную навигацию.
+Список принимает `limit` от 1 до 200 (по умолчанию 50) и `offset` от 0 (по умолчанию 0). Сортировка по `created_at DESC, id DESC`. Допустимые фильтры перечислены в `status=pending|retry_scheduled|delivered|failed` и `channel=webhook|notification|sse`. Поле `total` содержит число доставок с этими фильтрами.
 
 **Paged response 200:**
 ```json
@@ -1774,41 +1745,27 @@ curl -sS "http://127.0.0.1:22801/api/v1/pipelines/$(printf '%s' "$PIPELINE" | jq
   "items": [
     {
       "id": "delivery-uuid",
-      "status": "failed",
+      "project_id": "project-uuid",
+      "event_id": "event-uuid",
+      "replay_of_id": null,
+      "generation": 0,
+      "subscription_id": "webhook:...",
       "channel": "webhook",
+      "destination": "https://example.invalid/hook",
+      "event_type": "pipeline.failed",
+      "aggregate_type": "pipeline",
+      "aggregate_id": "pipeline-uuid",
+      "status": "failed",
+      "attempts": 8,
+      "next_attempt_at": "2026-08-31T12:00:00Z",
+      "delivered_at": null,
+      "failed_at": "2026-08-31T12:00:00Z",
+      "last_error": "http status 500",
       "created_at": "2026-08-31T11:58:00Z"
     }
   ],
-  "total": 43,
-  "limit": 20,
-  "offset": 20
+  "total": 43
 }
-```
-
-**Legacy response 200:**
-```json
-[
-  {
-    "id": "delivery-uuid",
-    "project_id": "project-uuid",
-    "event_id": "event-uuid",
-    "replay_of_id": null,
-    "generation": 0,
-    "subscription_id": "webhook:...",
-    "channel": "webhook",
-    "destination": "https://example.invalid/hook",
-    "event_type": "pipeline.failed",
-    "aggregate_type": "pipeline",
-    "aggregate_id": "pipeline-uuid",
-    "status": "failed",
-    "attempts": 8,
-    "next_attempt_at": "2026-08-31T12:00:00Z",
-    "delivered_at": null,
-    "failed_at": "2026-08-31T12:00:00Z",
-    "last_error": "http status 500",
-    "created_at": "2026-08-31T11:58:00Z"
-  }
-]
 ```
 
 `GET /outbox-deliveries/{delivery_id}` возвращает тот же delivery object и attempts в порядке `attempt_number DESC`. Attempts сохраняют номер, timestamps, outcome, optional HTTP status, safe error message и duration. Secret, request headers и response body не возвращаются.
@@ -1843,7 +1800,7 @@ curl -sS "http://127.0.0.1:22801/api/v1/pipelines/$(printf '%s' "$PIPELINE" | jq
 |---|---|---|
 | GET | `/projects/{project_id}/notifications` | Список каналов уведомлений |
 | PUT | `/projects/{project_id}/notifications` | Предварительно проверить весь массив и атомарно заменить каналы: невалидный элемент даёт 400, при любой ошибке прежняя конфигурация сохраняется |
-| GET | `/projects/{project_id}/notification-events?limit=` | Последние local notification events проекта |
+| GET | `/projects/{project_id}/notification-events?limit=&offset=` | Локальные события уведомлений проекта, ответ `{items, total}` |
 | GET | `/projects/{project_id}/notifications/stream` | SSE stream новых local notification events |
 
 `in_app` и `sse` каналы — локальные: terminal pipeline events создают durable записи в `outbox_messages`, worker помечает их delivered локально, а Dashboard читает историю через `notification-events`. `limit` принимает `1..200`, default `50`.
@@ -1866,6 +1823,7 @@ curl -sS "http://127.0.0.1:22801/api/v1/pipelines/$(printf '%s' "$PIPELINE" | jq
 | GET | `/audit-log/page` | Полный журнал с серверной пагинацией, поиском и action-фильтром |
 
 `GET /audit-log/page` сортирует события стабильно по `created_at DESC, id DESC`.
+Без курсора строки страницы, итог по фильтру и список действий читаются одним SQL-запросом.
 `action` сравнивается точно, а `q` выполняет case-insensitive literal substring
 search по raw-полям `action`, `resource_type`, `actor` и `resource_id`. Символы
 `%`, `_` и `\` в `q` не являются SQL wildcard. Endpoint требует maintainer role
@@ -1875,6 +1833,7 @@ search по raw-полям `action`, `resource_type`, `actor` и `resource_id`. 
 |---|---|---:|---|
 | `limit` | integer | `20` | `1..200` |
 | `offset` | integer | `0` | `0..2147483647` |
+| `cursor` | string | — | непрозрачный `next_cursor` из предыдущего ответа, без `offset` |
 | `action` | string | — | точное значение, не более 128 символов |
 | `q` | string | — | literal substring, не более 128 символов |
 
@@ -1894,13 +1853,23 @@ search по raw-полям `action`, `resource_type`, `actor` и `resource_id`. 
   "total": 2417,
   "limit": 20,
   "offset": 20,
-  "actions": ["auth.login_failed", "auth.login_success"]
+  "actions": ["auth.login_failed", "auth.login_success"],
+  "next_cursor": "1790099999999999:1790100000000000:2401:AAAAAAAAAAAAAAAMAAAAAAAAAA0"
 }
 ```
 
-`actions` содержит отсортированный набор действий всего журнала и не зависит от
-текущей страницы или фильтров. `400` возвращается для невалидных границ или
-слишком длинных `action`/`q`. Legacy `/audit-log` намеренно сохранён без
+`next_cursor` продолжает чтение после последней строки по паре `(created_at, id)`
+и учитывает видимость транзакций вставки на момент первого запроса. Записи,
+чьи транзакции завершились позднее, появляются после обновления журнала. Для продолжения
+передавайте прежние фильтры. `next_cursor: null` означает конец выдачи. Начните
+чтение без курсора, чтобы увидеть новые события. В ответе на запрос с курсором
+`offset` равен нулю, поля `total` и `actions` отсутствуют. После перезапуска
+PostgreSQL курсор прежнего запуска возвращает `400`. Интерфейс использует итог
+и действия из первой порции. Нумерованные страницы возвращают оба поля.
+
+`actions` содержит отсортированный набор действий в пределах выдачи до
+применения фильтров. `400` возвращается для невалидных границ, смешения курсора
+со смещением или слишком длинных `action`/`q`. Legacy `/audit-log` намеренно сохранён без
 изменения response shape для CLI и внешних клиентов.
 
 ### Users & Roles
@@ -2040,7 +2009,7 @@ retry возвращают `409` без новой attempt/queue. Умерший
 Неполный/повреждённый journal, symlink или несовпадение owner scope также дают `409`.
 Штатный recovery подтверждает остановку и очистку; сам retry Docker не вызывает.
 
-История попыток хранится в `execution_attempts`. Логическая запись `jobs` остаётся текущей проекцией для pipeline/stage aggregation, а terminal evidence каждой попытки читается через `/jobs/{job_id}/attempts` и `/jobs/{job_id}/attempts/{attempt_id}/logs`; для длинных логов UI/API используют bounded `/logs/page`.
+История попыток хранится в `execution_attempts`. Логическая запись `jobs` служит текущей проекцией для pipeline и stage. Список попыток читается через `/jobs/{job_id}/attempts`, журнал попытки через `/jobs/{job_id}/attempts/{attempt_id}/logs/page`.
 
 Ошибки: `404` — ресурс не найден; `400/409` — недопустимая операция/состояние; `503` — БД недоступна.
 
@@ -2048,7 +2017,7 @@ retry возвращают `409` без новой attempt/queue. Умерший
 
 | Метод | Путь | Body / результат |
 |---|---|---|
-| GET | `/runners` | Список `{id,name,tags,status,last_seen_at,created_at}` |
+| GET | `/runners` | Страница раннеров `{items,total}` |
 | POST | `/runners` | `{name, tags?}` → инвентарная запись со `status=offline`, `last_seen_at=null` до первого heartbeat |
 | DELETE | `/runners/{runner_id}` | Удаляет registry-запись |
 
@@ -2104,12 +2073,13 @@ attempt directory. Wire API не меняется, новый SDLC receipt endpo
 |---|---|---|
 | GET/POST | `/repositories` | Список / создание bare repository (`{name}`) |
 | DELETE | `/repositories/{name}` | Удаление repository и bare storage |
-| GET | `/repos/{repo}/refs?limit=&offset=&search=&kind=` | Refs с `name`, `kind` (`branch`, `tag`, `other`), SHA и target; optional bounded page/search/kind filter |
-| GET | `/repos/{repo}/commits?branch=&limit=&offset=` | Commit history; default limit 50, maximum 200; offset defaults to 0 |
-| GET | `/repos/{repo}/compare?from=&to=` | Merge-base для базового `from` и сравниваемого `to`, полные file stats (`status`, `additions`, `deletions`, `binary`) и unified patch от merge-base к `to`; patch ограничен 512 КиБ, усечение отмечает `patch_truncated` |
-| GET | `/repos/{repo}/pulls` | Legacy-список всех pull requests; сохранён для обратной совместимости |
+| GET | `/repos/{repo}/refs?limit=&offset=&search=&kind=` | `items` и точный `total` после поиска и фильтра по типу ссылки |
+| GET | `/repos/{repo}/commits?branch=&limit=&offset=` | Порция `items` и точный `total` истории выбранной ревизии |
+| GET | `/repos/{repo}/compare?from=&to=` | Merge-base, SHA сравниваемого коммита, количество файлов, суммарные добавления и удаления, признак текстовых изменений и unified patch до 512 КиБ с признаком усечения |
+| GET | `/repos/{repo}/compare/files?base=&head=&limit=&offset=` | `{items,total}` с изменёнными файлами для точных SHA `merge_base` и `head` из сравнения. Сводка и страницы переиспользуют список файлов из кэша с общим бюджетом 32 МиБ и максимумом 16 сравнений |
+| GET | `/repos/{repo}/pulls?limit=&offset=&status=&search=` | Страница pull requests по имени репозитория |
+| GET | `/catalog/repositories/{id}/pulls?limit=&offset=&status=&search=` | Та же страница по идентификатору репозитория в каталоге |
 | POST | `/repos/{repo}/pulls` | Создание pull request |
-| GET | `/repos/{repo}/pulls/page?limit=&offset=&status=&search=` | Основной постраничный каталог; `status` принимает `open`, `closed`, `merged`, поиск охватывает номер, заголовок, ветки и автора |
 | GET | `/repos/{repo}/pulls/{number}` | Один pull request по номеру |
 | POST | `/repos/{repo}/pulls/{number}/action` | `{action:"merge"|"close"|"reopen"}`; повтор merge с сохранённым intent выполняет только exact-ref recovery, см. ADR-0038 |
 | GET | `/git/{repo}/info/refs?service=git-upload-pack` | Git Smart HTTP discovery |
@@ -2120,11 +2090,10 @@ Git Smart HTTP допускает unauthenticated read только для `repo
 
 После связывания с CI-конфигурацией direct receive не обновляет и не удаляет её default/protected branches. Только admin с проверенным JWT/PAT может впервые опубликовать один default ref в репозиторий без refs; custom hooks сохраняют право отказа. Service-account, developer, read-only и чужой project token не получают bootstrap. Все последующие изменения проходят прежний PR merge gate.
 
-`GET /repos/{repo}/pulls/page` использует `limit=20` и `offset=0` по умолчанию;
-`limit` должен находиться в диапазоне `1..100`. Пустые `status` и `search`
-игнорируются, поиск ограничен 200 символами и не зависит от регистра. Ответ
-содержит `items`, `total`, фактические `limit` и `offset`, поэтому UI не должен
-загружать весь каталог для локальной пагинации.
+Обе страницы по умолчанию используют `limit=20` и `offset=0`. Допустимый
+диапазон `limit` от 1 до 100. Фильтр `status` принимает `open`, `closed` и
+`merged`. Поиск по номеру, заголовку, веткам и автору ограничен 200 символами,
+игнорирует регистр. Ответ содержит `items` и точный `total` по тем же фильтрам.
 
 ### Internal Git hook
 
@@ -2189,7 +2158,6 @@ key и возвращает исходный pipeline с `"replayed": true`. У�
 | `/api/v1/internal/git-push` | Git hooks |
 | `/api/v1/jobs/{job_id}/artifacts` | Artifacts |
 | `/api/v1/jobs/{job_id}/attempts` | Jobs |
-| `/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs` | Jobs |
 | `/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page` | Jobs |
 | `/api/v1/jobs/{job_id}/logs` | Jobs |
 | `/api/v1/jobs/{job_id}/logs/page` | Jobs |
@@ -2215,7 +2183,6 @@ key и возвращает исходный pipeline с `"replayed": true`. У�
 | `/api/v1/projects/{project_id}/notifications` | Notifications |
 | `/api/v1/projects/{project_id}/notifications/stream` | Notifications |
 | `/api/v1/projects/{project_id}/outbox-deliveries` | Outbox |
-| `/api/v1/projects/{project_id}/outbox-deliveries/page` | Outbox |
 | `/api/v1/projects/{project_id}/pipelines` | Pipelines |
 | `/api/v1/projects/{project_id}/reports/summary` | Reports |
 | `/api/v1/projects/{project_id}/schedules` | Schedules |
@@ -2223,9 +2190,8 @@ key и возвращает исходный pipeline с `"replayed": true`. У�
 | `/api/v1/projects/{project_id}/webhooks` | Webhooks |
 | `/api/v1/repos/{repo}/blob` | Git repositories |
 | `/api/v1/repos/{repo}/commits` | Git repositories |
-| `/api/v1/repos/{repo}/compare` | Pull requests |
+| `/api/v1/repos/{repo}/compare`, `/api/v1/repos/{repo}/compare/files` | Pull requests |
 | `/api/v1/repos/{repo}/pulls` | Pull requests |
-| `/api/v1/repos/{repo}/pulls/page` | Pull requests |
 | `/api/v1/repos/{repo}/pulls/{number}` | Pull requests |
 | `/api/v1/repos/{repo}/pulls/{number}/action` | Pull requests |
 | `/api/v1/repos/{repo}/refs` | Git repositories |
@@ -2449,10 +2415,14 @@ PR и проверенная связь коммитятся атомарно.
 | GET `/api/v1/task-pulls?tracker_instance_id=&task_id=&offset=&limit=` | `PullRequestPage`, limit 1..100, все связанные PR без фильтра статуса |
 | GET `/api/v1/catalog/repositories/{id}/pulls/{number}/review-context` | `{pull_request_id, base_sha, head_sha, merge_base}` |
 | GET `…/patch?base_sha=&head_sha=&path=` | Полный поток text/plain; path необязателен и трактуется буквально |
-| GET `…/checks?head_sha=&offset=&limit=` | Страница готовых `{pipeline_id, commit_sha, status}` для этого head, limit до 100 |
-| GET `…/comments?offset=&limit=&operation_id=` | Страница замечаний; operation_id ищет исходную запись текущего автора |
+| GET `…/checks?head_sha=&offset=&limit=` | `{items, total}`, готовые проверки `{pipeline_id, commit_sha, status}` для указанного head |
+| GET `…/comments?offset=&limit=&operation_id=` | `{items, total}`, замечания PR. При переданном operation_id выбирается запись текущего автора по ключу операции |
 | POST `…/comments` | `{operation_id, base_sha, head_sha, body, severity, anchor}` |
 | POST `…/tasks` | Прежний TaskRef и необязательный `primary: true` для подтверждённой миграции |
+
+Для обоих списков `limit` от 1 до 100, по умолчанию 50, `offset` от 0.
+`total` учитывает фильтры запроса и доступный репозиторий, в том числе на пустой
+странице после конца списка.
 
 Важность: note/P0/P1/P2/P3. Anchor: null для общего комментария либо
 `{path, side: old|new, line}` с положительной строкой diff. Ответ содержит автора,

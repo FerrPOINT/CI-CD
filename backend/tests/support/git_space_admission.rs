@@ -268,11 +268,12 @@ async fn verify_repository_reads(
         let prefix = format!("/api/v1/repos/{path}");
         let refs = repository_read(http, origin, &format!("{prefix}/refs"), 200).await;
         assert!(
-            refs.as_array()
+            refs["items"].as_array()
                 .unwrap()
                 .iter()
                 .any(|r| r["name"] == "task/current")
         );
+        assert!(refs["total"].as_u64().unwrap() > 0);
         let tree = repository_read(
             http,
             origin,
@@ -280,7 +281,8 @@ async fn verify_repository_reads(
             200,
         )
         .await;
-        assert!(tree.as_array().unwrap().iter().any(|r| r["name"] == "data"));
+        assert!(tree["items"].as_array().unwrap().iter().any(|r| r["name"] == "data"));
+        assert!(tree["total"].as_u64().unwrap() > 0);
         let blob = repository_read(
             http,
             origin,
@@ -289,7 +291,9 @@ async fn verify_repository_reads(
         )
         .await;
         assert_eq!(blob["content"], "original proof\n");
-        repository_read(http, origin, &format!("{prefix}/tags"), 200).await;
+        let tags = repository_read(http, origin, &format!("{prefix}/tags"), 200).await;
+        assert!(tags["items"].is_array());
+        assert!(tags["total"].is_number());
         let commits = repository_read(
             http,
             origin,
@@ -297,7 +301,8 @@ async fn verify_repository_reads(
             200,
         )
         .await;
-        assert!(!commits.as_array().unwrap().is_empty());
+        assert!(!commits["items"].as_array().unwrap().is_empty());
+        assert!(commits["total"].as_u64().unwrap() > 0);
         repository_read(
             http,
             origin,
@@ -306,12 +311,13 @@ async fn verify_repository_reads(
         )
         .await;
         let list = repository_read(http, origin, &format!("{prefix}/pulls"), 200).await;
-        assert_eq!(list.as_array().unwrap().len(), 1);
-        assert_eq!(list[0]["title"], "Allowed review");
+        assert_eq!(list["total"], 1);
+        assert_eq!(list["items"].as_array().unwrap().len(), 1);
+        assert_eq!(list["items"][0]["title"], "Allowed review");
         let page = repository_read(
             http,
             origin,
-            &format!("{prefix}/pulls/page?limit=1&offset=1"),
+            &format!("{prefix}/pulls?limit=1&offset=1"),
             200,
         )
         .await;
@@ -331,7 +337,8 @@ async fn verify_repository_reads(
             200,
         )
         .await;
-        assert_eq!(list.as_array().unwrap().len(), 1);
+        assert_eq!(list["total"], 1);
+        assert_eq!(list["items"].as_array().unwrap().len(), 1);
         let detail = repository_read(
             http,
             origin,
@@ -916,7 +923,7 @@ pub(super) async fn verify(
     )
     .await;
     assert_eq!(
-        reviews[0]["title"], "Hidden review",
+        reviews["items"][0]["title"], "Hidden review",
         "all admits the legitimate neighboring Space"
     );
     let future = SpaceRef {

@@ -1,5 +1,6 @@
 import { RequireAdministrator } from "@pdlc/ui/auth";
 import { useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ResourceListDescription,
@@ -24,7 +25,7 @@ import {
   Notice,
   TextLink,
 } from "@pdlc/ui/ui";
-import { useSessionCommand } from "@pdlc/ui/lib";
+import { useSessionCommand, useViewSearch } from "@pdlc/ui/lib";
 import { api, ApiError } from "@/api/client";
 import { catalogErrorMessage } from "@/api/catalog-errors";
 import {
@@ -55,14 +56,28 @@ function AdministrativeRepositoryConfigurations({
   writable: boolean;
 }) {
   const { session } = useAuth();
-  const [offset, setOffset] = useState(0);
+  const journal = useSessionCommand<Command>(
+    `forge:config:${session?.subject}:${repositoryId}`,
+  );
+  const [management, setManagement] = useState<
+    "create" | "attach" | "push" | null
+  >(() => (journal.command ? "create" : null));
+  const [params, setParams] = useSearchParams();
+  const view = useViewSearch();
+  const requestedOffset = Number(params.get("offset"));
   const { ref: listRef, minHeight, ...configs } = useOffsetResults({
-    key: [...configurationKeys.lists, repositoryId],
-    anchor: offset,
+    anchor: Number.isSafeInteger(requestedOffset) ? Math.max(0, requestedOffset) : 0,
+    key: [...configurationKeys.lists, repositoryId, view],
     rowHeight: 72,
-    onOffsetChange: setOffset,
+    measureRows: true,
+    onOffsetChange: (offset, replace) => setParams((current) => {
+      const next = new URLSearchParams(current);
+      if (offset) next.set("offset", String(offset));
+      else next.delete("offset");
+      return next;
+    }, { replace }),
     load: (limit, offset, signal) =>
-      listConfigurations(repositoryId, limit, offset, "", "", signal),
+      listConfigurations(repositoryId, limit, offset, "", view, signal),
   });
   const [unboundOffset, setUnboundOffset] = useState(0);
   const [unboundSearch, setUnboundSearch] = useState("");
@@ -73,6 +88,7 @@ function AdministrativeRepositoryConfigurations({
       unboundOffset,
       unboundSearch,
     ],
+    enabled: writable && management === "attach",
     queryFn: ({ signal }) =>
       listConfigurations(
         undefined,
@@ -88,37 +104,33 @@ function AdministrativeRepositoryConfigurations({
   const [search, setSearch] = useState("");
   const [choiceOffset, setChoiceOffset] = useState(0);
   const choices = useQuery({
-    queryKey: [...configurationKeys.lists, repositoryId, "push-choices", search, choiceOffset],
+    queryKey: ["push-config-choices", repositoryId, search, choiceOffset],
+    enabled: writable && management === "push",
     queryFn: ({ signal }) =>
       listConfigurations(repositoryId, 50, choiceOffset, search, "", signal),
   });
   const push = useQuery({
     queryKey: ["push-config", repositoryId],
+    enabled: writable && management === "push",
     queryFn: ({ signal }) =>
       api<components["schemas"]["PushConfig"]>(
         `/catalog/repositories/${repositoryId}/push-config`,
         { signal },
       ),
   });
-  const journal = useSessionCommand<Command>(
-    `forge:config:${session?.subject}:${repositoryId}`,
-  );
-  const [management, setManagement] = useState<
-    "create" | "attach" | "push" | null
-  >(() => (journal.command ? "create" : null));
   const cache = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const selectedPush = pushDraft ?? push.data?.configuration_id ?? "";
   const selected = useQuery({
     queryKey: ["delivery-config-label", selectedPush],
-    enabled: !!selectedPush,
+    enabled: writable && management === "push" && !!selectedPush,
     queryFn: ({ signal }) =>
       readConfiguration(selectedPush, signal),
   });
   const selectedAttach = useQuery({
     queryKey: ["delivery-config-label", attachConfiguration],
-    enabled: !!attachConfiguration,
+    enabled: writable && management === "attach" && !!attachConfiguration,
     queryFn: ({ signal }) =>
       readConfiguration(attachConfiguration, signal),
   });
@@ -218,65 +230,83 @@ function AdministrativeRepositoryConfigurations({
       <div
         ref={listRef}
         className="flex flex-col"
-        style={{ minHeight }}
+        style={{ height: minHeight }}
       >
-        {configs.pending ? (
-          <LoadingState message="Загружаем конфигурации…" />
-        ) : configs.unavailable ? (
-          <Notice role="alert" tone="danger" appearance="inline">
-            Конфигурации недоступны.
-          </Notice>
-        ) : (
-          <ResourceList asChild variant="bordered" density="comfortable">
-            <ul>
-              {configs.items.map((config) => (
-                <ResourceListRow asChild key={config.id}>
-                  <li className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <ResourceListTitle asChild>
-                        <p>{config.name}</p>
-                      </ResourceListTitle>
-                      <ResourceListDescription asChild technical>
-                        <p>Ветка: {config.default_branch}</p>
-                      </ResourceListDescription>
-                    </div>
-                    <div className="flex flex-wrap gap-3 text-sm">
-                      {[
-                        ["settings", "Настройки"],
-                        ["pipelines", "Запуски"],
-                        ["secrets", "Секреты"],
-                        ["environments", "Окружения"],
-                        ["schedules", "Расписания"],
-                        ["webhooks", "Вебхуки"],
-                        ["reports", "Отчёты"],
-                      ].map(([path, label]) => (
-                        <TextLink key={path} asChild>
-                          <Link to={`/delivery-configs/${config.id}/${path}`}>
-                            {label}
-                          </Link>
-                        </TextLink>
-                      ))}
-                    </div>
-                  </li>
-                </ResourceListRow>
-              ))}
-              {!configs.total && (
-                <ResourceListRow asChild>
-                  <li className="text-text-muted">Конфигураций пока нет.</li>
-                </ResourceListRow>
-              )}
-            </ul>
-          </ResourceList>
+        <div
+          data-page-viewport
+          className={
+            configs.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"
+          }
+        >
+          {configs.pending ? (
+            <LoadingState message="Загружаем конфигурации…" />
+          ) : configs.unavailable ? (
+            <Notice
+              role="alert"
+              tone="danger"
+              appearance="inline"
+              actions={
+                <Button type="button" variant="outline" onClick={configs.retry}>
+                  Повторить
+                </Button>
+              }
+            >
+              Конфигурации недоступны.
+            </Notice>
+          ) : (
+            <ResourceList asChild variant="bordered" density="comfortable">
+              <ul data-page-rows={configs.items.length > 0 || undefined}>
+                {configs.items.map((config) => (
+                  <ResourceListRow asChild key={config.id}>
+                    <li className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <ResourceListTitle asChild>
+                          <p>{config.name}</p>
+                        </ResourceListTitle>
+                        <ResourceListDescription asChild technical>
+                          <p>Ветка: {config.default_branch}</p>
+                        </ResourceListDescription>
+                      </div>
+                      <div className="flex flex-wrap gap-3 text-sm">
+                        {[
+                          ["settings", "Настройки"],
+                          ["pipelines", "Запуски"],
+                          ["secrets", "Секреты"],
+                          ["environments", "Окружения"],
+                          ["schedules", "Расписания"],
+                          ["webhooks", "Вебхуки"],
+                          ["reports", "Отчёты"],
+                        ].map(([path, label]) => (
+                          <TextLink key={path} asChild>
+                            <Link to={`/delivery-configs/${config.id}/${path}`}>
+                              {label}
+                            </Link>
+                          </TextLink>
+                        ))}
+                      </div>
+                    </li>
+                  </ResourceListRow>
+                ))}
+                {!configs.total && (
+                  <ResourceListRow asChild>
+                    <li className="text-text-muted">Конфигураций пока нет.</li>
+                  </ResourceListRow>
+                )}
+              </ul>
+            </ResourceList>
+          )}
+        </div>
+        {(configs.total > 0 || configs.navigation.mobile) && (
+          <AdaptivePageNavigation
+            {...configs.navigation}
+            className="shrink-0"
+            compact
+            summary={`Найдено ${configs.total}`}
+            label="Страницы CI-конфигураций"
+            previousLabel="Назад"
+            nextLabel="Далее"
+          />
         )}
-        <AdaptivePageNavigation
-          {...configs.navigation}
-          hideSinglePage
-          className="mt-auto"
-          summary={`Найдено ${configs.total}`}
-          label="Страницы CI-конфигураций"
-          previousLabel="Назад"
-          nextLabel="Далее"
-        />
       </div>
       {error && management === null && (
         <Notice role="alert" tone="danger" appearance="inline">

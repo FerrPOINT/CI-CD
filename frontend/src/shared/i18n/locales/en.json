@@ -133,7 +133,6 @@
     "applyTreeSearch": "Search directory",
     "clearTreeSearch": "Clear search",
     "treePagination": "Directory pages",
-    "treePage": "Page {{page}}",
     "previousTreePage": "Previous directory page",
     "nextTreePage": "Next directory page",
     "noTags": "No tags",
@@ -162,7 +161,6 @@
     "fileLoadError": "Could not load file",
     "commitsLoadError": "Could not load commits",
     "commitPages": "Commit history pages",
-    "commitPage": "Page {{page}}",
     "previousCommits": "Newer commits",
     "nextCommits": "Older commits",
     "branchesLoadError": "Could not load branches",
@@ -182,6 +180,8 @@
     "binaryFile": "Binary file",
     "mergeBase": "Merge base",
     "filesChanged": "Files changed",
+    "filePages": "Changed-file pages",
+    "filesError": "Could not load changed files",
     "path": "Path",
     "status": "Status",
     "patch": "Patch",
@@ -256,6 +256,7 @@
     "logMessage": "Log message…",
     "append": "Append",
     "testReport": "Test reports",
+    "testReportPages": "Test report pages",
     "suite": "Suite",
     "total": "Total",
     "duration": "Duration",
@@ -550,7 +551,7 @@
     "next": "Next"
   },
   "notifications": {
-    "title": "Notifications",
+    "title": "Notification events",
     "capabilityTitle": "Notification channels",
     "capabilityDescription": "In-app and SSE notifications are delivered from terminal pipeline events. Email and Slack adapters remain target.",
     "add": "Add channel",
@@ -794,7 +795,7 @@
     "deleteConfirm": "The release will be deleted. The git tag stays.",
     "tagRequired": "Enter a release tag",
     "alreadyExists": "A release already exists for this tag. Edit it from the list.",
-    "listUnavailable": "Could not check existing releases. Retry loading the list."
+    "pages": "Release pages"
   },
   "errors": {
     "forbidden": {

@@ -815,7 +815,7 @@ Durable ledger владения execution attempt. Текущий MVP испол
 
 ## 6. job_logs
 
-Append-only логи выполнения задач. Логи принадлежат `attempt_id`, а `job_id` сохранён как совместимый lookup. `GET /jobs/{job_id}/logs` возвращает текущую или последнюю attempt; bounded page/search читается через `/jobs/{job_id}/logs/page` и `/jobs/{job_id}/attempts/{attempt_id}/logs/page`; полный retry history читается через `/jobs/{job_id}/attempts/{attempt_id}/logs`.
+Журнал выполнения пополняется построчно. Каждая запись принадлежит попытке `attempt_id`. `GET /jobs/{job_id}/logs/page` читает текущую или последнюю попытку, `GET /jobs/{job_id}/attempts/{attempt_id}/logs/page` читает указанную. Оба маршрута поддерживают курсоры и поиск по сообщению.
 
 ```
                        Table "public.job_logs"
@@ -1087,10 +1087,15 @@ Outgoing delivery создаёт `outbox_messages` на terminal pipeline events
 | `resource_id` | UUID | NULL | — | ID ресурса |
 | `actor` | TEXT | NULL | — | Инициатор (NULL = system) |
 | `created_at` | TIMESTAMPTZ | NOT NULL | `now()` | — |
+| `inserted_xid` | XID8 | NOT NULL | `pg_current_xact_id()` | ID верхнеуровневой транзакции вставки для продолжения чтения |
+| `inserted_epoch` | TIMESTAMPTZ | NOT NULL | `pg_postmaster_start_time()` | Запуск PostgreSQL, которому принадлежит транзакция вставки |
 
 > Append-only. Legacy GET `/audit-log` возвращает последние 200 событий;
 > `/audit-log/page` читает полный журнал со stable `created_at DESC, id DESC`,
 > server pagination, exact action filter и literal search.
+> Миграция 0126 задаёт накопленным записям ID `0` и запуск `-infinity` через
+> метаданные PostgreSQL. При восстановлении логической копии события прежнего
+> запуска входят в первую выборку и остаются доступны через курсор.
 
 ### 9.10 users
 

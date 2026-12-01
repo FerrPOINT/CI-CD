@@ -16,7 +16,7 @@ pub(crate) async fn for_project(
     offset: i64,
     identity: Option<&VerifiedRequestIdentity>,
     view: ViewSelection,
-) -> Result<(Vec<pipelines::Pipeline>, Option<CatalogRead>), CatalogError> {
+) -> Result<(Vec<pipelines::Pipeline>, i64, Option<CatalogRead>), CatalogError> {
     let catalog = if view.spaces.is_some() || view.projects.is_some() {
         let identity = identity.ok_or(CatalogError::Forbidden)?;
         let repository_ids = if view
@@ -37,9 +37,9 @@ pub(crate) async fn for_project(
         .as_ref()
         .map_or((None, None), CatalogRead::view_bindings);
     let groups = catalog.as_ref().map(|read| read.groups.as_slice());
-    let pipelines =
+    let (pipelines, total) =
         pipelines::list_for_project(pool, project, limit, offset, groups, bindings).await?;
-    Ok((pipelines, catalog))
+    Ok((pipelines, total, catalog))
 }
 
 #[cfg(test)]

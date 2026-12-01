@@ -1,11 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, apiRetry } from '@/api/client'
 import type { components } from '@/api/schema'
-import type { PullRequest, PullRequestAction, PullRequestStatus } from '@/api/types'
-
-type PullRequestPage = Omit<components['schemas']['PullRequestPage'], 'items'> & {
-  items: PullRequest[]
-}
+import type { PullRequest, PullRequestAction, PullRequestStatus, ResourcePage } from '@/api/types'
 
 export const pullRequestKey = (repo: string | undefined) => ['pull-requests', repo ?? ''] as const
 const pullRequestsEndpoint = (repo: string | undefined) => `/repos/${encodeURIComponent(repo ?? '')}/pulls`
@@ -18,7 +14,7 @@ export function listPullRequests(
   const params = new URLSearchParams({ limit: String(options.limit), offset: String(options.offset) })
   if (options.status) params.set('status', options.status)
   if (options.search?.trim()) params.set('search', options.search.trim())
-  return api<PullRequestPage>(`${pullRequestsEndpoint(repo)}/page?${params}`, { signal })
+  return api<ResourcePage<PullRequest>>(`${pullRequestsEndpoint(repo)}?${params}`, { signal })
 }
 
 export function usePullRequest(repo: string | undefined, number: number | undefined) {

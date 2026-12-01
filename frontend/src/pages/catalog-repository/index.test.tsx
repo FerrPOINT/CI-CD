@@ -26,9 +26,11 @@ beforeEach(() => {
         state: 'active',
         external_url: 'https://example.test/api.git',
       }
-    if (path === `/catalog/repositories/${repository}/pulls`) return []
-    if (path.split('?')[0] === '/repos/project%2Fapi/refs') return [{ name: 'main', kind: 'branch', sha: 'a'.repeat(40) }]
-    if (path.split('?')[0] === '/repos/project%2Fapi/tree') return [{ name: 'main.rs', path: 'main.rs', kind: 'blob', sha: 'a'.repeat(40) }]
+    if (path.startsWith(`/catalog/repositories/${repository}/pulls?`)) return { items: [], total: 0 }
+    if (path.split('?')[0] === '/repos/project%2Fapi/refs')
+      return { items: [{ name: 'main', kind: 'branch', sha: 'a'.repeat(40) }], total: 1 }
+    if (path.split('?')[0] === '/repos/project%2Fapi/tree')
+      return { items: [{ name: 'main.rs', path: 'main.rs', kind: 'blob', sha: 'a'.repeat(40) }], total: 1 }
     if (path.startsWith('/workspace-spaces/'))
       return { name: 'Same name', slug: 'ONE', group_id: repository }
     return { items: [], total: 0 }

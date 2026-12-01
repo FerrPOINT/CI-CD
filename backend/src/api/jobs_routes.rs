@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::response::sse::{Event, Sse};
 use cicd_domain::JobStatus;
-use cicd_infra::job_logs::{JobAttempt, JobLog, JobLogPage};
+use cicd_infra::job_logs::{JobAttemptPage, JobLog, JobLogPage};
 use cicd_infra::pipelines::Job;
 use futures_util::{Stream, TryStreamExt};
 use serde::{Deserialize, Serialize};
@@ -120,26 +120,19 @@ pub(crate) async fn job_log_stream(
     ))
 }
 
-#[utoipa::path(get, path="/api/v1/jobs/{job_id}/attempts", tag="jobs", params(("job_id"=Uuid, Path)), responses((status=200, body=[JobAttempt]), (status=404)))]
+#[utoipa::path(get, path="/api/v1/jobs/{job_id}/attempts", tag="jobs", params(("job_id"=Uuid, Path), crate::api::dto::ResourceListParams), responses((status=200, body=JobAttemptPage), (status=400), (status=404)))]
 pub(crate) async fn list_job_attempts(
     State(state): State<Arc<AppState>>,
     Path(job_id): Path<Uuid>,
-) -> ApiResult<Vec<JobAttempt>> {
-    Ok(Json(job_logs::list_attempts(pool(&state)?, job_id).await?))
-}
-
-#[utoipa::path(get, path="/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs", tag="jobs", params(("job_id"=Uuid, Path), ("attempt_id"=Uuid, Path)), responses((status=200, body=[JobLog]), (status=404)))]
-pub(crate) async fn list_attempt_logs(
-    State(state): State<Arc<AppState>>,
-    Path((job_id, attempt_id)): Path<(Uuid, Uuid)>,
-) -> ApiResult<Vec<JobLog>> {
-    Ok(Json(
-        job_logs::list(pool(&state)?, job_id, Some(attempt_id)).await?,
-    ))
+    axum::extract::Query(page): axum::extract::Query<crate::api::dto::ResourceListParams>,
+) -> ApiResult<JobAttemptPage> {
+    let (limit, offset, search) = page.bounds()?;
+    let search = search.trim_start_matches('#').trim();
+    Ok(Json(job_logs::list_attempts(pool(&state)?, job_id, limit, offset, search).await?))
 }
 
 #[utoipa::path(get, path="/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page", tag="jobs", params(("job_id"=Uuid, Path), ("attempt_id"=Uuid, Path), LogPageParams), responses((status=200, body=JobLogPage), (status=400), (status=404)))]
-/// Bounded page of logs for a concrete attempt. Preserves the legacy array endpoint.
+/// Bounded page of logs for a concrete attempt.
 pub(crate) async fn list_attempt_logs_page(
     State(state): State<Arc<AppState>>,
     Path((job_id, attempt_id)): Path<(Uuid, Uuid)>,
@@ -148,14 +141,6 @@ pub(crate) async fn list_attempt_logs_page(
     Ok(Json(
         job_logs::page(pool(&state)?, job_id, Some(attempt_id), params.into()).await?,
     ))
-}
-
-#[utoipa::path(get, path="/api/v1/jobs/{job_id}/logs", tag="jobs", params(("job_id"=Uuid, Path)), responses((status=200, body=[JobLog])))]
-pub(crate) async fn list_logs(
-    State(state): State<Arc<AppState>>,
-    Path(job_id): Path<Uuid>,
-) -> ApiResult<Vec<JobLog>> {
-    Ok(Json(job_logs::list(pool(&state)?, job_id, None).await?))
 }
 
 #[utoipa::path(get, path="/api/v1/jobs/{job_id}/logs/page", tag="jobs", params(("job_id"=Uuid, Path), LogPageParams), responses((status=200, body=JobLogPage), (status=400), (status=404)))]

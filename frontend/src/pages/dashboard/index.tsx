@@ -82,12 +82,7 @@ export function DashboardPage() {
             ) : (
               <ResourceListDescription asChild>
                 <p>
-                Онлайн:{" "}
-                {
-                  runners.data.filter((runner) => runner.status === "online")
-                    .length
-                }{" "}
-                / {runners.data.length}
+                  Онлайн: {runners.data.online} / {runners.data.total}
               </p>
               </ResourceListDescription>
             )}

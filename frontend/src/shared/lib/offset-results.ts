@@ -3,8 +3,9 @@ import {
   type InfiniteData,
   type QueryKey,
 } from "@tanstack/react-query";
-import { alignPageOffset, usePageCapacity } from "@pdlc/ui/ui";
-import { ApiError, apiRetry } from "@/api/client";
+import { useEffect } from "react";
+import { alignPageOffset, countedPageBounds, usePageCapacity } from "@pdlc/ui/ui";
+import { ApiError } from "@/api/client";
 import { sessionRevision } from "@/api/auth";
 
 interface OffsetPage<T> {
@@ -19,48 +20,50 @@ export function useOffsetResults<
   key,
   anchor,
   rowHeight,
+  measureRows = false,
   load,
   enabled = true,
   refetchInterval,
   rowLimit = 100,
   isActive,
   retainOnRefreshFailure = false,
-  retry = apiRetry,
+  selectNextCursor,
   onOffsetChange,
 }: {
   key: QueryKey;
   anchor: number;
   rowHeight: number;
-  load: (limit: number, offset: number, signal: AbortSignal) => Promise<Page>;
+  measureRows?: boolean;
+  load: (limit: number, offset: number, signal: AbortSignal, cursor?: string) => Promise<Page>;
   enabled?: boolean;
   refetchInterval?: number;
   rowLimit?: number;
   isActive?: (row: Page["items"][number]) => boolean;
   retainOnRefreshFailure?: boolean;
-  retry?: false | typeof apiRetry;
-  onOffsetChange: (offset: number) => void;
+  selectNextCursor?: (page: Page) => string | null;
+  onOffsetChange: (offset: number, replace?: boolean) => void;
 }) {
+  const revision = sessionRevision();
   const { ref, size, height, ready, mobile } = usePageCapacity(
     rowHeight,
     rowLimit,
+    { measureRows, measurementKey: JSON.stringify([key, revision]) },
   );
   const offset = alignPageOffset(anchor, size);
   const query = useInfiniteQuery<
     Page,
     Error,
-    InfiniteData<Page, number>,
+    InfiniteData<Page, number | string>,
     QueryKey,
-    number
+    number | string
   >({
-    queryKey: [
-      ...key,
-      sessionRevision(),
-      mobile,
-      mobile ? 0 : offset,
-      mobile ? 0 : size,
-    ],
+    queryKey: [...key, revision, mobile, mobile ? 0 : offset, mobile ? 0 : size],
     enabled: ready && enabled,
-    retry,
+    retry: false,
+    ...(mobile && selectNextCursor && {
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    }),
     refetchInterval: isActive
       ? (query) =>
           query.state.data?.pages.some((page) => page.items.some(isActive))
@@ -68,12 +71,17 @@ export function useOffsetResults<
             : false
       : refetchInterval,
     initialPageParam: mobile ? 0 : offset,
-    queryFn: ({ pageParam, signal }) => load(size, pageParam, signal),
-    getNextPageParam: ({ items, total, hasNext }, _pages, at) =>
-      items.length > 0 &&
-      (hasNext ?? (total !== undefined && at + items.length < total))
+    queryFn: ({ pageParam, signal }) => typeof pageParam === "string"
+      ? load(size, 0, signal, pageParam)
+      : load(size, pageParam, signal),
+    getNextPageParam: (page, _pages, at) => {
+      if (mobile && selectNextCursor) return selectNextCursor(page) ?? undefined;
+      const { items, total, hasNext } = page;
+      return typeof at === "number" && items.length > 0 &&
+        (hasNext ?? (total !== undefined && at + items.length < total))
         ? at + items.length
-        : undefined,
+        : undefined;
+    },
   });
   const transient =
     query.error instanceof ApiError &&
@@ -84,6 +92,14 @@ export function useOffsetResults<
   const unavailable = query.isError && !loadMoreError && !refreshError;
   const pages =
     !enabled || unavailable || pending ? [] : (query.data?.pages ?? []);
+  const total = pages[0]?.total;
+  const { pageCount, lastOffset } = total === undefined ? {} : countedPageBounds(total, size);
+  useEffect(() => {
+    if (!mobile && total !== undefined && lastOffset !== undefined && offset > lastOffset) {
+      // Keep the last record visible when the measured page size changes.
+      onOffsetChange(Math.max(0, total - 1), true);
+    }
+  }, [lastOffset, mobile, offset, onOffsetChange, total]);
   const items: Page["items"] = Array.from(
     new Map(
       pages.flatMap((page) => page.items).map((item) => [item.id, item]),
@@ -93,7 +109,7 @@ export function useOffsetResults<
     ref,
     minHeight: mobile ? undefined : height,
     items,
-    total: pages[0]?.total ?? 0,
+    total: total ?? 0,
     first: pages[0],
     error: unavailable ? query.error : null,
     size,
@@ -105,9 +121,9 @@ export function useOffsetResults<
     navigation: {
       mobile,
       page: mobile ? Math.max(1, pages.length) : offset / size + 1,
-      ...(mobile || pages[0]?.total === undefined
+      ...(mobile || pageCount === undefined
         ? { hasNext: !unavailable && query.hasNextPage }
-        : { pageCount: Math.max(1, Math.ceil(pages[0].total / size)) }),
+        : { pageCount, numbered: true }),
       pending: query.isFetching,
       loadMore: () => void query.fetchNextPage(),
       loadMoreError,

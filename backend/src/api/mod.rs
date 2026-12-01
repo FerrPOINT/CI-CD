@@ -154,9 +154,8 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::api::jobs_routes::cancel_pipeline, crate::api::jobs_routes::retry_pipeline,
         crate::api::jobs_routes::change_job_status, crate::api::jobs_routes::retry_job,
         crate::api::jobs_routes::start_manual_job, crate::api::jobs_routes::list_job_attempts,
-        crate::api::jobs_routes::list_attempt_logs,
         crate::api::jobs_routes::list_attempt_logs_page, crate::api::jobs_routes::job_log_stream,
-        crate::api::jobs_routes::list_logs, crate::api::jobs_routes::list_logs_page,
+        crate::api::jobs_routes::list_logs_page,
         crate::api::jobs_routes::append_log,
         crate::api::runner_inventory_routes::list_runners, crate::api::runner_inventory_routes::register_runner,
         crate::api::runner_inventory_routes::delete_runner,
@@ -185,7 +184,7 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::platform::list_schedules, crate::platform::create_schedule,
         crate::platform::update_schedule, crate::platform::delete_schedule,
         crate::platform::list_webhooks, crate::platform::create_webhook, crate::platform::delete_webhook,
-        crate::platform::list_outbox_deliveries, crate::platform::list_outbox_delivery_page,
+        crate::platform::list_outbox_deliveries,
         crate::platform::get_outbox_delivery,
         crate::platform::requeue_outbox_delivery,
         crate::platform::list_notifications, crate::platform::replace_notifications,
@@ -216,12 +215,12 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::git_host::git_receive_pack_openapi, crate::git_host::internal_git_push,
         crate::development_workspaces::machine_git::callback,
         crate::pulls::list_refs, crate::pulls::list_tree, crate::pulls::get_blob,
-        crate::pulls::list_tags, crate::pulls::list_commits, crate::pulls::compare_refs,
-        crate::pulls::list_pull_requests, crate::pulls::list_pull_request_page,
+        crate::pulls::list_tags, crate::pulls::list_commits, crate::pulls::compare_refs, crate::pulls::compare_files,
+        crate::pulls::list_pull_requests,
         crate::pulls::get_pull_request,
         crate::pulls::create_pull_request, crate::pulls::pr_action,
         crate::api::release_routes::list_releases, crate::api::release_routes::create_release,
-        crate::api::release_routes::get_release, crate::api::release_routes::delete_release,
+        crate::api::release_routes::get_release, crate::api::release_routes::update_release, crate::api::release_routes::delete_release,
         crate::api::pipelines_routes::pipeline_badge, crate::api::pipelines_routes::pipeline_variables,
         crate::api::report_routes::get_test_report, crate::api::report_routes::upload_test_report,
     ),
@@ -277,9 +276,10 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::database_readiness::MigrationReadiness,
         pipelines_routes::TaskTriggerPipeline, cicd_infra::pipelines::Pipeline, cicd_infra::pipelines::Stage, cicd_infra::pipelines::Job,
         cicd_infra::pipelines::PipelineDetail, cicd_infra::pipelines::PipelinePlan, cicd_infra::pipelines::StageDetail,
-        cicd_infra::job_logs::JobAttempt, cicd_infra::job_logs::JobLog, cicd_infra::job_logs::JobLogPage, jobs_routes::ChangeStatus, jobs_routes::AppendLog,
+        cicd_infra::job_logs::JobAttempt, cicd_infra::job_logs::JobAttemptPage, cicd_infra::job_logs::JobLog, cicd_infra::job_logs::JobLogPage, jobs_routes::ChangeStatus, jobs_routes::AppendLog,
         jobs_routes::CanceledPipelineResult, jobs_routes::RetriedPipelineResult, jobs_routes::ManualJobStartResult,
-        cicd_infra::releases::Release, release_routes::CreateRelease, cicd_infra::reports::TestReport,
+        cicd_infra::releases::Release, cicd_infra::releases::ReleasePage, release_routes::CreateRelease, release_routes::ReleaseMetadata,
+        cicd_infra::reports::TestReport, cicd_infra::reports::TestReportPage, cicd_infra::reports::TestReportSummary,
         crate::runner_protocol::RunnerRegisterRequest, crate::runner_protocol::RunnerRegisterResponse,
         crate::runner_protocol::RunnerHeartbeatRequest, crate::runner_protocol::RunnerCapacity,
         crate::runner_protocol::RunnerPollRequest, crate::runner_protocol::RunnerPollCapacity,
@@ -299,8 +299,8 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::platform::DeploymentApproval, crate::platform::RecordDeploymentApproval,
         crate::platform::RollbackDeployment,
         crate::platform::Schedule, crate::platform::ScheduleInput,
-        crate::platform::Webhook, crate::platform::CreateWebhook, crate::platform::WebhookPage,
-        crate::platform::OutboxDelivery, crate::platform::OutboxDeliveryPage,
+        crate::platform::Webhook, crate::platform::CreateWebhook,
+        crate::platform::OutboxDelivery,
         crate::platform::OutboxDeliveryAttempt,
         crate::platform::OutboxDeliveryDetail, crate::platform::RequeuedOutboxDelivery,
         crate::platform::Notification, crate::platform::NotificationInput,
@@ -1164,12 +1164,6 @@ mod tests {
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/projects/{project_id}/outbox-deliveries")),
-            Some(ProjectScopeRef::Resource(ProjectResource::Project(project_id)))
-        );
-        assert_eq!(
-            project_scope_ref(&format!(
-                "/api/v1/projects/{project_id}/outbox-deliveries/page"
-            )),
             Some(ProjectScopeRef::Resource(ProjectResource::Project(project_id)))
         );
         assert_eq!(

@@ -26,27 +26,48 @@ pub struct NewRelease<'a> {
     pub principal: Option<Uuid>,
 }
 
-pub async fn list(pool: &PgPool, repository: &str) -> Result<Vec<Release>, sqlx::Error> {
-    sqlx::query_as("SELECT id, repository_name, tag_name, name, description, prerelease, created_by, created_at \
-         FROM releases WHERE repository_name = $1 ORDER BY created_at DESC")
-        .bind(repository)
-        .fetch_all(pool)
-        .await
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ReleasePage {
+    pub items: Vec<Release>,
+    pub total: u64,
 }
 
-pub async fn upsert(
+pub async fn list(
+    pool: &PgPool, repo: &str, limit: u32, offset: u32,
+) -> Result<ReleasePage, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM releases WHERE repository_name = $1")
+        .bind(repo)
+        .fetch_one(&mut *tx)
+        .await?;
+    let items = sqlx::query_as::<_, Release>(
+        "SELECT id, repository_name, tag_name, name, description, prerelease, created_by, created_at \
+         FROM releases WHERE repository_name = $1 ORDER BY created_at DESC, id LIMIT $2 OFFSET $3",
+    )
+    .bind(repo)
+    .bind(i64::from(limit))
+    .bind(i64::from(offset))
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(ReleasePage { items, total: total as u64 })
+}
+
+pub async fn create(
     pool: &PgPool,
     repository: &str,
     input: NewRelease<'_>,
-) -> Result<Release, sqlx::Error> {
+) -> Result<Option<Release>, sqlx::Error> {
     let refs = input.principal.map_or_else(
         || json!([]),
         |actor| json!([{"kind":"local_principal_id","alias":actor}]),
     );
     sqlx::query_as("INSERT INTO releases (id, repository_name, tag_name, name, description, prerelease, created_by,identity_refs) \
          VALUES ($1, $2, $3, $4, $5, $6, $7,$8) \
-         ON CONFLICT (repository_name, tag_name) DO UPDATE SET \
-           name = EXCLUDED.name, description = EXCLUDED.description, prerelease = EXCLUDED.prerelease \
+         ON CONFLICT (repository_name, tag_name) DO NOTHING \
          RETURNING id, repository_name, tag_name, name, description, prerelease, created_by, created_at")
         .bind(Uuid::new_v4())
         .bind(repository)
@@ -56,8 +77,25 @@ pub async fn upsert(
         .bind(input.prerelease)
         .bind(input.principal.map(|actor| actor.to_string()))
         .bind(refs)
-        .fetch_one(pool)
+        .fetch_optional(pool)
         .await
+}
+
+pub async fn update(
+    pool: &PgPool, repo: &str, tag: &str, name: &str, description: &str, prerelease: bool,
+) -> Result<Option<Release>, sqlx::Error> {
+    sqlx::query_as(
+        "UPDATE releases SET name = $3, description = $4, prerelease = $5
+         WHERE repository_name = $1 AND tag_name = $2
+         RETURNING id, repository_name, tag_name, name, description, prerelease, created_by, created_at",
+    )
+    .bind(repo)
+    .bind(tag)
+    .bind(name)
+    .bind(description)
+    .bind(prerelease)
+    .fetch_optional(pool)
+    .await
 }
 
 pub async fn find(

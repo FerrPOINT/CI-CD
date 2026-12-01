@@ -1,11 +1,14 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { NamespaceLink as Link } from '@pdlc/ui/ui'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ComparePage } from './index'
+import type { ChangedFile } from '@/api/types'
 
 const mocks = vi.hoisted(() => ({
   comparison: vi.fn(),
+  files: vi.fn(),
   refs: vi.fn(),
   refetch: vi.fn(),
   refetchRefs: vi.fn(),
@@ -16,6 +19,7 @@ vi.mock('react-i18next', () => ({
 }))
 vi.mock('@/api/hooks', () => ({
   useRepositoryComparison: mocks.comparison,
+  readComparisonFiles: mocks.files,
   useRepositoryRefs: mocks.refs,
 }))
 
@@ -25,8 +29,10 @@ function CurrentQuery() {
 
 function setup(
   path = '/repositories/platform/compare',
-  options: { comparison?: unknown; error?: Error; refsError?: Error } = {},
+  options: { comparison?: unknown; files?: ChangedFile[]; error?: Error; refsError?: Error } = {},
 ) {
+  const files = options.files ?? []
+  mocks.files.mockResolvedValue({ items: files.map((file) => ({ ...file, id: file.path })), total: files.length })
   mocks.comparison.mockReturnValue({
     data: options.comparison,
     isLoading: false,
@@ -34,15 +40,19 @@ function setup(
     refetch: mocks.refetch,
   })
   mocks.refs.mockReturnValue({
-    data: [
-      { name: 'main', sha: 'a', target: '' },
-      { name: 'feature/cache', sha: 'b', target: '' },
-    ],
+    data: {
+      items: [
+        { name: 'main', sha: 'a', target: '' },
+        { name: 'feature/cache', sha: 'b', target: '' },
+      ],
+      total: 2,
+    },
     isLoading: false,
     error: options.refsError ?? null,
     refetch: mocks.refetchRefs,
   })
   render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
     <MemoryRouter initialEntries={[path]}>
       <CurrentQuery />
       <Link to="/repositories/platform/compare?from=release%2F1&to=feature%2Fcache">
@@ -51,7 +61,8 @@ function setup(
       <Routes>
         <Route path="/repositories/:repo/compare" element={<ComparePage />} />
       </Routes>
-    </MemoryRouter>,
+    </MemoryRouter>
+    </QueryClientProvider>,
   )
 }
 
@@ -61,7 +72,7 @@ describe('ComparePage', () => {
   it('starts without fabricated refs and waits for an explicit comparison', () => {
     setup()
     expect(mocks.refs).toHaveBeenCalledWith('platform', {
-      limit: 51,
+      limit: 50,
       search: '',
     })
     expect(screen.getByLabelText('compare.baseRef')).toHaveValue('')
@@ -101,39 +112,47 @@ describe('ComparePage', () => {
     })
   })
 
-  it('shows accurate status and a binary marker instead of invented line counts', () => {
+  it('shows accurate status and a binary marker instead of invented line counts', async () => {
     setup('/repositories/platform/compare?from=main&to=feature%2Fcache', {
       comparison: {
-        from: 'main',
-        to: 'feature/cache',
-        merge_base: 'abc123',
+        head: 'b'.repeat(40),
+        merge_base: 'a'.repeat(40),
         patch: '+new line',
         patch_truncated: true,
-        files: [
-          {
-            path: 'new.txt',
-            status: 'added',
-            additions: 1,
-            deletions: 0,
-            binary: false,
-          },
-          {
-            path: 'old.txt',
-            status: 'deleted',
-            additions: 0,
-            deletions: 3,
-            binary: false,
-          },
-          {
-            path: 'image.png',
-            status: 'modified',
-            additions: 0,
-            deletions: 0,
-            binary: true,
-          },
-        ],
+        total: 3,
+        additions: 1,
+        deletions: 3,
+        has_text: true,
       },
+      files: [
+        {
+          path: 'new.txt',
+          status: 'added',
+          additions: 1,
+          deletions: 0,
+          binary: false,
+        },
+        {
+          path: 'old.txt',
+          status: 'deleted',
+          additions: 0,
+          deletions: 3,
+          binary: false,
+        },
+        {
+          path: 'image.png',
+          status: 'modified',
+          additions: 0,
+          deletions: 0,
+          binary: true,
+        },
+      ],
     })
+    await screen.findByText('new.txt')
+    expect(mocks.files).toHaveBeenCalledWith('platform', expect.objectContaining({
+      merge_base: 'a'.repeat(40),
+      head: 'b'.repeat(40),
+    }), expect.any(Number), 0, expect.any(AbortSignal))
     const files = screen.getByRole('list')
     expect(within(files).getByText('compare.status_added')).toBeInTheDocument()
     expect(within(files).getByText('compare.status_deleted')).toBeInTheDocument()

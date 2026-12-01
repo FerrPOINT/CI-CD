@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import { api } from "@/api/client";
 import { invalidateExecutionViews, pipelineListKey } from "@/api/execution-cache";
-import type { Pipeline, PipelineDetail } from "@/api/types";
+import type { Pipeline, PipelineDetail, ResourcePage } from "@/api/types";
 
 export function projectPipelinesKey(projectId: string | undefined) {
   return [...pipelineListKey, projectId ?? ""] as const;
@@ -21,7 +21,7 @@ export function listPipelines(
     offset: String(offset),
   });
   const path = `/projects/${encodeURIComponent(projectId)}/pipelines?${params}`;
-  return api<Pipeline[]>(transportViewSelection(path, view), { signal });
+  return api<ResourcePage<Pipeline>>(transportViewSelection(path, view), { signal });
 }
 
 export function useTriggerPipeline(projectId: string | undefined) {

@@ -111,194 +111,200 @@ export function ArtifactsPage() {
             ]}
           />
         </div>
-        <div ref={ref} className="flex flex-col gap-3" style={{ minHeight }}>
-          <QueryState
-            data={list.first}
-            isLoading={list.pending}
-            error={list.error}
-            errorMessage={t("artifacts.loadError")}
-            isEmpty={(page) =>
-              !hasFilters && page.items.length === 0 && list.offset === 0
-            }
-            empty={{ title: t("artifacts.empty") }}
-            onRetry={list.retry}
+        <div ref={ref} className="flex flex-col gap-3" style={{ height: minHeight }}>
+          <div
+            data-page-viewport
+            className={list.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}
           >
-            {() => (
-              <>
-                <p className="text-xs text-text-muted">
-                  {t("artifacts.shown", {
-                    count: visible.length,
-                  })}
-                </p>
-                {visible.length === 0 ? (
-                  <div role="status">
-                    <EmptyState message={t("artifacts.noMatches")} />
-                  </div>
-                ) : (
-                  <ResourceList asChild>
-                    <ul>
-                      {visible.map((artifact) => {
-                        const state = artifactState(artifact);
-                        return (
-                          <ResourceListRow asChild key={artifact.id}>
-                            <li className="min-w-0">
-                              <div className="flex min-w-0 items-start gap-2">
-                                <Package
-                                  className="mt-1 h-4 w-4 shrink-0 text-accent"
-                                  aria-hidden
-                                />
-                                <div className="min-w-0 flex-1">
-                                  <ResourceListTitle
-                                    asChild
-                                    className="break-all"
-                                  >
-                                    <p>{artifact.name}</p>
-                                  </ResourceListTitle>
-                                  <ResourceListDescription
-                                    asChild
-                                    className="break-all"
-                                  >
-                                    <p>
-                                      {formatBytes(artifact.size_bytes, {
-                                        locale: i18n.language,
-                                      })}{" "}
-                                      / {artifact.content_type}
-                                    </p>
-                                  </ResourceListDescription>
-                                  {state !== "available" && (
-                                    <ResourceListDescription asChild>
-                                      <p>{t("artifacts." + state)}</p>
+            <QueryState
+              data={list.first}
+              isLoading={list.pending}
+              error={list.error}
+              errorMessage={t("artifacts.loadError")}
+              isEmpty={(page) =>
+                !hasFilters && page.items.length === 0 && list.offset === 0
+              }
+              empty={{ title: t("artifacts.empty") }}
+              onRetry={list.retry}
+            >
+              {() => (
+                <>
+                  <p className="text-xs text-text-muted">
+                    {t("artifacts.shown", {
+                      count: visible.length,
+                    })}
+                  </p>
+                  {visible.length === 0 ? (
+                    <div role="status">
+                      <EmptyState message={t("artifacts.noMatches")} />
+                    </div>
+                  ) : (
+                    <ResourceList asChild>
+                      <ul data-page-rows>
+                        {visible.map((artifact) => {
+                          const state = artifactState(artifact);
+                          return (
+                            <ResourceListRow asChild key={artifact.id}>
+                              <li className="min-w-0">
+                                <div className="flex min-w-0 items-start gap-2">
+                                  <Package
+                                    className="mt-1 h-4 w-4 shrink-0 text-accent"
+                                    aria-hidden
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <ResourceListTitle
+                                      asChild
+                                      className="break-all"
+                                    >
+                                      <p>{artifact.name}</p>
+                                    </ResourceListTitle>
+                                    <ResourceListDescription
+                                      asChild
+                                      className="break-all"
+                                    >
+                                      <p>
+                                        {formatBytes(artifact.size_bytes, {
+                                          locale: i18n.language,
+                                        })}{" "}
+                                        / {artifact.content_type}
+                                      </p>
                                     </ResourceListDescription>
+                                    {state !== "available" && (
+                                      <ResourceListDescription asChild>
+                                        <p>{t("artifacts." + state)}</p>
+                                      </ResourceListDescription>
+                                    )}
+                                  </div>
+                                  {artifact.sha256 && (
+                                    <CopyButton
+                                      variant="ghost"
+                                      aria-label={t("artifacts.copyDigestFor", {
+                                        name: artifact.name,
+                                      })}
+                                      title={t("artifacts.copyDigestFor", {
+                                        name: artifact.name,
+                                      })}
+                                      value={artifact.sha256}
+                                      size="icon"
+                                      onClick={() => setActionError(null)}
+                                      onCopied={() =>
+                                        toast.success(t("artifacts.copied"))
+                                      }
+                                      onCopyError={() =>
+                                        setActionError({
+                                          id: artifact.id,
+                                          message: t("artifacts.copyFailed"),
+                                        })
+                                      }
+                                    >
+                                      <Copy className="h-4 w-4" aria-hidden />
+                                    </CopyButton>
+                                  )}
+                                  {state === "available" && (
+                                    <Button
+                                      variant="ghost"
+                                      type="button"
+                                      aria-label={
+                                        downloadingId === artifact.id
+                                          ? t("artifacts.downloading", {
+                                              name: artifact.name,
+                                            })
+                                          : t("artifacts.downloadFor", {
+                                              name: artifact.name,
+                                            })
+                                      }
+                                      title={t("artifacts.downloadFor", {
+                                        name: artifact.name,
+                                      })}
+                                      aria-busy={downloadingId === artifact.id}
+                                      disabled={downloadingId !== null}
+                                      size="icon"
+                                      className="shrink-0"
+                                      onClick={() =>
+                                        void handleDownload(artifact)
+                                      }
+                                    >
+                                      {downloadingId === artifact.id ? (
+                                        <Loader
+                                          size="sm"
+                                          className="h-4 w-4"
+                                          aria-hidden
+                                        />
+                                      ) : (
+                                        <Download
+                                          className="h-4 w-4"
+                                          aria-hidden
+                                        />
+                                      )}
+                                    </Button>
                                   )}
                                 </div>
+                                <div className="ml-6 flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-muted">
+                                  <time
+                                    dateTime={artifact.created_at}
+                                    title={new Date(
+                                      artifact.created_at,
+                                    ).toLocaleString()}
+                                  >
+                                    {t("artifacts.created")}:{" "}
+                                    {formatDate(artifact.created_at)}
+                                  </time>
+                                  <time
+                                    dateTime={artifact.expires_at}
+                                    title={new Date(
+                                      artifact.expires_at,
+                                    ).toLocaleString()}
+                                  >
+                                    {t("artifacts.expires")}:{" "}
+                                    {formatDate(artifact.expires_at)}
+                                  </time>
+                                </div>
                                 {artifact.sha256 && (
-                                  <CopyButton
-                                    variant="ghost"
-                                    aria-label={t("artifacts.copyDigestFor", {
-                                      name: artifact.name,
-                                    })}
-                                    title={t("artifacts.copyDigestFor", {
-                                      name: artifact.name,
-                                    })}
-                                    value={artifact.sha256}
-                                    size="icon"
-                                    onClick={() => setActionError(null)}
-                                    onCopied={() =>
-                                      toast.success(t("artifacts.copied"))
-                                    }
-                                    onCopyError={() =>
-                                      setActionError({
-                                        id: artifact.id,
-                                        message: t("artifacts.copyFailed"),
-                                      })
-                                    }
+                                  <ResourceListDescription
+                                    asChild
+                                    className="ml-6 min-w-0"
                                   >
-                                    <Copy className="h-4 w-4" aria-hidden />
-                                  </CopyButton>
+                                    <p>
+                                      SHA-256:{" "}
+                                      <code
+                                        title={artifact.sha256}
+                                        className="font-mono"
+                                      >
+                                        {artifact.sha256.slice(0, 12)}...
+                                      </code>
+                                    </p>
+                                  </ResourceListDescription>
                                 )}
-                                {state === "available" && (
-                                  <Button
-                                    variant="ghost"
-                                    type="button"
-                                    aria-label={
-                                      downloadingId === artifact.id
-                                        ? t("artifacts.downloading", {
-                                            name: artifact.name,
-                                          })
-                                        : t("artifacts.downloadFor", {
-                                            name: artifact.name,
-                                          })
-                                    }
-                                    title={t("artifacts.downloadFor", {
-                                      name: artifact.name,
-                                    })}
-                                    aria-busy={downloadingId === artifact.id}
-                                    disabled={downloadingId !== null}
-                                    size="icon"
-                                    className="shrink-0"
-                                    onClick={() =>
-                                      void handleDownload(artifact)
-                                    }
+                                {actionError?.id === artifact.id && (
+                                  <Notice
+                                    role="alert"
+                                    className="ml-6 break-words"
+                                    tone="danger"
+                                    appearance="inline"
                                   >
-                                    {downloadingId === artifact.id ? (
-                                      <Loader
-                                        size="sm"
-                                        className="h-4 w-4"
-                                        aria-hidden
-                                      />
-                                    ) : (
-                                      <Download
-                                        className="h-4 w-4"
-                                        aria-hidden
-                                      />
-                                    )}
-                                  </Button>
+                                    {actionError.message}
+                                  </Notice>
                                 )}
-                              </div>
-                              <div className="ml-6 flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-muted">
-                                <time
-                                  dateTime={artifact.created_at}
-                                  title={new Date(
-                                    artifact.created_at,
-                                  ).toLocaleString()}
-                                >
-                                  {t("artifacts.created")}:{" "}
-                                  {formatDate(artifact.created_at)}
-                                </time>
-                                <time
-                                  dateTime={artifact.expires_at}
-                                  title={new Date(
-                                    artifact.expires_at,
-                                  ).toLocaleString()}
-                                >
-                                  {t("artifacts.expires")}:{" "}
-                                  {formatDate(artifact.expires_at)}
-                                </time>
-                              </div>
-                              {artifact.sha256 && (
-                                <ResourceListDescription
-                                  asChild
-                                  className="ml-6 min-w-0"
-                                >
-                                  <p>
-                                    SHA-256:{" "}
-                                    <code
-                                      title={artifact.sha256}
-                                      className="font-mono"
-                                    >
-                                      {artifact.sha256.slice(0, 12)}...
-                                    </code>
-                                  </p>
-                                </ResourceListDescription>
-                              )}
-                              {actionError?.id === artifact.id && (
-                                <Notice
-                                  role="alert"
-                                  className="ml-6 break-words"
-                                  tone="danger"
-                                  appearance="inline"
-                                >
-                                  {actionError.message}
-                                </Notice>
-                              )}
-                            </li>
-                          </ResourceListRow>
-                        );
-                      })}
-                    </ul>
-                  </ResourceList>
-                )}
-                <AdaptivePageNavigation
-                  className="mt-auto pt-3"
-                  hideSinglePage
-                  {...list.navigation}
-                  label={t("artifacts.pages")}
-                  previousLabel={t("artifacts.previous")}
-                  nextLabel={t("artifacts.next")}
-                />
-              </>
-            )}
-          </QueryState>
+                              </li>
+                            </ResourceListRow>
+                          );
+                        })}
+                      </ul>
+                    </ResourceList>
+                  )}
+                </>
+              )}
+            </QueryState>
+          </div>
+          {list.first && list.items.length > 0 && (
+            <AdaptivePageNavigation
+              className="mt-auto pt-3"
+              {...list.navigation}
+              label={t("artifacts.pages")}
+              previousLabel={t("artifacts.previous")}
+              nextLabel={t("artifacts.next")}
+            />
+          )}
         </div>
       </section>
     </div>

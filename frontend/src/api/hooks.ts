@@ -1,3 +1,5 @@
+import type { components } from './schema'
+import { transportViewSelection } from '@pdlc/ui/lib'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { useOffsetResults } from '@/shared/lib/offset-results'
@@ -6,13 +8,10 @@ import { api, apiRetry, authenticatedFetch } from './client'
 import { invalidateExecutionViews, pipelineListKey } from './execution-cache'
 import { usePlatformResults, type ResourceListOptions } from './platform-results'
 import type {
-  TreeEntry,
   BlobContent,
-  TagInfo,
 
   ApiToken,
   Artifact,
-  Commit,
   Comparison,
   CreateApiTokenInput,
   CreatedApiToken,
@@ -23,20 +22,19 @@ import type {
   NotificationConfig,
   NotificationInput,
   NotificationEvent,
-  OutboxDeliveryPage,
+  OutboxDelivery,
   OutboxDeliveryDetail,
   PipelineDetail,
   Project,
   RequeuedOutboxDelivery,
   Repository,
-  RepositoryRef,
+  ResourcePage,
   Schedule,
   SecretMetadata,
   Status,
   User,
   UserInput,
   Webhook,
-  WebhookPage,
 } from './types'
 
 const KEYS = {
@@ -79,6 +77,13 @@ export function useDeleteProject() {
     mutationFn: (id: string) => api<{ deleted: string }>(`/projects/${id}`, { method: 'DELETE' }),
     onSuccess: () => qc.invalidateQueries({ queryKey: KEYS.projects }),
   })
+}
+
+export function listPipelines(projectId: string, limit: number, offset: number, view: string, signal: AbortSignal) {
+  const path = "/projects/" + encodeURIComponent(projectId) + "/pipelines?" + new URLSearchParams({
+    limit: String(limit), offset: String(offset),
+  });
+  return api<components["schemas"]["PipelinePage"]>(transportViewSelection(path, view), { signal });
 }
 
 export function useCancelPipeline() {
@@ -162,7 +167,7 @@ export function listRepositoryRefs(repo: string, options: { limit?: number; offs
     ...(search ? { search } : {}),
     ...(kind ? { kind } : {}),
   }).toString()
-  return api<RepositoryRef[]>(`/repos/${repositoryPath(repo)}/refs${params ? `?${params}` : '' }`, { signal })
+  return api<components['schemas']['GitPage_RefInfo']>(`/repos/${repositoryPath(repo)}/refs${params ? `?${params}` : '' }`, { signal })
 }
 
 export function useRepositoryRefs(repo: string | undefined, options: { limit?: number; offset?: number; search?: string; kind?: 'branch' | 'tag' | 'other' } = {}) {
@@ -176,19 +181,31 @@ export function useRepositoryRefs(repo: string | undefined, options: { limit?: n
 
 export function listRepositoryCommits(repo: string, branch: string, limit: number, offset: number, signal: AbortSignal) {
   const params = new URLSearchParams({ branch, limit: String(limit), offset: String(offset) })
-  return api<Commit[]>(`/repos/${repositoryPath(repo)}/commits?${params}`, { signal })
+  return api<components['schemas']['GitPage_CommitInfo']>(`/repos/${repositoryPath(repo)}/commits?${params}`, { signal })
 }
 
 export function useRepositoryComparison(repo: string | undefined, from: string, to: string) {
   return useQuery({
-    queryKey: KEYS.comparison(repo ?? '', from, to),
-    queryFn: () => {
+    queryKey: [...KEYS.comparison(repo ?? '', from, to), sessionRevision()],
+    queryFn: ({ signal }) => {
       const params = new URLSearchParams({ from, to })
-      return api<Comparison>(`/repos/${repositoryPath(repo ?? '')}/compare?${params}`)
+      return api<Comparison>(`/repos/${repositoryPath(repo ?? '')}/compare?${params}`, { signal })
     },
     enabled: Boolean(repo && from && to),
     retry: apiRetry,
   })
+}
+
+export async function readComparisonFiles(
+  repo: string, comparison: Comparison, limit: number, offset: number, signal: AbortSignal,
+) {
+  const params = new URLSearchParams({
+    base: comparison.merge_base, head: comparison.head, limit: String(limit), offset: String(offset),
+  })
+  const page = await api<components['schemas']['GitPage_DiffFile']>(
+    `/repos/${repositoryPath(repo)}/compare/files?${params}`, { signal },
+  )
+  return { ...page, items: page.items.map((file) => ({ ...file, id: file.path })) }
 }
 
 export function listRepositoryTree(
@@ -201,7 +218,7 @@ export function listRepositoryTree(
   const params = new URLSearchParams({ ref: gitRef, limit: String(limit), offset: String(offset) })
   if (path) params.set('path', path)
   if (search.trim()) params.set('search', search.trim())
-  return api<TreeEntry[]>(`/repos/${repositoryPath(repo)}/tree?${params}`, { signal })
+  return api<components['schemas']['GitPage_TreeEntry']>(`/repos/${repositoryPath(repo)}/tree?${params}`, { signal })
 }
 
 export function useRepositoryBlob(repo: string | undefined, gitRef: string | undefined, path: string) {
@@ -223,7 +240,7 @@ export function listRepositoryTags(repo: string, options: { limit?: number; offs
     ...(options.offset != null ? { offset: String(options.offset) } : {}),
     ...(search ? { search } : {}),
   }).toString()
-  return api<TagInfo[]>(`/repos/${repositoryPath(repo)}/tags${params ? `?${params}` : '' }`, { signal })
+  return api<components['schemas']['GitPage_TagInfo']>(`/repos/${repositoryPath(repo)}/tags${params ? `?${params}` : '' }`, { signal })
 }
 
 export function useRepositoryTags(repo: string | undefined, options: { limit?: number; offset?: number; search?: string } = {}) {
@@ -233,6 +250,12 @@ export function useRepositoryTags(repo: string | undefined, options: { limit?: n
     enabled: Boolean(repo),
     retry: apiRetry,
   })
+}
+
+export function readTestReportPage(jobId: string, limit: number, offset: number, signal: AbortSignal) {
+  return api<components['schemas']['TestReportPage']>(
+    `/jobs/${jobId}/test-report?limit=${limit}&offset=${offset}`, { signal },
+  )
 }
 
 // --- Platform hooks ---
@@ -265,8 +288,8 @@ export function useSecretKey(projectId: string | undefined, key: string, enabled
     queryKey: [...PLATFORM_KEYS.secrets(projectId ?? ''), 'key', key, sessionRevision()],
     queryFn: async ({ signal }) => {
       const params = new URLSearchParams({ exact_key: key, limit: '1' });
-      const rows = await api<SecretMetadata[]>(`/projects/${projectId}/secrets?${params}`, { signal });
-      return rows.length > 0;
+      const page = await api<ResourcePage<SecretMetadata>>(`/projects/${projectId}/secrets?${params}`, { signal });
+      return page.total > 0;
     },
     enabled: Boolean(projectId && key && enabled),
     retry: false,
@@ -309,8 +332,8 @@ export function useSelectedEnvironment(projectId: string | undefined, id: string
     queryKey: [...PLATFORM_KEYS.environments(projectId ?? ''), 'selected', id, sessionRevision()],
     queryFn: async ({ signal }) => {
       const params = new URLSearchParams({ id: id!, limit: '1' });
-      const [selected] = await api<Environment[]>(`/projects/${projectId}/environments?${params}`, { signal });
-      return selected ?? null;
+      const { items } = await api<ResourcePage<Environment>>(`/projects/${projectId}/environments?${params}`, { signal });
+      return items[0] ?? null;
     },
     enabled: Boolean(projectId && id && enabled),
   });
@@ -355,8 +378,8 @@ export function useConfirmedDeployment(environmentId: string) {
   return useQuery({
     queryKey: [...PLATFORM_KEYS.deployments(environmentId), 'confirmed', sessionRevision()],
     queryFn: async ({ signal }) => {
-      const [latest] = await api<Deployment[]>(`/environments/${environmentId}/deployments?limit=1&confirmed=true`, { signal });
-      return latest ?? null;
+      const { items } = await api<ResourcePage<Deployment>>(`/environments/${environmentId}/deployments?limit=1&confirmed=true`, { signal });
+      return items[0] ?? null;
     },
   });
 }
@@ -441,7 +464,7 @@ export function useDeleteSchedule() {
 
 export function listWebhooks(projectId: string, limit: number, offset: number, signal: AbortSignal) {
   const search = new URLSearchParams({ limit: String(limit), offset: String(offset) })
-  return api<WebhookPage>(
+  return api<ResourcePage<Webhook>>(
     `/projects/${encodeURIComponent(projectId)}/webhooks?${search}`, { signal },
   )
 }
@@ -467,7 +490,7 @@ export function listOutboxDeliveries(projectId: string, filters: { status?: stri
   const params = new URLSearchParams({ limit: String(filters.limit), offset: String(filters.offset) })
   if (filters.status) params.set('status', filters.status)
   if (filters.channel) params.set('channel', filters.channel)
-  return api<OutboxDeliveryPage>('/projects/' + encodeURIComponent(projectId) + '/outbox-deliveries/page?' + params, { signal })
+  return api<ResourcePage<OutboxDelivery>>(`/projects/${encodeURIComponent(projectId)}/outbox-deliveries?${params}`, { signal })
 }
 
 export function useOutboxDelivery(deliveryId: string | null | undefined) {
@@ -498,7 +521,7 @@ export function useNotifications(projectId: string | undefined) {
 }
 
 export function useNotificationEvents(
-  projectId: string | undefined, anchor: number, onOffsetChange: (offset: number) => void,
+  projectId: string | undefined, anchor: number, onOffsetChange: (offset: number, replace?: boolean) => void,
 ) {
   const qc = useQueryClient()
   const streamEnabled = browserNotificationStreamEnabled()
@@ -506,16 +529,15 @@ export function useNotificationEvents(
     key: PLATFORM_KEYS.notificationEvents(projectId ?? ''),
     anchor,
     rowHeight: 78,
-    rowLimit: 199,
-    load: async (size, offset, signal) => {
-      const params = new URLSearchParams({ limit: String(size + 1), offset: String(offset) })
-      const items = await api<NotificationEvent[]>(`/projects/${projectId}/notification-events?${params}`, { signal })
-      return { items: items.slice(0, size), hasNext: items.length > size }
+    rowLimit: 200,
+    measureRows: true,
+    load: (limit, offset, signal) => {
+      const params = new URLSearchParams({ limit: String(limit), offset: String(offset) })
+      return api<ResourcePage<NotificationEvent>>(`/projects/${encodeURIComponent(projectId!)}/notification-events?${params}`, { signal })
     },
     enabled: Boolean(projectId),
     refetchInterval: streamEnabled ? 10_000 : undefined,
     retainOnRefreshFailure: true,
-    retry: false,
     onOffsetChange,
   })
   useEffect(() => {

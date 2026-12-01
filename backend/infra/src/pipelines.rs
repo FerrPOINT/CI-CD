@@ -154,23 +154,35 @@ pub async fn list_for_project(
     offset: i64,
     groups: Option<&[Uuid]>,
     (view_groups, view_repositories): (Option<&[Uuid]>, Option<&[Uuid]>),
-) -> Result<Vec<Pipeline>, sqlx::Error> {
-    let predicate = crate::project_access::view_repository_predicate(5, 6);
-    sqlx::query_as(&format!(
-        "SELECT x.id,x.project_id,x.git_ref,x.status,x.created_at,x.started_at,x.finished_at
-         FROM pipelines x JOIN projects p ON p.id=x.project_id
+) -> Result<(Vec<Pipeline>, i64), sqlx::Error> {
+    let predicate = crate::project_access::view_repository_predicate(3, 4);
+    let filter = format!(
+        "FROM pipelines x JOIN projects p ON p.id=x.project_id
          LEFT JOIN repository_catalog r ON r.id=p.repository_id
-         WHERE x.project_id=$1 AND ($4::uuid[] IS NULL OR r.group_id=ANY($4)) AND {predicate}
-         ORDER BY x.created_at DESC,x.id DESC LIMIT $2 OFFSET $3"
+         WHERE x.project_id=$1 AND ($2::uuid[] IS NULL OR r.group_id=ANY($2)) AND {predicate}"
+    );
+    let mut tx = crate::read_snapshot(pool).await?;
+    let total = sqlx::query_scalar(&format!("SELECT count(*) {filter}"))
+        .bind(project_id)
+        .bind(groups)
+        .bind(view_groups)
+        .bind(view_repositories)
+        .fetch_one(&mut *tx)
+        .await?;
+    let items = sqlx::query_as(&format!(
+        "SELECT x.id,x.project_id,x.git_ref,x.status,x.created_at,x.started_at,x.finished_at
+         {filter} ORDER BY x.created_at DESC,x.id DESC LIMIT $5 OFFSET $6"
     ))
     .bind(project_id)
-    .bind(limit)
-    .bind(offset)
     .bind(groups)
     .bind(view_groups)
     .bind(view_repositories)
-    .fetch_all(pool)
-    .await
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok((items, total))
 }
 
 pub async fn pipeline_status(pool: &PgPool, pipeline_id: Uuid) -> Result<String, sqlx::Error> {

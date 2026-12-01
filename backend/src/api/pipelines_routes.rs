@@ -9,10 +9,10 @@ use crate::execution::{
     pipeline_trigger::{PIPELINE_TRIGGER_SOURCE_API, create_pipeline_bound},
     task_pipeline,
 };
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue};
 use axum::{Extension, Json};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -342,21 +342,27 @@ pub(crate) async fn pipeline_variables(
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
-pub(crate) struct PipelinePage {
+pub(crate) struct PipelineListQuery {
     limit: Option<i64>,
     offset: Option<i64>,
     view_spaces: Option<String>,
     view_projects: Option<String>,
 }
 
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct PipelinePage {
+    items: Vec<Pipeline>,
+    total: i64,
+}
+
 #[utoipa::path(get, path="/api/v1/projects/{project_id}/pipelines", tag="pipelines",
-    params(("project_id"=Uuid, Path), PipelinePage),
-    responses((status=200, body=[Pipeline]), (status=400), (status=403), (status=503)))]
+    params(("project_id"=Uuid, Path), PipelineListQuery),
+    responses((status=200, body=PipelinePage), (status=400), (status=403), (status=503)))]
 pub(crate) async fn list_pipelines(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
     identity: Option<Extension<crate::request_identity::VerifiedRequestIdentity>>,
-    axum::extract::Query(page): axum::extract::Query<PipelinePage>,
+    Query(page): Query<PipelineListQuery>,
 ) -> Result<axum::response::Response, ApiError> {
     use axum::response::IntoResponse;
     let (limit, offset) = PageParams {
@@ -367,19 +373,12 @@ pub(crate) async fn list_pipelines(
     let view = pdlc_shared::view_selection::ViewSelectionQuery {
         view_spaces: page.view_spaces,
         view_projects: page.view_projects,
-    }
-    .checked()
-    .map_err(|error| ApiError::bad_request(error.to_string()))?;
-    let (pipelines, catalog) = pipeline_list::for_project(
-        pool(&state)?,
-        project_id,
-        limit,
-        offset,
-        identity.as_ref().map(|Extension(identity)| identity),
-        view,
-    )
-    .await?;
-    let response = Json(pipelines).into_response();
+    }.checked().map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let (items, total, catalog) = pipeline_list::for_project(
+        pool(&state)?, project_id, limit, offset,
+        identity.as_ref().map(|Extension(identity)| identity), view,
+    ).await?;
+    let response = Json(PipelinePage { items, total }).into_response();
     match catalog {
         Some(catalog) => catalog.response(response),
         None => Ok(response),

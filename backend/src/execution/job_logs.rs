@@ -1,6 +1,6 @@
 //! Attempt selection and bounded reads for the Forge job journal.
 
-use cicd_infra::job_logs::{self as store, Cursor, JobAttempt, JobLog, JobLogPage};
+use cicd_infra::job_logs::{self as store, Cursor, JobAttemptPage, JobLog, JobLogPage};
 use cicd_infra::{active_or_latest_attempt_id, append_job_log};
 use futures_util::Stream;
 use sqlx::PgPool;
@@ -39,19 +39,13 @@ async fn select_attempt(
 pub(crate) async fn list_attempts(
     pool: &PgPool,
     job_id: Uuid,
-) -> Result<Vec<JobAttempt>, LogError> {
-    store::list_attempts(pool, job_id)
+    limit: i64,
+    offset: i64,
+    search: &str,
+) -> Result<JobAttemptPage, LogError> {
+    store::list_attempts(pool, job_id, limit, offset, search)
         .await
         .map_err(attempt_error)
-}
-
-pub(crate) async fn list(
-    pool: &PgPool,
-    job_id: Uuid,
-    attempt_id: Option<Uuid>,
-) -> Result<Vec<JobLog>, LogError> {
-    let id = select_attempt(pool, job_id, attempt_id).await?;
-    Ok(store::list(pool, job_id, id).await?)
 }
 
 #[derive(Default)]

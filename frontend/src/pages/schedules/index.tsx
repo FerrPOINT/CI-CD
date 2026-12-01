@@ -234,137 +234,143 @@ export function SchedulesPage() {
             }}
           />
         </div>
-        <div ref={ref} className="flex flex-col gap-3" style={{ minHeight }}>
-          <QueryState
-            data={list.first}
-            isLoading={list.pending}
-            error={list.error}
-            errorMessage={t("schedules.loadError")}
-            isEmpty={(page) =>
-              !hasFilters && page.items.length === 0 && list.offset === 0
-            }
-            empty={{ title: t("schedules.empty") }}
-            onRetry={list.retry}
+        <div ref={ref} className="flex flex-col gap-3" style={{ height: minHeight }}>
+          <div
+            data-page-viewport
+            className={list.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}
           >
-            {() => (
-              <>
-                <p className="text-xs text-text-muted">
-                  {t("schedules.shown", {
-                    count: visibleSchedules.length,
-                  })}
-                </p>
-                {visibleSchedules.length === 0 ? (
-                  <div role="status">
-                    <EmptyState message={t("schedules.noMatches")} />
-                  </div>
-                ) : (
-                  <ResourceList asChild>
-                    <ul>
-                      {visibleSchedules.map((schedule) => (
-                        <ResourceListRow asChild key={schedule.id}>
-                          <li className="min-w-0">
-                            <div className="flex min-w-0 items-center gap-2">
-                              <Clock
-                                className="h-4 w-4 shrink-0 text-accent"
-                                aria-hidden
-                              />
-                              <div className="min-w-0 flex-1">
-                                <ResourceListTitle asChild technical>
-                                  <p className="break-all">{schedule.cron}</p>
-                                </ResourceListTitle>
-                                <ResourceListDescription
-                                  asChild
-                                  className="break-all"
+            <QueryState
+              data={list.first}
+              isLoading={list.pending}
+              error={list.error}
+              errorMessage={t("schedules.loadError")}
+              isEmpty={(page) =>
+                !hasFilters && page.items.length === 0 && list.offset === 0
+              }
+              empty={{ title: t("schedules.empty") }}
+              onRetry={list.retry}
+            >
+              {() => (
+                <>
+                  <p className="text-xs text-text-muted">
+                    {t("schedules.shown", {
+                      count: visibleSchedules.length,
+                    })}
+                  </p>
+                  {visibleSchedules.length === 0 ? (
+                    <div role="status">
+                      <EmptyState message={t("schedules.noMatches")} />
+                    </div>
+                  ) : (
+                    <ResourceList asChild>
+                      <ul data-page-rows>
+                        {visibleSchedules.map((schedule) => (
+                          <ResourceListRow asChild key={schedule.id}>
+                            <li className="min-w-0">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <Clock
+                                  className="h-4 w-4 shrink-0 text-accent"
+                                  aria-hidden
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <ResourceListTitle asChild technical>
+                                    <p className="break-all">{schedule.cron}</p>
+                                  </ResourceListTitle>
+                                  <ResourceListDescription
+                                    asChild
+                                    className="break-all"
+                                  >
+                                    <p>{schedule.git_ref}</p>
+                                  </ResourceListDescription>
+                                </div>
+                                <Badge
+                                  appearance="inline"
+                                  tone={schedule.enabled ? "success" : "muted"}
+                                  className="shrink-0"
                                 >
-                                  <p>{schedule.git_ref}</p>
-                                </ResourceListDescription>
+                                  {t(
+                                    schedule.enabled
+                                      ? "schedules.enabledOn"
+                                      : "schedules.enabledOff",
+                                  )}
+                                </Badge>
+                                <Button
+                                  variant="ghost"
+                                  type="button"
+                                  aria-label={t("schedules.editFor", {
+                                    name: schedule.cron,
+                                  })}
+                                  title={t("schedules.editFor", {
+                                    name: schedule.cron,
+                                  })}
+                                  disabled={saving}
+                                  size="icon"
+                                  className="shrink-0"
+                                  onClick={() => openEditForm(schedule)}
+                                >
+                                  <Pencil className="h-4 w-4" aria-hidden />
+                                </Button>
+                                <Button
+                                  size="icon"
+                                  variant="destructive-outline"
+                                  type="button"
+                                  aria-label={t("schedules.deleteFor", {
+                                    name: schedule.cron,
+                                  })}
+                                  title={t("schedules.deleteFor", {
+                                    name: schedule.cron,
+                                  })}
+                                  disabled={deleteSchedule.isPending}
+                                  className="shrink-0"
+                                  onClick={() => {
+                                    setPendingDelete(schedule);
+                                    setDeleteError("");
+                                  }}
+                                >
+                                  <Trash2 className="h-4 w-4" aria-hidden />
+                                </Button>
                               </div>
-                              <Badge
-                                appearance="inline"
-                                tone={schedule.enabled ? "success" : "muted"}
-                                className="shrink-0"
-                              >
-                                {t(
-                                  schedule.enabled
-                                    ? "schedules.enabledOn"
-                                    : "schedules.enabledOff",
-                                )}
-                              </Badge>
-                              <Button
-                                variant="ghost"
-                                type="button"
-                                aria-label={t("schedules.editFor", {
-                                  name: schedule.cron,
-                                })}
-                                title={t("schedules.editFor", {
-                                  name: schedule.cron,
-                                })}
-                                disabled={saving}
-                                size="icon"
-                                className="shrink-0"
-                                onClick={() => openEditForm(schedule)}
-                              >
-                                <Pencil className="h-4 w-4" aria-hidden />
-                              </Button>
-                              <Button
-                                size="icon"
-                                variant="destructive-outline"
-                                type="button"
-                                aria-label={t("schedules.deleteFor", {
-                                  name: schedule.cron,
-                                })}
-                                title={t("schedules.deleteFor", {
-                                  name: schedule.cron,
-                                })}
-                                disabled={deleteSchedule.isPending}
-                                className="shrink-0"
-                                onClick={() => {
-                                  setPendingDelete(schedule);
-                                  setDeleteError("");
-                                }}
-                              >
-                                <Trash2 className="h-4 w-4" aria-hidden />
-                              </Button>
-                            </div>
-                            <div className="ml-6 flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-muted">
-                              <span>
-                                {t("schedules.nextFire")}:{" "}
-                                {formatOptionalDate(schedule.next_fire_at)}
-                              </span>
-                              <span>
-                                {t("schedules.lastFire")}:{" "}
-                                {formatOptionalDate(schedule.last_fired_at)}
-                              </span>
-                            </div>
-                            {schedule.last_fire_error && (
-                              <Disclosure
-                                className="ml-6 min-w-0"
-                                tone="danger"
-                                size="sm"
-                                summary={<>{t("schedules.errorPaused")}</>}
-                              >
-                                <p className="break-all pb-1">
-                                  {schedule.last_fire_error}
-                                </p>
-                              </Disclosure>
-                            )}
-                          </li>
-                        </ResourceListRow>
-                      ))}
-                    </ul>
-                  </ResourceList>
-                )}
-                <AdaptivePageNavigation
-                  className="mt-auto pt-3"
-                  hideSinglePage
-                  {...list.navigation}
-                  label={t("schedules.pages")}
-                  previousLabel={t("schedules.previous")}
-                  nextLabel={t("schedules.next")}
-                />
-              </>
-            )}
-          </QueryState>
+                              <div className="ml-6 flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-muted">
+                                <span>
+                                  {t("schedules.nextFire")}:{" "}
+                                  {formatOptionalDate(schedule.next_fire_at)}
+                                </span>
+                                <span>
+                                  {t("schedules.lastFire")}:{" "}
+                                  {formatOptionalDate(schedule.last_fired_at)}
+                                </span>
+                              </div>
+                              {schedule.last_fire_error && (
+                                <Disclosure
+                                  className="ml-6 min-w-0"
+                                  tone="danger"
+                                  size="sm"
+                                  summary={<>{t("schedules.errorPaused")}</>}
+                                >
+                                  <p className="break-all pb-1">
+                                    {schedule.last_fire_error}
+                                  </p>
+                                </Disclosure>
+                              )}
+                            </li>
+                          </ResourceListRow>
+                        ))}
+                      </ul>
+                    </ResourceList>
+                  )}
+                </>
+              )}
+            </QueryState>
+          </div>
+          {list.first && list.items.length > 0 && (
+            <AdaptivePageNavigation
+              className="mt-auto pt-3"
+              {...list.navigation}
+              label={t("schedules.pages")}
+              previousLabel={t("schedules.previous")}
+              nextLabel={t("schedules.next")}
+            />
+          )}
         </div>
       </section>
 

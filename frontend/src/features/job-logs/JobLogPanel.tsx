@@ -1,18 +1,12 @@
 import {
-  Button,
-  CodeBlock,
-  Disclosure,
-  EmptyState,
-  Input,
-  Notice,
-  SearchInput,
-  toast,
+  Button, CodeBlock, Disclosure, EmptyState, Input, Notice, SearchInput, SearchableSelect, toast,
 } from "@pdlc/ui/ui";
 import { useDebouncedValue, useScrollViewport } from "@pdlc/ui/lib";
-import { ArrowDownToLine, History, RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { ArrowDownToLine, History, RotateCcw } from "lucide-react";
 import { useAppendLog, useJobAttempts, useJobLogPages } from "./queries";
+import type { JobAttempt } from "@/api/types";
 
 export function JobLogPanel({
   jobId,
@@ -26,26 +20,31 @@ export function JobLogPanel({
   setLogMessage: (v: string) => void;
 }) {
   const { t } = useTranslation();
-  const attemptsQuery = useJobAttempts(jobId, live);
-  const attempts = useMemo(
-    () => attemptsQuery.data ?? [],
-    [attemptsQuery.data],
-  );
-  const [selectedAttemptId, setSelectedAttemptId] = useState<string | null>(
-    null,
-  );
+  const [attemptOffset, setAttemptOffset] = useState(0);
+  const [attemptSearch, setAttemptSearch] = useState("");
+  const [chosenAttempt, setChosenAttempt] = useState<JobAttempt>();
+  const attemptPageSize = 20;
+  const attemptsQuery = useJobAttempts(jobId, {
+    live,
+    limit: attemptPageSize,
+    offset: attemptOffset,
+    search: attemptSearch,
+  });
+  const attempts = attemptsQuery.isError ? undefined : attemptsQuery.data;
+  const latestAttempt = attempts?.latest;
+  const selectedAttempt = !chosenAttempt || chosenAttempt.id === latestAttempt?.id
+    ? latestAttempt
+    : attempts?.items.find((attempt) => attempt.id === chosenAttempt.id) ?? chosenAttempt;
+  const attemptLabel = (attempt: JobAttempt) =>
+    `${t("jobs.attempt")} #${attempt.attempt_no} · ${t(`pipelines.${attempt.status}`)}`;
   const [logSearch, setLogSearch] = useState("");
   const debouncedLogSearch = useDebouncedValue(logSearch, 300);
   const appliedLogSearch = debouncedLogSearch.trim();
-  const selectedAttempt =
-    attempts.find((a) => a.id === selectedAttemptId) ?? attempts[0];
-  const selectedAttemptLive = live &&
-    (selectedAttempt?.status === "queued" || selectedAttempt?.status === "running");
   const logPages = useJobLogPages(
     jobId,
     selectedAttempt?.id,
     appliedLogSearch,
-    selectedAttemptLive,
+    live,
   );
   const tailMode = appliedLogSearch.length === 0;
   const logs = useMemo(() => {
@@ -70,21 +69,12 @@ export function JobLogPanel({
   const nextLogsError = logPages.isFetchNextPageError;
   const refreshLogsError = logPages.isRefetchError && !nextLogsError;
   const appendLog = useAppendLog();
-  const activeAttemptId = attempts[0]?.id;
+  const activeAttemptId = latestAttempt?.id;
   const canAppend = !!selectedAttempt && selectedAttempt.id === activeAttemptId;
 
   useEffect(() => {
-    if (attempts.length === 0) {
-      setSelectedAttemptId(null);
-      return;
-    }
-    if (
-      !selectedAttemptId ||
-      !attempts.some((a) => a.id === selectedAttemptId)
-    ) {
-      setSelectedAttemptId(attempts[0].id);
-    }
-  }, [attempts, selectedAttemptId]);
+    if (latestAttempt) setChosenAttempt((current) => current ?? latestAttempt);
+  }, [latestAttempt]);
 
   useEffect(() => {
     followTailRef.current = tailMode;
@@ -175,25 +165,33 @@ export function JobLogPanel({
           <span>{t("jobs.attemptsError")}</span>
         </Notice>
       )}
-      {attempts.length > 0 && (
+      {selectedAttempt && (
         <div className="space-y-2">
-          <div className="flex flex-wrap gap-2">
-            {attempts.map((attempt) => (
-              <Button
-                key={attempt.id}
-                type="button"
-                size="sm"
-                variant={
-                  attempt.id === selectedAttempt?.id ? "default" : "outline"
-                }
-
-                onClick={() => setSelectedAttemptId(attempt.id)}
-              >
-                {t("jobs.attempt")} #{attempt.attempt_no} ·{" "}
-                {t(`pipelines.${attempt.status}`)}
-              </Button>
-            ))}
-          </div>
+          <SearchableSelect
+            label={t("jobs.attempt")}
+            placeholder={t("jobs.attempt")}
+            allowEmpty={false}
+            value={selectedAttempt.id}
+            selectedLabel={attemptLabel(selectedAttempt)}
+            options={(attempts?.items ?? []).map((attempt) => ({
+              value: attempt.id,
+              label: attemptLabel(attempt),
+            }))}
+            search={attemptSearch}
+            onSearch={(value) => {
+              setAttemptSearch(value);
+              setAttemptOffset(0);
+            }}
+            offset={attemptOffset}
+            pageSize={attemptPageSize}
+            total={attempts?.total ?? 0}
+            onPage={setAttemptOffset}
+            loading={attemptsQuery.isFetching}
+            onChange={(id) => {
+              const choice = attempts?.items.find((attempt) => attempt.id === id);
+              if (choice) setChosenAttempt(choice);
+            }}
+          />
           {selectedAttempt && (
             <div className="grid gap-2 text-xs text-text-muted sm:grid-cols-2 lg:grid-cols-4">
               <span>

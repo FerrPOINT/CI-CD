@@ -69,12 +69,12 @@ function CreatePullRequestForm({
   const deferredTarget = useDebouncedValue(form.target_branch.trim());
   const sourceRefs = useRepositoryRefs(repo, {
     kind: "branch",
-    limit: 51,
+    limit: 50,
     search: deferredSource,
   });
   const targetRefs = useRepositoryRefs(repo, {
     kind: "branch",
-    limit: 51,
+    limit: 50,
     search: deferredTarget,
   });
   const refsLoading = sourceRefs.isLoading || targetRefs.isLoading;
@@ -170,10 +170,7 @@ function CreatePullRequestForm({
             <AutocompleteInput
               {...attrs}
               options={
-                sourceRefs.data
-                  ?.filter((ref) => ref.kind === "branch")
-                  .slice(0, 50)
-                  .map((ref) => ({ value: ref.name, label: ref.name })) ?? []
+                sourceRefs.data?.items.map((ref) => ({ value: ref.name, label: ref.name })) ?? []
               }
               className="font-mono"
               value={form.source_branch}
@@ -188,10 +185,7 @@ function CreatePullRequestForm({
             <AutocompleteInput
               {...attrs}
               options={
-                targetRefs.data
-                  ?.filter((ref) => ref.kind === "branch")
-                  .slice(0, 50)
-                  .map((ref) => ({ value: ref.name, label: ref.name })) ?? []
+                targetRefs.data?.items.map((ref) => ({ value: ref.name, label: ref.name })) ?? []
               }
               className="font-mono"
               value={form.target_branch}
@@ -221,8 +215,8 @@ function CreatePullRequestForm({
             {t("pulls.loadingRefs")}
           </Notice>
         )}
-        {((sourceRefs.data?.length ?? 0) > 50 ||
-          (targetRefs.data?.length ?? 0) > 50) && (
+        {((sourceRefs.data?.total ?? 0) > 50 ||
+          (targetRefs.data?.total ?? 0) > 50) && (
           <Notice
             role="status"
             tone="neutral"
@@ -396,6 +390,7 @@ export function PullRequestsPage() {
     anchor,
     enabled: !!repo,
     rowHeight: 78,
+    measureRows: true,
     load: (limit, offset, signal) =>
       listPullRequests(
         repo!,
@@ -409,19 +404,6 @@ export function PullRequestsPage() {
       ),
     onOffsetChange: changeOffset,
   });
-  useEffect(() => {
-    if (!pulls.first || pulls.navigation.mobile) return;
-    const lastOffset =
-      Math.max(0, Math.ceil(pulls.total / pulls.size) - 1) * pulls.size;
-    if (pulls.offset > lastOffset) changeOffset(lastOffset, true);
-  }, [
-    pulls.first,
-    pulls.navigation.mobile,
-    pulls.offset,
-    pulls.size,
-    pulls.total,
-    changeOffset,
-  ]);
   const hasFilters = Boolean(urlSearch || status !== "all");
 
   useEffect(() => setSearchDraft(urlSearch), [urlSearch]);
@@ -547,7 +529,7 @@ export function PullRequestsPage() {
           ]}
         />
       </div>
-      <div ref={ref} className="flex flex-col" style={{ minHeight }}>
+      <div ref={ref} className="flex flex-col gap-3" style={{ height: minHeight }}>
         <QueryState
           data={pulls.first}
           isLoading={pulls.pending}
@@ -559,9 +541,12 @@ export function PullRequestsPage() {
           {(result) => {
             return (
               <section
+                data-page-viewport
                 aria-label={t("pulls.title")}
                 aria-busy={pulls.navigation.pending}
-                className="flex grow flex-col gap-3"
+                className={pulls.navigation.mobile
+                  ? "flex flex-col gap-3"
+                  : "flex min-h-0 flex-1 flex-col gap-3 overflow-auto"}
               >
                 <p
                   className="flex flex-wrap gap-2 text-xs text-text-muted"
@@ -583,7 +568,7 @@ export function PullRequestsPage() {
                   </Notice>
                 ) : (
                   <ResourceList asChild>
-                    <ul>
+                    <ul data-page-rows>
                       {pulls.items.map((pullRequest) => (
                         <PullRequestRow
                           key={pullRequest.id}
@@ -595,18 +580,19 @@ export function PullRequestsPage() {
                     </ul>
                   </ResourceList>
                 )}
-                <AdaptivePageNavigation
-                  className="mt-auto pt-3"
-                  {...pulls.navigation}
-                  label={t("pulls.pages")}
-                  previousLabel={t("pulls.previous")}
-                  nextLabel={t("pulls.next")}
-                  hideSinglePage
-                />
               </section>
             );
           }}
         </QueryState>
+        {pulls.first && pulls.items.length > 0 && (
+          <AdaptivePageNavigation
+            className="shrink-0"
+            {...pulls.navigation}
+            label={t("pulls.pages")}
+            previousLabel={t("pulls.previous")}
+            nextLabel={t("pulls.next")}
+          />
+        )}
       </div>
     </div>
   );

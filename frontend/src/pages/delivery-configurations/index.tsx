@@ -24,6 +24,7 @@ export function DeliveryConfigurationsPage() {
     key: [...configurationKeys.lists, undefined, search, view],
     anchor: offset,
     rowHeight: 72,
+    measureRows: true,
     onOffsetChange: setOffset,
     load: (limit, offset, signal) =>
       listConfigurations(undefined, limit, offset, search, view, signal),
@@ -48,50 +49,59 @@ export function DeliveryConfigurationsPage() {
       <div
         ref={listRef}
         className="flex flex-col"
-        style={{ minHeight }}
+        style={{ height: minHeight }}
       >
-        {configs.pending ? (
-          <LoadingState message="Загружаем конфигурации…" />
-        ) : configs.unavailable ? (
-          <ErrorState
-            message="Конфигурации недоступны."
-            onRetry={configs.retry}
+        <div
+          data-page-viewport
+          className={
+            configs.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"
+          }
+        >
+          {configs.pending ? (
+            <LoadingState message="Загружаем конфигурации…" />
+          ) : configs.unavailable ? (
+            <ErrorState
+              message="Конфигурации недоступны."
+              onRetry={configs.retry}
+            />
+          ) : (
+            <ResourceList asChild variant="bordered" density="comfortable">
+              <ul data-page-rows={configs.items.length > 0 || undefined}>
+                {configs.items.map((config) => (
+                  <ResourceListRow asChild key={config.id}>
+                    <li>
+                      <TextLink asChild>
+                        <Link to={`/delivery-configs/${config.id}/pipelines`}>
+                          {config.name}
+                        </Link>
+                      </TextLink>
+                      <ResourceListDescription asChild technical>
+                        <p className="break-all">{config.repository_url}</p>
+                      </ResourceListDescription>
+                    </li>
+                  </ResourceListRow>
+                ))}
+                {!configs.total && (
+                  <ResourceListRow asChild>
+                    <li className="text-text-muted">
+                      Все конфигурации подключены.
+                    </li>
+                  </ResourceListRow>
+                )}
+              </ul>
+            </ResourceList>
+          )}
+        </div>
+        {(configs.total > 0 || configs.navigation.mobile) && (
+          <AdaptivePageNavigation
+            {...configs.navigation}
+            className="shrink-0"
+            compact
+            label="Страницы конфигураций поставки"
+            previousLabel="Назад"
+            nextLabel="Далее"
           />
-        ) : (
-          <ResourceList asChild variant="bordered" density="comfortable">
-            <ul>
-              {configs.items.map((config) => (
-                <ResourceListRow asChild key={config.id}>
-                  <li>
-                    <TextLink asChild>
-                      <Link to={`/delivery-configs/${config.id}/pipelines`}>
-                        {config.name}
-                      </Link>
-                    </TextLink>
-                    <ResourceListDescription asChild technical>
-                      <p className="break-all">{config.repository_url}</p>
-                    </ResourceListDescription>
-                  </li>
-                </ResourceListRow>
-              ))}
-              {!configs.total && (
-                <ResourceListRow asChild>
-                  <li className="text-text-muted">
-                    Все конфигурации подключены.
-                  </li>
-                </ResourceListRow>
-              )}
-            </ul>
-          </ResourceList>
         )}
-        <AdaptivePageNavigation
-          {...configs.navigation}
-          className="mt-auto"
-          hideSinglePage
-          label="Страницы конфигураций поставки"
-          previousLabel="Назад"
-          nextLabel="Далее"
-        />
       </div>
     </div>
   );

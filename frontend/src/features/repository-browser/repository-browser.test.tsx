@@ -1,3 +1,4 @@
+import { ApiError } from "@/api/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -36,18 +37,32 @@ vi.mock("react-i18next", () => ({
 vi.mock("@/api/hooks", () => ({
   useRepositoryRefs: mocks.refs,
   listRepositoryCommits: (...args: unknown[]) => readMock(mocks.commits, args),
-  listRepositoryTree: (...args: unknown[]) => readMock(mocks.tree, args),
+  listRepositoryTree: (...args: unknown[]) => readPageMock(mocks.tree, args, args[3]),
   listRepositoryRefs: (...args: unknown[]) =>
-    readMock(mocks.refs, args, "branch"),
+    readPageMock(mocks.refs, args),
   listRepositoryTags: (...args: unknown[]) => readMock(mocks.tags, args),
   useRepositoryBlob: mocks.blob,
   useRepositoryTags: mocks.tags,
 }))
-vi.mock('./releases-query', () => ({
-  useReleases: mocks.releases,
-  useCreateRelease: mocks.createRelease,
-  useDeleteRelease: mocks.deleteRelease,
-}));
+vi.mock('./releases-query', async () => {
+  const { useOffsetResults } = await import('@/shared/lib/offset-results');
+  return {
+    useReleasePages: (repo: string, anchor: number, onOffsetChange: (offset: number) => void) =>
+      useOffsetResults({
+        key: ['releases', repo],
+        anchor,
+        onOffsetChange,
+        rowHeight: 84,
+        measureRows: true,
+        load: async (limit, offset, signal) => {
+          const rows = await readMock(mocks.releases, [repo, limit, offset, signal]);
+          return { items: rows.slice(offset, offset + limit), total: rows.length };
+        },
+      }),
+    useSaveRelease: mocks.createRelease,
+    useDeleteRelease: mocks.deleteRelease,
+  };
+});
 vi.mock("@/api/client", async (original) => ({
   ...(await original<typeof import("@/api/client")>()),
   apiRetry: () => false,
@@ -64,14 +79,24 @@ function result<T>(data: T, refetch = vi.fn()) {
 async function readMock(
   mock: typeof mocks.tree,
   args: unknown[],
-  kind?: string,
 ) {
   const result = mock(...args);
   if (result.error) throw result.error;
-  const rows = result.data?.items ?? result.data ?? [];
-  return kind
-    ? rows.filter((row: { kind: string }) => row.kind === kind)
-    : rows;
+  return result.data;
+}
+
+async function readPageMock(mock: typeof mocks.tree, args: unknown[], params = args[1]) {
+  const { offset, limit, kind, search } = params as {
+    offset: number;
+    limit: number;
+    kind?: string;
+    search: string;
+  };
+  const page = await readMock(mock, args);
+  const rows = page.items.filter((row: { name: string; kind?: string }) =>
+    (!kind || row.kind === kind) && row.name.includes(search),
+  );
+  return { items: rows.slice(offset, offset + limit), total: rows.length };
 }
 
 function renderWithQueries(element: React.ReactNode) {
@@ -127,14 +152,17 @@ beforeEach(() => {
   vi.stubGlobal("innerHeight", 5280);
   mocks.refs.mockReturnValue(
     result(
-      [
-        { name: "main", kind: "branch", sha: "abc123456", target: "" },
-        { name: "v1", kind: "tag", sha: "def123456", target: "" },
-      ],
+      {
+        items: [
+          { name: "main", kind: "branch", sha: "abc123456", target: "" },
+          { name: "v1", kind: "tag", sha: "def123456", target: "" },
+        ],
+        total: 2,
+      },
       mocks.refetchRefs,
     ),
   );
-  mocks.tree.mockReturnValue(result([], mocks.refetchTree));
+  mocks.tree.mockReturnValue(result({ items: [], total: 0 }, mocks.refetchTree));
   mocks.blob.mockReturnValue(
     result(
       {
@@ -149,9 +177,9 @@ beforeEach(() => {
     ),
   );
   mocks.commits.mockReturnValue(
-    result({ items: [], hasMore: false }, mocks.refetchCommits),
+    result({ items: [], total: 0 }, mocks.refetchCommits),
   );
-  mocks.tags.mockReturnValue(result([], mocks.refetchTags));
+  mocks.tags.mockReturnValue(result({ items: [], total: 0 }, mocks.refetchTags));
   mocks.releases.mockReturnValue(result([]));
   mocks.createRelease.mockReturnValue({
     mutate: mocks.create,
@@ -189,7 +217,7 @@ describe("RepositoryBrowserPage", () => {
         "immutable-storage-name",
         "HEAD",
         "",
-        { limit: 31, offset: 0, search: "" },
+        { limit: 30, offset: 0, search: "" },
         expect.any(AbortSignal),
       ),
     );
@@ -209,7 +237,7 @@ describe("RepositoryBrowserPage", () => {
       expect(mocks.commits).toHaveBeenCalledWith(
         "immutable-storage-name",
         "HEAD",
-        26,
+        25,
         0,
         expect.any(AbortSignal),
       ),
@@ -217,9 +245,8 @@ describe("RepositoryBrowserPage", () => {
   });
 
   it("opens code by default and keeps nested directories and files in the URL", async () => {
-    mocks.tree.mockImplementation((_repo: string, _ref: string, dir?: string) =>
-      result(
-        dir === "src"
+    mocks.tree.mockImplementation((_repo: string, _ref: string, dir?: string) => {
+      const items = dir === "src"
           ? [
               {
                 path: "src/index.tsx",
@@ -237,9 +264,9 @@ describe("RepositoryBrowserPage", () => {
                 sha: "abc123456",
                 size: null,
               },
-            ],
-      ),
-    );
+            ];
+      return result({ items, total: items.length });
+    });
     setup();
 
     expect(
@@ -267,7 +294,7 @@ describe("RepositoryBrowserPage", () => {
         "demo",
         "HEAD",
         "src",
-        { limit: 101, offset: 0, search: "" },
+        { limit: 100, offset: 0, search: "" },
         expect.any(AbortSignal),
       ),
     );
@@ -281,48 +308,50 @@ describe("RepositoryBrowserPage", () => {
     ).toBeInTheDocument();
   });
 
-  it("bounds large directories with URL pagination and server-side search", async () => {
+  it("opens the last numbered page in the selected folder and resets it for a new search", async () => {
     mocks.tree.mockReturnValue(
-      result(
-        Array.from({ length: 101 }, (_, index) => ({
-          path: `file-${String(index + 1).padStart(4, "0")}.txt`,
-          name: `file-${String(index + 1).padStart(4, "0")}.txt`,
+      result({
+        items: Array.from({ length: 201 }, (_, index) => ({
+          path: `src/release-${String(index + 1).padStart(4, "0")}.txt`,
+          name: `release-${String(index + 1).padStart(4, "0")}.txt`,
           kind: "blob",
           sha: `sha-${index}`,
           size: index,
         })),
-      ),
+        total: 201,
+      }),
     );
-    setup("/repositories/demo?treeOffset=100&treeSearch=release");
+    setup("/repositories/demo?dir=src&treeOffset=100&treeSearch=release");
 
     await waitFor(() =>
       expect(mocks.tree).toHaveBeenLastCalledWith(
         "demo",
         "HEAD",
-        "",
-        { limit: 101, offset: 100, search: "release" },
+        "src",
+        { limit: 100, offset: 100, search: "release" },
         expect.any(AbortSignal),
       ),
     );
-    expect(await screen.findByText("file-0100.txt")).toBeInTheDocument();
-    expect(screen.queryByText("file-0101.txt")).not.toBeInTheDocument();
-    expect(screen.getByText("repositoryBrowser.treePage")).toBeInTheDocument();
+    expect(await screen.findByText("release-0101.txt")).toBeInTheDocument();
+    expect(screen.queryByText("release-0201.txt")).not.toBeInTheDocument();
 
     fireEvent.click(
       await screen.findByRole("button", {
-        name: "repositoryBrowser.nextTreePage",
+        name: "baseUi.page 3",
       }),
     );
     expect(screen.getByTestId("location")).toHaveTextContent("treeOffset=200");
+    expect(screen.getByTestId("location")).toHaveTextContent("dir=src");
     await waitFor(() =>
       expect(mocks.tree).toHaveBeenLastCalledWith(
         "demo",
         "HEAD",
-        "",
-        { limit: 101, offset: 200, search: "release" },
+        "src",
+        { limit: 100, offset: 200, search: "release" },
         expect.any(AbortSignal),
       ),
     );
+    expect(await screen.findByText("release-0201.txt")).toBeVisible();
 
     fireEvent.change(
       screen.getByRole("searchbox", { name: "repositoryBrowser.searchTree" }),
@@ -339,8 +368,8 @@ describe("RepositoryBrowserPage", () => {
       expect(mocks.tree).toHaveBeenLastCalledWith(
         "demo",
         "HEAD",
-        "",
-        { limit: 101, offset: 0, search: "hotfix" },
+        "src",
+        { limit: 100, offset: 0, search: "hotfix" },
         expect.any(AbortSignal),
       ),
     );
@@ -380,7 +409,7 @@ describe("RepositoryBrowserPage", () => {
         "demo",
         "release",
         "shared",
-        { limit: 101, offset: 0, search: "" },
+        { limit: 100, offset: 0, search: "" },
         expect.any(AbortSignal),
       ),
     );
@@ -394,7 +423,7 @@ describe("RepositoryBrowserPage", () => {
         "demo",
         "release",
         "",
-        { limit: 101, offset: 0, search: "" },
+        { limit: 100, offset: 0, search: "" },
         expect.any(AbortSignal),
       ),
     );
@@ -505,7 +534,7 @@ describe("RepositoryBrowserPage", () => {
     await waitFor(() =>
       expect(mocks.refs).toHaveBeenLastCalledWith(
         "demo",
-        { kind: "branch", limit: 101, offset: 0, search: "" },
+        { kind: "branch", limit: 100, offset: 0, search: "" },
         expect.any(AbortSignal),
       ),
     );
@@ -527,51 +556,53 @@ describe("RepositoryBrowserPage", () => {
         "demo",
         "refs/heads/main",
         "",
-        { limit: 101, offset: 0, search: "" },
+        { limit: 100, offset: 0, search: "" },
         expect.any(AbortSignal),
       ),
     );
   });
 
-  it("bounds branch pages, searches on the server, and resets the page", async () => {
+  it("opens the last branch page by number and resets the page for a new search", async () => {
     mocks.refs.mockReturnValue(
-      result(
-        Array.from({ length: 101 }, (_, index) => ({
+      result({
+        items: Array.from({ length: 201 }, (_, index) => ({
           name: `release/${String(index + 1).padStart(3, "0")}`,
           kind: "branch",
           sha: `sha-${index}`,
           target: "",
         })),
-      ),
+        total: 201,
+      }),
     );
     setup("/repositories/demo?tab=branches&refOffset=100&refSearch=release");
 
     await waitFor(() =>
       expect(mocks.refs).toHaveBeenLastCalledWith(
         "demo",
-        { kind: "branch", limit: 101, offset: 100, search: "release" },
+        { kind: "branch", limit: 100, offset: 100, search: "release" },
         expect.any(AbortSignal),
       ),
     );
     expect(
-      await screen.findByRole("button", { name: "release/100" }),
+      await screen.findByRole("button", { name: "release/101" }),
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "release/101" }),
+      screen.queryByRole("button", { name: "release/201" }),
     ).not.toBeInTheDocument();
     fireEvent.click(
       await screen.findByRole("button", {
-        name: "repositoryBrowser.nextRefPage",
+        name: "baseUi.page 3",
       }),
     );
     expect(screen.getByTestId("location")).toHaveTextContent("refOffset=200");
     await waitFor(() =>
       expect(mocks.refs).toHaveBeenLastCalledWith(
         "demo",
-        { kind: "branch", limit: 101, offset: 200, search: "release" },
+        { kind: "branch", limit: 100, offset: 200, search: "release" },
         expect.any(AbortSignal),
       ),
     );
+    expect(await screen.findByRole("button", { name: "release/201" })).toBeVisible();
 
     fireEvent.change(
       screen.getByRole("searchbox", { name: "repositoryBrowser.searchRefs" }),
@@ -589,7 +620,7 @@ describe("RepositoryBrowserPage", () => {
   it("uses bounded ref suggestions and opens a manually entered revision", () => {
     setup();
     expect(mocks.refs).toHaveBeenLastCalledWith("demo", {
-      limit: 51,
+      limit: 50,
       search: "",
     });
     fireEvent.change(screen.getByLabelText("repositoryBrowser.gitRef"), {
@@ -605,13 +636,13 @@ describe("RepositoryBrowserPage", () => {
 
   it("pages tags and opens the selected tag in the code tab", async () => {
     mocks.tags.mockReturnValue(
-      result([{ name: "v2.0.0", sha: "abc123456", message: "Version 2" }]),
+      result({ items: [{ name: "v2.0.0", sha: "abc123456", message: "Version 2" }], total: 1 }),
     );
     setup("/repositories/demo?tab=tags");
     await waitFor(() =>
       expect(mocks.tags).toHaveBeenLastCalledWith(
         "demo",
-        { limit: 101, offset: 0, search: "" },
+        { limit: 100, offset: 0, search: "" },
         expect.any(AbortSignal),
       ),
     );
@@ -651,7 +682,7 @@ describe("RepositoryBrowserPage", () => {
       expect(mocks.commits).toHaveBeenCalledWith(
         "demo",
         "HEAD",
-        26,
+        25,
         0,
         expect.any(AbortSignal),
       ),
@@ -674,16 +705,14 @@ describe("RepositoryBrowserPage", () => {
 
   it("falls back to the first commit page when the URL offset exceeds the API range", async () => {
     vi.stubGlobal("innerHeight", 1680);
-    mocks.commits.mockReturnValue(
-      result({ items: [], hasMore: false }, mocks.refetchCommits),
-    );
+    mocks.commits.mockReturnValue(result({ items: [], total: 0 }, mocks.refetchCommits));
     setup("/repositories/demo?tab=commits&commitOffset=9007199254740991");
 
     await waitFor(() =>
       expect(mocks.commits).toHaveBeenLastCalledWith(
         "demo",
         "HEAD",
-        26,
+        25,
         0,
         expect.any(AbortSignal),
       ),
@@ -702,7 +731,7 @@ describe("RepositoryBrowserPage", () => {
     }));
     mocks.commits.mockImplementation(
       (_repo: string, _ref: string, limit: number, offset: number) =>
-        result(commits.slice(offset, offset + limit), mocks.refetchCommits),
+        result({ items: commits.slice(offset, offset + limit), total: commits.length }, mocks.refetchCommits),
     );
     setup("/repositories/demo?tab=commits");
 
@@ -720,7 +749,7 @@ describe("RepositoryBrowserPage", () => {
       expect(mocks.commits).toHaveBeenLastCalledWith(
         "demo",
         "HEAD",
-        26,
+        25,
         25,
         expect.any(AbortSignal),
       ),
@@ -728,7 +757,7 @@ describe("RepositoryBrowserPage", () => {
     expect(await screen.findByText("Commit 50")).toBeInTheDocument();
     fireEvent.click(
       await screen.findByRole("button", {
-        name: "repositoryBrowser.nextCommits",
+        name: "baseUi.page 3",
       }),
     );
     expect(screen.getByTestId("location")).toHaveTextContent(
@@ -738,7 +767,7 @@ describe("RepositoryBrowserPage", () => {
       expect(mocks.commits).toHaveBeenLastCalledWith(
         "demo",
         "HEAD",
-        26,
+        25,
         50,
         expect.any(AbortSignal),
       ),
@@ -776,17 +805,36 @@ describe("RepositoryBrowserPage", () => {
     );
   });
 
-  it("prevents blank or duplicate release tags and keeps the form open on API failure", () => {
-    mocks.releases.mockReturnValue(result([release()]));
+  it("opens the last release page by its number", async () => {
+    vi.stubGlobal("innerHeight", 720);
+    mocks.releases.mockReturnValue(result(Array.from({ length: 17 }, (_, index) => ({
+      ...release(),
+      id: "release-" + index,
+      tag_name: "v" + index,
+      name: "Release " + index,
+    }))));
+    setup("/repositories/demo?tab=releases");
+    expect(await screen.findByText("Release 0")).toBeInTheDocument();
+    const navigation = screen.getByRole("navigation", { name: "releases.pages" });
+    fireEvent.click(within(navigation).getByRole("button", { name: "baseUi.page 3" }));
+    expect(await screen.findByText("Release 16")).toBeInTheDocument();
+    expect(screen.queryByText("Release 0")).not.toBeInTheDocument();
+    expect(mocks.releases).toHaveBeenLastCalledWith("demo", 7, 14, expect.anything());
+  });
+
+  it("preserves the form when the server detects a duplicate outside the loaded list", async () => {
+    mocks.releases.mockReturnValue(result([{ ...release(), tag_name: "v3.0.0" }]));
     mocks.tags.mockReturnValue(
-      result([{ name: "v1.0.0", sha: "abc123456", message: "" }]),
+      result({ items: [{ name: "v1.0.0", sha: "abc123456", message: "" }], total: 1 }),
     );
     setup("/repositories/demo?tab=releases");
     expect(mocks.tags).toHaveBeenLastCalledWith("demo", {
-      limit: 51,
+      limit: 50,
       search: "",
     });
-    fireEvent.click(screen.getByRole("button", { name: "releases.create" }));
+    const action = screen.getByRole("button", { name: "releases.create" });
+    await waitFor(() => expect(action).toBeEnabled());
+    fireEvent.click(action);
     const form = screen.getByRole("form", { name: "releases.create" });
     const tag = screen.getByLabelText("releases.tag");
 
@@ -795,8 +843,11 @@ describe("RepositoryBrowserPage", () => {
     expect(screen.getByText("releases.tagRequired")).toBeInTheDocument();
     fireEvent.change(tag, { target: { value: " v1.0.0 " } });
     fireEvent.submit(form);
+    expect(mocks.create.mock.calls[0][0].tag_name).toBe("v1.0.0");
+    act(() => mocks.create.mock.calls[0][1].onError(
+      new ApiError({ kind: "api", status: 409, message: "release_tag_already_exists" }),
+    ));
     expect(screen.getByText("releases.alreadyExists")).toBeInTheDocument();
-    expect(mocks.create).not.toHaveBeenCalled();
 
     fireEvent.change(tag, { target: { value: " v2.0.0 " } });
     fireEvent.submit(form);
@@ -809,24 +860,25 @@ describe("RepositoryBrowserPage", () => {
       },
       { onSuccess: expect.any(Function), onError: expect.any(Function) },
     );
-    act(() => mocks.create.mock.calls[0][1].onError(new Error("Unavailable")));
+    act(() => mocks.create.mock.calls[1][1].onError(new Error("Unavailable")));
     expect(form).toBeInTheDocument();
     expect(toast.error).toHaveBeenCalledWith("Unavailable");
-    act(() => mocks.create.mock.calls[0][1].onSuccess());
+    act(() => mocks.create.mock.calls[1][1].onSuccess());
     expect(
       screen.queryByRole("form", { name: "releases.create" }),
     ).not.toBeInTheDocument();
     expect(toast.success).toHaveBeenCalledWith("releases.created");
   });
 
-  it("edits existing release metadata without changing its tag", () => {
+  it("edits existing release metadata without changing its tag", async () => {
     mocks.releases.mockReturnValue(result([release()]));
     setup("/repositories/demo?tab=releases");
     fireEvent.click(
-      screen.getByRole("button", { name: "releases.edit v1.0.0" }),
+      await screen.findByRole("button", { name: "releases.edit v1.0.0" }),
     );
     const form = screen.getByRole("form", { name: "releases.edit" });
     expect(screen.getByLabelText("releases.tag")).toHaveAttribute("readonly");
+    expect(mocks.createRelease).toHaveBeenLastCalledWith("demo", "v1.0.0");
     expect(screen.getByLabelText("releases.name")).toHaveValue("Version 1");
     fireEvent.change(screen.getByLabelText("releases.name"), {
       target: { value: "Version 1 updated" },
@@ -845,11 +897,11 @@ describe("RepositoryBrowserPage", () => {
     expect(toast.success).toHaveBeenCalledWith("releases.updated");
   });
 
-  it("keeps delete confirmation open on failure and closes it after success", () => {
+  it("keeps delete confirmation open on failure and closes it after success", async () => {
     mocks.releases.mockReturnValue(result([release()]));
     setup("/repositories/demo?tab=releases");
     fireEvent.click(
-      screen.getByRole("button", { name: "releases.deleteAction v1.0.0" }),
+      await screen.findByRole("button", { name: "releases.deleteAction v1.0.0" }),
     );
     expect(screen.getByRole("alertdialog")).toHaveTextContent("v1.0.0");
     fireEvent.click(screen.getByRole("button", { name: "common.delete" }));
@@ -865,23 +917,21 @@ describe("RepositoryBrowserPage", () => {
     expect(toast.success).toHaveBeenCalledWith("releases.deleted");
   });
 
-  it("blocks creation until the current release list can be checked", () => {
-    const refetch = vi.fn();
+  it("blocks creation while the release list is unavailable", async () => {
     mocks.releases.mockReturnValue({
       data: undefined,
       isLoading: false,
       error: new Error("offline"),
-      refetch,
     });
     setup("/repositories/demo?tab=releases");
     expect(
       screen.getByRole("button", { name: "releases.create" }),
     ).toBeDisabled();
     expect(
-      screen.getByText("repositoryBrowser.releasesLoadError"),
+      await screen.findByText("repositoryBrowser.releasesLoadError"),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
-    expect(refetch).toHaveBeenCalledOnce();
+    await waitFor(() => expect(mocks.releases).toHaveBeenCalledTimes(2));
     expect(mocks.create).not.toHaveBeenCalled();
   });
 });

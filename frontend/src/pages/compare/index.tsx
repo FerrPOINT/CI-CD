@@ -1,128 +1,22 @@
-import { InlineCode, ContentSection } from "@pdlc/ui/ui";
-import { useEffect, useState, type ComponentProps } from "react";
+import { ContentSection } from "@pdlc/ui/ui";
+import { useEffect, useState } from "react";
 import {
-  ResourceListDescription,
   ResourceStateView,
   AutocompleteInput,
-  Badge,
   PageHeader,
-  SectionHeader,
   NamespaceLink as Link,
-  ResourceList,
-  ResourceListRow,
-  DiffBlock,
   Button,
   Label,
-  EmptyState,
   Notice,
   TextLink,
 } from "@pdlc/ui/ui";
 import { useParams, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
-import { ChevronRight, FileDiff, GitCompareArrows } from "lucide-react";
+import { ChevronRight, GitCompareArrows } from "lucide-react";
 import { useRepositoryComparison, useRepositoryRefs } from "@/api/hooks";
-import type { ChangeStatus, Comparison } from "@/api/types";
+import { RepositoryComparison } from "@/widgets/repository-comparison";
 import { QueryState } from "@/shared/ui/query-state";
 import { useDebouncedValue } from "@pdlc/ui/lib";
-
-const changeStatusTones: Record<
-  ChangeStatus,
-  ComponentProps<typeof Badge>["tone"]
-> = {
-  added: "success",
-  modified: "warning",
-  deleted: "danger",
-};
-
-function ComparisonResults({ comparison }: { comparison: Comparison }) {
-  const { t } = useTranslation();
-  const totalAdditions = comparison.files.reduce(
-    (sum, file) => sum + file.additions,
-    0,
-  );
-  const totalDeletions = comparison.files.reduce(
-    (sum, file) => sum + file.deletions,
-    0,
-  );
-
-  if (comparison.files.length === 0) {
-    return (
-      <div role="status">
-        <EmptyState message={t("compare.noChanges")} />
-      </div>
-    );
-  }
-
-  return (
-    <section className="space-y-4" aria-label={t("compare.filesChanged")}>
-      <ContentSection asChild dividers="both" density="compact">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-          <span className="text-text-muted">{t("compare.mergeBase")}:</span>
-          <InlineCode className="break-all">{comparison.merge_base}</InlineCode>
-          <span className="font-mono text-text-primary">+{totalAdditions}</span>
-          <span className="font-mono text-text-primary">−{totalDeletions}</span>
-        </div>
-      </ContentSection>
-      <SectionHeader
-        title={
-          <>
-            {t("compare.filesChanged")}{" "}
-            <span className="font-normal text-text-muted">
-              ({comparison.files.length})
-            </span>
-          </>
-        }
-      />
-      <ResourceList asChild>
-        <ul>
-          {comparison.files.map((file) => (
-            <ResourceListRow asChild key={file.path}>
-              <li className="flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center sm:gap-3">
-                <div className="flex min-w-0 flex-1 items-start gap-2">
-                  <FileDiff
-                    className="mt-0.5 h-4 w-4 shrink-0 text-text-muted"
-                    aria-hidden
-                  />
-                  <code className="min-w-0 break-all text-xs">{file.path}</code>
-                </div>
-                <div className="flex shrink-0 items-center gap-3 pl-6 text-xs sm:pl-0">
-                  <Badge tone={changeStatusTones[file.status]}>
-                    {t(`compare.status_${file.status}`)}
-                  </Badge>
-                  {file.binary ? (
-                    <ResourceListDescription asChild>
-                      <span>{t("compare.binaryFile")}</span>
-                    </ResourceListDescription>
-                  ) : (
-                    <ResourceListDescription asChild technical>
-                      <span>
-                        +{file.additions} −{file.deletions}
-                      </span>
-                    </ResourceListDescription>
-                  )}
-                </div>
-              </li>
-            </ResourceListRow>
-          ))}
-        </ul>
-      </ResourceList>
-      {comparison.patch.trim() && (
-        <div className="min-w-0 space-y-3">
-          <SectionHeader title={<>{t("compare.patch")}</>} />
-          <DiffBlock
-            patch={comparison.patch}
-            aria-label={t("compare.patch")}
-            notice={
-              comparison.patch_truncated
-                ? t("compare.patchTruncated")
-                : undefined
-            }
-          />
-        </div>
-      )}
-    </section>
-  );
-}
 
 export function ComparePage() {
   const { t } = useTranslation();
@@ -136,8 +30,8 @@ export function ComparePage() {
   const deferredTo = useDebouncedValue(to.trim());
   const sameRef = Boolean(from.trim() && from.trim() === to.trim());
   const canCompare = Boolean(fromParam && toParam && fromParam !== toParam);
-  const fromRefs = useRepositoryRefs(repo, { limit: 51, search: deferredFrom });
-  const toRefs = useRepositoryRefs(repo, { limit: 51, search: deferredTo });
+  const fromRefs = useRepositoryRefs(repo, { limit: 50, search: deferredFrom });
+  const toRefs = useRepositoryRefs(repo, { limit: 50, search: deferredTo });
   const {
     data: comparison,
     isLoading,
@@ -223,9 +117,7 @@ export function ComparePage() {
               id="compare-from"
               required
               options={
-                fromRefs.data
-                  ?.slice(0, 50)
-                  .map((ref) => ({ value: ref.name, label: ref.name })) ?? []
+                fromRefs.data?.items.map((ref) => ({ value: ref.name, label: ref.name })) ?? []
               }
               className="font-mono"
               value={from}
@@ -242,9 +134,7 @@ export function ComparePage() {
               id="compare-to"
               required
               options={
-                toRefs.data
-                  ?.slice(0, 50)
-                  .map((ref) => ({ value: ref.name, label: ref.name })) ?? []
+                toRefs.data?.items.map((ref) => ({ value: ref.name, label: ref.name })) ?? []
               }
               className="font-mono"
               value={to}
@@ -274,8 +164,8 @@ export function ComparePage() {
               {t("compare.loadingRefs")}
             </Notice>
           )}
-          {((fromRefs.data?.length ?? 0) > 50 ||
-            (toRefs.data?.length ?? 0) > 50) && (
+          {((fromRefs.data?.total ?? 0) > 50 ||
+            (toRefs.data?.total ?? 0) > 50) && (
             <Notice
               role="status"
               className="sm:col-span-4"
@@ -325,7 +215,7 @@ export function ComparePage() {
           error={error}
           onRetry={() => refetch()}
         >
-          {(result) => <ComparisonResults comparison={result} />}
+          {(result) => <RepositoryComparison repository={repo} comparison={result} />}
         </QueryState>
       )}
     </div>

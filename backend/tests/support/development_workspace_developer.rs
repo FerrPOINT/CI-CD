@@ -833,7 +833,7 @@ async fn child(data: serde_json::Value) {
         &app, "GET", &format!("/api/v1/projects/{project}/environments"), Some(TOKEN), json!(null),
     ).await;
     assert_eq!(status, StatusCode::OK, "{environments}");
-    assert!(environments.as_array().unwrap().iter().any(|item| item["project_id"] == project.to_string()));
+    assert!(environments["items"].as_array().unwrap().iter().any(|item| item["project_id"] == project.to_string()));
     assert_eq!(http(
         &app, "GET", &format!("/api/v1/projects/{}/environments", Uuid::new_v4()), Some(TOKEN), json!(null),
     ).await.0, StatusCode::FORBIDDEN);

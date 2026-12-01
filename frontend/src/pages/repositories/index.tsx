@@ -30,6 +30,7 @@ export function RepositoriesPage() {
     key: ["repository-catalog", view, search],
     anchor: offset,
     rowHeight: 72,
+    measureRows: true,
     onOffsetChange: setOffset,
     load: (limit, offset, signal) =>
       api<components["schemas"]["CatalogPage"]>(
@@ -67,58 +68,71 @@ export function RepositoriesPage() {
       <div
         ref={listRef}
         className="flex flex-col"
-        style={{ minHeight }}
+        style={{ height: minHeight }}
       >
-        {catalog.pending ? (
-          <LoadingState message="Загружаем репозитории…" />
-        ) : catalog.unavailable ? (
-          <ErrorState message="Каталог недоступен." onRetry={catalog.retry} />
-        ) : (
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {catalog.items.map((repo) => (
-              <Card asChild interactive key={repo.id}>
-                <Link
-                  to={withNamespaceLocation(
-                    `/catalog/repositories/${repo.id}`,
-                    repo.namespace ?? null,
-                  )}
-                >
-                  <CardContent>
-                    <CardTitle asChild>
-                      <h2>{repo.public_name}</h2>
-                    </CardTitle>
-                    <ResourceListDescription asChild>
-                      <p className="mt-2">
-                        {repo.kind === "hosted" ? "Git в Forge" : "Внешний Git"}{" "}
-                        ·{" "}
-                        {repo.availability
-                          ? "Хранилище недоступно"
-                          : !repo.namespace
-                            ? "Не подключён к проекту"
-                            : repo.state === "archived"
-                              ? "В архиве"
-                              : repo.ready
-                                ? "Подключён"
-                                : "Инициализируется"}
-                      </p>
-                    </ResourceListDescription>
-                  </CardContent>
-                </Link>
-              </Card>
-            ))}
-            {!catalog.items.length && (
-              <EmptyState message="Репозиториев пока нет." />
-            )}
-          </div>
+        <div
+          data-page-viewport
+          className={
+            catalog.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"
+          }
+        >
+          {catalog.pending ? (
+            <LoadingState message="Загружаем репозитории…" />
+          ) : catalog.unavailable ? (
+            <ErrorState message="Каталог недоступен." onRetry={catalog.retry} />
+          ) : (
+            <div
+              className="grid gap-3 md:grid-cols-2 xl:grid-cols-3"
+              data-page-rows={catalog.items.length > 0 || undefined}
+            >
+              {catalog.items.map((repo) => (
+                <Card asChild interactive key={repo.id}>
+                  <Link
+                    to={withNamespaceLocation(
+                      `/catalog/repositories/${repo.id}`,
+                      repo.namespace ?? null,
+                    )}
+                  >
+                    <CardContent>
+                      <CardTitle asChild>
+                        <h2>{repo.public_name}</h2>
+                      </CardTitle>
+                      <ResourceListDescription asChild>
+                        <p className="mt-2">
+                          {repo.kind === "hosted" ? "Git в Forge" : "Внешний Git"}{" "}
+                          ·{" "}
+                          {repo.availability
+                            ? "Хранилище недоступно"
+                            : !repo.namespace
+                              ? "Не подключён к проекту"
+                              : repo.state === "archived"
+                                ? "В архиве"
+                                : repo.ready
+                                  ? "Подключён"
+                                  : "Инициализируется"}
+                        </p>
+                      </ResourceListDescription>
+                    </CardContent>
+                  </Link>
+                </Card>
+              ))}
+              {!catalog.items.length && (
+                <EmptyState message="Репозиториев пока нет." />
+              )}
+            </div>
+          )}
+        </div>
+        {(catalog.total > 0 || catalog.navigation.mobile) && (
+          <AdaptivePageNavigation
+            {...catalog.navigation}
+            className="shrink-0"
+            compact
+            summary={`Найдено ${catalog.total}`}
+            label="Страницы репозиториев"
+            previousLabel="Назад"
+            nextLabel="Далее"
+          />
         )}
-        <AdaptivePageNavigation
-          {...catalog.navigation}
-          className="mt-auto"
-          hideSinglePage
-          label="Страницы репозиториев"
-          previousLabel="Назад"
-          nextLabel="Далее"
-        />
       </div>
     </div>
   );

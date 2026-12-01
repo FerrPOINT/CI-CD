@@ -290,111 +290,117 @@ export function SecretsPage() {
             }}
           />
         </div>
-        <div ref={ref} className="flex flex-col gap-3" style={{ minHeight }}>
-          <QueryState
-            data={list.first}
-            isLoading={list.pending}
-            error={list.error}
-            errorMessage={t("secrets.loadError")}
-            isEmpty={(page) =>
-              !search.trim() && page.items.length === 0 && list.offset === 0
-            }
-            empty={{ title: t("secrets.empty") }}
-            onRetry={list.retry}
+        <div ref={ref} className="flex flex-col gap-3" style={{ height: minHeight }}>
+          <div
+            data-page-viewport
+            className={list.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}
           >
-            {() => (
-              <>
-                <p className="text-xs text-text-muted">
-                  {t("secrets.shown", {
-                    count: visibleSecrets.length,
-                  })}
-                </p>
-                {visibleSecrets.length === 0 ? (
-                  <div role="status">
-                    <EmptyState message={t("secrets.noMatches")} />
-                  </div>
-                ) : (
-                  <ResourceList asChild>
-                    <ul>
-                      {visibleSecrets.map((secret) => (
-                        <ResourceListRow asChild key={secret.id}>
-                          <li className="flex min-w-0 items-center gap-2">
-                            <KeyRound
-                              className="h-4 w-4 shrink-0 text-accent"
-                              aria-hidden
-                            />
-                            <div className="min-w-0 flex-1">
-                              <ResourceListTitle asChild technical>
-                                <p className="break-all">{secret.key}</p>
-                              </ResourceListTitle>
-                              <time
-                                dateTime={secret.updated_at}
-                                title={new Date(
-                                  secret.updated_at,
-                                ).toLocaleString()}
-                                className="text-xs text-text-muted"
+            <QueryState
+              data={list.first}
+              isLoading={list.pending}
+              error={list.error}
+              errorMessage={t("secrets.loadError")}
+              isEmpty={(page) =>
+                !search.trim() && page.items.length === 0 && list.offset === 0
+              }
+              empty={{ title: t("secrets.empty") }}
+              onRetry={list.retry}
+            >
+              {() => (
+                <>
+                  <p className="text-xs text-text-muted">
+                    {t("secrets.shown", {
+                      count: visibleSecrets.length,
+                    })}
+                  </p>
+                  {visibleSecrets.length === 0 ? (
+                    <div role="status">
+                      <EmptyState message={t("secrets.noMatches")} />
+                    </div>
+                  ) : (
+                    <ResourceList asChild>
+                      <ul data-page-rows>
+                        {visibleSecrets.map((secret) => (
+                          <ResourceListRow asChild key={secret.id}>
+                            <li className="flex min-w-0 items-center gap-2">
+                              <KeyRound
+                                className="h-4 w-4 shrink-0 text-accent"
+                                aria-hidden
+                              />
+                              <div className="min-w-0 flex-1">
+                                <ResourceListTitle asChild technical>
+                                  <p className="break-all">{secret.key}</p>
+                                </ResourceListTitle>
+                                <time
+                                  dateTime={secret.updated_at}
+                                  title={new Date(
+                                    secret.updated_at,
+                                  ).toLocaleString()}
+                                  className="text-xs text-text-muted"
+                                >
+                                  <span className="sr-only sm:not-sr-only">
+                                    {t("secrets.updated")}:{" "}
+                                  </span>
+                                  {new Date(secret.updated_at).toLocaleString(
+                                    undefined,
+                                    { dateStyle: "short", timeStyle: "short" },
+                                  )}
+                                </time>
+                              </div>
+                              <Button
+                                variant="ghost"
+                                type="button"
+                                aria-label={t("secrets.replaceFor", {
+                                  name: secret.key,
+                                })}
+                                title={t("secrets.replaceFor", {
+                                  name: secret.key,
+                                })}
+                                disabled={upsert.isPending}
+                                size="icon"
+                                className="shrink-0"
+                                onClick={() => openReplaceForm(secret)}
                               >
-                                <span className="sr-only sm:not-sr-only">
-                                  {t("secrets.updated")}:{" "}
-                                </span>
-                                {new Date(secret.updated_at).toLocaleString(
-                                  undefined,
-                                  { dateStyle: "short", timeStyle: "short" },
-                                )}
-                              </time>
-                            </div>
-                            <Button
-                              variant="ghost"
-                              type="button"
-                              aria-label={t("secrets.replaceFor", {
-                                name: secret.key,
-                              })}
-                              title={t("secrets.replaceFor", {
-                                name: secret.key,
-                              })}
-                              disabled={upsert.isPending}
-                              size="icon"
-                              className="shrink-0"
-                              onClick={() => openReplaceForm(secret)}
-                            >
-                              <RotateCw className="h-4 w-4" aria-hidden />
-                            </Button>
-                            <Button
-                              size="icon"
-                              variant="destructive-outline"
-                              type="button"
-                              aria-label={t("secrets.deleteFor", {
-                                name: secret.key,
-                              })}
-                              title={t("secrets.deleteFor", {
-                                name: secret.key,
-                              })}
-                              disabled={remove.isPending}
-                              className="shrink-0"
-                              onClick={() => {
-                                setPendingDelete(secret);
-                                setDeleteError("");
-                              }}
-                            >
-                              <Trash2 className="h-4 w-4" aria-hidden />
-                            </Button>
-                          </li>
-                        </ResourceListRow>
-                      ))}
-                    </ul>
-                  </ResourceList>
-                )}
-                <AdaptivePageNavigation
-                  className="mt-auto pt-3"
-                  hideSinglePage
-                  {...list.navigation}
-                  label={t("secrets.pages")}
-                  previousLabel={t("secrets.previous")}
-                  nextLabel={t("secrets.next")}
-                />
-              </>
-            )}
-          </QueryState>
+                                <RotateCw className="h-4 w-4" aria-hidden />
+                              </Button>
+                              <Button
+                                size="icon"
+                                variant="destructive-outline"
+                                type="button"
+                                aria-label={t("secrets.deleteFor", {
+                                  name: secret.key,
+                                })}
+                                title={t("secrets.deleteFor", {
+                                  name: secret.key,
+                                })}
+                                disabled={remove.isPending}
+                                className="shrink-0"
+                                onClick={() => {
+                                  setPendingDelete(secret);
+                                  setDeleteError("");
+                                }}
+                              >
+                                <Trash2 className="h-4 w-4" aria-hidden />
+                              </Button>
+                            </li>
+                          </ResourceListRow>
+                        ))}
+                      </ul>
+                    </ResourceList>
+                  )}
+                </>
+              )}
+            </QueryState>
+          </div>
+          {list.first && list.items.length > 0 && (
+            <AdaptivePageNavigation
+              className="mt-auto pt-3"
+              {...list.navigation}
+              label={t("secrets.pages")}
+              previousLabel={t("secrets.previous")}
+              nextLabel={t("secrets.next")}
+            />
+          )}
         </div>
       </section>
 

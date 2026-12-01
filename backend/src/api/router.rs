@@ -7,9 +7,8 @@ use super::auth_routes::AUTH_CSRF_HEADER;
 use super::auth_routes::{auth_login, auth_logout, auth_refresh};
 use super::authz_mw::require_auth;
 use super::jobs_routes::{
-    append_log, cancel_pipeline, change_job_status, job_log_stream, list_attempt_logs,
-    list_attempt_logs_page, list_job_attempts, list_logs, list_logs_page, retry_job,
-    retry_pipeline, start_manual_job,
+    append_log, cancel_pipeline, change_job_status, job_log_stream, list_attempt_logs_page,
+    list_job_attempts, list_logs_page, retry_job, retry_pipeline, start_manual_job,
 };
 use super::pipelines_routes::{get_pipeline, list_pipelines, trigger_pipeline};
 use super::projects_routes::{
@@ -25,10 +24,10 @@ use crate::git_host::{
     list_repositories,
 };
 use crate::pulls::{
-    compare_refs, create_pull_request, get_pull_request, list_commits, list_pull_request_page,
+    CompareFilesCache, compare_files, compare_refs, create_pull_request, get_pull_request, list_commits,
     list_pull_requests, list_refs, pr_action,
 };
-use axum::Router;
+use axum::{Extension, Router};
 use axum::http::{HeaderName, HeaderValue, Method, Uri, header};
 use axum::routing::{delete, get, post};
 use sqlx::PgPool;
@@ -305,16 +304,12 @@ pub(crate) fn build_router_with_cors(
         .route("/api/v1/jobs/{job_id}/retry", post(retry_job))
         .route("/api/v1/jobs/{job_id}/attempts", get(list_job_attempts))
         .route(
-            "/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs",
-            get(list_attempt_logs),
-        )
-        .route(
             "/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page",
             get(list_attempt_logs_page),
         )
         .route(
             "/api/v1/jobs/{job_id}/logs",
-            get(list_logs).post(append_log).layer(DefaultBodyLimit::max(
+            post(append_log).layer(DefaultBodyLimit::max(
                 crate::body_limits::JOB_LOG_APPEND_BYTES,
             )),
         )
@@ -375,6 +370,7 @@ pub(crate) fn build_router_with_cors(
         .route(
             "/api/v1/repos/{repo}/releases/{tag}",
             get(crate::api::release_routes::get_release)
+                .put(crate::api::release_routes::update_release)
                 .delete(crate::api::release_routes::delete_release),
         )
         .route(
@@ -394,14 +390,15 @@ pub(crate) fn build_router_with_cors(
             get(crate::api::pipelines_routes::pipeline_variables),
         )
         .route("/api/v1/repos/{repo}/commits", get(list_commits))
-        .route("/api/v1/repos/{repo}/compare", get(compare_refs))
+        .merge(
+            Router::new()
+                .route("/api/v1/repos/{repo}/compare", get(compare_refs))
+                .route("/api/v1/repos/{repo}/compare/files", get(compare_files))
+                .layer(Extension(Arc::new(CompareFilesCache::default()))),
+        )
         .route(
             "/api/v1/repos/{repo}/pulls",
             get(list_pull_requests).post(create_pull_request),
-        )
-        .route(
-            "/api/v1/repos/{repo}/pulls/page",
-            get(list_pull_request_page),
         )
         .route("/api/v1/repos/{repo}/pulls/{number}", get(get_pull_request))
         .route(

@@ -12,6 +12,7 @@ import {
   LoadingState,
   EmptyState,
   TextLink,
+  AdaptivePageNavigation,
 } from "@pdlc/ui/ui";
 import {
   DescriptionItem,
@@ -47,10 +48,11 @@ import {
   useUpdateJobStatus,
   useCancelPipeline,
   useRetryPipeline,
+  readTestReportPage,
 } from "@/api/hooks";
+import { useOffsetResults } from "@/shared/lib/offset-results";
 
 import type { Job } from "@/api/types";
-import { useTestReport } from "./test-report-query";
 
 import {
   ChevronRight,
@@ -293,6 +295,7 @@ export function PipelineDetailPage() {
                   }
                 />
                 <JobLogPanel
+                  key={selectedJob.id}
                   jobId={selectedJob.id}
                   live={
                     selectedJob.status === "queued" ||
@@ -305,7 +308,7 @@ export function PipelineDetailPage() {
             </Card>
           </div>
         )}
-        {selectedJob && <JobTestReportPanel jobId={selectedJob.id} />}
+        {selectedJob && <JobTestReportPanel key={selectedJob.id} jobId={selectedJob.id} />}
         <ConfirmDialog
           open={confirmCancel}
           onOpenChange={setConfirmCancel}
@@ -335,10 +338,7 @@ function JobCard({
   const { t } = useTranslation();
   const terminalJobId =
     job.status === "failed" || job.status === "canceled" ? job.id : undefined;
-  const { data: attempts = [] } = useJobAttempts(terminalJobId);
-  const latestDiagnostic = attempts.find(
-    (attempt) => attempt.error_tail,
-  )?.error_tail;
+  const latestDiagnostic = useJobAttempts(terminalJobId).data?.latest_diagnostic;
 
   return (
     <ResourceListRow>
@@ -509,14 +509,16 @@ function planDependencyCount(plan: unknown): number {
 
 function JobTestReportPanel({ jobId }: { jobId: string }) {
   const { t } = useTranslation();
-  const {
-    data: reports = [],
-    isLoading,
-    isError,
-    refetch,
-  } = useTestReport(jobId);
-  if (isLoading) return null;
-  if (isError)
+  const [offset, setOffset] = useState(0);
+  const { ref, minHeight, ...report } = useOffsetResults({
+    key: ["test-report", jobId],
+    anchor: offset,
+    rowHeight: 46,
+    measureRows: true,
+    onOffsetChange: setOffset,
+    load: (limit, offset, signal) => readTestReportPage(jobId, limit, offset, signal),
+  });
+  if (report.unavailable)
     return (
       <Notice
         role="alert"
@@ -527,7 +529,7 @@ function JobTestReportPanel({ jobId }: { jobId: string }) {
             type="button"
             variant="outline"
 
-            onClick={() => void refetch()}
+            onClick={report.retry}
           >
             {t("common.retry")}
           </Button>
@@ -536,21 +538,8 @@ function JobTestReportPanel({ jobId }: { jobId: string }) {
         <span>{t("jobs.reportError")}</span>
       </Notice>
     );
-  if (reports.length === 0) return null;
-  const total = reports.reduce<{
-    total: number;
-    passed: number;
-    failed: number;
-    skipped: number;
-  }>(
-    (acc, r) => ({
-      total: acc.total + r.tests_total,
-      passed: acc.passed + r.tests_passed,
-      failed: acc.failed + r.tests_failed,
-      skipped: acc.skipped + r.tests_skipped,
-    }),
-    { total: 0, passed: 0, failed: 0, skipped: 0 },
-  );
+  if (report.first && !report.total) return null;
+  const summary = report.first?.summary;
   return (
     <Card>
       <CardContent>
@@ -558,13 +547,24 @@ function JobTestReportPanel({ jobId }: { jobId: string }) {
           title={
             <>
               <ClipboardCheck className="h-4 w-4 text-accent" />
-              {t("jobs.testReport", "Тест-отчёты")} — {selectedLabel(total)}
+              {t("jobs.testReport", "Тест-отчёты")}
+              {summary && ` — ${summary.tests_passed}/${summary.tests_total}`}
             </>
           }
         />
+        <div
+          ref={ref}
+          className="mt-3 flex flex-col gap-3 sm:max-h-[min(60dvh,40rem)]"
+          style={{ height: report.total > report.size ? minHeight : undefined }}
+        >
+        <div
+          data-page-viewport
+          className={report.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}
+        >
+        {report.pending && <LoadingState message={t("common.loading")} />}
         <ResourceList asChild>
-          <div className="mt-3 md:hidden">
-            {reports.map((r) => (
+          <div className="sm:hidden" data-page-rows={report.items.length > 0 || undefined}>
+            {report.items.map((r) => (
               <ResourceListRow asChild key={r.id}>
                 <div className="text-sm">
                   <ResourceListTitle asChild>
@@ -582,7 +582,7 @@ function JobTestReportPanel({ jobId }: { jobId: string }) {
             ))}
           </div>
         </ResourceList>
-        <div className="mt-3 hidden md:block">
+        <div className="hidden sm:block">
           <Table>
             <TableHeader>
               <TableRow>
@@ -594,8 +594,8 @@ function JobTestReportPanel({ jobId }: { jobId: string }) {
                 <TableHead>{t("jobs.duration", "Время")}</TableHead>
               </TableRow>
             </TableHeader>
-            <TableBody>
-              {reports.map((r) => (
+            <TableBody data-page-rows={report.items.length > 0 || undefined}>
+              {report.items.map((r) => (
                 <TableRow key={r.id}>
                   <TableCell className="font-medium">{r.suite_name}</TableCell>
                   <TableCell className="text-success">
@@ -618,16 +618,18 @@ function JobTestReportPanel({ jobId }: { jobId: string }) {
             </TableBody>
           </Table>
         </div>
+        </div>
+        {report.first && (
+          <AdaptivePageNavigation
+            {...report.navigation}
+            className="shrink-0"
+            compact
+            label={t("jobs.testReportPages", "Страницы тест-отчётов")}
+          />
+        )}
+        </div>
       </CardContent>
     </Card>
   );
 
-  function selectedLabel(sum: {
-    total: number;
-    passed: number;
-    failed: number;
-    skipped: number;
-  }): string {
-    return `${sum.passed}/${sum.total}`;
-  }
 }

@@ -395,48 +395,72 @@ pub async fn list(
     }
     Ok(Json(result))
 }
-#[utoipa::path(get,operation_id="forge_task_pull_evidence",path="/api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}",tag="spaces-v2",params(("registry"=Uuid,Path),("space"=Uuid,Path),("tracker"=Uuid,Path),("task"=Uuid,Path),crate::repository_catalog::RegisteredReaderPage),responses((status=200,body=Vec<TaskPullEvidence>)))]
+/// Exact count of PRs visible to the confirmed task-space reader.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct TaskDeliveryEvidencePage {
+    pub items: Vec<TaskPullEvidence>,
+    pub total: u64,
+}
+
+#[utoipa::path(get,operation_id="forge_task_pull_evidence",path="/api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}",tag="spaces-v2",params(("registry"=Uuid,Path),("space"=Uuid,Path),("tracker"=Uuid,Path),("task"=Uuid,Path),crate::repository_catalog::RegisteredReaderPage),responses((status=200,body=TaskDeliveryEvidencePage)))]
 pub async fn evidence(
     State(state): State<Arc<AppState>>,
     Path((registry_instance_id, space_id, tracker, task)): Path<(Uuid, Uuid, Uuid, Uuid)>,
     Query(query): Query<crate::repository_catalog::RegisteredReaderPage>,
-) -> Result<Json<Vec<TaskPullEvidence>>, ApiError> {
+) -> Result<Json<TaskDeliveryEvidencePage>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
+    let limit = query.limit(10)?;
+    let offset = i64::from(query.offset.unwrap_or(0));
+    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
     let owner: Option<String> = sqlx::query_scalar(
         "SELECT command->>'participant_instance_id' FROM forge_space_catalog
          WHERE registry_instance_id=$1 AND space_id=$2",
     )
     .bind(registry_instance_id)
     .bind(space_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(ApiError::internal)?
     .flatten();
     if owner.is_none() {
         return Err(ApiError::forbidden());
     }
-    crate::namespace::confirm_space_owner(registry_instance_id, space_id, owner)?;
+    crate::namespace::confirm_space_owner(registry_instance_id, space_id, owner.clone())?;
     let space = pdlc_shared::space_access::SpaceRef { registry_instance_id, space_id };
-    let rows = sqlx::query(
-        "SELECT p.id,p.number,p.title,p.status,p.merge_commit_sha,l.source_commit_sha,l.repository_id,
-                c.registry_instance_id,c.space_id,c.command->>'participant_instance_id' AS participant_instance_id
-         FROM pull_task_links l JOIN pull_requests p ON p.id=l.pull_request_id
+    const SCOPE: &str =
+        "FROM pull_task_links l JOIN pull_requests p ON p.id=l.pull_request_id
          JOIN repository_catalog r ON r.id=l.repository_id
          LEFT JOIN forge_space_catalog c ON c.group_id=r.group_id
-         WHERE l.tracker_instance_id=$1 AND l.task_id=$2 AND l.registry_instance_id=$3 AND l.namespace_id=$4
-         ORDER BY p.created_at DESC,p.id LIMIT $5 OFFSET $6",
-    )
+         WHERE l.tracker_instance_id=$1 AND l.task_id=$2 AND l.registry_instance_id=$3 AND l.namespace_id=$4";
+    let (count, invalid): (i64, i64) = sqlx::query_as(&format!(
+        "SELECT count(*),count(*) FILTER (WHERE c.registry_instance_id IS DISTINCT FROM $3
+          OR c.space_id IS DISTINCT FROM $4) {SCOPE}"
+    ))
     .bind(tracker).bind(task).bind(registry_instance_id).bind(space_id)
-    .bind(query.limit(10)?)
-    .bind(i64::from(query.offset.unwrap_or(0))).fetch_all(pool).await.map_err(ApiError::internal)?;
+    .fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
+    if invalid != 0 {
+        return Err(ApiError::service_unavailable("invalid_task_link_projection"));
+    }
+    let total = u64::try_from(count)
+        .map_err(|_| ApiError::service_unavailable("invalid_task_link_count"))?;
+    let rows = if offset < count {
+        sqlx::query(&format!(
+            "SELECT p.id,p.number,p.title,p.status,p.merge_commit_sha,l.source_commit_sha,l.repository_id,
+                    c.command->>'participant_instance_id' AS participant_instance_id {SCOPE}
+             ORDER BY p.created_at DESC,p.id LIMIT $5 OFFSET $6"
+        ))
+        .bind(tracker).bind(task).bind(registry_instance_id).bind(space_id)
+        .bind(limit).bind(offset).fetch_all(&mut *tx).await.map_err(ApiError::internal)?
+    } else {
+        Vec::new()
+    };
     let instance = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?;
     let mut items = Vec::new();
     for row in rows {
-        if row.get::<Option<Uuid>, _>("registry_instance_id") != Some(registry_instance_id)
-            || row.get::<Option<Uuid>, _>("space_id") != Some(space_id)
-        {
-            return Err(ApiError::service_unavailable("invalid_task_link_projection"));
-        }
         crate::namespace::confirm_space_owner(
             registry_instance_id, space_id, row.get("participant_instance_id"),
         )?;
@@ -447,7 +471,7 @@ pub async fn evidence(
                 commits.push(merge);
             }
         }
-        let checks=sqlx::query("SELECT pl.id,pl.commit_sha,pl.status FROM pipelines pl JOIN projects p ON p.id=pl.project_id WHERE p.repository_id=$1 AND pl.commit_sha=ANY($2) ORDER BY pl.created_at DESC,pl.id LIMIT 5").bind(repository).bind(&commits).fetch_all(pool).await.map_err(ApiError::internal)?.into_iter().map(|row| RepositoryCheckRef {pipeline_id:row.get("id"),commit_sha:row.get("commit_sha"),status:row.get("status")}).collect();
+        let checks=sqlx::query("SELECT pl.id,pl.commit_sha,pl.status FROM pipelines pl JOIN projects p ON p.id=pl.project_id WHERE p.repository_id=$1 AND pl.commit_sha=ANY($2) ORDER BY pl.created_at DESC,pl.id LIMIT 5").bind(repository).bind(&commits).fetch_all(&mut *tx).await.map_err(ApiError::internal)?.into_iter().map(|row| RepositoryCheckRef {pipeline_id:row.get("id"),commit_sha:row.get("commit_sha"),status:row.get("status")}).collect();
         items.push(TaskPullEvidence {
             space: space.clone(),
             repository: RepositoryRef {
@@ -462,5 +486,7 @@ pub async fn evidence(
             checks,
         });
     }
-    Ok(Json(items))
+    tx.commit().await.map_err(ApiError::internal)?;
+    crate::namespace::confirm_space_owner(registry_instance_id, space_id, owner)?;
+    Ok(Json(TaskDeliveryEvidencePage { items, total }))
 }

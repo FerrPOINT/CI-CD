@@ -18,6 +18,7 @@ use crate::{
     space_admission::{RepositoryWrite, require_write},
 };
 use cicd_app::auth::AccessClaims;
+use pdlc_shared::resource_context::RepositoryCheckRef;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]
@@ -388,24 +389,67 @@ pub(crate) async fn create(
 
 #[derive(Deserialize, utoipa::IntoParams)]
 pub struct CommentQuery {
-    pub offset: Option<i64>,
-    pub limit: Option<i64>,
+    pub offset: Option<u32>,
+    pub limit: Option<u32>,
     pub operation_id: Option<Uuid>,
 }
 
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct PullCommentPage {
+    items: Vec<PullComment>,
+    total: u64,
+}
+
+fn page_limit(limit: Option<u32>) -> Result<i64, ApiError> {
+    let limit = limit.unwrap_or(50);
+    if !(1..=100).contains(&limit) {
+        return Err(ApiError::bad_request("limit must be between 1 and 100"));
+    }
+    Ok(i64::from(limit))
+}
+
 #[utoipa::path(get,operation_id="forge_pull_comment_list",path="/api/v1/catalog/repositories/{id}/pulls/{number}/comments",tag="pulls",
- params(("id"=Uuid,Path),("number"=i32,Path),CommentQuery),responses((status=200,body=Vec<PullComment>)))]
+ params(("id"=Uuid,Path),("number"=i32,Path),CommentQuery),responses((status=200,body=PullCommentPage),(status=400)))]
 pub async fn list(
     State(state): State<Arc<AppState>>,
     RoutePath((id, number)): RoutePath<(Uuid, i32)>,
     Extension(claims): Extension<AccessClaims>,
     Query(query): Query<CommentQuery>,
-) -> Result<Json<Vec<PullComment>>, ApiError> {
+) -> Result<Json<PullCommentPage>, ApiError> {
+    let limit = page_limit(query.limit)?;
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let comments=sqlx::query_as::<_,PullComment>("SELECT c.id,c.pull_request_id,c.author_id,c.operation_id,c.base_sha,c.head_sha,c.body,c.severity,c.anchor,c.created_at,u.username AS author FROM pull_comments c JOIN pull_requests p ON p.id=c.pull_request_id JOIN users u ON u.id=c.author_id WHERE p.repository_id=$1 AND p.number=$2 AND ($3::uuid IS NULL OR (c.author_id=$4 AND c.operation_id=$3)) ORDER BY c.id LIMIT $5 OFFSET $6")
-        .bind(id).bind(number).bind(query.operation_id).bind(claims.sub).bind(query.limit.unwrap_or(50).clamp(1,100))
-        .bind(query.offset.unwrap_or(0).max(0)).fetch_all(pool).await.map_err(ApiError::internal)?;
-    Ok(Json(comments))
+    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+    let scope = "FROM pull_comments c JOIN pull_requests p ON p.id=c.pull_request_id \
+                 JOIN users u ON u.id=c.author_id WHERE p.repository_id=$1 AND p.number=$2 \
+                 AND ($3::uuid IS NULL OR (c.author_id=$4 AND c.operation_id=$3))";
+    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {scope}"))
+        .bind(id)
+        .bind(number)
+        .bind(query.operation_id)
+        .bind(claims.sub)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+    let items = sqlx::query_as::<_, PullComment>(&format!(
+        "SELECT c.id,c.pull_request_id,c.author_id,c.operation_id,c.base_sha,c.head_sha,\
+         c.body,c.severity,c.anchor,c.created_at,u.username AS author \
+         {scope} ORDER BY c.id LIMIT $5 OFFSET $6"
+    ))
+    .bind(id)
+    .bind(number)
+    .bind(query.operation_id)
+    .bind(claims.sub)
+    .bind(limit)
+    .bind(i64::from(query.offset.unwrap_or(0)))
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
+    tx.commit().await.map_err(ApiError::internal)?;
+    Ok(Json(PullCommentPage { items, total: total as u64 }))
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -418,38 +462,63 @@ pub struct PatchQuery {
 #[derive(Deserialize, utoipa::IntoParams)]
 pub struct CheckQuery {
     pub head_sha: String,
-    pub offset: Option<i64>,
-    pub limit: Option<i64>,
+    pub offset: Option<u32>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct PullCheckPage {
+    items: Vec<RepositoryCheckRef>,
+    total: u64,
 }
 
 #[utoipa::path(get,operation_id="forge_pull_checks",path="/api/v1/catalog/repositories/{id}/pulls/{number}/checks",tag="pulls",
  params(("id"=Uuid,Path),("number"=i32,Path),CheckQuery),
- responses((status=200,body=Vec<pdlc_shared::resource_context::RepositoryCheckRef>)))]
+ responses((status=200,body=PullCheckPage),(status=400),(status=409)))]
 pub async fn checks(
     State(state): State<Arc<AppState>>,
     RoutePath((id, number)): RoutePath<(Uuid, i32)>,
     Query(query): Query<CheckQuery>,
-) -> Result<Json<Vec<pdlc_shared::resource_context::RepositoryCheckRef>>, ApiError> {
+) -> Result<Json<PullCheckPage>, ApiError> {
+    let limit = page_limit(query.limit)?;
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let storage = crate::repository_catalog::storage_by_id(pool, id).await?;
     let current = context(&state, &storage, number).await?;
     if current.head_sha != query.head_sha {
         return Err(ApiError::conflict("pull_review_revision_changed"));
     }
-    let rows:Vec<(Uuid,String,String)>=sqlx::query_as("SELECT p.id,p.commit_sha,p.status FROM pipelines p JOIN projects fp ON fp.id=p.project_id WHERE fp.repository_id=$1 AND p.commit_sha=$2 ORDER BY p.created_at,p.id LIMIT $3 OFFSET $4")
-        .bind(id).bind(query.head_sha).bind(query.limit.unwrap_or(50).clamp(1,100)).bind(query.offset.unwrap_or(0).max(0))
-        .fetch_all(pool).await.map_err(ApiError::internal)?;
-    Ok(Json(
-        rows.into_iter()
-            .map(|(pipeline_id, commit_sha, status)| {
-                pdlc_shared::resource_context::RepositoryCheckRef {
-                    pipeline_id,
-                    commit_sha,
-                    status,
-                }
-            })
-            .collect(),
+    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+    let scope = "FROM pipelines p JOIN projects fp ON fp.id=p.project_id \
+                 WHERE fp.repository_id=$1 AND p.commit_sha=$2";
+    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {scope}"))
+        .bind(id)
+        .bind(&query.head_sha)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+    let rows: Vec<(Uuid, String, String)> = sqlx::query_as(&format!(
+        "SELECT p.id,p.commit_sha,p.status {scope} ORDER BY p.created_at,p.id LIMIT $3 OFFSET $4"
     ))
+    .bind(id)
+    .bind(&query.head_sha)
+    .bind(limit)
+    .bind(i64::from(query.offset.unwrap_or(0)))
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
+    tx.commit().await.map_err(ApiError::internal)?;
+    let items = rows.into_iter()
+        .map(|(pipeline_id, commit_sha, status)| RepositoryCheckRef {
+            pipeline_id,
+            commit_sha,
+            status,
+        })
+        .collect();
+    Ok(Json(PullCheckPage { items, total: total as u64 }))
 }
 
 #[utoipa::path(get,operation_id="forge_pull_patch",path="/api/v1/catalog/repositories/{id}/pulls/{number}/patch",tag="pulls",
