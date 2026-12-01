@@ -1,7 +1,7 @@
 import { api } from "@/api/client";
 import type { operations } from "@/api/schema";
 
-type AuditLogPage =
+export type AuditLogPage =
   operations["list_audit_log_page"]["responses"][200]["content"]["application/json"];
 
 export function listAuditLog(

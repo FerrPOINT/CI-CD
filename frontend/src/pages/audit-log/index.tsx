@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router";
 import { History, Search } from "lucide-react";
 
-import { listAuditLog } from "./query";
+import { listAuditLog, type AuditLogPage } from "./query";
 import { useOffsetResults } from "@/shared/lib/offset-results";
 import { QueryState } from "@/shared/ui/query-state";
 import {
@@ -58,7 +58,7 @@ export function AuditLogPage() {
       { replace },
     );
   }, [setSearchParams]);
-  const { ref, minHeight, ...audit } = useOffsetResults({
+  const { ref, minHeight, ...audit } = useOffsetResults<AuditLogPage>({
     key: ["audit-log", action, query],
     anchor,
     rowHeight: 62,
