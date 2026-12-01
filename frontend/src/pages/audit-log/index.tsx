@@ -63,6 +63,7 @@ export function AuditLogPage() {
     anchor,
     rowHeight: 62,
     measureRows: true,
+    restartOnTotalChange: true,
     load: (limit, offset, signal) =>
       listAuditLog({ limit, offset, action, q: query }, signal),
     onOffsetChange: changeOffset,

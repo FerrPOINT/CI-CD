@@ -13,7 +13,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use uuid::Uuid;
 
-use crate::quiescence::{COMPLETED_JOURNALS, compose_custody_path, custody_directory};
+const COMPLETED_JOURNALS: &str = ".completed";
 
 const IMAGE_BUILD_INSPECT_FORMAT: &str = r#"{"id":{{json .Id}},"revision":{{json (index .Config.Labels "org.opencontainers.image.revision")}},"attempt":{{json (index .Config.Labels "sdlc.attempt")}},"request":{{json (index .Config.Labels "forge.image-build-request")}},"os":{{json .Os}},"volumes":{{json (index .Config "Volumes")}}}"#;
 const RUNTIME_IMAGE_FORMAT: &str = r#"{"image_id":{{json .Id}},"os":{{json .Os}},"architecture":{{json .Architecture}},"default_user":{{json (index .Config "User")}},"volumes":{{json (index .Config "Volumes")}}}"#;
@@ -308,6 +308,41 @@ async fn retry_unconfirmed_at(
     // Owner death and a terminal DB projection do not prove Engine termination.
     // Only the existing owner reconciliation may publish the cleaned journal.
     Ok(true)
+}
+
+fn custody_directory(path: &Path) -> io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => Ok(true),
+        Ok(_) => Err(invalid("recovery directory ownership is unavailable")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Resolve the one physical record for an attempt, whether active or completed.
+pub(crate) fn compose_custody_path(root: &Path, name: &str) -> io::Result<Option<PathBuf>> {
+    if Path::new(name).file_name().and_then(|part| part.to_str()) != Some(name) {
+        return Err(invalid("invalid Compose custody name"));
+    }
+    if !custody_directory(root)? {
+        return Ok(None);
+    }
+    // Read active first. An atomic move can make both reads present, but
+    // cannot make both absent while the recovery proof is being relocated.
+    let active = root.join(name);
+    let active = custody_directory(&active)?.then_some(active);
+    let completed = root.join(COMPLETED_JOURNALS);
+    if !name.starts_with("sdlc-build-job-") || !custody_directory(&completed)? {
+        return Ok(active);
+    }
+    let archived = completed.join(name);
+    if custody_directory(&archived)? {
+        if active.is_some() {
+            return Err(invalid("duplicate Compose custody"));
+        }
+        return Ok(Some(archived));
+    }
+    Ok(active)
 }
 
 pub(crate) fn compose_custody_entries(root: &Path) -> io::Result<Vec<PathBuf>> {

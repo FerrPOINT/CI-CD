@@ -14,7 +14,6 @@ use std::{
 use uuid::Uuid;
 #[path = "generation.rs"]
 mod generation;
-pub(crate) use generation::{COMPLETED_JOURNALS, compose_custody_path, custody_directory};
 pub use generation::{
     AdoptionHandoff, CustodyFile, RetiredCompose, RootMapping, adoption_root_mappings,
     adoption_status, custody_files, inherited_compose, load_adoption_handoff, retired_compose_all,

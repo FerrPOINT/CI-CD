@@ -1,5 +1,6 @@
 import {
   useInfiniteQuery,
+  useQueryClient,
   type InfiniteData,
   type QueryKey,
 } from "@tanstack/react-query";
@@ -27,6 +28,7 @@ export function useOffsetResults<
   rowLimit = 100,
   isActive,
   retainOnRefreshFailure = false,
+  restartOnTotalChange = false,
   onOffsetChange,
 }: {
   key: QueryKey;
@@ -39,8 +41,10 @@ export function useOffsetResults<
   rowLimit?: number;
   isActive?: (row: Page["items"][number]) => boolean;
   retainOnRefreshFailure?: boolean;
+  restartOnTotalChange?: boolean;
   onOffsetChange: (offset: number, replace?: boolean) => void;
 }) {
+  const queryClient = useQueryClient();
   const revision = sessionRevision();
   const { ref, size, height, ready, mobile } = usePageCapacity(
     rowHeight,
@@ -48,6 +52,7 @@ export function useOffsetResults<
     { measureRows, measurementKey: JSON.stringify([key, revision]) },
   );
   const offset = alignPageOffset(anchor, size);
+  const queryKey = [...key, revision, mobile, mobile ? 0 : offset, mobile ? 0 : size];
   const query = useInfiniteQuery<
     Page,
     Error,
@@ -55,13 +60,7 @@ export function useOffsetResults<
     QueryKey,
     number
   >({
-    queryKey: [
-      ...key,
-      revision,
-      mobile,
-      mobile ? 0 : offset,
-      mobile ? 0 : size,
-    ],
+    queryKey,
     enabled: ready && enabled,
     retry: false,
     refetchInterval: isActive
@@ -78,15 +77,21 @@ export function useOffsetResults<
         ? at + items.length
         : undefined,
   });
+  const received = query.data?.pages ?? [];
+  const totalChanged = mobile && restartOnTotalChange &&
+    received.some((page) => page.total !== received[0]?.total);
+  useEffect(() => {
+    if (enabled && totalChanged) void queryClient.resetQueries({ queryKey, exact: true });
+  }, [enabled, queryClient, queryKey, totalChanged]);
   const transient =
     query.error instanceof ApiError &&
     (query.error.kind === "network" || query.error.status >= 500);
   const loadMoreError = query.isFetchNextPageError && transient;
   const refreshError = retainOnRefreshFailure && query.isRefetchError && transient && !loadMoreError;
-  const pending = enabled && (query.isPending || (!mobile && query.isFetching && !query.data));
+  const pending = enabled && (totalChanged || query.isPending || (!mobile && query.isFetching && !query.data));
   const unavailable = query.isError && !loadMoreError && !refreshError;
   const pages =
-    !enabled || unavailable || pending ? [] : (query.data?.pages ?? []);
+    !enabled || unavailable || pending ? [] : received;
   const total = pages[0]?.total;
   const { pageCount, lastOffset } = total === undefined ? {} : countedPageBounds(total, size);
   useEffect(() => {
@@ -117,7 +122,7 @@ export function useOffsetResults<
       mobile,
       page: mobile ? Math.max(1, pages.length) : offset / size + 1,
       ...(mobile || pageCount === undefined
-        ? { hasNext: !unavailable && query.hasNextPage }
+        ? { hasNext: !totalChanged && !unavailable && query.hasNextPage }
         : { pageCount, numbered: true }),
       pending: query.isFetching,
       loadMore: () => void query.fetchNextPage(),
