@@ -97,7 +97,7 @@ beforeEach(() => {
   authState.session.username = "admin";
   vi.stubGlobal("fetch", vi.fn(async (url: URL | string) =>
     String(url) === "https://auth.forge.test/auth/v2/account/presentation"
-      ? Response.json({ display_name: authState.session.username, avatar_png: null })
+      ? Response.json({ id: 'forge-operator', display_name: authState.session.username, avatar_png: null })
       : new Response(null, { status: 404 }),
   ));
 });

@@ -104,7 +104,7 @@ function expectNoDestination(menu: HTMLElement) {
 function serveCatalog(load: (url: string, init?: RequestInit) => Promise<Response>) {
   vi.stubGlobal("fetch", (url: URL | string, init?: RequestInit) => {
     if (String(url) === "https://auth.forge.test/auth/v2/account/presentation")
-      return Promise.resolve(Response.json({ display_name: "Forge operator", avatar_png: null }));
+      return Promise.resolve(Response.json({ id: "forge-operator", display_name: "Forge operator", avatar_png: null }));
     return load(String(url), init);
   });
 }
