@@ -1,8 +1,12 @@
 //! PostgreSQL reads and writes for the Forge audit log.
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, PgPool};
+use sqlx::encode::IsNull;
+use sqlx::error::BoxDynError;
+use sqlx::postgres::{PgArgumentBuffer, PgTypeInfo};
+use sqlx::{Encode, FromRow, PgPool, Postgres, Type};
 use std::str::FromStr;
 use uuid::Uuid;
 
@@ -36,9 +40,12 @@ pub struct AuditLogPage {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug)]
+const MAX_AUDIT_CURSOR_LENGTH: usize = 6_000;
+
+#[derive(Debug)]
 pub struct AuditCursor {
-    through_id: i64,
+    snapshot: AuditSnapshot,
+    epoch: DateTime<Utc>,
     before_time: DateTime<Utc>,
     before_id: i64,
 }
@@ -47,20 +54,66 @@ impl FromStr for AuditCursor {
     type Err = ();
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let (through_id, boundary) = value.split_once(':').ok_or(())?;
-        let (micros, before_id) = boundary.split_once(':').ok_or(())?;
-        let through_id = through_id.parse().map_err(|_| ())?;
+        if value.len() > MAX_AUDIT_CURSOR_LENGTH {
+            return Err(());
+        }
+        let (epoch, boundary) = value.split_once(':').ok_or(())?;
+        let (micros, boundary) = boundary.split_once(':').ok_or(())?;
+        let (before_id, snapshot) = boundary.split_once(':').ok_or(())?;
         let before_id = before_id.parse().map_err(|_| ())?;
         let before_time =
             DateTime::from_timestamp_micros(micros.parse().map_err(|_| ())?).ok_or(())?;
-        if before_id <= 0 || before_id > through_id {
+        if before_id <= 0 {
             return Err(());
         }
         Ok(Self {
-            through_id,
+            snapshot: AuditSnapshot::decode(snapshot)?,
+            epoch: DateTime::from_timestamp_micros(epoch.parse().map_err(|_| ())?).ok_or(())?,
             before_time,
             before_id,
         })
+    }
+}
+
+#[derive(Debug)]
+struct AuditSnapshot(Vec<u8>);
+
+impl AuditSnapshot {
+    fn decode(value: &str) -> Result<Self, ()> {
+        let bytes = URL_SAFE_NO_PAD.decode(value).map_err(|_| ())?;
+        // pg_snapshot_send uses network-order count, xmin, xmax and active top-level XIDs.
+        let (count, bounds) = bytes.split_first_chunk::<4>().ok_or(())?;
+        let (xmin, bounds) = bounds.split_first_chunk::<8>().ok_or(())?;
+        let (xmax, active) = bounds.split_first_chunk::<8>().ok_or(())?;
+        let (active, trailing) = active.as_chunks::<8>();
+        let xmin = u64::from_be_bytes(*xmin);
+        let xmax = u64::from_be_bytes(*xmax);
+        if !trailing.is_empty() || active.len() != u32::from_be_bytes(*count) as usize
+            || xmin == 0 || xmin > xmax
+        {
+            return Err(());
+        }
+        let mut previous = 0;
+        for xid in active.iter().copied().map(u64::from_be_bytes) {
+            if xid < xmin || xid >= xmax || xid <= previous {
+                return Err(());
+            }
+            previous = xid;
+        }
+        Ok(Self(bytes))
+    }
+}
+
+impl Type<Postgres> for AuditSnapshot {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::with_name("pg_snapshot")
+    }
+}
+
+impl Encode<'_, Postgres> for AuditSnapshot {
+    fn encode_by_ref(&self, buffer: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        buffer.extend_from_slice(&self.0);
+        Ok(IsNull::No)
     }
 }
 
@@ -77,21 +130,23 @@ pub async fn page(
     action: Option<&str>,
     query: Option<&str>,
     cursor: Option<AuditCursor>,
-) -> Result<AuditLogPage, sqlx::Error> {
+) -> Result<Option<AuditLogPage>, sqlx::Error> {
     let pattern = query.map(crate::literal_search_pattern);
-    let (mut items, total, actions, through_id) =
+    let (mut items, total, actions, snapshot, epoch) =
         sqlx::query_as::<_, (
             sqlx::types::Json<Vec<AuditEvent>>,
             Option<i64>,
             Option<Vec<String>>,
-            Option<i64>,
+            Option<Vec<u8>>,
+            DateTime<Utc>,
         )>(
-            r#"WITH boundary AS (
-                   SELECT COALESCE($5::bigint, (SELECT max(id) FROM audit_log)) AS through_id
-               ), matching AS NOT MATERIALIZED (
+            r#"WITH matching AS NOT MATERIALIZED (
                    SELECT id, action, resource_type, resource_id, actor, created_at
                    FROM audit_log
-                   WHERE id <= (SELECT through_id FROM boundary)
+                   WHERE ($5::pg_snapshot IS NULL OR (
+                       $8::timestamptz = pg_postmaster_start_time()
+                       AND (inserted_epoch <> $8 OR pg_visible_in_snapshot(inserted_xid, $5))
+                   ))
                      AND ($1::text IS NULL OR action = $1)
                      AND ($2::text IS NULL
                        OR action ILIKE $2 ESCAPE '\'
@@ -107,43 +162,49 @@ pub async fn page(
                           (SELECT jsonb_agg(page ORDER BY created_at DESC, id DESC) FROM page),
                           '[]'::jsonb
                       ),
-                      CASE WHEN $5::bigint IS NULL THEN (SELECT count(*) FROM matching) END,
-                      CASE WHEN $5::bigint IS NULL THEN ARRAY(
-                          SELECT DISTINCT action FROM audit_log
-                          WHERE id <= (SELECT through_id FROM boundary) ORDER BY action
+                      CASE WHEN $5::pg_snapshot IS NULL THEN (SELECT count(*) FROM matching) END,
+                      CASE WHEN $5::pg_snapshot IS NULL THEN ARRAY(
+                          SELECT DISTINCT action FROM audit_log ORDER BY action
                       ) END,
-                      (SELECT through_id FROM boundary)"#,
+                      CASE WHEN $5::pg_snapshot IS NULL THEN pg_snapshot_send(pg_current_snapshot()) END,
+                      pg_postmaster_start_time()"#,
         )
         .bind(action)
         .bind(pattern.as_deref())
         .bind(i64::from(limit) + 1)
         .bind(i64::from(offset))
-        .bind(cursor.map(|value| value.through_id))
-        .bind(cursor.map(|value| value.before_time))
-        .bind(cursor.map(|value| value.before_id))
+        .bind(cursor.as_ref().map(|value| &value.snapshot))
+        .bind(cursor.as_ref().map(|value| value.before_time))
+        .bind(cursor.as_ref().map(|value| value.before_id))
+        .bind(cursor.as_ref().map(|value| value.epoch))
         .fetch_one(pool)
         .await?;
+    if cursor.as_ref().is_some_and(|value| value.epoch != epoch) {
+        return Ok(None);
+    }
     let next_cursor = if items.0.len() > limit as usize {
         items.0.pop();
-        through_id.zip(items.0.last()).map(|(through_id, last)| {
+        let snapshot = cursor.map(|value| value.snapshot.0).or(snapshot);
+        snapshot.zip(items.0.last()).map(|(snapshot, last)| {
             format!(
-                "{}:{}:{}",
-                through_id,
+                "{}:{}:{}:{}",
+                epoch.timestamp_micros(),
                 last.created_at.timestamp_micros(),
-                last.id
+                last.id,
+                URL_SAFE_NO_PAD.encode(snapshot)
             )
         })
     } else {
         None
     };
-    Ok(AuditLogPage {
+    Ok(Some(AuditLogPage {
         items: items.0,
         total,
         limit,
         offset: i64::from(offset),
         actions,
         next_cursor,
-    })
+    }))
 }
 
 pub async fn append<'e, E>(

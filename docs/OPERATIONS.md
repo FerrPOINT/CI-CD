@@ -344,6 +344,11 @@ docker compose up -d
 
 Версионируемые SQLx migration-файлы находятся в `backend/migrations/`, а binary `cicd-migrate` входит в workspace. Backend применяет pending migrations при старте через runtime `sqlx::migrate::Migrator`, загружая каталог из `CICD_MIGRATIONS_DIR` или дефолта `backend/migrations`; это удобно для локального MVP, но ещё не равно production rollout с отдельной owner/runtime ролью и pre-deploy verification gate.
 
+Миграция 0126 добавляет служебные поля журнала аудита. При откате бинарника
+сохраняйте каталог миграций с файлом 0126, чтобы проверка SQLx могла прочитать
+уже применённую версию. Формат прежних запросов записи совместим с новыми
+полями благодаря значениям по умолчанию.
+
 Для проверки текущей базы используйте только read-only диагностику:
 
 ```bash

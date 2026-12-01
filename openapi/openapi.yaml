@@ -307,7 +307,7 @@ paths:
         required: false
         schema:
           type: string
-          maxLength: 64
+          maxLength: 6000
       - name: action
         in: query
         description: Optional exact action filter.

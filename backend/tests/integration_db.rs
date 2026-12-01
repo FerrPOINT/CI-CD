@@ -9242,9 +9242,58 @@ async fn project_dispatch_limit_defers_work_beyond_cap() {
 }
 
 #[tokio::test]
+async fn audit_migration_preserves_populated_production_baseline() {
+    let catalog = cicd::migrations().await.unwrap();
+    let prior = migration_catalog_subset(&catalog, 123);
+    let (pool, admin, schema) = migration_catalog_empty_pool().await;
+    prior.run(&pool).await.unwrap();
+    let audit_id: i64 = sqlx::query_scalar(
+        "INSERT INTO audit_log (action, resource_type) VALUES ('audit.upgrade', 'fixture') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let heap: i64 = sqlx::query_scalar("SELECT pg_relation_filenode('audit_log'::regclass)::bigint")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    catalog.run(&pool).await.unwrap();
+    let preserved: (String, bool, bool, i64) = sqlx::query_as(
+        "SELECT action, inserted_xid = '0'::xid8, inserted_epoch = '-infinity',
+                pg_relation_filenode('audit_log'::regclass)::bigint
+         FROM audit_log WHERE id = $1",
+    )
+    .bind(audit_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(preserved, ("audit.upgrade".into(), true, true, heap));
+    migration_catalog_cleanup(pool, admin, schema).await;
+}
+
+#[tokio::test]
 async fn audit_cursor_continues_through_original_rows_during_repeated_writes() {
     let pool = test_pool().await;
     let marker = format!("audit-cursor-{}", Uuid::new_v4().simple());
+    // Reserve an earlier audit ID in a subtransaction that commits after page one.
+    let mut delayed = pool.begin().await.unwrap();
+    sqlx::query("SAVEPOINT delayed_audit")
+        .execute(&mut *delayed)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO audit_log (action, resource_type, actor, created_at)
+         VALUES ('audit.cursor', 'fixture', $1, TIMESTAMPTZ '2025-01-02')",
+    )
+    .bind(format!("{marker}-delayed"))
+    .execute(&mut *delayed)
+    .await
+    .unwrap();
+    sqlx::query("RELEASE SAVEPOINT delayed_audit")
+        .execute(&mut *delayed)
+        .await
+        .unwrap();
+    let mut delayed = Some(delayed);
     sqlx::query(
         "INSERT INTO audit_log (action, resource_type, actor, created_at)
          SELECT 'audit.cursor', 'fixture', $1 || '-' || n, TIMESTAMPTZ '2026-01-01'
@@ -9254,12 +9303,23 @@ async fn audit_cursor_continues_through_original_rows_during_repeated_writes() {
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::query(
+        "UPDATE audit_log SET inserted_epoch = '-infinity', inserted_xid = '18446744073709551615'
+         WHERE actor = $1",
+    )
+    .bind(format!("{marker}-1"))
+    .execute(&pool)
+    .await
+    .unwrap();
     let app = authenticated_app(pool.clone()).await;
     let mut cursor = None::<String>;
     let mut actors = Vec::new();
     for (page_index, expected_count) in [2, 2, 2, 1].into_iter().enumerate() {
         let mut path = format!("/api/v1/audit-log/page?limit=2&q={marker}");
         if let Some(cursor) = &cursor {
+            if let Some(delayed) = delayed.take() {
+                delayed.commit().await.unwrap();
+            }
             sqlx::query(
                 "INSERT INTO audit_log (action, resource_type, actor, created_at)
                  VALUES ('audit.cursor', 'fixture', $1, TIMESTAMPTZ '2025-01-01')",
@@ -9279,7 +9339,13 @@ async fn audit_cursor_continues_through_original_rows_during_repeated_writes() {
         let body = response_json(page).await;
         if page_index == 0 {
             assert_eq!(body["total"], 7);
-            assert!(body["actions"].as_array().unwrap().iter().any(|action| action == "audit.cursor"));
+            assert!(
+                body["actions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|action| action == "audit.cursor")
+            );
         } else {
             assert!(body.get("total").is_none());
             assert!(body.get("actions").is_none());
@@ -9293,6 +9359,19 @@ async fn audit_cursor_continues_through_original_rows_during_repeated_writes() {
         );
         cursor = body["next_cursor"].as_str().map(str::to_owned);
         assert_eq!(cursor.is_some(), page_index < 3);
+        if page_index == 0 {
+            let (_, rest) = cursor.as_deref().unwrap().split_once(':').unwrap();
+            let stale = app
+                .clone()
+                .oneshot(
+                    Request::get(format!("/api/v1/audit-log/page?limit=2&q={marker}&cursor=1:{rest}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(stale.status(), StatusCode::BAD_REQUEST);
+        }
     }
     assert_eq!(
         actors,
@@ -9310,7 +9389,7 @@ async fn audit_cursor_continues_through_original_rows_during_repeated_writes() {
         .await
         .unwrap();
     assert_eq!(refreshed.status(), StatusCode::OK);
-    assert_eq!(response_json(refreshed).await["total"], 10);
+    assert_eq!(response_json(refreshed).await["total"], 11);
 }
 
 #[tokio::test]

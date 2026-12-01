@@ -32,7 +32,7 @@ pub(crate) struct AuditLogParams {
     #[param(default = 0, minimum = 0, maximum = 2147483647)]
     offset: Option<i64>,
     /// Opaque continuation from an earlier page. Mutually exclusive with offset.
-    #[param(max_length = 64)]
+    #[param(max_length = 6000)]
     cursor: Option<String>,
     /// Optional exact action filter.
     #[param(nullable = true, max_length = 128)]
@@ -68,9 +68,6 @@ impl AuditLogParams {
         let cursor = self
             .cursor
             .map(|value| {
-                if value.len() > 64 {
-                    return Err(ApiError::bad_request("invalid audit cursor"));
-                }
                 value
                     .parse()
                     .map_err(|_| ApiError::bad_request("invalid audit cursor"))
@@ -124,7 +121,8 @@ pub(crate) async fn list_audit_log_page(
         params.cursor,
     )
     .await
-    .map_err(ApiError::internal)?;
+    .map_err(ApiError::internal)?
+    .ok_or_else(|| ApiError::bad_request("audit cursor belongs to an earlier database session"))?;
     Ok(Json(page))
 }
 
@@ -149,6 +147,25 @@ mod tests {
         assert_eq!(params.action.as_deref(), Some("auth.login_failed"));
         assert_eq!(params.query.as_deref(), Some(r"actor_%\name"));
     }
+    #[test]
+    fn audit_log_cursor_accepts_a_postgres_snapshot() {
+        let value = "1:0:5:AAAAAAAAAAAAAAAMAAAAAAAAAA0";
+        assert!(AuditLogParams {
+            cursor: Some(value.into()),
+            ..Default::default()
+        }
+        .normalize()
+        .unwrap()
+        .cursor
+        .is_some());
+        assert!(AuditLogParams {
+            cursor: Some(format!("{value}A")),
+            ..Default::default()
+        }
+        .normalize()
+        .is_err());
+    }
+
     #[test]
     fn audit_log_params_reject_invalid_bounds() {
         assert!(
