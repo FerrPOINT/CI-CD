@@ -1,11 +1,11 @@
 //! PostgreSQL reads and writes for the Forge audit log.
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
-#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
+#[derive(Debug, Deserialize, Serialize, FromRow, utoipa::ToSchema)]
 pub struct AuditEvent {
     pub id: i64,
     pub action: String,
@@ -40,69 +40,40 @@ pub async fn page(
     query: Option<&str>,
 ) -> Result<AuditLogPage, sqlx::Error> {
     let pattern = query.map(crate::literal_search_pattern);
-    let search_pattern = pattern.as_deref();
-    let (items, total, actions) = tokio::try_join!(
-        audit_log_items(pool, limit, offset, action, search_pattern),
-        audit_log_count(pool, action, search_pattern),
-        audit_log_actions(pool),
-    )?;
+    let (items, total, actions) =
+        sqlx::query_as::<_, (sqlx::types::Json<Vec<AuditEvent>>, i64, Vec<String>)>(
+            r#"WITH matching AS NOT MATERIALIZED (
+                   SELECT id, action, resource_type, resource_id, actor, created_at
+                   FROM audit_log
+                   WHERE ($1::text IS NULL OR action = $1)
+                     AND ($2::text IS NULL
+                       OR action ILIKE $2 ESCAPE '\'
+                       OR resource_type ILIKE $2 ESCAPE '\'
+                       OR COALESCE(actor, '') ILIKE $2 ESCAPE '\'
+                       OR COALESCE(resource_id::text, '') ILIKE $2 ESCAPE '\')
+               ), page AS (
+                   SELECT * FROM matching ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4
+               )
+               SELECT COALESCE(
+                          (SELECT jsonb_agg(page ORDER BY created_at DESC, id DESC) FROM page),
+                          '[]'::jsonb
+                      ),
+                      (SELECT count(*) FROM matching),
+                      ARRAY(SELECT DISTINCT action FROM audit_log ORDER BY action)"#,
+        )
+        .bind(action)
+        .bind(pattern.as_deref())
+        .bind(i64::from(limit))
+        .bind(i64::from(offset))
+        .fetch_one(pool)
+        .await?;
     Ok(AuditLogPage {
-        items,
+        items: items.0,
         total,
         limit,
         offset: i64::from(offset),
         actions,
     })
-}
-
-const FILTER: &str = "WHERE ($1::text IS NULL OR action = $1) \
-           AND ($2::text IS NULL \
-             OR action ILIKE $2 ESCAPE '\\' \
-             OR resource_type ILIKE $2 ESCAPE '\\' \
-             OR COALESCE(actor, '') ILIKE $2 ESCAPE '\\' \
-             OR COALESCE(resource_id::text, '') ILIKE $2 ESCAPE '\\')";
-
-async fn audit_log_items(
-    db: &PgPool,
-    limit: u32,
-    offset: u32,
-    action: Option<&str>,
-    search_pattern: Option<&str>,
-) -> Result<Vec<AuditEvent>, sqlx::Error> {
-    sqlx::query_as::<_, AuditEvent>(&format!(
-        "SELECT id, action, resource_type, resource_id, actor, created_at \
-         FROM audit_log \
-         {FILTER} \
-         ORDER BY created_at DESC, id DESC \
-         LIMIT $3 OFFSET $4"
-    ))
-    .bind(action)
-    .bind(search_pattern)
-    .bind(i64::from(limit))
-    .bind(i64::from(offset))
-    .fetch_all(db)
-    .await
-}
-
-async fn audit_log_count(
-    db: &PgPool,
-    action: Option<&str>,
-    search_pattern: Option<&str>,
-) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(&format!(
-        "SELECT count(*)::bigint FROM audit_log \
-         {FILTER}"
-    ))
-    .bind(action)
-    .bind(search_pattern)
-    .fetch_one(db)
-    .await
-}
-
-async fn audit_log_actions(db: &PgPool) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar("SELECT DISTINCT action FROM audit_log ORDER BY action")
-        .fetch_all(db)
-        .await
 }
 
 pub async fn append<'e, E>(
