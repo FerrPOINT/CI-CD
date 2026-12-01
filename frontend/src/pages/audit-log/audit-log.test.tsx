@@ -64,6 +64,7 @@ function auditResult(
       limit: 20,
       offset,
       actions: ["auth.login_failed", "auth.login_success"],
+      next_cursor: null,
     },
     isLoading: false,
     isFetching: false,

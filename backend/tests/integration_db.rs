@@ -9242,6 +9242,72 @@ async fn project_dispatch_limit_defers_work_beyond_cap() {
 }
 
 #[tokio::test]
+async fn audit_cursor_continues_through_original_rows_during_repeated_writes() {
+    let pool = test_pool().await;
+    let marker = format!("audit-cursor-{}", Uuid::new_v4().simple());
+    sqlx::query(
+        "INSERT INTO audit_log (action, resource_type, actor, created_at)
+         SELECT 'audit.cursor', 'fixture', $1 || '-' || n, TIMESTAMPTZ '2026-01-01'
+         FROM generate_series(1, 7) AS n ORDER BY n",
+    )
+    .bind(&marker)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = authenticated_app(pool.clone()).await;
+    let mut cursor = None::<String>;
+    let mut actors = Vec::new();
+    for (page_index, expected_count) in [2, 2, 2, 1].into_iter().enumerate() {
+        let mut path = format!("/api/v1/audit-log/page?limit=2&q={marker}");
+        if let Some(cursor) = &cursor {
+            sqlx::query(
+                "INSERT INTO audit_log (action, resource_type, actor, created_at)
+                 VALUES ('audit.cursor', 'fixture', $1, TIMESTAMPTZ '2025-01-01')",
+            )
+            .bind(format!("{marker}-new-{page_index}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+            path.push_str(&format!("&cursor={cursor}"));
+        }
+        let page = app
+            .clone()
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+        let body = response_json(page).await;
+        assert_eq!(body["total"], 7);
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(items.len(), expected_count);
+        actors.extend(
+            items
+                .iter()
+                .map(|event| event["actor"].as_str().unwrap().to_owned()),
+        );
+        cursor = body["next_cursor"].as_str().map(str::to_owned);
+        assert_eq!(cursor.is_some(), page_index < 3);
+    }
+    assert_eq!(
+        actors,
+        (1..=7)
+            .rev()
+            .map(|n| format!("{marker}-{n}"))
+            .collect::<Vec<_>>(),
+    );
+    let refreshed = app
+        .oneshot(
+            Request::get(format!("/api/v1/audit-log/page?limit=2&q={marker}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(refreshed.status(), StatusCode::OK);
+    assert_eq!(response_json(refreshed).await["total"], 10);
+}
+
+#[tokio::test]
 async fn audit_log_page_reads_beyond_legacy_limit_and_applies_filters() {
     let pool = test_pool().await;
     let marker = format!("audit-page-{}", Uuid::new_v4().simple());

@@ -63,9 +63,9 @@ export function AuditLogPage() {
     anchor,
     rowHeight: 62,
     measureRows: true,
-    restartOnTotalChange: true,
-    load: (limit, offset, signal) =>
-      listAuditLog({ limit, offset, action, q: query }, signal),
+    selectNextCursor: (page) => page.next_cursor,
+    load: (limit, offset, signal, cursor) =>
+      listAuditLog({ limit, offset, action, q: query, ...(cursor ? { cursor } : {}) }, signal),
     onOffsetChange: changeOffset,
   });
   const actions = audit.first?.actions ?? [];

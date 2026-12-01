@@ -7,19 +7,26 @@ import { useOffsetResults } from "./offset-results";
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("restarts mobile audit pagination when events are written between pages", async () => {
+it("continues the same mobile audit view when events are written before every scroll", async () => {
   vi.stubGlobal("matchMedia", () => ({
     matches: true,
     addEventListener: vi.fn(),
     removeEventListener: vi.fn(),
   }));
-  const original = Array.from({ length: 21 }, (_, index) => ({ id: 21 - index }));
-  const added = Array.from({ length: 21 }, (_, index) => ({ id: 42 - index }));
-  let rows = original;
-  const load = vi.fn(async (limit: number, offset: number) => ({
-    items: rows.slice(offset, offset + limit),
-    total: rows.length,
-  }));
+  const original = Array.from({ length: 65 }, (_, index) => ({ id: 65 - index }));
+  const rows = [...original];
+  const load = vi.fn(async (limit: number, offset: number, signal: AbortSignal, cursor?: string) => {
+    signal.throwIfAborted();
+    const [through, before] = cursor?.split(":").map(Number) ?? [rows[0].id, Infinity];
+    const matching = rows.filter(({ id }) => id <= through);
+    const earlier = matching.filter(({ id }) => id < before);
+    const items = earlier.slice(offset, offset + limit);
+    return {
+      items,
+      total: matching.length,
+      next_cursor: offset + limit < earlier.length ? `${through}:${items.at(-1)!.id}` : null,
+    };
+  });
   const client = new QueryClient();
   const { result } = renderHook(
     () =>
@@ -28,7 +35,7 @@ it("restarts mobile audit pagination when events are written between pages", asy
         anchor: 0,
         rowHeight: 62,
         load,
-        restartOnTotalChange: true,
+        selectNextCursor: (page) => page.next_cursor,
         onOffsetChange: vi.fn(),
       }),
     {
@@ -43,18 +50,21 @@ it("restarts mobile audit pagination when events are written between pages", asy
   expect(result.current.items).toEqual(original.slice(0, size));
   expect(result.current.navigation).toMatchObject({ mobile: true, hasNext: true });
 
-  rows = [...added, ...original];
-  act(() => result.current.navigation.loadMore());
-  await waitFor(() => expect(result.current.items).toEqual(rows.slice(0, size)));
-
-  const offsets = [0, size, 0];
-  for (let offset = size; offset < rows.length; offset += size) {
-    offsets.push(offset);
+  const cursors: (string | undefined)[] = [undefined];
+  for (let start = size; start < original.length; start += size) {
+    cursors.push(`${original[0].id}:${original[start - 1].id}`);
+    rows.unshift({ id: rows[0].id + 1 });
     act(() => result.current.navigation.loadMore());
-    await waitFor(() => expect(result.current.items).toEqual(rows.slice(0, offset + size)));
+    await waitFor(() => expect(result.current.items).toEqual(original.slice(0, start + size)));
   }
   expect(result.current.navigation).toMatchObject({ mobile: true, hasNext: false });
-  expect(load.mock.calls.map(([, offset]) => offset)).toEqual(offsets);
+  expect(load.mock.calls.map(([, offset, , cursor]) => [offset, cursor])).toEqual(
+    cursors.map((cursor) => [0, cursor]),
+  );
+  expect(result.current.total).toBe(original.length);
+
+  act(() => result.current.retry());
+  await waitFor(() => expect(result.current.items[0]).toEqual(rows[0]));
 });
 
 it("keeps loaded records and waits for an explicit retry after a failed mobile page", async () => {
