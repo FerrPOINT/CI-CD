@@ -4,7 +4,6 @@ import { api } from '@/api/client'
 import { sessionRevision } from '@/api/auth'
 import type { components } from '@/api/schema'
 
-type JobAttempt = components['schemas']['JobAttempt']
 type JobLog = components['schemas']['JobLog']
 type JobLogPage = components['schemas']['JobLogPage']
 type JobLogPageCursor = { after: number } | { before: number }

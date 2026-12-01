@@ -1,17 +1,15 @@
 import {
-  ActionGroup, AdaptivePageNavigation, AutocompleteInput, Badge, Button, Card, CardContent,
+  ActionGroup, AdaptivePageNavigation, AutocompleteInput, Badge, Button,
   Checkbox, ConfirmDialog, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle,
-  EmptyState, FormField, Input, Label, LoadingState, Notice, Prose, ResourceList,
-  ResourceListButton, ResourceListDescription, ResourceListRow, ResourceListTitle,
-  ResourceStateView, Textarea, toast,
+  FormField, Input, Label, Notice, Prose, ResourceList, ResourceListRow, ResourceListTitle,
+  Textarea, toast,
 } from "@pdlc/ui/ui";
 import { useDebouncedValue } from "@pdlc/ui/lib";
-import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Package, Pencil, Plus, Tag, Trash2 } from "lucide-react";
 import { ApiError } from "@/api/client";
-import { listRepositoryTags, useRepositoryTags } from "@/api/hooks";
+import { useRepositoryTags } from "@/api/hooks";
 import { formatDate } from "@/shared/lib/format";
 import { QueryState } from "@/shared/ui/query-state";
 import { useDeleteRelease, useReleasePages, useSaveRelease, type Release } from "./releases-query";

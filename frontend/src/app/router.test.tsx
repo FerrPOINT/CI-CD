@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ThemeProvider } from "@pdlc/ui/lib";
 import { appRoutes } from "./router";
 import { acceptSso, clearSession, currentSession } from "@/api/auth";
-import type { WebhookPage } from "@/api/types";
 import { ssoConfig } from "@/shared/auth/auth-provider";
 import { browserToken } from "@/test/application-access";
 

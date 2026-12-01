@@ -1,7 +1,7 @@
 import type { components } from './schema'
 import { transportViewSelection } from '@pdlc/ui/lib'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 import { useOffsetResults } from '@/shared/lib/offset-results'
 import { sessionRevision } from './auth'
 import { api, apiRetry, authenticatedFetch } from './client'
@@ -12,7 +12,6 @@ import type {
 
   ApiToken,
   Artifact,
-  AuditLogPage,
   Comparison,
   CreateApiTokenInput,
   CreatedApiToken,
@@ -27,7 +26,6 @@ import type {
   OutboxDeliveryDetail,
   PipelineDetail,
   Project,
-  ProjectReport,
   RequeuedOutboxDelivery,
   Repository,
   ResourcePage,

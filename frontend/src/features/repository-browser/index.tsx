@@ -56,7 +56,6 @@ import {
 
 import { useOffsetResults } from "@/shared/lib/offset-results";
 import { QueryState } from "@/shared/ui/query-state";
-import { ApiError } from "@/api/client";
 import { formatBytes, useDebouncedValue } from "@pdlc/ui/lib";
 import type { RepositoryRef } from "@/api/types";
 import { formatDate } from "@/shared/lib/format";

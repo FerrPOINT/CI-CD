@@ -1,13 +1,11 @@
 import {
-  AdaptivePageNavigation, Badge, Button, CodeBlock, ConfirmDialog, Disclosure, EmptyState, Input,
-  LoadingState, Notice, ResourceListDescription, SearchInput, SearchableSelect, toast,
+  Button, CodeBlock, Disclosure, EmptyState, Input, Notice, SearchInput, SearchableSelect, toast,
 } from "@pdlc/ui/ui";
 import { useDebouncedValue, useScrollViewport } from "@pdlc/ui/lib";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowDownToLine, History, RotateCcw, Terminal } from "lucide-react";
+import { ArrowDownToLine, History, RotateCcw } from "lucide-react";
 import { useAppendLog, useJobAttempts, useJobLogPages } from "./queries";
-import { useOffsetResults } from "@/shared/lib/offset-results";
 import type { JobAttempt } from "@/api/types";
 
 export function JobLogPanel({
