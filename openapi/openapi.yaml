@@ -301,6 +301,13 @@ paths:
           default: 0
           maximum: 2147483647
           minimum: 0
+      - name: cursor
+        in: query
+        description: Opaque continuation from an earlier page. Mutually exclusive with offset.
+        required: false
+        schema:
+          type: string
+          maxLength: 64
       - name: action
         in: query
         description: Optional exact action filter.
@@ -7787,6 +7794,7 @@ components:
       - limit
       - offset
       - actions
+      - next_cursor
       properties:
         actions:
           type: array
@@ -7801,6 +7809,11 @@ components:
           format: int32
           maximum: 200
           minimum: 1
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Opaque continuation for reading older events in this view.
         offset:
           type: integer
           format: int64
