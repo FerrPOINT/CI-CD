@@ -41,6 +41,7 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("@/shared/auth/auth-provider", () => ({
+  ssoConfig: { issuer: "https://auth.forge.test" },
   useAuth: () => ({
     status: "authenticated",
     session: authState.session,
@@ -94,6 +95,11 @@ beforeEach(() => {
   authState.logout.mockReset();
   authState.logout.mockResolvedValue(undefined);
   authState.session.username = "admin";
+  vi.stubGlobal("fetch", vi.fn(async (url: URL | string) =>
+    String(url) === "https://auth.forge.test/auth/v2/account/presentation"
+      ? Response.json({ display_name: authState.session.username, avatar_png: null })
+      : new Response(null, { status: 404 }),
+  ));
 });
 
 afterEach(() => {
@@ -187,7 +193,7 @@ describe("AppShell navigation", () => {
     await waitFor(() => expect(trigger).toHaveFocus());
   });
 
-  it("[REQ-AUTH-001] exposes the current user once in the account menu and signs out", () => {
+  it("[REQ-AUTH-001] exposes the current user once in the account menu and signs out", async () => {
     renderShell();
     expect(screen.queryByText("admin")).not.toBeInTheDocument();
     fireEvent.keyDown(
@@ -198,7 +204,7 @@ describe("AppShell navigation", () => {
     );
     const menu = screen.getByRole("menu", { hidden: true });
     expect(menu).toHaveAttribute("data-state", "open");
-    expect(within(menu).getAllByText("admin")).toHaveLength(1);
+    expect(await within(menu).findAllByText("admin")).toHaveLength(1);
     fireEvent.click(
       within(menu).getByRole("menuitem", { name: "Выйти" }),
     );
@@ -285,7 +291,7 @@ describe("AppShell navigation", () => {
     expect(workspaceRequest.mock.calls.some(([path]) => path.startsWith("/workspace-spaces?"))).toBe(false);
   });
 
-  it("keeps a long identity outside header layout and closes the account menu with Escape", () => {
+  it("keeps a long identity outside header layout and closes the account menu with Escape", async () => {
     authState.session.username =
       "long-account-name-that-must-not-expand-the-platform-header@example.test";
     renderShell();
@@ -296,7 +302,7 @@ describe("AppShell navigation", () => {
       },
     );
     expect(
-      within(screen.getByRole("menu", { hidden: true })).getByText(
+      await within(screen.getByRole("menu", { hidden: true })).findByText(
         authState.session.username,
       ),
     ).toBeInTheDocument();
