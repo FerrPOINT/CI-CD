@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { useAuth } from "@/shared/auth/auth-provider";
+import { ssoConfig, useAuth } from "@/shared/auth/auth-provider";
 
 type NavigationListProps = {
   onNavigate?: () => void;
@@ -162,7 +162,11 @@ export function AppShell() {
           actions={
             <>
               {session && (
-                <AccountMenu account={{ label: username, onLogout: () => void logout() }} />
+                <AccountMenu account={{
+                  label: username,
+                  onLogout: () => void logout(),
+                  session: { issuer: ssoConfig.issuer, token: session.access_token },
+                }} />
               )}
             </>
           }
