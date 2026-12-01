@@ -7773,6 +7773,10 @@ components:
           type:
           - string
           - 'null'
+        actor_avatar_subject:
+          type:
+          - string
+          - 'null'
         created_at:
           type: string
           format: date-time
@@ -10988,6 +10992,10 @@ components:
           format: date-time
         created_by:
           type: string
+        creator_avatar_subject:
+          type:
+          - string
+          - 'null'
         description:
           type: string
         id:
@@ -12028,6 +12036,10 @@ components:
                 format: date-time
               created_by:
                 type: string
+              creator_avatar_subject:
+                type:
+                - string
+                - 'null'
               description:
                 type: string
               id:

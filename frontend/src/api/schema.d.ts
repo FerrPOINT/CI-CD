@@ -2811,6 +2811,7 @@ export interface components {
         AuditEvent: {
             action: string;
             actor?: string | null;
+            actor_avatar_subject?: string | null;
             /** Format: date-time */
             created_at: string;
             /** Format: int64 */
@@ -4086,6 +4087,7 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             created_by: string;
+            creator_avatar_subject?: string | null;
             description: string;
             /** Format: uuid */
             id: string;
@@ -4501,6 +4503,7 @@ export interface components {
                 /** Format: date-time */
                 created_at: string;
                 created_by: string;
+                creator_avatar_subject?: string | null;
                 description: string;
                 /** Format: uuid */
                 id: string;

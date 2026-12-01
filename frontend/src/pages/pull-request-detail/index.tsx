@@ -5,7 +5,7 @@ import {
   ResourceStateView,
   NamespaceLink as Link,
   Button,
-  InitialsAvatar as UserAvatar,
+  UserAvatar,
   TextLink,
 } from "@pdlc/ui/ui";
 import {
@@ -282,7 +282,10 @@ export function PullRequestDetailPage() {
                   </InlineCode>
                 </DescriptionItem>
                 <DescriptionItem layout="inline" label={t("pulls.createdBy")}>
-                  <UserAvatar name={pr.created_by} size="sm" withName />
+                  <span className="inline-flex items-center gap-1">
+                    <UserAvatar name={pr.created_by} userId={pr.creator_avatar_subject} />
+                    {pr.created_by}
+                  </span>
                 </DescriptionItem>
                 <DescriptionItem layout="inline" label={t("pulls.createdAt")}>
                   {formatDate(pr.created_at, i18n.language)}

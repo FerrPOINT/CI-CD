@@ -689,6 +689,8 @@ pub struct PullRequest {
     pub target_branch: String,
     pub status: String,
     pub created_by: String,
+    #[sqlx(default)]
+    pub creator_avatar_subject: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub merged_at: Option<DateTime<Utc>>,
@@ -820,7 +822,10 @@ pub(crate) async fn page_for_repository(
     read_resource_page(
         pool,
         filter,
-        &format!("SELECT id, repository_id, repository_name, number, title, description, source_branch, target_branch, status, created_by, created_at, updated_at, merged_at, merge_commit_sha, primary_tracker_instance_id, primary_task_id {filter} ORDER BY number DESC"),
+        &format!("SELECT id, repository_id, repository_name, number, title, description, source_branch, target_branch, status, created_by, created_at, updated_at, merged_at, merge_commit_sha, primary_tracker_instance_id, primary_task_id,
+               (SELECT avatar.subject FROM forge_identity_alias('username', created_by) avatar
+                JOIN identity_legacy_issuer issuer ON issuer.issuer=avatar.issuer
+                WHERE NOT avatar.unresolved) AS creator_avatar_subject {filter} ORDER BY number DESC"),
         resource_arguments!(repo, params.status.as_deref(), params.search.as_deref()),
         i64::from(params.limit),
         i64::from(params.offset),
@@ -855,7 +860,10 @@ pub(crate) async fn get_for_repository(
     number: i32,
 ) -> Result<PullRequest, ApiError> {
     let pr = sqlx::query_as::<_, PullRequest>(
-        "SELECT id, repository_id, repository_name, number, title, description, source_branch, target_branch, status, created_by, created_at, updated_at, merged_at, merge_commit_sha, primary_tracker_instance_id, primary_task_id \
+        "SELECT id, repository_id, repository_name, number, title, description, source_branch, target_branch, status, created_by, created_at, updated_at, merged_at, merge_commit_sha, primary_tracker_instance_id, primary_task_id,
+                (SELECT avatar.subject FROM forge_identity_alias('username', created_by) avatar
+                 JOIN identity_legacy_issuer issuer ON issuer.issuer=avatar.issuer
+                 WHERE NOT avatar.unresolved) AS creator_avatar_subject \
          FROM pull_requests WHERE repository_name = $1 AND number = $2",
     )
     .bind(&repo)

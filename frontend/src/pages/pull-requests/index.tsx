@@ -15,7 +15,7 @@ import {
   ResourceList,
   ResourceListRow,
   toast,
-  InitialsAvatar as UserAvatar,
+  UserAvatar,
   Button,
   Input,
   Label,
@@ -328,7 +328,7 @@ function PullRequestRow({
               <span aria-hidden>→</span>
               <code className="break-all">{pullRequest.target_branch}</code>
               <span className="inline-flex items-center gap-1">
-                <UserAvatar name={pullRequest.created_by} size="xs" />
+                <UserAvatar name={pullRequest.created_by} userId={pullRequest.creator_avatar_subject} />
                 {pullRequest.created_by || t("pulls.unknownAuthor")}
               </span>
               <time dateTime={pullRequest.created_at}>

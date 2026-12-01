@@ -17,6 +17,7 @@ pub struct AuditEvent {
     pub resource_type: String,
     pub resource_id: Option<Uuid>,
     pub actor: Option<String>,
+    pub actor_avatar_subject: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -117,10 +118,24 @@ impl Encode<'_, Postgres> for AuditSnapshot {
     }
 }
 
+// Typed references can also include the affected user. Match the exact actor value.
+const ACTOR_AVATAR_SUBJECT: &str = "(
+    SELECT CASE WHEN count(DISTINCT avatar.subject) = 1 THEN min(avatar.subject) END
+    FROM identity_legacy_aliases avatar
+    JOIN identity_legacy_issuer issuer ON issuer.issuer = avatar.issuer
+    WHERE avatar.alias = actor AND avatar.disposition = 'identity'
+      AND ((identity_refs IS NULL AND avatar.kind = 'legacy_actor')
+        OR (avatar.kind IN ('local_user_id', 'local_principal_id')
+          AND identity_refs @> jsonb_build_array(jsonb_build_object('kind', avatar.kind, 'alias', actor))))
+) AS actor_avatar_subject";
+
 pub async fn recent(pool: &PgPool) -> Result<Vec<AuditEvent>, sqlx::Error> {
-    sqlx::query_as("SELECT id, action, resource_type, resource_id, actor, created_at FROM audit_log ORDER BY created_at DESC LIMIT 200")
-        .fetch_all(pool)
-        .await
+    sqlx::query_as(&format!(
+        "SELECT id, action, resource_type, resource_id, actor, created_at, {ACTOR_AVATAR_SUBJECT}
+         FROM audit_log ORDER BY created_at DESC LIMIT 200"
+    ))
+    .fetch_all(pool)
+    .await
 }
 
 pub async fn page(
@@ -140,8 +155,9 @@ pub async fn page(
             Option<Vec<u8>>,
             DateTime<Utc>,
         )>(
-            r#"WITH matching AS NOT MATERIALIZED (
-                   SELECT id, action, resource_type, resource_id, actor, created_at
+            &format!(
+                r#"WITH matching AS NOT MATERIALIZED (
+                   SELECT id, action, resource_type, resource_id, actor, created_at, identity_refs
                    FROM audit_log
                    WHERE ($5::pg_snapshot IS NULL OR (
                        $8::timestamptz = pg_postmaster_start_time()
@@ -154,7 +170,8 @@ pub async fn page(
                        OR COALESCE(actor, '') ILIKE $2 ESCAPE '\'
                        OR COALESCE(resource_id::text, '') ILIKE $2 ESCAPE '\')
                ), page AS (
-                   SELECT * FROM matching
+                   SELECT id, action, resource_type, resource_id, actor, created_at, {ACTOR_AVATAR_SUBJECT}
+                   FROM matching
                    WHERE ($6::timestamptz IS NULL OR (created_at, id) < ($6, $7::bigint))
                    ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4
                )
@@ -167,7 +184,8 @@ pub async fn page(
                           SELECT DISTINCT action FROM audit_log ORDER BY action
                       ) END,
                       CASE WHEN $5::pg_snapshot IS NULL THEN pg_snapshot_send(pg_current_snapshot()) END,
-                      pg_postmaster_start_time()"#,
+                      pg_postmaster_start_time()"#
+            ),
         )
         .bind(action)
         .bind(pattern.as_deref())
