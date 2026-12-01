@@ -19,12 +19,18 @@ pub struct AuditEvent {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AuditLogPage {
     pub items: Vec<AuditEvent>,
-    pub total: i64,
+    /// Exact match count, returned when no continuation cursor was supplied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = i64)]
+    pub total: Option<i64>,
     #[schema(minimum = 1, maximum = 200)]
     pub limit: u32,
     #[schema(minimum = 0, maximum = 2147483647)]
     pub offset: i64,
-    pub actions: Vec<String>,
+    /// Available action filters, returned when no continuation cursor was supplied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Vec<String>)]
+    pub actions: Option<Vec<String>>,
     /// Opaque continuation for reading older events in this view.
     #[schema(required = true)]
     pub next_cursor: Option<String>,
@@ -74,7 +80,12 @@ pub async fn page(
 ) -> Result<AuditLogPage, sqlx::Error> {
     let pattern = query.map(crate::literal_search_pattern);
     let (mut items, total, actions, through_id) =
-        sqlx::query_as::<_, (sqlx::types::Json<Vec<AuditEvent>>, i64, Vec<String>, Option<i64>)>(
+        sqlx::query_as::<_, (
+            sqlx::types::Json<Vec<AuditEvent>>,
+            Option<i64>,
+            Option<Vec<String>>,
+            Option<i64>,
+        )>(
             r#"WITH boundary AS (
                    SELECT COALESCE($5::bigint, (SELECT max(id) FROM audit_log)) AS through_id
                ), matching AS NOT MATERIALIZED (
@@ -96,9 +107,11 @@ pub async fn page(
                           (SELECT jsonb_agg(page ORDER BY created_at DESC, id DESC) FROM page),
                           '[]'::jsonb
                       ),
-                      (SELECT count(*) FROM matching),
-                      ARRAY(SELECT DISTINCT action FROM audit_log
-                            WHERE id <= (SELECT through_id FROM boundary) ORDER BY action),
+                      CASE WHEN $5::bigint IS NULL THEN (SELECT count(*) FROM matching) END,
+                      CASE WHEN $5::bigint IS NULL THEN ARRAY(
+                          SELECT DISTINCT action FROM audit_log
+                          WHERE id <= (SELECT through_id FROM boundary) ORDER BY action
+                      ) END,
                       (SELECT through_id FROM boundary)"#,
         )
         .bind(action)

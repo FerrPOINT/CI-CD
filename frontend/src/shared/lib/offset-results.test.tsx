@@ -1,11 +1,15 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { type PropsWithChildren } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
 import { useOffsetResults } from "./offset-results";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  focusManager.setFocused(undefined);
+  onlineManager.setOnline(true);
+  vi.unstubAllGlobals();
+});
 
 it("continues the same mobile audit view when events are written before every scroll", async () => {
   vi.stubGlobal("matchMedia", () => ({
@@ -23,7 +27,7 @@ it("continues the same mobile audit view when events are written before every sc
     const items = earlier.slice(offset, offset + limit);
     return {
       items,
-      total: matching.length,
+      ...(!cursor && { total: matching.length }),
       next_cursor: offset + limit < earlier.length ? `${through}:${items.at(-1)!.id}` : null,
     };
   });
@@ -62,6 +66,19 @@ it("continues the same mobile audit view when events are written before every sc
     cursors.map((cursor) => [0, cursor]),
   );
   expect(result.current.total).toBe(original.length);
+
+  rows.unshift({ id: rows[0].id + 1 });
+  await act(async () => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+  });
+  expect(load).toHaveBeenCalledTimes(cursors.length);
+  await act(async () => {
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+  });
+  expect(load).toHaveBeenCalledTimes(cursors.length);
+  expect(result.current.items).toEqual(original);
 
   act(() => result.current.retry());
   await waitFor(() => expect(result.current.items[0]).toEqual(rows[0]));

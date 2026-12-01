@@ -9277,7 +9277,13 @@ async fn audit_cursor_continues_through_original_rows_during_repeated_writes() {
             .unwrap();
         assert_eq!(page.status(), StatusCode::OK);
         let body = response_json(page).await;
-        assert_eq!(body["total"], 7);
+        if page_index == 0 {
+            assert_eq!(body["total"], 7);
+            assert!(body["actions"].as_array().unwrap().iter().any(|action| action == "audit.cursor"));
+        } else {
+            assert!(body.get("total").is_none());
+            assert!(body.get("actions").is_none());
+        }
         let items = body["items"].as_array().unwrap();
         assert_eq!(items.len(), expected_count);
         actors.extend(

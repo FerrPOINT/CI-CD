@@ -7790,16 +7790,15 @@ components:
       type: object
       required:
       - items
-      - total
       - limit
       - offset
-      - actions
       - next_cursor
       properties:
         actions:
           type: array
           items:
             type: string
+          description: Available action filters, returned when no continuation cursor was supplied.
         items:
           type: array
           items:
@@ -7822,6 +7821,7 @@ components:
         total:
           type: integer
           format: int64
+          description: Exact match count, returned when no continuation cursor was supplied.
     BlobContent:
       type: object
       required:

@@ -175,11 +175,11 @@ export function AuditLogPage() {
           error={audit.error}
           errorMessage={t("auditLog.loadFailed")}
           onRetry={audit.retry}
-          isEmpty={(result) => result.total === 0 && !hasFilters}
+          isEmpty={() => audit.total === 0 && !hasFilters}
           empty={{ title: t("auditLog.empty") }}
         >
           {(result) => {
-            const firstItem = result.total === 0 ? 0 : result.offset + 1;
+            const firstItem = audit.total === 0 ? 0 : result.offset + 1;
             const lastItem = result.offset + audit.items.length;
             return (
               <section
@@ -195,7 +195,7 @@ export function AuditLogPage() {
                     {t("auditLog.shown", {
                       from: firstItem,
                       to: lastItem,
-                      total: result.total,
+                      total: audit.total,
                     })}
                   </span>
                   {audit.navigation.pending && (
@@ -209,7 +209,7 @@ export function AuditLogPage() {
                     audit.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"
                   }
                 >
-                  {result.total === 0 ? (
+                  {audit.total === 0 ? (
                     <div role="status">
                       <EmptyState message={t("auditLog.noMatches")} />
                     </div>
@@ -333,7 +333,7 @@ export function AuditLogPage() {
                   )}
                 </div>
 
-                {result.total > 0 && (
+                {audit.total > 0 && (
                   <AdaptivePageNavigation
                     className="shrink-0"
                     {...audit.navigation}

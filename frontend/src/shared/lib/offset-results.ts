@@ -60,6 +60,10 @@ export function useOffsetResults<
     queryKey: [...key, revision, mobile, mobile ? 0 : offset, mobile ? 0 : size],
     enabled: ready && enabled,
     retry: false,
+    ...(mobile && selectNextCursor && {
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    }),
     refetchInterval: isActive
       ? (query) =>
           query.state.data?.pages.some((page) => page.items.some(isActive))

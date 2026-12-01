@@ -2820,14 +2820,20 @@ export interface components {
             resource_type: string;
         };
         AuditLogPage: {
-            actions: string[];
+            /** @description Available action filters, returned when no continuation cursor was supplied. */
+            actions?: string[];
             items: components["schemas"]["AuditEvent"][];
             /** Format: int32 */
             limit: number;
+            /** @description Opaque continuation for reading older events in this view. */
+            next_cursor: string | null;
             /** Format: int64 */
             offset: number;
-            /** Format: int64 */
-            total: number;
+            /**
+             * Format: int64
+             * @description Exact match count, returned when no continuation cursor was supplied.
+             */
+            total?: number;
         };
         BlobContent: {
             binary: boolean;
@@ -5821,6 +5827,8 @@ export interface operations {
                 limit?: number | null;
                 /** @description Number of matching events to skip. */
                 offset?: number;
+                /** @description Opaque continuation from an earlier page. Mutually exclusive with offset. */
+                cursor?: string;
                 /** @description Optional exact action filter. */
                 action?: string | null;
                 /** @description Optional case-insensitive literal search across raw event fields. */
