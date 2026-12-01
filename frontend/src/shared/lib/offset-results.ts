@@ -4,7 +4,7 @@ import {
   type InfiniteData,
   type QueryKey,
 } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { alignPageOffset, countedPageBounds, usePageCapacity } from "@pdlc/ui/ui";
 import { ApiError } from "@/api/client";
 import { sessionRevision } from "@/api/auth";
@@ -52,7 +52,10 @@ export function useOffsetResults<
     { measureRows, measurementKey: JSON.stringify([key, revision]) },
   );
   const offset = alignPageOffset(anchor, size);
-  const queryKey = [...key, revision, mobile, mobile ? 0 : offset, mobile ? 0 : size];
+  const queryKey = useMemo(
+    () => [...key, revision, mobile, mobile ? 0 : offset, mobile ? 0 : size],
+    [key, revision, mobile, offset, size],
+  );
   const query = useInfiniteQuery<
     Page,
     Error,
