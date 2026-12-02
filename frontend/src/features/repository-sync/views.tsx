@@ -1,5 +1,5 @@
 import { useOffsetResults } from "@/shared/lib/offset-results";
-import { ContentSection } from "@pdlc/ui/ui";
+import { ContentSection, ListFilterPreference, type ApplyListFilters } from "@pdlc/ui/ui";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useParams, useSearchParams, type BlockerFunction } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -137,15 +137,36 @@ function syncRange({ offset, size, total }: { offset: number; size: number; tota
   return offset < total ? (offset + 1) + "–" + Math.min(offset + size, total) + " из " + total : "Нет записей";
 }
 
-export function RepositorySyncsPage({
-  groupId,
-  repositoryId,
-  malformed,
-}: {
+const syncRunStates = ["queued", "running", "stopping", "reconciling", "success", "partial", "conflict", "failed", "canceled"];
+const syncFilters = {
+  provider: (value: string) => value === "github" || value === "gitlab",
+  state: (value: string) => ["enabled", "disabled"].includes(value) || syncRunStates.includes(value),
+};
+
+type RepositorySyncListProps = {
   groupId?: string;
   repositoryId?: string;
   malformed: boolean;
-}) {
+};
+
+export function RepositorySyncsPage(props: RepositorySyncListProps) {
+  return (
+    <ListFilterPreference
+      fields={syncFilters}
+      explicit={["search", "offset"]}
+      context={JSON.stringify([props.groupId, props.repositoryId])}
+    >
+      {(applyFilters) => <RepositorySyncList {...props} applyFilters={applyFilters} />}
+    </ListFilterPreference>
+  );
+}
+
+function RepositorySyncList({
+  groupId,
+  repositoryId,
+  malformed,
+  applyFilters,
+}: RepositorySyncListProps & { applyFilters: ApplyListFilters }) {
   const [params, setParams] = useSearchParams();
   const view = useViewSearch();
   const [adding, setAdding] = useState(false);
@@ -194,7 +215,8 @@ export function RepositorySyncsPage({
     else next.delete(key);
     if (["search", "provider", "state"].includes(key)) next.delete("offset");
     if (key === "select_search") next.delete("select_offset");
-    setParams(next, { replace: key.endsWith("search") });
+    if (key === "provider" || key === "state") applyFilters(() => next);
+    else setParams(next, { replace: key.endsWith("search") });
   }
   const location = (
     id: string,
@@ -362,24 +384,25 @@ export function RepositorySyncsPage({
               { value: "", label: "Все подключения" },
               { value: "enabled", label: "Включённые" },
               { value: "disabled", label: "Отключённые" },
-              ...([
-                "queued",
-                "running",
-                "stopping",
-                "reconciling",
-                "success",
-                "partial",
-                "conflict",
-                "failed",
-                "canceled",
-              ].map((value) => ({
-                value: String(value),
+              ...syncRunStates.map((value) => ({
+                value,
                 label: String(states[value]),
-              })) ?? []),
+              })),
             ]}
           />
         </div>
       </div>
+      {(params.has("search") || params.has("provider") || params.has("state")) && (
+        <Button
+          variant="ghost"
+          onClick={() => applyFilters((next) => {
+            for (const key of ["search", "provider", "state", "offset"]) next.delete(key);
+            return next;
+          })}
+        >
+          Сбросить фильтры
+        </Button>
+      )}
       <div ref={listRef} className="flex flex-col gap-3" style={{ minHeight: listHeight }}>
       {(list.unavailable || list.refreshError) && (
         <Notice
