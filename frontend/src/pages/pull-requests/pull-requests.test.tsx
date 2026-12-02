@@ -232,9 +232,8 @@ describe("pull request workflow", () => {
       await screen.findByRole("link", { name: "#7 Change 7" }),
     ).toBeInTheDocument();
     expect(screen.getByTestId("location")).toHaveTextContent("?q=feature%2F7");
-    expect(
-      screen.queryByRole("navigation", { name: "pulls.pages" }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByText("Page 1 of 1")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "pulls.next" })).toBeDisabled();
     fireEvent.change(screen.getByRole("searchbox", { name: "pulls.search" }), {
       target: { value: "missing" },
     });
@@ -259,9 +258,8 @@ describe("pull request workflow", () => {
       expect.objectContaining({ offset: 0, status: "closed" }),
       expect.any(AbortSignal),
     );
-    expect(
-      screen.queryByRole("navigation", { name: "pulls.pages" }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByText("Page 1 of 1")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "pulls.next" })).toBeDisabled();
   });
 
   it("requires distinct, user-entered branches and closes the form only after create succeeds", async () => {

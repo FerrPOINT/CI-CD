@@ -1,5 +1,10 @@
 # API v1 Specification — Forge CI/CD
 
+В чтении пуллреквестов `creator_avatar_subject` содержит UUID Central Auth из
+подтверждённой привязки автора. В журнале `actor_avatar_subject` указывает на
+подтверждённую привязку исполнителя записи. При отсутствии привязки поле равно
+`null`, подпись сохраняется. Base читает фото по этому UUID.
+
 Human Maintainer может принять опубликованную редакцию профиля существующей
 workspace через `command:{action:"adopt_profile",catalog_target_id}` в обычном
 `POST /api/v1/development-workspaces/{id}/operations`, с исходным operation UUID

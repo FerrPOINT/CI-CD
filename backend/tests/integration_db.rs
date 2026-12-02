@@ -9393,6 +9393,64 @@ async fn audit_cursor_continues_through_original_rows_during_repeated_writes() {
 }
 
 #[tokio::test]
+async fn audit_avatar_uses_actor_binding_instead_of_affected_identity() {
+    let pool = test_pool().await;
+    let issuer = "https://identity.example.test";
+    let actor = Uuid::new_v4().to_string();
+    let target = Uuid::new_v4().to_string();
+    let actor_subject = Uuid::new_v4().to_string();
+    let target_subject = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO identity_legacy_issuer (issuer) VALUES ($1)")
+        .bind(issuer)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO identity_legacy_aliases (kind, alias, disposition, issuer, subject, assertion_reference)
+         VALUES ('local_user_id', $1, 'identity', $2, $3, 'test'),
+                ('local_user_id', $4, 'identity', $2, $5, 'test'),
+                ('legacy_actor', 'historical-actor', 'identity', $2, $3, 'test')",
+    )
+    .bind(&actor)
+    .bind(issuer)
+    .bind(&actor_subject)
+    .bind(&target)
+    .bind(&target_subject)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO audit_log (action, resource_type, actor, identity_refs)
+                 VALUES ('avatar', 'fixture', $1, $2), ('avatar', 'fixture', 'unknown-actor', $3),
+                        ('avatar', 'fixture', 'historical-actor', NULL)")
+        .bind(&actor)
+        .bind(serde_json::json!([
+            {"kind": "local_user_id", "alias": target},
+            {"kind": "local_user_id", "alias": actor},
+        ]))
+        .bind(serde_json::json!([{"kind": "local_user_id", "alias": target}]))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    use cicd_infra::audit_log::{page, recent};
+    let events = page(&pool, 20, 0, Some("avatar"), None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let recent_events = recent(&pool).await.unwrap();
+    assert_eq!(events.items.len(), 3);
+    for event in events
+        .items
+        .iter()
+        .chain(recent_events.iter().filter(|event| event.action == "avatar"))
+    {
+        let expected =
+            (event.actor.as_deref() != Some("unknown-actor")).then_some(actor_subject.as_str());
+        assert_eq!(event.actor_avatar_subject.as_deref(), expected);
+    }
+}
+
+#[tokio::test]
 async fn audit_log_page_reads_beyond_legacy_limit_and_applies_filters() {
     let pool = test_pool().await;
     let marker = format!("audit-page-{}", Uuid::new_v4().simple());

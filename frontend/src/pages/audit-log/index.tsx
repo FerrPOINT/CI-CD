@@ -13,7 +13,7 @@ import {
   AdaptivePageNavigation,
   PageHeader,
   Select,
-  InitialsAvatar as UserAvatar,
+  UserAvatar,
   Button,
   Card,
   Label,
@@ -306,7 +306,7 @@ export function AuditLogPage() {
                               <TableCell className="text-text-muted" size="sm">
                                 {event.actor ? (
                                   <span className="inline-flex min-w-0 items-center gap-1.5">
-                                    <UserAvatar name={event.actor} size="xs" />
+                                    <UserAvatar name={event.actor} userId={event.actor_avatar_subject} />
                                     <span className="min-w-0 break-all">
                                       {event.actor}
                                     </span>
