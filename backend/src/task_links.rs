@@ -434,6 +434,7 @@ pub async fn evidence(
     const SCOPE: &str =
         "FROM pull_task_links l JOIN pull_requests p ON p.id=l.pull_request_id
          JOIN repository_catalog r ON r.id=l.repository_id
+         LEFT JOIN git_groups g ON g.id=r.group_id
          LEFT JOIN forge_space_catalog c ON c.group_id=r.group_id
          WHERE l.tracker_instance_id=$1 AND l.task_id=$2 AND l.registry_instance_id=$3 AND l.namespace_id=$4";
     let (count, invalid): (i64, i64) = sqlx::query_as(&format!(
@@ -450,6 +451,7 @@ pub async fn evidence(
     let rows = if offset < count {
         sqlx::query(&format!(
             "SELECT p.id,p.number,p.title,p.status,p.merge_commit_sha,l.source_commit_sha,l.repository_id,
+                    g.slug||'/'||r.slug AS repository_name,
                     c.command->>'participant_instance_id' AS participant_instance_id {SCOPE}
              ORDER BY p.created_at DESC,p.id LIMIT $5 OFFSET $6"
         ))
@@ -478,6 +480,9 @@ pub async fn evidence(
                 forge_instance_id: instance,
                 repository_id: repository,
             },
+            repository_name: row
+                .try_get("repository_name")
+                .map_err(|_| ApiError::service_unavailable("invalid_task_link_projection"))?,
             pull_request_id: row.get("id"),
             number: row.get("number"),
             title: row.get("title"),
