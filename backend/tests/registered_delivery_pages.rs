@@ -53,17 +53,17 @@ async fn registered_reader_limits_preserve_delivery_scope() {
     let first = cicd::git_host::create_repository_core(&pool, &config, "first-fixture", Some("public")).await.unwrap();
     let second = cicd::git_host::create_repository_core(&pool, &config, "second-fixture", Some("public")).await.unwrap();
     let first_pull = pull_fixture::insert(&pool, "first-fixture", 1, "First", ("topic", "main"), "closed", "fixture").await;
-    let second_pull = pull_fixture::insert(&pool, "first-fixture", 2, "Second", ("topic", "main"), "closed", "fixture").await;
     sqlx::query("UPDATE repository_catalog SET group_id=(SELECT group_id FROM repository_catalog WHERE id=$1) WHERE id=$2")
         .bind(first.id).bind(second.id).execute(&pool).await.unwrap();
+    let second_pull = pull_fixture::insert(&pool, "second-fixture", 1, "Second", ("topic", "main"), "closed", "fixture").await;
     let (space, tracker, task): (Uuid, Uuid, Uuid) = sqlx::query_as(
         "SELECT namespace_id,tracker_instance_id,task_id FROM pull_task_links WHERE pull_request_id=$1",
     ).bind(first_pull).fetch_one(&pool).await.unwrap();
     sqlx::query(
         "INSERT INTO pull_task_links(pull_request_id,repository_id,tracker_instance_id,task_id,registry_instance_id,namespace_id,source_commit_sha,task_key_snapshot,created_by_user_id)
-         SELECT $2,repository_id,tracker_instance_id,task_id,registry_instance_id,namespace_id,source_commit_sha,task_key_snapshot,created_by_user_id
+         SELECT $2,$3,tracker_instance_id,task_id,registry_instance_id,namespace_id,source_commit_sha,task_key_snapshot,created_by_user_id
          FROM pull_task_links WHERE pull_request_id=$1",
-    ).bind(first_pull).bind(second_pull).execute(&pool).await.unwrap();
+    ).bind(first_pull).bind(second_pull).bind(second.id).execute(&pool).await.unwrap();
 
     let app = cicd::api::app_with_auth_secret(Some(pool.clone()), Some("fixture-reader-secret".into()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -71,12 +71,14 @@ async fn registered_reader_limits_preserve_delivery_scope() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let http = reqwest::Client::new();
     let root = format!("{origin}/api/v2/spaces/{registry}/{space}");
+    let mut names = std::collections::HashMap::new();
     for (offset, expected) in [(0, first.id), (1, second.id)] {
         let result: SpaceRepositoryPage = http.get(format!("{root}/repositories?limit=1&offset={offset}"))
             .bearer_auth(TOKEN).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
         assert_eq!(result.space.space_id, space);
         assert_eq!(result.repositories.len(), 1);
         assert_eq!(result.repositories[0].repository_id, expected);
+        names.insert(expected, result.repositories[0].public_name.clone());
     }
     let evidence = format!("{root}/task-evidence/{tracker}/{task}");
     let mut observed = Vec::new();
@@ -87,6 +89,10 @@ async fn registered_reader_limits_preserve_delivery_scope() {
         let items: Vec<TaskPullEvidence> = serde_json::from_value(result["items"].clone()).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].space.space_id, space);
+        assert_eq!(
+            names.get(&items[0].repository.repository_id),
+            Some(&items[0].repository_name),
+        );
         observed.push(items[0].pull_request_id);
     }
     assert!(observed.contains(&first_pull) && observed.contains(&second_pull));

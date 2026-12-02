@@ -13367,6 +13367,7 @@ components:
       required:
       - space
       - repository
+      - repository_name
       - pull_request_id
       - number
       - title
@@ -13390,6 +13391,8 @@ components:
           format: uuid
         repository:
           $ref: '#/components/schemas/RepositoryRef'
+        repository_name:
+          type: string
         space:
           $ref: '#/components/schemas/SpaceRef'
         status:

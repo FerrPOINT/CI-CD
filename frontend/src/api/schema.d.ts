@@ -5057,6 +5057,7 @@ export interface components {
             /** Format: uuid */
             pull_request_id: string;
             repository: components["schemas"]["RepositoryRef"];
+            repository_name: string;
             space: components["schemas"]["SpaceRef"];
             status: string;
             title: string;
