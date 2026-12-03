@@ -2788,44 +2788,29 @@ pub(crate) async fn notification_stream(
     Path(project_id): Path<Uuid>,
 ) -> Result<
     axum::response::Sse<
-        tokio_stream::wrappers::UnboundedReceiverStream<
-            Result<axum::response::sse::Event, std::convert::Infallible>,
-        >,
+        impl futures_util::Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>,
     >,
     ApiError,
 > {
-    let pool = pool(&state)?.clone();
-    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        let mut after_created_at = Utc::now();
-        let mut after_id = Uuid::nil();
+    use axum::response::sse::{Event, KeepAlive};
+    use tokio::sync::broadcast::error::RecvError;
+
+    pool(&state)?;
+    let changes = crate::dispatch_signal::subscribe_outbox_deliveries();
+    let stream = futures_util::stream::unfold(changes, move |mut changes| async move {
         loop {
-            if sender.is_closed() {
-                return;
-            }
-            let rows = notification_events_after(&pool, project_id, after_created_at, after_id, 50)
-                .await
-                .unwrap_or_default();
-            for event in rows {
-                after_created_at = event.created_at;
-                after_id = event.id;
-                let data = serde_json::to_string(&event).unwrap_or_default();
-                if sender
-                    .send(Ok(axum::response::sse::Event::default()
-                        .event("notification")
-                        .id(event.id.to_string())
-                        .data(data)))
-                    .is_err()
-                {
-                    return;
+            match changes.recv().await {
+                Ok(Some(changed)) if changed != project_id => continue,
+                Ok(_) | Err(RecvError::Lagged(_)) => {
+                    let event = Event::default().event("notification").data("{}");
+                    return Some((Ok(event), changes));
                 }
+                Err(RecvError::Closed) => return None,
             }
-            tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
         }
     });
-    Ok(axum::response::Sse::new(
-        tokio_stream::wrappers::UnboundedReceiverStream::new(receiver),
-    ))
+    Ok(axum::response::Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(StdDuration::from_secs(20))))
 }
 
 const NOTIFICATION_EVENT_SELECT: &str = "SELECT id, event_id, subscription_id, \
@@ -2836,28 +2821,6 @@ const NOTIFICATION_EVENT_SELECT: &str = "SELECT id, event_id, subscription_id, \
             COALESCE(payload->>'status', '') AS status, \
             COALESCE(payload->>'message', '') AS message, \
             attempts, delivered_at, last_error, created_at";
-
-async fn notification_events_after(
-    pool: &PgPool,
-    project_id: Uuid,
-    after_created_at: DateTime<Utc>,
-    after_id: Uuid,
-    limit: i64,
-) -> Result<Vec<NotificationEvent>, sqlx::Error> {
-    sqlx::query_as::<_, NotificationEvent>(
-        &format!("{NOTIFICATION_EVENT_SELECT} \
-         FROM outbox_messages \
-         WHERE channel = 'notification' AND destination = $1 \
-           AND (created_at, id) > ($2, $3) \
-         ORDER BY created_at ASC, id ASC LIMIT $4"),
-    )
-    .bind(crate::outbox::notification_destination(project_id))
-    .bind(after_created_at)
-    .bind(after_id)
-    .bind(limit)
-    .fetch_all(pool)
-    .await
-}
 
 pub(crate) async fn audit(
     db: &PgPool,

@@ -255,16 +255,16 @@ describe('WebhooksPage', () => {
     expect(screen.getByTestId('location')).toHaveTextContent('events_offset=20')
   })
 
-  it('replaces desktop subscription rows using the measured server page', async () => {
+  it('replaces desktop subscription rows using the fixed server page', async () => {
     const requests: string[] = []
     renderWebhooksPage(requests, { webhookCount: 27 })
-    expect(await screen.findAllByText('https://example.invalid/hooks/23')).toHaveLength(2)
-    expect(screen.queryByText('https://example.invalid/hooks/24')).toBeNull()
+    expect(await screen.findAllByText('https://example.invalid/hooks/20')).toHaveLength(2)
+    expect(screen.queryByText('https://example.invalid/hooks/21')).toBeNull()
     fireEvent.click(within(screen.getByRole('navigation', { name: 'webhooks.title' })).getByText('2', { selector: 'button' }))
-    expect(await screen.findAllByText('https://example.invalid/hooks/24')).toHaveLength(2)
+    expect(await screen.findAllByText('https://example.invalid/hooks/21')).toHaveLength(2)
     expect(screen.queryByText(webhookUrl)).toBeNull()
-    expect(requests).toContain(`GET /api/v1/projects/${projectId}/webhooks?limit=23&offset=23`)
-    expect(screen.getByTestId('location')).toHaveTextContent('webhook_offset=23')
+    expect(requests).toContain(`GET /api/v1/projects/${projectId}/webhooks?limit=20&offset=20`)
+    expect(screen.getByTestId('location')).toHaveTextContent('webhook_offset=20')
   })
 
   it('appends mobile subscriptions when the bottom marker is reached', async () => {

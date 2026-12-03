@@ -105,7 +105,6 @@ export function CatalogRepositoryPage() {
     anchor: pullOffset,
     enabled: repo?.kind === "hosted" && repo.ready && tab === "git",
     rowHeight: 44,
-    measureRows: true,
     load: (limit, offset, signal) => {
       const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
       return api<ResourcePage<components["schemas"]["PullRequest"]>>(

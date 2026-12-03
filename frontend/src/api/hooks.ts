@@ -275,7 +275,7 @@ const PLATFORM_KEYS = {
   tokens: ['api-tokens'] as const,
 }
 
-export function browserNotificationStreamEnabled(): boolean {
+function browserNotificationStreamEnabled(): boolean {
   return typeof window !== 'undefined' && !window.navigator.userAgent.toLowerCase().includes('jsdom')
 }
 
@@ -523,50 +523,65 @@ export function useNotifications(projectId: string | undefined) {
 export function useNotificationEvents(
   projectId: string | undefined, anchor: number, onOffsetChange: (offset: number, replace?: boolean) => void,
 ) {
-  const qc = useQueryClient()
-  const streamEnabled = browserNotificationStreamEnabled()
-  const query = useOffsetResults({
+  useProjectDeliveryChanges(projectId)
+  return useOffsetResults({
     key: PLATFORM_KEYS.notificationEvents(projectId ?? ''),
     anchor,
     rowHeight: 78,
     rowLimit: 200,
-    measureRows: true,
     load: (limit, offset, signal) => {
       const params = new URLSearchParams({ limit: String(limit), offset: String(offset) })
       return api<ResourcePage<NotificationEvent>>(`/projects/${encodeURIComponent(projectId!)}/notification-events?${params}`, { signal })
     },
     enabled: Boolean(projectId),
-    refetchInterval: streamEnabled ? 10_000 : undefined,
     retainOnRefreshFailure: true,
     onOffsetChange,
   })
+}
+
+export function useProjectDeliveryChanges(projectId: string | undefined) {
+  const qc = useQueryClient()
   useEffect(() => {
     if (!projectId || !browserNotificationStreamEnabled()) return
     const streamProjectId = projectId
     const controller = new AbortController()
     let stopped = false
     let retryTimer: number | undefined
+    const refresh = () => {
+      void qc.invalidateQueries({ queryKey: PLATFORM_KEYS.notificationEvents(streamProjectId) })
+      void qc.invalidateQueries({ queryKey: ['outbox-deliveries', streamProjectId] })
+      void qc.invalidateQueries({ queryKey: ['outbox-delivery'] })
+    }
 
     async function connect() {
       while (!stopped) {
         try {
           const response = await authenticatedFetch(`/projects/${streamProjectId}/notifications/stream`, {
+            headers: { Accept: 'text/event-stream' },
             signal: controller.signal,
           })
+          if (stopped) {
+            await response.body?.cancel()
+            return
+          }
+          if (response.status === 401 || response.status === 403) return
           if (!response.ok || !response.body) throw new Error('notification stream unavailable')
+          // Read once after subscribing to cover changes before the first connection
+          // or during a disconnect. Subsequent reads follow committed changes.
+          refresh()
           const reader = response.body.getReader()
           const decoder = new TextDecoder()
           let buffer = ''
           while (!stopped) {
             const { done, value } = await reader.read()
-            if (done) break
+            if (done || stopped) break
             buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
             let frameEnd = buffer.indexOf('\n\n')
             while (frameEnd >= 0) {
               const frame = buffer.slice(0, frameEnd)
               buffer = buffer.slice(frameEnd + 2)
               if (frame.includes('event: notification')) {
-                void qc.invalidateQueries({ queryKey: PLATFORM_KEYS.notificationEvents(streamProjectId) })
+                refresh()
               }
               frameEnd = buffer.indexOf('\n\n')
             }
@@ -590,7 +605,6 @@ export function useNotificationEvents(
     }
   }, [projectId, qc])
 
-  return query
 }
 
 export function useSaveNotifications(projectId: string | undefined) {

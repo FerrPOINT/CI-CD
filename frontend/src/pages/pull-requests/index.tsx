@@ -390,7 +390,6 @@ export function PullRequestsPage() {
     anchor,
     enabled: !!repo,
     rowHeight: 78,
-    measureRows: true,
     load: (limit, offset, signal) =>
       listPullRequests(
         repo!,

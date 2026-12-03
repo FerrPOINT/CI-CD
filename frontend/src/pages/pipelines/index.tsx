@@ -56,7 +56,6 @@ export function PipelinesPage() {
     anchor,
     enabled: !!projectId,
     rowHeight: 70,
-    measureRows: true,
     load: (limit, offset, signal) =>
       listPipelines(projectId!, limit, offset, view, signal),
     isActive: (pipeline) =>

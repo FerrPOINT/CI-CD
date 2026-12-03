@@ -16,7 +16,6 @@ export function useReleasePages(
     anchor,
     onOffsetChange,
     rowHeight: 84,
-    measureRows: true,
     load: (limit, offset, signal) =>
       api<components['schemas']['ReleasePage']>(
         `/repos/${encodeURIComponent(repo)}/releases?limit=${limit}&offset=${offset}`,
