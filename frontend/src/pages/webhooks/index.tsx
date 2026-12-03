@@ -414,6 +414,7 @@ function DeliveryHistorySection() {
     enabled: !!projectId,
     rowHeight: 78,
     rowLimit: 200,
+    retainOnRefreshFailure: true,
     load: (limit, offset, signal) => listOutboxDeliveries(projectId!, {
       limit, offset,
       status: status === "all" ? undefined : status,
@@ -672,6 +673,12 @@ function DeliveryHistorySection() {
           );
         }}
       </QueryState>
+      {deliveries.refreshError && (
+        <Notice role="alert" appearance="inline" tone="warning">
+          {t("deliveries.loadFailed")}
+          <Button variant="outline" size="sm" onClick={deliveries.retry}>{t("common.retry")}</Button>
+        </Notice>
+      )}
       </div>
       {deliveries.first && deliveries.items.length > 0 && (
         <AdaptivePageNavigation

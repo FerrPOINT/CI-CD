@@ -77,7 +77,7 @@ describe('notification event stream', () => {
     ))
   })
 
-  it('refreshes current project delivery data after a committed change', async () => {
+  it('refreshes current project delivery data once for committed changes in the same batch', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
     let controller!: ReadableStreamDefaultController<Uint8Array>
@@ -94,9 +94,13 @@ describe('notification event stream', () => {
       queryKey: ['notification-events', projectId],
     }))
     invalidate.mockClear()
-    await act(async () => controller.enqueue(new TextEncoder().encode('event: notification\ndata: {}\n\n')))
+    const encoder = new TextEncoder()
+    await act(async () => controller.enqueue(encoder.encode(': keepalive\n\n')))
+    expect(invalidate).not.toHaveBeenCalled()
+    await act(async () => controller.enqueue(encoder.encode('event: notification\ndata: {}\n\nevent: notification\ndata: {}\n\n')))
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['notification-events', projectId] })
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['outbox-deliveries', projectId] })
+    expect(invalidate).toHaveBeenCalledTimes(3)
     view.unmount()
     controller.close()
   })

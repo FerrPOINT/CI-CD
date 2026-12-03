@@ -577,14 +577,16 @@ export function useProjectDeliveryChanges(projectId: string | undefined) {
             if (done || stopped) break
             buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
             let frameEnd = buffer.indexOf('\n\n')
+            let changed = false
             while (frameEnd >= 0) {
               const frame = buffer.slice(0, frameEnd)
               buffer = buffer.slice(frameEnd + 2)
               if (frame.includes('event: notification')) {
-                refresh()
+                changed = true
               }
               frameEnd = buffer.indexOf('\n\n')
             }
+            if (changed) refresh()
           }
         } catch {
           if (stopped || controller.signal.aborted) return
