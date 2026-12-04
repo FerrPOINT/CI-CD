@@ -34,6 +34,7 @@ export function useWorkspace(ref: NamespaceLocation | null, project: string | nu
   return useQuery({
     queryKey: ['workspace', ref?.registry_instance_id, ref?.namespace_id, project],
     enabled: !!ref,
+    retry: project ? false : undefined,
     queryFn: ({ signal }) => {
       const path = `/workspace-spaces/${workspaceKey(ref!)}`
       const query = project ? '?' + new URLSearchParams({ project }) : ''

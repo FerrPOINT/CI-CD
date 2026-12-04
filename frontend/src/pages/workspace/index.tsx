@@ -63,9 +63,12 @@ export function WorkspacePage() {
   if (workspace.isPending) return <LoadingState message="Загружаем пространство…" />;
   if (workspace.isError) {
     const unavailable = project && workspace.error instanceof ApiError && workspace.error.status === 404;
-    return <ErrorState message={unavailable
-      ? "Пространство недоступно в контексте этого проекта."
-      : "Пространство недоступно: " + workspace.error.message} />;
+    return <ErrorState
+      message={unavailable
+        ? "Пространство недоступно в контексте этого проекта."
+        : "Пространство недоступно: " + workspace.error.message}
+      onRetry={project && !unavailable ? () => void workspace.refetch() : undefined}
+    />;
   }
   const data = workspace.data;
   const sectionLink = (target: string) =>

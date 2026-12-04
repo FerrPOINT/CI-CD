@@ -17,7 +17,9 @@ afterEach(() => {
 
 function mount(path: string) {
   return render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={new QueryClient({
+      defaultOptions: { queries: { retry: 2, retryDelay: 0 } },
+    })}>
       <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route path="/workspaces/:registry/:namespace/*" element={<WorkspacePage />} />
