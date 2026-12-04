@@ -13,7 +13,7 @@ import {
 } from "@pdlc/ui/ui";
 
 import { ForgeViewSelection } from "./view-selection-header";
-import { transportViewSelection } from "@pdlc/ui/lib";
+import { transportViewSelection, useProjectDisclosures } from "@pdlc/ui/lib";
 import { ProjectNavigation } from "./project-navigation";
 import { NavLink, Outlet, useLocation } from "react-router";
 import {
@@ -34,6 +34,7 @@ type NavigationListProps = {
   compact?: boolean;
   utilities: ReturnType<typeof useSidebarDisclosure>;
   utilityActive: boolean;
+  projects: ReturnType<typeof useProjectDisclosures>;
 };
 
 function NavigationList({
@@ -41,6 +42,7 @@ function NavigationList({
   compact = false,
   utilities,
   utilityActive,
+  projects,
 }: NavigationListProps) {
   const { t } = useTranslation();
   const location = useLocation();
@@ -88,6 +90,7 @@ function NavigationList({
         navItems.filter((item) => canAdmin || item.to !== "/repository-syncs"),
       )}
       <ProjectNavigation
+        disclosures={projects}
         compact={compact}
         onNavigate={onNavigate}
       />
@@ -120,6 +123,7 @@ export function AppShell() {
   const utilities = useSidebarDisclosure(
     utilityActive ? location.pathname : null,
   );
+  const projects = useProjectDisclosures("forge:project-disclosures");
   const username = session?.username ?? t("navigation.profileFallback");
   const pageLayout =
     location.pathname === "/settings"
@@ -140,6 +144,7 @@ export function AppShell() {
         <NavigationList
           utilities={utilities}
           utilityActive={utilityActive}
+          projects={projects}
           compact={compact}
           onNavigate={onNavigate}
         />

@@ -28,7 +28,6 @@ import {
   withNamespaceLocation,
 } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
-import { useViewSearch } from "@pdlc/ui/lib";
 import { transportViewSelection } from "@pdlc/ui/lib";
 import { catalogErrorMessage } from "@/api/catalog-errors";
 import { useAuth } from "@/shared/auth/auth-provider";
@@ -40,15 +39,16 @@ export function WorkspaceRepositories({
   namespace,
   groupId,
   writable,
+  view,
 }: {
   namespace: NamespaceLocation;
   groupId: string;
   writable: boolean;
+  view: string;
 }) {
   const cache = useQueryClient();
   const { session } = useAuth();
   const [params, setParams] = useSearchParams();
-  const view = useViewSearch();
   const requestedOffset = Number(params.get("repository_offset"));
   const offset =
     Number.isSafeInteger(requestedOffset) && requestedOffset >= 0

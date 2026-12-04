@@ -147,6 +147,7 @@ type RepositorySyncListProps = {
   groupId?: string;
   repositoryId?: string;
   malformed: boolean;
+  projectView?: string;
 };
 
 export function RepositorySyncsPage(props: RepositorySyncListProps) {
@@ -165,10 +166,12 @@ function RepositorySyncList({
   groupId,
   repositoryId,
   malformed,
+  projectView,
   applyFilters,
 }: RepositorySyncListProps & { applyFilters: ApplyListFilters }) {
   const [params, setParams] = useSearchParams();
-  const view = useViewSearch();
+  const headerView = useViewSearch();
+  const view = projectView ?? headerView;
   const [adding, setAdding] = useState(false);
   const [selection, setSelection] = useState("");
   const [newConnection, setNewConnection] = useState(() => crypto.randomUUID());
@@ -199,6 +202,7 @@ function RepositorySyncList({
     offset: String(offsetOf(params.get("select_offset"))),
     search: params.get("select_search") ?? "",
   });
+  for (const [key, value] of new URLSearchParams(projectView)) availableQuery.set(key, value);
   if (groupId) availableQuery.set("group_id", groupId);
   const available = useQuery({
     queryKey: ["sync-available", availableQuery.toString()],

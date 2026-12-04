@@ -63,9 +63,13 @@ const records = (value: unknown) =>
 const active = (state?: string) =>
   !!state && ["queued", "running", "unknown"].includes(state);
 
-export function DevelopmentWorkspacesPage({ namespace: ref }: { namespace: NamespaceLocation }) {
+export function DevelopmentWorkspacesPage({ namespace: ref, projectView }: {
+  namespace: NamespaceLocation;
+  projectView?: string;
+}) {
   const [params, setParams] = useSearchParams();
-  const view = useViewSearch();
+  const headerView = useViewSearch();
+  const view = projectView ?? headerView;
   const selection = readViewSelection(view);
   const selectedProjects = selection.ok ? selection.selection.projects : [];
   const projects = new URLSearchParams(view).get("view_projects");

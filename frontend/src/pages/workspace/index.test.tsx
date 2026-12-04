@@ -15,6 +15,18 @@ afterEach(() => {
   vi.resetAllMocks()
 })
 
+function mount(path: string) {
+  return render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/workspaces/:registry/:namespace/*" element={<WorkspacePage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+}
+
 it.each([
   { state: 'active', writable: true },
   { state: 'archiving', writable: false },
@@ -38,15 +50,7 @@ it.each([
     if (path === repositories) return { items: [], total: 0 }
     throw new Error(`Unexpected request: ${path}`)
   })
-  render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={[`/workspaces/${registry}/${space}/repositories`]}>
-        <Routes>
-          <Route path="/workspaces/:registry/:namespace/*" element={<WorkspacePage />} />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>,
-  )
+  mount(`/workspaces/${registry}/${space}/repositories`)
 
   expect(await screen.findByText('Репозиториев пока нет.')).toBeVisible()
   expect(vi.mocked(api).mock.calls.map(([path]) => path).sort()).toEqual(
@@ -55,4 +59,42 @@ it.each([
   const add = screen.queryByRole('button', { name: 'Добавить репозиторий' })
   if (writable) expect(add).toBeEnabled()
   else expect(add).not.toBeInTheDocument()
+})
+
+it.each([true, false])('opens the project repository list only for a linked space (%s)', async (linked) => {
+  const registry = '11111111-1111-4111-8111-111111111111'
+  const space = '22222222-2222-4222-8222-222222222222'
+  const group = '33333333-3333-4333-8333-333333333333'
+  const project = registry + '/44444444-4444-4444-8444-444444444444'
+  const exactView = { view_spaces: registry + '/' + space, view_projects: project }
+  const detail = '/workspace-spaces?' + new URLSearchParams({
+    ...exactView, limit: '1', include_metrics: 'false',
+  })
+  const repositories = `/git-groups/${group}/repositories?` + new URLSearchParams({
+    limit: '8', offset: '0', search: '', ...exactView,
+  })
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === detail) return linked ? {
+      total: 1,
+      items: [{
+        registry_instance_id: registry, space_id: space, state: 'active',
+        name: 'Пространство A', slug: 'A', group_id: group, group_slug: 'group-a',
+      }],
+    } : { items: [], total: 0 }
+    if (path === repositories) return { items: [], total: 0 }
+    throw new Error(`Unexpected request: ${path}`)
+  })
+  const view = new URLSearchParams({ view_spaces: 'all', project })
+  mount(`/workspaces/${registry}/${space}/repositories?${view}`)
+
+  if (linked) {
+    expect(await screen.findByText('Репозиториев пока нет.')).toBeVisible()
+    const navigation = screen.getByRole('link', { name: 'Пайплайны' })
+    const destination = new URL(navigation.getAttribute('href')!, 'https://forge.test')
+    expect(destination.searchParams.get('view_spaces')).toBe('all')
+    expect(destination.searchParams.get('project')).toBe(project)
+  } else {
+    expect(await screen.findByText(/Пространство недоступно/)).toBeVisible()
+  }
+  expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(linked ? [detail, repositories] : [detail])
 })

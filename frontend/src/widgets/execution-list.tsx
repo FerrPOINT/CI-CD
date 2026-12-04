@@ -26,6 +26,7 @@ import type { components } from "@/api/schema";
 import { api, ApiError } from "@/api/client";
 import { useOffsetResults } from "@/shared/lib/offset-results";
 import { workspaceKey, workspacePath } from "@/api/workspaces";
+import { projectViewPath } from "@/shared/lib/project-view";
 import { executionBoundary } from "@/api/execution-filters";
 import {
   executionFilterKeys,
@@ -39,15 +40,20 @@ export function ExecutionList({
   repositoryId,
   deployment = false,
   preview = false,
+  projectView,
+  project = null,
 }: {
   namespace?: NamespaceLocation;
   repositoryId?: string;
   deployment?: boolean;
   preview?: boolean;
+  projectView?: string;
+  project?: string | null;
 }) {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
-  const view = useViewSearch();
+  const headerView = useViewSearch();
+  const view = projectView ?? headerView;
   const [filtersOpen, setFiltersOpen] = useState(false);
   const applied = readExecutionFilters(
     preview ? new URLSearchParams() : params,
@@ -175,7 +181,7 @@ export function ExecutionList({
           repositoryId
             ? `/catalog/repositories/${repositoryId}?tab=configurations`
             : namespace
-              ? workspacePath(namespace, "repositories")
+              ? projectViewPath(workspacePath(namespace, "repositories"), headerView, project)
               : "/repositories"
         }
       >

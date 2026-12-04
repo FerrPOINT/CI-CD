@@ -1,4 +1,4 @@
-import { useParams } from "react-router";
+import { useLocation, useParams } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
   Card,
@@ -16,9 +16,8 @@ import {
   Notice,
   TextLink,
 } from "@pdlc/ui/ui";
-import { transportViewSelection, withNamespaceLocation } from "@pdlc/ui/lib";
-import { useViewSearch } from "@pdlc/ui/lib";
-import { useWorkspace, workspaceKey, workspacePath, workspaceSections } from "@/api/workspaces";
+import { transportViewSelection, useViewSearch, withNamespaceLocation } from "@pdlc/ui/lib";
+import { readWorkspaceSection, useWorkspace, workspaceKey, workspacePath, workspaceSections } from "@/api/workspaces";
 import { api } from "@/api/client";
 import type { components } from "@/api/schema";
 import { useNamespaceRef } from "@/widgets/namespace-context";
@@ -27,11 +26,19 @@ import { ExecutionList } from "@/widgets/execution-list";
 import { RepositorySyncsPage } from "@/features/repository-sync";
 import { DevelopmentWorkspacesPage } from "@/features/development-workspaces";
 import { WorkspaceRepositories } from "./repositories";
+import { projectViewPath, readProjectView } from "@/shared/lib/project-view";
 export function WorkspacePage() {
-  const view = useViewSearch();
+  const { search } = useLocation();
   const { ref, malformed } = useNamespaceRef();
-  const { "*": section = "" } = useParams();
-  const project = useWorkspace(malformed ? null : ref);
+  const projectView = readProjectView(search, ref ? workspaceKey(ref) : undefined);
+  const headerView = useViewSearch();
+  const { "*": rawSection } = useParams();
+  const section = readWorkspaceSection(rawSection);
+  const project = projectView.ok ? projectView.project : null;
+  const scopedView = projectView.ok && projectView.project ? projectView.view : undefined;
+  const view = scopedView ?? headerView;
+  const valid = !malformed && projectView.ok && section !== undefined;
+  const workspace = useWorkspace(valid ? ref : null, project);
   const summary = useQuery({
     queryKey: [
       "workspace-summary",
@@ -39,7 +46,7 @@ export function WorkspacePage() {
       ref?.namespace_id,
       view,
     ],
-    enabled: section === "" && !!ref && !!project.data?.group_id,
+    enabled: valid && section === "" && !!ref && !!workspace.data?.group_id,
     queryFn: ({ signal }) =>
       api<components["schemas"]["WorkspaceSummary"]>(
         transportViewSelection(`/workspace-spaces/${workspaceKey(ref!)}/summary`, view),
@@ -51,14 +58,16 @@ export function WorkspacePage() {
         ? 3000
         : false,
   });
-  if (malformed || !ref)
-    return <ErrorState message="Некорректная ссылка на пространство." />;
-  if (project.isPending) return <LoadingState message="Загружаем пространство…" />;
-  if (project.isError)
+  if (!valid || !ref)
+    return <ErrorState message="Некорректная ссылка на раздел пространства или проекта." />;
+  if (workspace.isPending) return <LoadingState message="Загружаем пространство…" />;
+  if (workspace.isError)
     return (
-      <ErrorState message={"Пространство недоступно: " + project.error.message} />
+      <ErrorState message={"Пространство недоступно: " + workspace.error.message} />
     );
-  const data = project.data;
+  const data = workspace.data;
+  const sectionLink = (target: string) =>
+    withNamespaceLocation(projectViewPath(workspacePath(ref, target), search, project), ref);
   return (
     <div className="space-y-5">
       <TextLink asChild>
@@ -85,13 +94,7 @@ export function WorkspacePage() {
       <SectionNavigation aria-label="Разделы пространства">
         {workspaceSections.map(([path, label]) => (
           <SectionNavigationItem asChild active={section === path} key={path}>
-            <Link
-              key={path}
-              to={withNamespaceLocation(
-                workspacePath(ref, path),
-                ref,
-              )}
-            >
+            <Link to={sectionLink(path)}>
               {label}
             </Link>
           </SectionNavigationItem>
@@ -108,20 +111,23 @@ export function WorkspacePage() {
           namespace={ref}
           groupId={data.group_id}
           writable={data.state === "active"}
+          view={view}
         />
       ) : section === "syncs" ? (
-        <RepositorySyncsPage groupId={data.group_id} malformed={malformed} />
+        <RepositorySyncsPage groupId={data.group_id} malformed={malformed} projectView={scopedView} />
       ) : section === "development-workspaces" ? (
-        <DevelopmentWorkspacesPage key={workspaceKey(ref)} namespace={ref} />
+        <DevelopmentWorkspacesPage key={workspaceKey(ref)} namespace={ref} projectView={scopedView} />
       ) : section === "pipelines" ? (
-        <ExecutionList key={workspaceKey(ref) + section} namespace={ref} />
+        <ExecutionList key={workspaceKey(ref) + section} namespace={ref} projectView={scopedView} project={project} />
       ) : section === "deployments" ? (
         <ExecutionList
           key={workspaceKey(ref) + section}
           namespace={ref}
           deployment
+          projectView={scopedView}
+          project={project}
         />
-      ) : section === "" ? (
+      ) : (
         <>
           {summary.isError ? (
             <Notice
@@ -160,10 +166,7 @@ export function WorkspacePage() {
               ].map(([label, count, target]) => (
                 <Card asChild interactive key={label}>
                   <Link
-                    to={withNamespaceLocation(
-                      workspacePath(ref, String(target)),
-                      ref,
-                    )}
+                    to={sectionLink(String(target))}
                   >
                     <CardContent>
                       <Metric appearance="inline" label={label} value={count} />
@@ -174,7 +177,9 @@ export function WorkspacePage() {
             </div>
           )}
           <p className="text-sm text-text-muted">
-            Сводка по всем репозиториям пространства за всё время.
+            {project
+              ? "Сводка по репозиториям проекта в этом пространстве за всё время."
+              : "Сводка по всем репозиториям пространства за всё время."}
           </p>
           <SectionHeader
             title={<>Последние пайплайны</>}
@@ -182,10 +187,7 @@ export function WorkspacePage() {
               <>
                 <TextLink asChild>
                   <Link
-                    to={withNamespaceLocation(
-                      workspacePath(ref, "pipelines"),
-                      ref,
-                    )}
+                    to={sectionLink("pipelines")}
                   >
                     Все пайплайны
                   </Link>
@@ -193,10 +195,8 @@ export function WorkspacePage() {
               </>
             }
           />
-          <ExecutionList key={workspaceKey(ref)} namespace={ref} preview />
+          <ExecutionList key={workspaceKey(ref)} namespace={ref} preview projectView={scopedView} project={project} />
         </>
-      ) : (
-        <ErrorState message="Раздел не найден." />
       )}
     </div>
   );

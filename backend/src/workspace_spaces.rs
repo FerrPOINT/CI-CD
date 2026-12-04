@@ -254,7 +254,8 @@ pub(crate) async fn list(
 ) -> Result<Response, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
-    let view = parse_view_selection(query.view_spaces, query.view_projects)?;
+    let view = ViewSelectionQuery { view_spaces: query.view_spaces, view_projects: query.view_projects }
+        .checked_catalog().map_err(|error| ApiError::bad_request(error.to_string()))?;
     let search = query.search.as_deref().unwrap_or("").trim().to_lowercase();
     let include_metrics = query.include_metrics.unwrap_or(true);
     let (catalog, scope) = crate::space_admission::read_view_scope(
