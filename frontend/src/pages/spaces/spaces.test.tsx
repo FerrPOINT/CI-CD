@@ -16,8 +16,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
-import { PlatformServicesProvider } from "@pdlc/ui/lib";
-import { MAX_VIEW_REFS } from "@pdlc/ui/lib";
+import { MAX_VIEW_REFS, PlatformServicesProvider } from "@pdlc/ui/lib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SpacesPage } from "./index";
 import { api } from "@/api/client";
@@ -197,8 +196,8 @@ describe("shared workspace catalog", () => {
   });
   it("searches and paginates on the server beyond the first page", async () => {
     vi.mocked(api).mockImplementation(async (path) => ({
-      items: [project(path.includes("offset=10") ? 1 : 0)],
-      total: 11,
+      items: [project(path.includes("offset=20") ? 1 : 0)],
+      total: 21,
     }));
     mount();
     await screen.findByText("Репозитории: 3 · Git-группа git-group");
@@ -209,7 +208,7 @@ describe("shared workspace catalog", () => {
     expect(
       vi
         .mocked(api)
-        .mock.calls.some(([path]) => path.includes("limit=10&offset=10")),
+        .mock.calls.some(([path]) => path.includes("limit=20&offset=20")),
     ).toBe(true);
     fireEvent.change(
       screen.getByRole("textbox", { name: "Поиск пространств" }),
