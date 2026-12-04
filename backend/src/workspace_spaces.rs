@@ -1,8 +1,9 @@
 //! Forge catalog and execution history scoped by admitted owner spaces.
 use crate::api::{ApiError, AppState};
+use crate::development_workspaces::tracker::TrackerReadError;
 use crate::request_identity::VerifiedRequestIdentity;
 use crate::space_admission::{
-    CatalogRead, REPOSITORY_CANDIDATE_PROBE, bounded_repository_candidates,
+    CatalogError, CatalogRead, REPOSITORY_CANDIDATE_PROBE, bounded_repository_candidates,
     check_repository_candidates, view_catalog,
 };
 use axum::{
@@ -256,6 +257,10 @@ pub(crate) async fn list(
     let registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
     let view = ViewSelectionQuery { view_spaces: query.view_spaces, view_projects: query.view_projects }
         .checked_catalog().map_err(|error| ApiError::bad_request(error.to_string()))?;
+    if view.spaces.as_deref() == Some(&[]) {
+        let catalog = crate::space_admission::read_catalog(pool, &identity, Some(registry), Some(&[])).await?;
+        return catalog.response(Json(WorkspaceSpacePage { items: Vec::new(), total: 0 }).into_response());
+    }
     let search = query.search.as_deref().unwrap_or("").trim().to_lowercase();
     let include_metrics = query.include_metrics.unwrap_or(true);
     let (catalog, scope) = crate::space_admission::read_view_scope(
@@ -305,11 +310,26 @@ pub(crate) async fn list(
     catalog.response(Json(WorkspaceSpacePage { items, total }).into_response())
 }
 
-#[utoipa::path(get,operation_id="forge_workspace_space_get",path="/api/v1/workspace-spaces/{registry}/{space}",tag="workspace-spaces",params(("registry"=Uuid,Path),("space"=Uuid,Path)),responses((status=200,body=WorkspaceSpace)))]
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct WorkspaceDetailQuery {
+    /// Exact Tracker instance/project UUID pair for project navigation.
+    project: Option<String>,
+}
+
+fn project_space_error(error: CatalogError) -> ApiError {
+    match error {
+        CatalogError::Forbidden | CatalogError::Tracker(TrackerReadError::Denied) => ApiError::not_found(),
+        other => other.into(),
+    }
+}
+
+#[utoipa::path(get,operation_id="forge_workspace_space_get",path="/api/v1/workspace-spaces/{registry}/{space}",tag="workspace-spaces",params(("registry"=Uuid,Path),("space"=Uuid,Path),WorkspaceDetailQuery),responses((status=200,body=WorkspaceSpace),(status=404,description="Space is unavailable in the requested context")))]
 pub(crate) async fn get(
     State(state): State<Arc<AppState>>,
     Extension(identity): Extension<VerifiedRequestIdentity>,
     Path((registry, space)): Path<(Uuid, Uuid)>,
+    Query(query): Query<WorkspaceDetailQuery>,
 ) -> Result<Response, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let configured = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
@@ -317,7 +337,18 @@ pub(crate) async fn get(
     if registry != configured || !reference.valid() {
         return Err(ApiError::not_found());
     }
-    let catalog = crate::space_admission::read_catalog(pool, &identity, Some(configured), Some(std::slice::from_ref(&reference))).await?;
+    let catalog = if let Some(project) = query.project {
+        let view = parse_view_selection(Some(format!("{registry}/{space}")), Some(project))?;
+        if view.projects.as_ref().is_none_or(|projects| projects.len() != 1) {
+            return Err(ApiError::bad_request("invalid_project_reference"));
+        }
+        let (catalog, scope) = crate::space_admission::read_view_scope(
+            pool, &identity, configured, view.spaces.clone(), &view, None,
+        ).await.map_err(project_space_error)?;
+        catalog.select_view(&view, scope.as_ref()).map_err(project_space_error)?
+    } else {
+        crate::space_admission::read_catalog(pool, &identity, Some(configured), Some(std::slice::from_ref(&reference))).await?
+    };
     if !catalog.spaces.contains(&reference) {
         return Err(ApiError::not_found());
     }

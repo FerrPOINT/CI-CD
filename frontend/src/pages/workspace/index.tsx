@@ -18,7 +18,7 @@ import {
 } from "@pdlc/ui/ui";
 import { transportViewSelection, useViewSearch, withNamespaceLocation } from "@pdlc/ui/lib";
 import { readWorkspaceSection, useWorkspace, workspaceKey, workspacePath, workspaceSections } from "@/api/workspaces";
-import { api } from "@/api/client";
+import { api, ApiError } from "@/api/client";
 import type { components } from "@/api/schema";
 import { useNamespaceRef } from "@/widgets/namespace-context";
 import { WorkspaceLinks } from "@/widgets/workspace-links";
@@ -61,10 +61,12 @@ export function WorkspacePage() {
   if (!valid || !ref)
     return <ErrorState message="Некорректная ссылка на раздел пространства или проекта." />;
   if (workspace.isPending) return <LoadingState message="Загружаем пространство…" />;
-  if (workspace.isError)
-    return (
-      <ErrorState message={"Пространство недоступно: " + workspace.error.message} />
-    );
+  if (workspace.isError) {
+    const unavailable = project && workspace.error instanceof ApiError && workspace.error.status === 404;
+    return <ErrorState message={unavailable
+      ? "Пространство недоступно в контексте этого проекта."
+      : "Пространство недоступно: " + workspace.error.message} />;
+  }
   const data = workspace.data;
   const sectionLink = (target: string) =>
     withNamespaceLocation(projectViewPath(workspacePath(ref, target), search, project), ref);

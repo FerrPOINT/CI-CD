@@ -11962,7 +11962,10 @@ export interface operations {
     };
     forge_workspace_space_get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Exact Tracker instance/project UUID pair for project navigation. */
+                project?: string;
+            };
             header?: never;
             path: {
                 registry: string;
@@ -11979,6 +11982,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["WorkspaceSpace"];
                 };
+            };
+            /** @description Space is unavailable in the requested context */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

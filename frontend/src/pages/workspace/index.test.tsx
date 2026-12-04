@@ -2,7 +2,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
-import { api } from '@/api/client'
+import { api, ApiError } from '@/api/client'
 import { WorkspacePage } from './index'
 
 vi.mock('@/api/client', async (original) => ({ ...(await original<object>()), api: vi.fn() }))
@@ -67,20 +67,16 @@ it.each([true, false])('opens the project repository list only for a linked spac
   const group = '33333333-3333-4333-8333-333333333333'
   const project = registry + '/44444444-4444-4444-8444-444444444444'
   const exactView = { view_spaces: registry + '/' + space, view_projects: project }
-  const detail = '/workspace-spaces?' + new URLSearchParams({
-    ...exactView, limit: '1', include_metrics: 'false',
-  })
+  const detail = `/workspace-spaces/${registry}/${space}?` + new URLSearchParams({ project })
   const repositories = `/git-groups/${group}/repositories?` + new URLSearchParams({
     limit: '20', offset: '0', search: '', ...exactView,
   })
   vi.mocked(api).mockImplementation(async (path) => {
-    if (path === detail) return linked ? {
-      total: 1,
-      items: [{
+    if (path === detail && linked) return {
         registry_instance_id: registry, space_id: space, state: 'active',
         name: 'Пространство A', slug: 'A', group_id: group, group_slug: 'group-a',
-      }],
-    } : { items: [], total: 0 }
+    }
+    if (path === detail) throw new ApiError({ status: 404, message: 'not found' })
     if (path === repositories) return { items: [], total: 0 }
     throw new Error(`Unexpected request: ${path}`)
   })
@@ -94,7 +90,7 @@ it.each([true, false])('opens the project repository list only for a linked spac
     expect(destination.searchParams.get('view_spaces')).toBe('all')
     expect(destination.searchParams.get('project')).toBe(project)
   } else {
-    expect(await screen.findByText(/Пространство недоступно/)).toBeVisible()
+    expect(await screen.findByText('Пространство недоступно в контексте этого проекта.')).toBeVisible()
   }
   expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(linked ? [detail, repositories] : [detail])
 })

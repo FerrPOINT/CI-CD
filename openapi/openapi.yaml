@@ -6868,6 +6868,12 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: project
+        in: query
+        description: Exact Tracker instance/project UUID pair for project navigation.
+        required: false
+        schema:
+          type: string
       responses:
         '200':
           description: ''
@@ -6875,6 +6881,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkspaceSpace'
+        '404':
+          description: Space is unavailable in the requested context
   /api/v1/workspace-spaces/{registry}/{space}/deployments:
     get:
       tags:
