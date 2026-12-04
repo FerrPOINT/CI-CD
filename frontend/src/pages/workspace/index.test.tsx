@@ -76,7 +76,7 @@ it.each([true, false])('opens the project repository list only for a linked spac
         registry_instance_id: registry, space_id: space, state: 'active',
         name: 'Пространство A', slug: 'A', group_id: group, group_slug: 'group-a',
     }
-    if (path === detail) throw new ApiError({ status: 404, message: 'not found' })
+    if (path === detail) throw new ApiError({ kind: 'api', status: 404, message: 'not found' })
     if (path === repositories) return { items: [], total: 0 }
     throw new Error(`Unexpected request: ${path}`)
   })
