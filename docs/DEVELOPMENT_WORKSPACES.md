@@ -187,11 +187,10 @@ git -c credential.username="workspace-$WorkspaceId" push origin "HEAD:$Candidate
 git -c credential.username="workspace-$WorkspaceId" ls-remote origin "$CandidateRef"
 ```
 
-После commit/push, сверки remote SHA и terminal checks Developer завершает свою
-сессию с явным session UUID до смены назначения. Затем публикует принятый отчёт Workflow,
-обычный итоговый комментарий и typed result Tracker. Переход в Review выполняет
-сервер после подтверждённого завершения run. Reviewer, Tester и DevOps сохраняют
-свои обязанности; Developer не выполняет merge/deploy.
+После commit/push, сверки remote SHA и terminal checks Developer публикует отчёт
+Workflow, итоговый комментарий и typed result Tracker. По подтверждённому
+завершению запуска Fleet закрывает исходную сессию в Forge и подтверждает
+закрытие перед передачей задачи в Review.
 
 Задача ручной сессии проверяется существующим registered namespace reader
 Tracker (`CICD_NAMESPACE__TRACKER_*`). Ключ разрешается в scoped catalog, затем
