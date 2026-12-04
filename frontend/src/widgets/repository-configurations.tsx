@@ -69,7 +69,6 @@ function AdministrativeRepositoryConfigurations({
     anchor: Number.isSafeInteger(requestedOffset) ? Math.max(0, requestedOffset) : 0,
     key: [...configurationKeys.lists, repositoryId, view],
     rowHeight: 72,
-    measureRows: true,
     onOffsetChange: (offset, replace) => setParams((current) => {
       const next = new URLSearchParams(current);
       if (offset) next.set("offset", String(offset));

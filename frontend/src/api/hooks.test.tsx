@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
-import { render, waitFor } from '@testing-library/react'
+import { act, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const clientMocks = vi.hoisted(() => ({
@@ -75,6 +75,34 @@ describe('notification event stream', () => {
       `/projects/${projectId}/notifications/stream`,
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     ))
+  })
+
+  it('refreshes current project delivery data once for committed changes in the same batch', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({
+      start(value) { controller = value },
+    })
+    clientMocks.authenticatedFetch.mockResolvedValue(new Response(body))
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <NotificationEventsProbe />
+      </QueryClientProvider>,
+    )
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({
+      queryKey: ['notification-events', projectId],
+    }))
+    invalidate.mockClear()
+    const encoder = new TextEncoder()
+    await act(async () => controller.enqueue(encoder.encode(': keepalive\n\n')))
+    expect(invalidate).not.toHaveBeenCalled()
+    await act(async () => controller.enqueue(encoder.encode('event: notification\ndata: {}\n\nevent: notification\ndata: {}\n\n')))
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['notification-events', projectId] })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['outbox-deliveries', projectId] })
+    expect(invalidate).toHaveBeenCalledTimes(3)
+    view.unmount()
+    controller.close()
   })
 })
 describe('repository ref queries', () => {

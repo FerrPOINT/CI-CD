@@ -24,7 +24,6 @@ export function DeliveryConfigurationsPage() {
     key: [...configurationKeys.lists, undefined, search, view],
     anchor: offset,
     rowHeight: 72,
-    measureRows: true,
     onOffsetChange: setOffset,
     load: (limit, offset, signal) =>
       listConfigurations(undefined, limit, offset, search, view, signal),

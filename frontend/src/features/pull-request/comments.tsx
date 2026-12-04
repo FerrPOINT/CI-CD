@@ -58,7 +58,6 @@ function PullReviewList<Row extends { id: string }>({
     key: queryKey,
     anchor,
     rowHeight,
-    measureRows: true,
     load,
     onOffsetChange: setAnchor,
   });

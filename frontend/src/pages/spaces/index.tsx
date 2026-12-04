@@ -42,7 +42,6 @@ function SpaceCatalog({ section, view }: { section?: string; view: string }) {
     key: ["workspace-spaces", "catalog", view, search],
     anchor: page.view === view ? page.offset : 0,
     rowHeight: 72,
-    measureRows: true,
     onOffsetChange: setOffset,
     load: async (limit, offset, signal) => {
       const result = await api<components["schemas"]["WorkspaceSpacePage"]>(

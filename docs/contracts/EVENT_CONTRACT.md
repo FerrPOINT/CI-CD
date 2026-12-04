@@ -131,7 +131,7 @@ X-Forge-Secret-Version: <integer>
 
 Rules и destinations project-scoped, наследуют tenant и применяют RBAC. В первом релизе template context ограничен allowlist: project name, pipeline ID/status/URL/ref/SHA, deployment environment и `event.occurred_at`. Success может быть muted или aggregated; `pipeline.failed` и `deployment.finished` с failure не подавляются quiet-hours/digest без явной policy.
 
-Целевой общий SSE передаёт `event: <type>`, `id: <event id>` и `data: <envelope>` на `GET /api/v1/events/stream`. Current MVP даёт project-scoped notification stream на `GET /api/v1/projects/{project_id}/notifications/stream`. Сервер фильтрует поток по authorisation, не обещает replay по `Last-Event-ID`; reconnect должен выполнить API refetch и идемпотентную cache invalidation.
+Forge публикует сигнал изменения доставки `event: notification` на `GET /api/v1/projects/{project_id}/notifications/stream`. Событие не содержит данных записи. После подключения и каждого сигнала клиент перечитывает текущую страницу штатным API проекта. Уведомления PostgreSQL приходят после фиксации записи, включая изменение состояния уже существующей доставки. При восстановлении слушателя или пропуске сигнала клиент получает запрос на повторную сверку.
 
 ## 7. Проверяемые требования
 

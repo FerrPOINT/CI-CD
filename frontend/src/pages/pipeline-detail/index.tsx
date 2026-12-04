@@ -514,7 +514,6 @@ function JobTestReportPanel({ jobId }: { jobId: string }) {
     key: ["test-report", jobId],
     anchor: offset,
     rowHeight: 46,
-    measureRows: true,
     onOffsetChange: setOffset,
     load: (limit, offset, signal) => readTestReportPage(jobId, limit, offset, signal),
   });

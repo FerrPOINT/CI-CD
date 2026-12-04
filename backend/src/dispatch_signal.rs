@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 pub const RUNNER_WORK_CHANNEL: &str = "runner_work_available";
 pub(crate) const WORKSPACE_OPERATION_CHANNEL: &str = "workspace_operation_changed";
+const OUTBOX_DELIVERY_CHANNEL: &str = "outbox_delivery_changed";
 const LISTENER_RECONNECT_DELAY: Duration = Duration::from_secs(1);
 
 static RUNNER_WORK_NOTIFY: OnceLock<Notify> = OnceLock::new();
@@ -24,6 +25,15 @@ fn workspace_operations() -> &'static broadcast::Sender<Option<WorkspaceChange>>
 
 pub(crate) fn subscribe_workspace_operations() -> broadcast::Receiver<Option<WorkspaceChange>> {
     workspace_operations().subscribe()
+}
+
+fn outbox_deliveries() -> &'static broadcast::Sender<Option<Uuid>> {
+    static DELIVERIES: OnceLock<broadcast::Sender<Option<Uuid>>> = OnceLock::new();
+    DELIVERIES.get_or_init(|| broadcast::channel(256).0)
+}
+
+pub(crate) fn subscribe_outbox_deliveries() -> broadcast::Receiver<Option<Uuid>> {
+    outbox_deliveries().subscribe()
 }
 
 pub(crate) async fn workspace_changed(
@@ -92,6 +102,7 @@ async fn runner_work_listener_loop(pool: PgPool, mut listener: Option<PgListener
         };
 
         let _ = workspace_operations().send(None);
+        let _ = outbox_deliveries().send(None);
         match listen_runner_work_notifications(ready_listener).await {
             Ok(()) => return,
             Err(error) if pool.is_closed() => {
@@ -111,7 +122,9 @@ async fn runner_work_listener_loop(pool: PgPool, mut listener: Option<PgListener
 
 async fn connect_runner_work_listener(pool: &PgPool) -> Result<PgListener, sqlx::Error> {
     let mut listener = PgListener::connect_with(pool).await?;
-    listener.listen_all([RUNNER_WORK_CHANNEL, WORKSPACE_OPERATION_CHANNEL]).await?;
+    listener
+        .listen_all([RUNNER_WORK_CHANNEL, WORKSPACE_OPERATION_CHANNEL, OUTBOX_DELIVERY_CHANNEL])
+        .await?;
     tracing::info!(
         channel = RUNNER_WORK_CHANNEL,
         "runner work notification listener started"
@@ -126,6 +139,11 @@ async fn listen_runner_work_notifications(mut listener: PgListener) -> Result<()
         };
         match notification.channel() {
             RUNNER_WORK_CHANNEL => notify_runner_work_available(),
+            OUTBOX_DELIVERY_CHANNEL => {
+                if let Ok(project_id) = Uuid::parse_str(notification.payload()) {
+                    let _ = outbox_deliveries().send(Some(project_id));
+                }
+            }
             WORKSPACE_OPERATION_CHANNEL => {
                 if let Some((workspace, operation)) = notification.payload().split_once(':')
                     && let (Ok(workspace_id), Ok(operation_id)) = (Uuid::parse_str(workspace), Uuid::parse_str(operation))

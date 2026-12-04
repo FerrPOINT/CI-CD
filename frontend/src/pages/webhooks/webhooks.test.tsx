@@ -52,6 +52,7 @@ function renderWebhooksPage(requests: string[], options: {
   initialView?: 'webhooks' | 'deliveries' | 'notifications' | 'notification-channels'
   failWebhookLoadOnce?: boolean
   failDeliveryLoadOnce?: boolean
+  deliveryRefreshError?: 403 | 503
   failDetailLoadOnce?: boolean
   failEventsLoadOnce?: boolean
   failDeleteOnce?: boolean
@@ -99,6 +100,9 @@ function renderWebhooksPage(requests: string[], options: {
     if (parsed.pathname === `/api/v1/projects/${projectId}/outbox-deliveries`) {
       deliveryReads++
       if (options.failDeliveryLoadOnce && deliveryReads === 1) return failure()
+      if (options.deliveryRefreshError && deliveryReads === 2) {
+        return Promise.resolve(new Response('unavailable', { status: options.deliveryRefreshError }))
+      }
       const limit = Number(parsed.searchParams.get('limit') ?? 20)
       const offset = Number(parsed.searchParams.get('offset') ?? 0)
       const status = parsed.searchParams.get('status')
@@ -207,6 +211,7 @@ function renderWebhooksPage(requests: string[], options: {
       </MemoryRouter>
     </QueryClientProvider>,
   )
+  return client
 }
 
 function failure(): Promise<Response> {
@@ -255,16 +260,16 @@ describe('WebhooksPage', () => {
     expect(screen.getByTestId('location')).toHaveTextContent('events_offset=20')
   })
 
-  it('replaces desktop subscription rows using the measured server page', async () => {
+  it('replaces desktop subscription rows using the fixed server page', async () => {
     const requests: string[] = []
     renderWebhooksPage(requests, { webhookCount: 27 })
-    expect(await screen.findAllByText('https://example.invalid/hooks/23')).toHaveLength(2)
-    expect(screen.queryByText('https://example.invalid/hooks/24')).toBeNull()
+    expect(await screen.findAllByText('https://example.invalid/hooks/20')).toHaveLength(2)
+    expect(screen.queryByText('https://example.invalid/hooks/21')).toBeNull()
     fireEvent.click(within(screen.getByRole('navigation', { name: 'webhooks.title' })).getByText('2', { selector: 'button' }))
-    expect(await screen.findAllByText('https://example.invalid/hooks/24')).toHaveLength(2)
+    expect(await screen.findAllByText('https://example.invalid/hooks/21')).toHaveLength(2)
     expect(screen.queryByText(webhookUrl)).toBeNull()
-    expect(requests).toContain(`GET /api/v1/projects/${projectId}/webhooks?limit=23&offset=23`)
-    expect(screen.getByTestId('location')).toHaveTextContent('webhook_offset=23')
+    expect(requests).toContain(`GET /api/v1/projects/${projectId}/webhooks?limit=20&offset=20`)
+    expect(screen.getByTestId('location')).toHaveTextContent('webhook_offset=20')
   })
 
   it('appends mobile subscriptions when the bottom marker is reached', async () => {
@@ -373,6 +378,32 @@ describe('WebhooksPage', () => {
     expect(await screen.findByText('notifications.eventsFailed')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'common.retry' }))
     expect(await screen.findAllByText('Pipeline failed')).toHaveLength(2)
+  })
+
+  it('keeps the delivery list on a transient refresh failure and refreshes it on retry', async () => {
+    const options = { initialView: 'deliveries' as const, deliveryRefreshError: 503 as const, deliveryCount: 1 }
+    const client = renderWebhooksPage([], options)
+
+    await screen.findAllByText('pipeline.failed.1')
+    await act(() => client.invalidateQueries({ queryKey: ['outbox-deliveries', projectId] }))
+
+    expect(await screen.findByText('deliveries.loadFailed')).toBeInTheDocument()
+    expect(screen.getAllByText('pipeline.failed.1')).toHaveLength(2)
+    options.deliveryCount = 2
+    fireEvent.click(screen.getByRole('button', { name: 'common.retry' }))
+    expect(await screen.findAllByText('pipeline.failed.2')).toHaveLength(2)
+    expect(screen.queryByText('deliveries.loadFailed')).not.toBeInTheDocument()
+    expect(screen.getAllByText('pipeline.failed.1')).toHaveLength(2)
+  })
+
+  it('hides delivery rows when a refresh denies access', async () => {
+    const client = renderWebhooksPage([], { initialView: 'deliveries', deliveryRefreshError: 403 })
+
+    await screen.findAllByText('pipeline.failed.1')
+    await act(() => client.invalidateQueries({ queryKey: ['outbox-deliveries', projectId] }))
+
+    expect(await screen.findByText('errors.forbidden.title')).toBeInTheDocument()
+    expect(screen.queryByText('pipeline.failed.1')).not.toBeInTheDocument()
   })
 
   it('saves the complete channel editor independently of notification history', async () => {

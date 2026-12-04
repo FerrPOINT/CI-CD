@@ -131,7 +131,6 @@ export function DevelopmentWorkspacesPage({ namespace: ref }: { namespace: Names
     key: keys.list(project, projectFilter),
     anchor: offset,
     rowHeight: 171,
-    measureRows: true,
     enabled: !!project && correctProject,
     load: (limit, at, signal) => service.list(project, limit, at, projectFilter, signal),
     refetchInterval: 10000,
