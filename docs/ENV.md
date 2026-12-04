@@ -59,7 +59,7 @@ version/journals128KiB, health/acceptance64KiB. Origin принадлежит о
 | `CICD_MIGRATIONS_DIR` | `/app/migrations` в compose | Каталог committed SQLx migrations; прямой cargo-run по умолчанию использует `backend/migrations` |
 | `CICD_BIND` | `0.0.0.0:22801` | Адрес API + Git Smart HTTP |
 | `CICD_GIT_ROOT` | `/var/lib/forge/git` в backend/compose; `.env.example` задаёт `./.forge/git` для прямого local run | Корень bare-репозиториев при локальном запуске |
-| `CICD_GIT_INTERNAL_TOKEN` | — | `X-Internal-Token` для post-receive hook; пусто допустимо только для изолированного local development |
+| `CICD_GIT_INTERNAL_TOKEN` | — | Токен внутренних Git hooks. Обязателен в общих окружениях и при любом push из SDLC workspace, где Forge повторно проверяет назначение Developer. |
 | `CICD_AUTH_SECRET` | — | JWT/PAT auth boundary; пусто оставляет trusted-network режим |
 | `CICD_AUTH_COOKIE_SECURE` | `false` | `Secure` flag для refresh/CSRF cookies; включайте за TLS/reverse proxy |
 | `CICD_AUTH__CENTRAL_JWKS_URI` | — | Внутренний URL JWKS Central Auth; наличие включает fail-closed central human auth |
