@@ -17,7 +17,7 @@ import {
   useCreateWebhook,
   useDeleteWebhook,
   listOutboxDeliveries,
-  browserNotificationStreamEnabled,
+  useProjectDeliveryChanges,
   useOutboxDelivery,
   useRequeueOutboxDelivery,
   useNotifications,
@@ -92,7 +92,6 @@ export function WebhooksPage() {
     enabled: Boolean(projectId) && view === "webhooks",
     rowHeight: 66,
     rowLimit: 200,
-    measureRows: true,
     load: (limit, offset, signal) => listWebhooks(projectId!, limit, offset, signal),
     onOffsetChange: setWebhookOffset,
   });
@@ -384,6 +383,7 @@ function WebhookStatusBadge({ enabled }: { enabled: boolean }) {
 function DeliveryHistorySection() {
   const { t } = useTranslation();
   const { projectId } = useParams();
+  useProjectDeliveryChanges(projectId);
   const [searchParams, setSearchParams] = useSearchParams();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const rawOffset = Number(searchParams.get("offset"));
@@ -414,13 +414,12 @@ function DeliveryHistorySection() {
     enabled: !!projectId,
     rowHeight: 78,
     rowLimit: 200,
-    measureRows: true,
+    retainOnRefreshFailure: true,
     load: (limit, offset, signal) => listOutboxDeliveries(projectId!, {
       limit, offset,
       status: status === "all" ? undefined : status,
       channel: channel === "all" ? undefined : channel,
     }, signal),
-    refetchInterval: browserNotificationStreamEnabled() ? 10_000 : undefined,
     onOffsetChange: changeOffset,
   });
   const detail = useOutboxDelivery(selectedId);
@@ -674,6 +673,12 @@ function DeliveryHistorySection() {
           );
         }}
       </QueryState>
+      {deliveries.refreshError && (
+        <Notice role="alert" appearance="inline" tone="warning">
+          {t("deliveries.loadFailed")}
+          <Button variant="outline" size="sm" onClick={deliveries.retry}>{t("common.retry")}</Button>
+        </Notice>
+      )}
       </div>
       {deliveries.first && deliveries.items.length > 0 && (
         <AdaptivePageNavigation

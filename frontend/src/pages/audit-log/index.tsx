@@ -62,7 +62,6 @@ export function AuditLogPage() {
     key: ["audit-log", action, query],
     anchor,
     rowHeight: 62,
-    measureRows: true,
     selectNextCursor: (page) => page.next_cursor,
     load: (limit, offset, signal, cursor) =>
       listAuditLog({ limit, offset, action, q: query, ...(cursor ? { cursor } : {}) }, signal),

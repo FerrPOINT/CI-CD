@@ -304,7 +304,6 @@ function CommitsList({
     key: ["repository-commits", repo, gitRef],
     anchor: page,
     rowHeight: 64,
-    measureRows: true,
     load: async (limit, offset, signal) =>
       keyedPage(
         await listRepositoryCommits(repo, gitRef, limit, offset, signal),
@@ -494,7 +493,6 @@ function BranchesList({
     key: ["repository-refs", repo, "branch", search],
     anchor: page,
     rowHeight: 52,
-    measureRows: true,
     load: async (limit, offset, signal) =>
       keyedPage(
         await listRepositoryRefs(
@@ -827,7 +825,6 @@ function TreeView({
     key: ["repository-tree", repo, gitRef, dirPath, search],
     anchor: page,
     rowHeight: 52,
-    measureRows: true,
     load: async (limit, offset, signal) =>
       keyedPage(
         await listRepositoryTree(
@@ -1039,7 +1036,6 @@ function TagsList({
     key: ["repository-tags", repo, search],
     anchor: page,
     rowHeight: 52,
-    measureRows: true,
     load: async (limit, offset, signal) =>
       keyedPage(
         await listRepositoryTags(

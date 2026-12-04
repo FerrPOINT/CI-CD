@@ -76,7 +76,6 @@ function ComparisonFiles({ repository, comparison }: { repository: string; compa
     key: ["comparison-files", repository, comparison.merge_base, comparison.head],
     anchor: offset,
     rowHeight: 48,
-    measureRows: true,
     rowLimit: 200,
     onOffsetChange: setOffset,
     load: (limit, start, signal) => readComparisonFiles(repository, comparison, limit, start, signal),

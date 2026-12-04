@@ -30,7 +30,6 @@ export function RepositoriesPage() {
     key: ["repository-catalog", view, search],
     anchor: offset,
     rowHeight: 72,
-    measureRows: true,
     onOffsetChange: setOffset,
     load: (limit, offset, signal) =>
       api<components["schemas"]["CatalogPage"]>(

@@ -24,7 +24,6 @@ export function usePlatformResults<T extends { id: string }>(
     key: [...key, q, status, parameters],
     anchor,
     rowHeight,
-    measureRows: true,
     enabled,
     onOffsetChange,
     refetchInterval,

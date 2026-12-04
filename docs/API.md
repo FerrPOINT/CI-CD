@@ -1807,7 +1807,7 @@ GET списков раннеров, секретов, артефактов, о�
 | GET | `/projects/{project_id}/notifications` | Список каналов уведомлений |
 | PUT | `/projects/{project_id}/notifications` | Предварительно проверить весь массив и атомарно заменить каналы: невалидный элемент даёт 400, при любой ошибке прежняя конфигурация сохраняется |
 | GET | `/projects/{project_id}/notification-events?limit=&offset=` | Локальные события уведомлений проекта, ответ `{items, total}` |
-| GET | `/projects/{project_id}/notifications/stream` | SSE stream новых local notification events |
+| GET | `/projects/{project_id}/notifications/stream` | SSE-сигнал об изменении доставки проекта. Состояние читается через API проекта. |
 
 `in_app` и `sse` каналы — локальные: terminal pipeline events создают durable записи в `outbox_messages`, worker помечает их delivered локально, а Dashboard читает историю через `notification-events`. `limit` принимает `1..200`, default `50`.
 
