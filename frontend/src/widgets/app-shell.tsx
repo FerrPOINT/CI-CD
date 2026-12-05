@@ -15,7 +15,7 @@ import {
 import { ForgeViewSelection } from "./view-selection-header";
 import { transportViewSelection } from "@pdlc/ui/lib";
 import { ProjectNavigation } from "./project-navigation";
-import { NavLink, Outlet, useLocation } from "react-router";
+import { Link, NavLink, Outlet, useLocation } from "react-router";
 import {
   Cpu,
   FolderGit2,
@@ -153,9 +153,9 @@ export function AppShell() {
               {navigationTrigger}
 
               <Button asChild variant="ghost" size="icon">
-                <NavLink to={transportViewSelection("/", location.search)} aria-label={t("app.name")}>
+                <Link to={transportViewSelection("/", location.search)} aria-label={t("app.name")}>
                   <PlatformMark size="shell" withName={false} />
-                </NavLink>
+                </Link>
               </Button>
             </>
           }
