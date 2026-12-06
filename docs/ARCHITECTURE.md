@@ -1,5 +1,41 @@
 # Архитектура Forge CI/CD
 
+## Контекст и контейнеры
+
+Forge владеет Git-хранилищем, CI-конфигурациями, запусками, рабочими окружениями, артефактами и сведениями о поставке. Tracker хранит задачу и читает относящиеся к ней связи. Целевая установка исполняет опубликованную конфигурацию выкладки.
+
+### C4 Context
+
+```mermaid
+flowchart LR
+    User[Разработчик или оператор] -->|Работает с Git, окружением и поставкой| Forge[Forge CI/CD]
+    Tracker[Task Tracker] -->|Читает связи и доказательства поставки| Forge
+    Forge -->|Синхронизирует исходники| Remote[Внешний Git]
+    Forge -->|Применяет выпуск| Target[Целевая установка]
+```
+
+### C4 Container
+
+```mermaid
+flowchart LR
+    subgraph System[Forge CI/CD]
+        Web
+        API
+        DB
+        Data
+        Runner
+    end
+    User[Браузер и CLI] -->|HTTPS| Web[React — экран Forge]
+    User -->|HTTP API и Git Smart HTTP| API[Rust API — Git, CI и поставка]
+    Web -->|JSON HTTP| API
+    API -->|SQL| DB[(PostgreSQL — конфигурации и результаты)]
+    API -->|Файловый ввод-вывод| Data[(Тома Git и артефактов)]
+    Runner[Runner — исполнитель заданий] -->|HTTP — получение и сдача работы| API
+    Runner -->|Контракт executor| Target[Среда исполнения]
+    API -->|HTTP и JWKS| Auth[Central Auth]
+```
+
+
 ## Главный архитектурный закон
 
 Обязательное решение владельца от 2026-11-16:

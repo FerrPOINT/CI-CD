@@ -1,8 +1,15 @@
 # Runtime topology
 
-> **Статус:** объяснительный документ (ADR-0009). Текущее: single-node MVP; target — execution вынесен из control plane (ADR-0007).
+## Production PDLC
 
-## Current (verified)
+**Current verified.** В Firebat API Forge и веб-клиент работают раздельными
+Deployment. API использует Central Auth, PostgreSQL и тома Git и артефактов.
+Конфигурация production отключает embedded runner. Режимы и границы
+control plane описаны в [C4 Container](../ARCHITECTURE.md#c4-container).
+Текущие узлы, маршруты, доли ресурсов и digest принадлежат
+[профилю production](https://github.com/FerrPOINT/kubernetes-infra/tree/main/environments/production).
+
+## Локальный Compose
 
 ```text
 ┌──────────────────────────── docker compose ────────────────────────────┐
@@ -25,7 +32,7 @@
 
 Доверенная зона — весь compose-хост. Docker socket доступен backend-контейнеру (embedded runner), если включён соответствующий executor. `forge-runner` доступен через Compose profile `external-runner`; для него обычно ставят `CICD_EMBEDDED_RUNNER_ENABLED=false`, чтобы работу не забирали два локальных executors.
 
-## Target (approved, частично реализовано)
+## Целевая граница runner (ADR-0007)
 
 ```text
 clients (browser/CLI) ── HTTPS ── control plane (api/app/infra/server)
