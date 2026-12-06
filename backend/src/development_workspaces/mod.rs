@@ -509,7 +509,7 @@ pub(crate) async fn register(
     let repository = configuration_repository(&state, project).await?;
     let mut tx = crate::repository_catalog::catalog_write_lease(&state, repository).await?;
     if let Some(permit) = &permit {
-        permit.lock(&mut tx).await?;
+        permit.lock_project(&mut tx, project).await?;
     }
     let origin = crate::pipeline_authority::require_creation(false)?;
     let owner = origin
@@ -701,7 +701,7 @@ pub(crate) async fn submit(
     let mut tx =
         crate::repository_catalog::catalog_write_lease(&state, workspace.repository_id).await?;
     if let Some(permit) = &permit {
-        permit.lock(&mut tx).await?;
+        permit.lock_project(&mut tx, workspace.project_id).await?;
     }
     if machine_principal {
         crate::git_host::GitDeadline::identity(
@@ -783,7 +783,7 @@ pub(crate) async fn reconcile(
     let mut tx =
         crate::repository_catalog::catalog_write_lease(&state, workspace.repository_id).await?;
     if let Some(permit) = &permit {
-        permit.lock(&mut tx).await?;
+        permit.lock_project(&mut tx, workspace.project_id).await?;
     }
     let origin = crate::pipeline_authority::require_creation(false)?;
     if let Some(origin) = origin {

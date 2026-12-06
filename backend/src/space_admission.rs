@@ -526,6 +526,22 @@ impl RepositoryWrite {
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     ) -> Result<String, CatalogError> {
+        self.lock_access(tx, None).await
+    }
+
+    pub(crate) async fn lock_project(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        project: uuid::Uuid,
+    ) -> Result<String, CatalogError> {
+        self.lock_access(tx, Some(project)).await
+    }
+
+    async fn lock_access(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        project: Option<uuid::Uuid>,
+    ) -> Result<String, CatalogError> {
         self.require()?;
         let row: Option<(String, String, bool)> =
             sqlx::query_as("SELECT username,role,enabled FROM users WHERE id=$1 FOR SHARE")
@@ -533,8 +549,27 @@ impl RepositoryWrite {
                 .fetch_optional(&mut **tx)
                 .await?;
         let (username, role, enabled) = row.ok_or(CatalogError::Forbidden)?;
-        if !enabled || cicd_app::Role::parse(&role).is_none_or(|role| role < self.min_role) {
+        let role = cicd_app::Role::parse(&role).ok_or(CatalogError::Forbidden)?;
+        if !enabled {
             return Err(CatalogError::Forbidden);
+        }
+        if role < self.min_role {
+            let project = project.ok_or(CatalogError::Forbidden)?;
+            let scoped_role: Option<String> = sqlx::query_scalar(
+                "SELECT m.role FROM project_memberships m
+                 JOIN projects p ON p.id=m.project_id
+                 JOIN repository_catalog r ON r.id=p.repository_id
+                 WHERE m.project_id=$1 AND m.user_id=$2 AND r.storage_name=$3
+                 FOR SHARE OF m,p,r",
+            )
+            .bind(project)
+            .bind(self.actor)
+            .bind(&self.storage)
+            .fetch_optional(&mut **tx)
+            .await?;
+            if scoped_role.as_deref().and_then(cicd_app::Role::parse).is_none_or(|role| role < self.min_role) {
+                return Err(CatalogError::Forbidden);
+            }
         }
         let row: Option<(uuid::Uuid,uuid::Uuid,i64,String)>=sqlx::query_as(
             "SELECT c.registry_instance_id,c.space_id,c.revision,c.state FROM repository_catalog r JOIN forge_space_catalog c ON c.group_id=r.group_id WHERE r.storage_name=$1 FOR SHARE OF c",

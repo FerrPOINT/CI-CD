@@ -382,6 +382,11 @@ Browser acceptance выполняется отдельно через Codex IAB 
 
 ## Operator и восстановление
 
+При регистрации и управлении окружением Forge подтверждает доступ к его
+пространству и проверяет роль для связанной CI-конфигурации. Действующая роль
+Maintainer этой конфигурации разрешает регистрацию владельцу с глобальной
+ролью Developer. Проверка выполняется для того же репозитория в транзакции.
+
 Opt-in settings: `CICD_DEVELOPMENT_WORKSPACE_CATALOG_ROOT`,
 `CICD_DEVELOPMENT_WORKSPACE_OPERATOR`, `CICD_DEVELOPMENT_WORKSPACE_CREATOR`.
 Каталог/programs — абсолютные private Linux paths. Профиль/public metadata
