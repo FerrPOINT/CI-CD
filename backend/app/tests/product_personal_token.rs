@@ -123,7 +123,8 @@ async fn original_product_token_keeps_scope_project_and_current_owner_limits() {
         .unwrap()
         .confirm(proof(owner, &["ci-cd"]))
         .unwrap();
-    assert!(current.claims().exp.unwrap() <= (OffsetDateTime::now_utc() + time::Duration::seconds(30)).timestamp());
+    let expiry_limit = OffsetDateTime::now_utc() + time::Duration::seconds(30);
+    assert!(current.claims().exp.unwrap() <= expiry_limit.unix_timestamp());
     sqlx::query("UPDATE users SET enabled=false WHERE id=$1")
         .bind(user)
         .execute(&pool)
