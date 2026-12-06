@@ -284,7 +284,7 @@ pub(super) async fn exercise_publication(app:&Router,pool:&PgPool,workspace:Uuid
         ("readonly machine",Some(SOURCE_READER),StatusCode::FORBIDDEN),
         ("neighbor human writer",Some(OTHER_HUMAN),StatusCode::CONFLICT),
         ("neighbor admin writer",Some(PROJECT_OWNER),StatusCode::CONFLICT),
-        ("native SAT",Some(native_token),StatusCode::UNAUTHORIZED)] {
+        ("native SAT",Some(native_token),StatusCode::FORBIDDEN)] {
         let attempted=request(command.clone());
         let attempted_id=attempted["operation_id"].as_str().unwrap().parse::<Uuid>().unwrap();
         let (status,body)=http(app,"POST",&path,token,attempted).await;
