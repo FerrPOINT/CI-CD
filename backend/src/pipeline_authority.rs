@@ -288,7 +288,6 @@ impl RetryAuthority {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Duration, Utc};
     use pdlc_auth_core::application_access::ApplicationAccessV1;
     use std::time::Instant;
 
@@ -296,8 +295,8 @@ mod tests {
     fn owner_origin_preserves_the_subject_window_and_current_role() {
         let subject = Uuid::new_v4();
         let issuer = "https://auth.example.test";
-        let observed_at = Utc::now();
-        let expires_at = observed_at + Duration::seconds(30);
+        let observed_at = time::OffsetDateTime::now_utc();
+        let expires_at = observed_at + time::Duration::seconds(30);
         for (role, application, enforced, requires_admin, allowed) in [
             (HumanRole::User, "ci-cd", true, false, true),
             (HumanRole::User, "ci-cd", true, true, false),
@@ -331,7 +330,7 @@ mod tests {
                 assert_eq!(origin.admin, role == HumanRole::Admin);
                 assert_eq!(
                     origin.clock.valid_until().unwrap().unwrap().timestamp(),
-                    expires_at.timestamp()
+                    expires_at.unix_timestamp()
                 );
             } else {
                 assert!(matches!(origin, Err(AuthorityError::Forbidden)));
