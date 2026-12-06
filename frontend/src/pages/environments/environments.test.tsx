@@ -275,7 +275,7 @@ describe('EnvironmentsPage protected delivery controls', () => {
     fireEvent(window, new Event('resize'))
     await waitFor(() => {
       const afterResize = screen.getByRole('navigation', { name: 'deployments.pages' })
-      expect(afterResize.querySelector('[aria-live]')?.textContent).not.toBe(beforeResize)
+      expect(afterResize.querySelector('[aria-live]')?.textContent).toBe(beforeResize)
       expect(screen.getByText(anchor)).toBeVisible()
       expect(screen.queryByText('resize-proof-1')).toBeNull()
     })

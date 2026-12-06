@@ -135,6 +135,6 @@ describe('PipelinesPage', () => {
     mocks.listPipelines.mockResolvedValue({ items: [pipeline(1)], total: 1 })
     fireEvent.click(screen.getByRole('button', { name: 'common.retry' }))
     expect(await screen.findByText('pipelines.running')).toBeInTheDocument()
-    expect(mocks.listPipelines.mock.lastCall?.slice(0, 3)).toEqual(['project-1', 9, 0])
+    expect(mocks.listPipelines.mock.lastCall?.slice(0, 3)).toEqual(['project-1', 20, 0])
   })
 })
