@@ -550,8 +550,8 @@ it("keeps a return action when a paged workspace catalog shrinks", async () => {
   );
   expect(service.list).toHaveBeenCalledWith(
     configuration,
-    4,
-    4,
+    20,
+    20,
     "",
     expect.any(AbortSignal),
   );

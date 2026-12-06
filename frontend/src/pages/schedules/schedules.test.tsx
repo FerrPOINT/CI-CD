@@ -89,6 +89,6 @@ describe('SchedulesPage', () => {
     fireEvent.click(screen.getByText('schedules.errorPaused'))
     expect(screen.getByText('cron must have five fields')).toBeVisible()
     expect(screen.getByRole('button', { name: /schedules.editFor bad cron/ })).toHaveClass('h-10', 'w-10')
-    expect(requests).toContain(`GET /api/v1/projects/${projectId}/schedules?limit=6&offset=0&q=`)
+    expect(requests).toContain(`GET /api/v1/projects/${projectId}/schedules?limit=20&offset=0&q=`)
   })
 })

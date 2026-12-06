@@ -382,7 +382,7 @@ describe('repository synchronization leave safety', () => {
     )
     await screen.findByText('Запуск поставлен в очередь')
     expect(fixture.start.mock.calls[1]).toEqual(fixture.start.mock.calls[0])
-    expect(beforeUnload()).toBe(false)
+    await waitFor(() => expect(beforeUnload()).toBe(false))
     back()
     expect(
       await screen.findByRole('heading', { name: 'Список синхронизаций' }),

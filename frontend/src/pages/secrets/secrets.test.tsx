@@ -185,9 +185,7 @@ describe('SecretsPage', () => {
     expect(
       screen.getByRole('button', { name: 'secrets.replaceFor SECRET_07' }),
     ).toBeInTheDocument()
-    expect(
-      screen.queryByRole('navigation', { name: 'secrets.pages' }),
-    ).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'secrets.next' })).toBeDisabled()
     fireEvent.change(
       screen.getByRole('searchbox', { name: 'secrets.search' }),
       { target: { value: 'missing' } },

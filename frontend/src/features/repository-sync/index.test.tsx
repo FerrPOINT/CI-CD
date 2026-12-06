@@ -93,8 +93,8 @@ it.each(['running', 'reconciling', 'stopping'])('allows only credential recovery
   expect(save.mock.calls[0][1]).toEqual({ expected_version: 2, settings: disabled, token: 'fixture-recovery-credential' })
 })
 const LIST_LIMIT = 20
-const RUNS_LIMIT = 25
-const REFS_LIMIT = 26
+const RUNS_LIMIT = 20
+const REFS_LIMIT = 20
 
 beforeEach(() => vi.stubGlobal('innerHeight', 1760))
 
@@ -287,7 +287,7 @@ describe('production repository synchronization', () => {
     expect(query.get('offset')).toBe('35')
     expect(query.get('search')).toBe('service')
   })
-  it('aligns history and refs to their own measured page sizes', async () => {
+  it('paginates history and refs independently', async () => {
     const runs = vi.spyOn(repositorySync, 'runs').mockResolvedValue({ items: [], total: 55 })
     const refs = vi.spyOn(repositorySync, 'refs').mockResolvedValue({ items: [], total: 125 })
     mount(<RepositorySyncEditor connection={connection} reload={vi.fn()} />,
@@ -591,23 +591,23 @@ describe('production repository synchronization', () => {
       total: run === 'fixture-run-0' ? 51 : 1,
     }))
     mount(<><RepositorySyncEditor connection={{ ...connection, last_run: allRuns[0] }} reload={vi.fn()} /><RouterLocation /></>,
-      '/?tab=history&provider=github&view_projects=none&runs_offset=0&run_id=fixture-run-0&refs_offset=26')
+      '/?tab=history&provider=github&view_projects=none&runs_offset=0&run_id=fixture-run-0&refs_offset=20')
     const url = () => new URL(screen.getByTestId('router-location').textContent!, 'https://fixture-forge.invalid').searchParams
     const historyNavigation = () => within(screen.getByRole('navigation', { name: 'История синхронизации' }))
     const historyNext = () => historyNavigation().getByRole('button', { name: 'Далее' })
     const historyBack = () => historyNavigation().getByRole('button', { name: 'Назад' })
-    await screen.findByText('1–25 из 26')
-    expect((await screen.findByText('refs/heads/fixture-run-0-26')).closest('tr')).toBeVisible()
+    await screen.findByText('1–20 из 26')
+    expect((await screen.findByText('refs/heads/fixture-run-0-20')).closest('tr')).toBeVisible()
     expect(historyBack()).toBeDisabled()
     fireEvent.click(historyNext())
-    await screen.findByText('26–26 из 26')
+    await screen.findByText('21–26 из 26')
     await waitFor(() => expect(runs.mock.lastCall?.slice(0, 3)).toEqual(['repo', RUNS_LIMIT, RUNS_LIMIT]))
     expect(url().get('runs_offset')).toBe(String(RUNS_LIMIT))
     expect(url().get('run_id')).toBe('fixture-run-0')
     expect(url().get('refs_offset')).toBe(String(REFS_LIMIT))
     expect(historyNext()).toBeDisabled()
     fireEvent.click(historyBack())
-    await screen.findByText('1–25 из 26')
+    await screen.findByText('1–20 из 26')
     await waitFor(() => expect(runs.mock.lastCall?.slice(0, 3)).toEqual(['repo', RUNS_LIMIT, 0]))
     expect(url().get('runs_offset')).toBe('0')
     expect(url().get('refs_offset')).toBe(String(REFS_LIMIT))
@@ -621,7 +621,7 @@ describe('production repository synchronization', () => {
     expect(url().get('provider')).toBe('github')
     expect(url().get('view_projects')).toBe('none')
     expect(url().get('tab')).toBe('history')
-    expect(screen.queryByText('refs/heads/fixture-run-0-26')).not.toBeInTheDocument()
+    expect(screen.queryByText('refs/heads/fixture-run-0-20')).not.toBeInTheDocument()
     expect(screen.getByText('1–1 из 1')).toBeVisible()
     expect(refs.mock.calls.some(([repository, run, , offset]) => repository === 'repo' && run === 'fixture-run-1' && offset === REFS_LIMIT)).toBe(false)
   })
@@ -999,11 +999,11 @@ describe('production repository synchronization', () => {
       created_at: '2026-10-17T10:00:00Z', started_at: '2026-10-17T10:00:01Z',
       finished_at: '2026-10-17T10:00:02Z',
     }
-    const history = { items: [previous], total: 26 }
+    const history = { items: [previous], total: 21 }
     const reference = { items: [{
       ref_name: 'refs/heads/qa-preserved', direction: 'pull', old_sha: null,
       new_sha: 'a'.repeat(40), state: 'applied', event_delivered: true,
-    }], total: 53 }
+    }], total: 41 }
     const runs = vi.spyOn(repositorySync, 'runs').mockResolvedValue(history)
     const refs = vi.spyOn(repositorySync, 'refs').mockResolvedValue(reference)
     const unavailable = new ApiError({ kind: 'network', message: 'fixture observation unavailable' })
@@ -1011,7 +1011,7 @@ describe('production repository synchronization', () => {
     else refs.mockResolvedValueOnce(reference).mockRejectedValueOnce(unavailable)
     const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(<QueryClientProvider client={cache}>
-      <DataRouter initialEntries={['/?tab=history&run_id=previous&runs_offset=25&refs_offset=52']}>
+      <DataRouter initialEntries={['/?tab=history&run_id=previous&runs_offset=20&refs_offset=40']}>
         <RepositorySyncEditor connection={{ ...connection, version: 2, last_run: previous }} reload={vi.fn()} />
       </DataRouter>
     </QueryClientProvider>)
@@ -1030,8 +1030,8 @@ describe('production repository synchronization', () => {
     expect(failed === 'history' ? runs : refs).toHaveBeenCalledTimes(3)
     expect(runs.mock.calls.every(([repository, , offset]) => repository === 'repo' && offset === RUNS_LIMIT)).toBe(true)
     expect(refs.mock.calls.every(([repository, run, , offset]) => repository === 'repo' && run === 'previous' && offset === 2 * REFS_LIMIT)).toBe(true)
-    expect(screen.getByText('26–26 из 26')).toBeVisible()
-    expect(screen.getByText('53–53 из 53')).toBeVisible()
+    expect(screen.getByText('21–21 из 21')).toBeVisible()
+    expect(screen.getByText('41–41 из 41')).toBeVisible()
     expect(within(screen.getByRole('row', { name: /refs\/heads\/qa-preserved/ })).getByText(/∅ → aaaaaaaaaaaa/)).toBeVisible()
     cache.clear()
   })
