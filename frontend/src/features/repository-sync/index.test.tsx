@@ -900,11 +900,11 @@ describe('production repository synchronization', () => {
       created_at: '2026-10-17T10:00:00Z', started_at: '2026-10-17T10:00:01Z',
       finished_at: '2026-10-17T10:00:02Z',
     }
-    const history = { items: [previous], total: 26 }
+    const history = { items: [previous], total: 21 }
     const reference = { items: [{
       ref_name: 'refs/heads/qa-preserved', direction: 'pull', old_sha: null,
       new_sha: 'a'.repeat(40), state: 'applied', event_delivered: true,
-    }], total: 53 }
+    }], total: 41 }
     const runs = vi.spyOn(repositorySync, 'runs').mockResolvedValue(history)
     const refs = vi.spyOn(repositorySync, 'refs').mockResolvedValue(reference)
     const unavailable = new ApiError({ kind: 'network', message: 'fixture observation unavailable' })
@@ -931,8 +931,8 @@ describe('production repository synchronization', () => {
     expect(failed === 'history' ? runs : refs).toHaveBeenCalledTimes(3)
     expect(runs.mock.calls.every(([repository, , offset]) => repository === 'repo' && offset === RUNS_LIMIT)).toBe(true)
     expect(refs.mock.calls.every(([repository, run, , offset]) => repository === 'repo' && run === 'previous' && offset === 2 * REFS_LIMIT)).toBe(true)
-    expect(screen.getByText('21–26 из 26')).toBeVisible()
-    expect(screen.getByText('41–53 из 53')).toBeVisible()
+    expect(screen.getByText('21–21 из 21')).toBeVisible()
+    expect(screen.getByText('41–41 из 41')).toBeVisible()
     expect(within(screen.getByRole('row', { name: /refs\/heads\/qa-preserved/ })).getByText(/∅ → aaaaaaaaaaaa/)).toBeVisible()
     cache.clear()
   })

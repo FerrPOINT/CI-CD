@@ -445,3 +445,29 @@ it("loads the requested page in the current repository without choosing a config
   expect(service.list).toHaveBeenLastCalledWith(context.ref, "", repository, first[3], first[3], expect.any(AbortSignal));
   expect(service.configurations).not.toHaveBeenCalled();
 });
+
+it("returns to the first page when the workspace catalog shrinks", async () => {
+  let shrunk = false;
+  vi.mocked(service.list).mockImplementation(async (_space, _view, _repository, limit, offset) => {
+    if (offset > 0) {
+      shrunk = true;
+      return { items: [], total: 1 };
+    }
+    if (shrunk) return { items: [workspaceRow], total: 1 };
+    return {
+      items: Array.from({ length: limit }, (_, index) => ({
+        ...workspaceRow,
+        id: String(index),
+        name: `Проверяемое окружение ${index + 1}`,
+      })),
+      total: limit + 1,
+    };
+  });
+  mount(undefined, "/");
+  await screen.findByText("Проверяемое окружение 1", { exact: true });
+  const nav = screen.getByRole("navigation", { name: "Страницы окружений" });
+  fireEvent.click(within(nav).getByRole("button", { name: "Далее" }));
+  expect(await screen.findByText(workspaceRow.name, { exact: true })).toBeVisible();
+  expect(vi.mocked(service.list).mock.lastCall?.[4]).toBe(0);
+  expect(nav).not.toBeInTheDocument();
+});
