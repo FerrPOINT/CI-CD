@@ -69,6 +69,9 @@ Tracker с точным `task-tracker:read` в `TT_SPACES__CONTEXT_READER_SUBJEC
 Запрос регистрации содержит `tracker_project` с `tracker_instance_id` и
 `project_id`. Forge проверяет точную действующую связь у Tracker и сохраняет
 UUID. Повтор с другим проектом конфликтует с исходной регистрацией.
+Ссылка проекта и привязка PR используют идентификатор каталога Tracker.
+Идентификатор жизненного цикла из `source_binding` входит в снимок назначения,
+который Forge сверяет при повторной операции.
 Текущее назначение в `Ready` разрешает открыть сессию, читать Git и подтвердить
 подготовку точного SHA только при `execution.workspace_preparation_authorized=true`.
 Отсутствующее или false поле закрывает подготовку; прежний timestamp не заменяет
@@ -184,11 +187,10 @@ git -c credential.username="workspace-$WorkspaceId" push origin "HEAD:$Candidate
 git -c credential.username="workspace-$WorkspaceId" ls-remote origin "$CandidateRef"
 ```
 
-После commit/push, сверки remote SHA и terminal checks Developer завершает свою
-сессию с явным session UUID до смены назначения. Затем публикует принятый отчёт Workflow,
-обычный итоговый комментарий и typed result Tracker. Переход в Review выполняет
-сервер после подтверждённого завершения run. Reviewer, Tester и DevOps сохраняют
-свои обязанности; Developer не выполняет merge/deploy.
+После commit/push, сверки remote SHA и terminal checks Developer публикует отчёт
+Workflow, итоговый комментарий и typed result Tracker. По подтверждённому
+завершению запуска Fleet закрывает исходную сессию в Forge и подтверждает
+закрытие перед передачей задачи в Review.
 
 Задача ручной сессии проверяется существующим registered namespace reader
 Tracker (`CICD_NAMESPACE__TRACKER_*`). Ключ разрешается в scoped catalog, затем
