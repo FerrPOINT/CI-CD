@@ -2,6 +2,7 @@ import { ContentSection } from "@pdlc/ui/ui";
 import {
   Badge,
   ActionGroup,
+  DescriptionItem,
   ResourceListTitle,
   ResourceListDescription,
   TextLink,
@@ -9,8 +10,7 @@ import {
 } from "@pdlc/ui/ui";
 import {
   Notice,
-  AdaptivePageNavigation,
-  Checkbox,
+  PaginatedResults,
   Button,
   toast,
   Input,
@@ -18,10 +18,18 @@ import {
   ResourceList,
   ResourceListRow,
   ConfirmDialog,
+  Dialog,
+  DialogContent,
+  DialogTitle,
   SearchInput,
   PageHeader,
   SectionHeader,
+  ErrorState,
+  LoadingState,
+  NamespaceLink as Link,
 } from "@pdlc/ui/ui";
+import { useApplicationAccess } from "@pdlc/ui/auth";
+import { withNamespaceLocation } from "@pdlc/ui/lib";
 import { useState, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router";
@@ -30,7 +38,6 @@ import { ChevronDown, Globe, Plus, RotateCcw, Trash2 } from "lucide-react";
 import {
   useConfirmedDeployment,
   useCreateDeployment,
-  useCreateEnvironment,
   useDeleteEnvironment,
   useDeployments,
   useEnvironments,
@@ -42,6 +49,11 @@ import {
 import type { Deployment, Environment, EnvironmentStatus } from "@/api/types";
 
 import { QueryState } from "@/shared/ui/query-state";
+import { useWorkspace, workspaceDeliveryPath, workspaceKey } from "@/api/workspaces";
+import { projectViewPath, readProjectView } from "@/shared/lib/project-view";
+import { externalUrl } from "@/shared/lib/external-url";
+import { useNamespaceRef } from "@/widgets/namespace-context";
+import { StandForm } from "./stand-form";
 
 type StatusFilter = "all" | EnvironmentStatus;
 type DeploymentAction = {
@@ -53,16 +65,8 @@ export function EnvironmentsPage() {
   const { t } = useTranslation();
   const { projectId } = useParams();
   const [params, setParams] = useSearchParams();
-  const createEnv = useCreateEnvironment(projectId);
   const deleteEnv = useDeleteEnvironment();
   const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({
-    name: "",
-    url: "",
-    protected: false,
-    required_approvals: 1,
-  });
-  const [formError, setFormError] = useState<string | null>(null);
   const [pendingEnv, setPendingEnv] = useState<Environment | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const selectedEnvId = params.get("environment_id");
@@ -91,6 +95,7 @@ export function EnvironmentsPage() {
     search,
     status,
     anchor: offset,
+    fitViewport: true,
     onOffsetChange: setOffset,
   });
   const environmentOnPage = environments.items.find(
@@ -108,32 +113,6 @@ export function EnvironmentsPage() {
       ? [selectedOutsidePage, ...environments.items]
       : environments.items;
   const hasFilters = Boolean(search.trim() || status !== "all");
-
-  function createEnvironment(event: React.FormEvent) {
-    event.preventDefault();
-    setFormError(null);
-    createEnv.mutate(
-      {
-        name: form.name.trim(),
-        url: form.url.trim() || undefined,
-        protected: form.protected,
-        required_approvals: form.protected ? form.required_approvals : 0,
-      },
-      {
-        onSuccess: () => {
-          setShowForm(false);
-          setForm({
-            name: "",
-            url: "",
-            protected: false,
-            required_approvals: 1,
-          });
-          toast.success(t("environments.created"));
-        },
-        onError: () => setFormError(t("environments.createFailed")),
-      },
-    );
-  }
 
   function deleteEnvironment() {
     if (!pendingEnv) return;
@@ -159,10 +138,7 @@ export function EnvironmentsPage() {
             size="sm"
 
             aria-expanded={showForm}
-            onClick={() => {
-              setShowForm(!showForm);
-              setFormError(null);
-            }}
+            onClick={() => setShowForm(!showForm)}
           >
             <Plus className="h-4 w-4" aria-hidden />
             {t("environments.create")}
@@ -176,86 +152,8 @@ export function EnvironmentsPage() {
 
       {showForm && (
         <ContentSection asChild dividers="both">
-          <form
-            onSubmit={createEnvironment}
-            className="grid gap-3 sm:grid-cols-2"
-          >
-            <FormField id="env-name" label={t("environments.name")} required>
-              {(attrs) => (
-                <Input
-                  {...attrs}
-                  value={form.name}
-                  onChange={(event) =>
-                    setForm({ ...form, name: event.target.value })
-                  }
-                />
-              )}
-            </FormField>
-            <FormField id="env-url" label={t("environments.url")}>
-              {(attrs) => (
-                <Input
-                  {...attrs}
-                  type="url"
-                  placeholder="https://app.example.com"
-                  value={form.url}
-                  onChange={(event) =>
-                    setForm({ ...form, url: event.target.value })
-                  }
-                />
-              )}
-            </FormField>
-            <Checkbox
-              checked={form.protected}
-              onCheckedChange={(checked) =>
-                setForm({ ...form, protected: checked === true })
-              }
-            >
-              {t("environments.protected")}
-            </Checkbox>
-            {form.protected && (
-              <FormField
-                id="env-required-approvals"
-                label={t("environments.requiredApprovals")}
-                required
-              >
-                {(attrs) => (
-                  <Input
-                    {...attrs}
-                    type="number"
-                    min={1}
-                    max={10}
-                    value={form.required_approvals}
-                    onChange={(event) =>
-                      setForm({
-                        ...form,
-                        required_approvals: Number(event.target.value) || 1,
-                      })
-                    }
-                  />
-                )}
-              </FormField>
-            )}
-            {formError && (
-              <Notice role="alert" tone="danger" appearance="inline">
-                {formError}
-              </Notice>
-            )}
-            <ActionGroup align="start" className="sm:col-span-2">
-              <Button type="submit" disabled={createEnv.isPending}>
-                {t("environments.create")}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setShowForm(false);
-                  setFormError(null);
-                }}
-              >
-                {t("common.cancel")}
-              </Button>
-            </ActionGroup>
-          </form>
+          <StandForm configurationId={projectId} onCancel={() => setShowForm(false)}
+            onSaved={() => { setShowForm(false); toast.success(t("environments.created")); }} />
         </ContentSection>
       )}
 
@@ -298,11 +196,13 @@ export function EnvironmentsPage() {
             ]}
           />
         </div>
-        <div ref={ref} className="flex flex-col gap-3" style={{ height: minHeight }}>
-          <div
-            data-page-viewport
-            className={environments.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}
-          >
+        <PaginatedResults ref={ref} height={minHeight}
+          navigation={environments.first && environments.total > environments.size ? {
+            ...environments.navigation,
+            label: t("environments.pages"),
+            previousLabel: t("environments.previous"),
+            nextLabel: t("environments.next"),
+          } : undefined}>
             <QueryState
               data={environments.first}
               isLoading={environments.pending}
@@ -471,17 +371,7 @@ export function EnvironmentsPage() {
                 </>
               )}
             </QueryState>
-          </div>
-          {environments.first && environments.items.length > 0 && (
-            <AdaptivePageNavigation
-              className="mt-auto pt-3"
-              {...environments.navigation}
-              label={t("environments.pages")}
-              previousLabel={t("environments.previous")}
-              nextLabel={t("environments.next")}
-            />
-          )}
-        </div>
+        </PaginatedResults>
       </section>
 
       {!environments.pending &&
@@ -518,15 +408,99 @@ export function EnvironmentsPage() {
   );
 }
 
+export function EnvironmentStandPage() {
+  const { t } = useTranslation();
+  const { projectId, environmentId } = useParams();
+  const [params] = useSearchParams();
+  const { ref, malformed } = useNamespaceRef();
+  const access = useApplicationAccess();
+  const [editing, setEditing] = useState(false);
+  const [page, setPage] = useState({ search: "", offset: 0 });
+  const view = readProjectView(params.toString(), ref ? workspaceKey(ref) : undefined);
+  const workspace = useWorkspace(view.ok && !malformed ? ref : null, view.ok ? view.project : null);
+  const canManage = access?.permits([], true) === true && (!ref || workspace.data?.state === "active");
+  const environment = useSelectedEnvironment(projectId, environmentId ?? null, view.ok && !malformed);
+  if (!view.ok || malformed)
+    return <ErrorState message="Некорректная ссылка на стенд." />;
+  const returnFilters: Record<string, string> = {};
+  for (const key of ["repository_id", "offset"]) {
+    const value = params.get(key);
+    if (value) returnFilters[key] = value;
+  }
+  const back = withNamespaceLocation(
+    projectViewPath(
+      ref ? workspaceDeliveryPath(ref, "stands", returnFilters) : `/delivery-configs/${projectId}/environments`,
+      params.toString(),
+      view.project,
+    ),
+    ref,
+  );
+  const stand = environment.data;
+  const target = stand?.kubernetes_target;
+  const url = externalUrl(stand?.url ?? null);
+  return (
+    <div className="min-w-0 space-y-4">
+      <TextLink asChild><Link to={back}>К списку стендов</Link></TextLink>
+      {environment.isPending ? <LoadingState message="Загружаем стенд…" />
+        : environment.isError || !stand || stand.purpose !== "stand" ? (
+          <ErrorState message="Стенд недоступен." onRetry={environment.isError ? () => void environment.refetch() : undefined} />
+        ) : (
+          <>
+            <PageHeader title={`Стенд ${stand.name}`} actions={canManage && (
+              <Button size="sm" variant="outline" onClick={() => setEditing(true)}>Настройки стенда</Button>
+            )} />
+            {canManage && (
+              <Dialog open={editing} onOpenChange={setEditing}>
+                <DialogContent>
+                  <DialogTitle>Настройки стенда</DialogTitle>
+                  <StandForm configurationId={projectId} stand={stand} onCancel={() => setEditing(false)}
+                    onSaved={() => { setEditing(false); toast.success("Настройки стенда сохранены"); }} />
+                </DialogContent>
+              </Dialog>
+            )}
+            <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_repeat(3,minmax(0,1fr))]">
+              <DescriptionItem label="Адрес">
+                {url ? (
+                  <TextLink href={url} target="_blank" rel="noopener noreferrer" className="[overflow-wrap:anywhere]">
+                    {stand.url}
+                  </TextLink>
+                ) : stand.url || "Не указан"}
+              </DescriptionItem>
+              <DescriptionItem label="Состояние по настройкам">
+                <Badge appearance="dot" tone={stand.status === "available" ? "success" : stand.status === "degraded" ? "warning" : "muted"}>
+                  {t("environments.status" + capitalize(stand.status))}
+                </Badge>
+              </DescriptionItem>
+              <DescriptionItem label="Подтверждения выкладки">
+                {stand.protected ? stand.required_approvals : "Не требуются"}
+              </DescriptionItem>
+              {target && <DescriptionItem label="Размещение" technical>{target.cluster} / {target.namespace}</DescriptionItem>}
+            </dl>
+            <DeploymentsSection
+              environmentId={stand.id}
+              acceptsPublication={!!Object.keys(target?.publication_images ?? {}).length}
+              canManage={canManage}
+              search={page.search}
+              offset={page.offset}
+              onPageChange={(search, offset) => setPage({ search, offset })}
+            />
+          </>
+        )}
+    </div>
+  );
+}
+
 function DeploymentsSection({
   environmentId,
   acceptsPublication,
+  canManage = true,
   search,
   offset,
   onPageChange,
 }: {
   environmentId: string;
   acceptsPublication: boolean;
+  canManage?: boolean;
   search: string;
   offset: number;
   onPageChange: (search: string, offset: number) => void;
@@ -628,10 +602,11 @@ function DeploymentsSection({
       className="min-w-0 space-y-3"
     >
       <SectionHeader title={t("environments.deployments")} />
-      {confirmedRelease?.runtime_receipt?.receipt && (
+      {confirmed.isSuccess && (
         <p className="break-all text-sm text-text-muted">
-          Последняя подтверждённая версия{" "}
-          {confirmedRelease.runtime_receipt.receipt.sourceCommit}
+          {confirmedRelease?.runtime_receipt?.receipt ? (
+            <>Последняя подтверждённая версия <code>{confirmedRelease.runtime_receipt.receipt.sourceCommit}</code></>
+          ) : "Подтверждённой версии пока нет."}
         </p>
       )}
       {!deployments.pending && !deployments.error && requestedDeployment && !selectedDeployment &&
@@ -640,7 +615,7 @@ function DeploymentsSection({
             Указанный деплой не найден в выбранном окружении.
           </Notice>
         )}
-      <form
+      {canManage && <form
         onSubmit={createDeployment}
         className="flex flex-wrap items-end gap-2"
       >
@@ -682,7 +657,7 @@ function DeploymentsSection({
         >
           {t("deployments.create")}
         </Button>
-      </form>
+      </form>}
       {formError && (
         <Notice role="alert" tone="danger" appearance="inline">
           {formError}
@@ -696,11 +671,13 @@ function DeploymentsSection({
         maxLength={200}
         onChange={(event) => onPageChange(event.target.value, 0)}
       />
-      <div ref={ref} className="flex flex-col gap-3" style={{ height: minHeight }}>
-        <div
-          data-page-viewport
-          className={deployments.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}
-        >
+      <PaginatedResults ref={ref} height={minHeight}
+        navigation={deployments.first && deployments.total > deployments.size ? {
+          ...deployments.navigation,
+          label: t("deployments.pages"),
+          previousLabel: t("deployments.previous"),
+          nextLabel: t("deployments.next"),
+        } : undefined}>
           <QueryState
             data={deployments.first}
             isLoading={deployments.pending}
@@ -788,7 +765,7 @@ function DeploymentsSection({
                                 </p>
                               </ResourceListDescription>
                             </div>
-                            <ActionGroup align="start">
+                            {canManage && <ActionGroup align="start">
                               {deployment.approval_required &&
                                 deployment.approval_state === "pending" && (
                                   <>
@@ -848,7 +825,7 @@ function DeploymentsSection({
                                   {t("deployments.rollback")}
                                 </Button>
                               )}
-                            </ActionGroup>
+                            </ActionGroup>}
                           </li>
                         </ResourceListRow>
                       ))}
@@ -858,17 +835,7 @@ function DeploymentsSection({
               </>
             )}
           </QueryState>
-        </div>
-        {deployments.first && deployments.items.length > 0 && (
-          <AdaptivePageNavigation
-            className="mt-auto pt-3"
-            {...deployments.navigation}
-            label={t("deployments.pages")}
-            previousLabel={t("deployments.previous")}
-            nextLabel={t("deployments.next")}
-          />
-        )}
-      </div>
+      </PaginatedResults>
       <ConfirmDialog
         open={action !== null}
         title={
@@ -911,18 +878,6 @@ function DeploymentsSection({
       />
     </section>
   );
-}
-
-function externalUrl(value: string | null): string | null {
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" || url.protocol === "http:"
-      ? url.href
-      : null;
-  } catch {
-    return null;
-  }
 }
 
 function capitalize(value: string): string {

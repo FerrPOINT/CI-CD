@@ -39,7 +39,7 @@ for (const width of [375, 768, 1026, 1440, 1920, 2560]) {
       return route.fulfill({ json: { items: refs.slice(offset, offset + 50), total: refs.length } })
     })
     await page.setViewportSize({ width, height: 1000 })
-    await page.goto(`/e2e/fixtures/repository-sync-history.html?tab=history&run_id=${runId}`)
+    await page.goto(`/e2e/fixtures/repository-sync-history.html?sync_tab=history&run_id=${runId}`)
     const first = page.getByRole('cell', { name: refs[0].ref_name, exact: true })
     await expect(first).toBeVisible()
     await page.evaluate(async () => { await document.fonts.ready; await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))) })

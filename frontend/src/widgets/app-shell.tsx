@@ -15,7 +15,7 @@ import {
 import { ForgeViewSelection } from "./view-selection-header";
 import { transportViewSelection, useProjectDisclosures } from "@pdlc/ui/lib";
 import { ProjectNavigation } from "./project-navigation";
-import { NavLink, Outlet, useLocation } from "react-router";
+import { NavLink, Outlet, useLocation, useMatch } from "react-router";
 import {
   Cpu,
   FolderGit2,
@@ -28,6 +28,7 @@ import {
 import { useTranslation } from "react-i18next";
 
 import { ssoConfig, useAuth } from "@/shared/auth/auth-provider";
+import { standRoute } from "@/api/workspaces";
 
 type NavigationListProps = {
   onNavigate?: () => void;
@@ -52,9 +53,9 @@ function NavigationList({
     { to: "/", icon: LayoutDashboard, label: t("navigation.dashboard") },
     { to: "/spaces", icon: FolderGit2, label: "Пространства" },
     { to: "/repositories", icon: GitFork, label: "Все репозитории" },
-    { to: "/repository-syncs", icon: RefreshCw, label: "Синхронизации" },
   ];
   const utilityItems = [
+    { to: "/repository-syncs", icon: RefreshCw, label: "Синхронизации" },
     { to: "/runners", icon: Cpu, label: t("navigation.runners") },
     { to: "/audit-log", icon: History, label: t("navigation.auditLog") },
     { to: "/settings", icon: Settings, label: "Конфигурация сервера" },
@@ -86,9 +87,7 @@ function NavigationList({
   )
   return (
     <div>
-      {links(
-        navItems.filter((item) => canAdmin || item.to !== "/repository-syncs"),
-      )}
+      {links(navItems)}
       <ProjectNavigation
         disclosures={projects}
         compact={compact}
@@ -112,7 +111,9 @@ export function AppShell() {
   const { session, logout } = useAuth();
   const { t } = useTranslation();
   const location = useLocation();
-  const utilityActive = [
+  const stand = useMatch(standRoute);
+  const utilityActive = !stand && [
+    "/repository-syncs",
     "/runners",
     "/audit-log",
     "/settings",

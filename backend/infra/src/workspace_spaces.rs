@@ -1,5 +1,6 @@
 //! PostgreSQL read projections for Forge spaces.
 
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::PgExecutor;
 use uuid::Uuid;
@@ -35,6 +36,137 @@ pub struct WorkspaceSummary {
     pub queued: i64,
     pub running: i64,
     pub failed: i64,
+}
+
+pub const CONFIRMED_DEPLOYMENT: &str =
+    "d.status='success' AND d.runtime_receipt->>'phase'='deployed' AND d.runtime_receipt->'receipt' <> 'null'::jsonb";
+
+#[derive(Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct WorkspaceStand {
+    pub id: Uuid,
+    pub name: String,
+    pub url: Option<String>,
+    pub configuration_id: Uuid,
+    pub configuration_name: String,
+    pub repository_name: String,
+    pub latest_status: Option<String>,
+    pub latest_at: Option<DateTime<Utc>>,
+    pub latest_ref: Option<String>,
+    pub confirmed_commit: Option<String>,
+    pub confirmed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Default, Serialize, utoipa::ToSchema)]
+pub struct WorkspaceStandPage {
+    pub items: Vec<WorkspaceStand>,
+    pub total: i64,
+}
+
+pub async fn stands(
+    db: &mut sqlx::PgConnection,
+    group: Uuid,
+    (view_groups, view_repositories): (Option<&[Uuid]>, Option<&[Uuid]>),
+    repository: Option<Uuid>,
+    (limit, offset): (i64, i64),
+) -> Result<WorkspaceStandPage, sqlx::Error> {
+    let predicate = view_repository_predicate(2, 3);
+    let rows = format!(
+        "FROM environments e JOIN projects p ON p.id=e.project_id
+         JOIN repository_catalog r ON r.id=p.repository_id JOIN git_groups g ON g.id=r.group_id
+         WHERE r.group_id=$1 AND {predicate} AND ($4::uuid IS NULL OR r.id=$4)
+           AND e.purpose='stand'"
+    );
+    let total = sqlx::query_scalar(&format!("SELECT count(*) {rows}"))
+        .bind(group)
+        .bind(view_groups)
+        .bind(view_repositories)
+        .bind(repository)
+        .fetch_one(&mut *db)
+        .await?;
+    let items = sqlx::query_as(&format!(
+        "SELECT e.*, latest.status AS latest_status, latest.created_at AS latest_at,
+                latest.git_ref AS latest_ref, confirmed.commit AS confirmed_commit,
+                confirmed.created_at AS confirmed_at
+         FROM (
+             SELECT e.id,e.name,e.url,p.id AS configuration_id,p.name AS configuration_name,
+                    g.slug||'/'||r.slug AS repository_name
+             {rows} ORDER BY lower(e.name),lower(p.name),e.id LIMIT $5 OFFSET $6
+         ) e
+         LEFT JOIN LATERAL (
+             SELECT d.status,d.created_at,d.git_ref FROM deployments d WHERE d.environment_id=e.id
+             ORDER BY d.created_at DESC,d.id DESC LIMIT 1
+         ) latest ON true
+         LEFT JOIN LATERAL (
+             SELECT d.runtime_receipt#>>'{{receipt,sourceCommit}}' AS commit,d.created_at
+             FROM deployments d WHERE d.environment_id=e.id AND {CONFIRMED_DEPLOYMENT}
+             ORDER BY d.created_at DESC,d.id DESC LIMIT 1
+         ) confirmed ON true
+         ORDER BY lower(e.name),lower(e.configuration_name),e.id"
+    ))
+    .bind(group)
+    .bind(view_groups)
+    .bind(view_repositories)
+    .bind(repository)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(db)
+    .await?;
+    Ok(WorkspaceStandPage { items, total })
+}
+
+#[derive(Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct WorkspaceDevelopmentRow {
+    pub id: Uuid,
+    pub name: String,
+    pub configuration_id: Uuid,
+    pub repository_name: String,
+    pub runtime: String,
+    pub preparation: String,
+    pub retired_at: Option<DateTime<Utc>>,
+    pub occupied: bool,
+}
+
+#[derive(Default, Serialize, utoipa::ToSchema)]
+pub struct WorkspaceDevelopmentPage {
+    pub items: Vec<WorkspaceDevelopmentRow>,
+    pub total: i64,
+}
+
+pub async fn development_workspaces(
+    db: &mut sqlx::PgConnection,
+    group: Uuid,
+    (view_groups, view_repositories): (Option<&[Uuid]>, Option<&[Uuid]>),
+    projects: Option<(&[Uuid], &[Uuid])>,
+    repository: Option<Uuid>,
+    workspace: Option<Uuid>,
+    (limit, offset): (i64, i64),
+) -> Result<WorkspaceDevelopmentPage, sqlx::Error> {
+    let predicate = view_repository_predicate(2, 3);
+    let (trackers, projects) = projects.unzip();
+    let rows = format!(
+        "FROM development_workspaces w JOIN projects p ON p.id=w.project_id AND p.repository_id=w.repository_id
+         JOIN repository_catalog r ON r.id=w.repository_id JOIN git_groups g ON g.id=r.group_id
+         WHERE r.group_id=$1 AND {predicate} AND ($4::uuid IS NULL OR r.id=$4)
+           AND ($5::uuid IS NULL OR w.id=$5)
+           AND ($6::uuid[] IS NULL OR (w.tracker_instance_id,w.tracker_project_id)
+                IN (SELECT * FROM unnest($6::uuid[],$7::uuid[])))"
+    );
+    let total = sqlx::query_scalar(&format!("SELECT count(*) {rows}"))
+        .bind(group).bind(view_groups).bind(view_repositories).bind(repository)
+        .bind(workspace).bind(trackers).bind(projects)
+        .fetch_one(&mut *db).await?;
+    let items = sqlx::query_as(&format!(
+        "SELECT w.id,w.name,w.project_id AS configuration_id,g.slug||'/'||r.slug AS repository_name,
+                w.runtime,w.preparation,w.retired_at,EXISTS (
+                    SELECT 1 FROM development_workspace_sessions s
+                    WHERE s.workspace_id=w.id AND s.ended_at IS NULL
+                ) AS occupied
+         {rows} ORDER BY (w.retired_at IS NOT NULL),lower(w.name),w.id LIMIT $8 OFFSET $9"
+    ))
+    .bind(group).bind(view_groups).bind(view_repositories).bind(repository)
+    .bind(workspace).bind(trackers).bind(projects).bind(limit).bind(offset)
+    .fetch_all(db).await?;
+    Ok(WorkspaceDevelopmentPage { items, total })
 }
 
 pub async fn summarize<'e>(

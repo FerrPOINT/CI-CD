@@ -34,13 +34,14 @@ import { withNamespaceLocation } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
 import { RepositoryConfigurations } from "@/widgets/repository-configurations";
 import { RepositoryBrowserPage } from "@/features/repository-browser";
-import { ExecutionList } from "@/widgets/execution-list";
-import { useWorkspace, workspacePath } from "@/api/workspaces";
+import { RepositorySyncPage } from "@/features/repository-sync";
+import { useWorkspace, workspaceDeliveryPath, workspaceKey, workspacePath } from "@/api/workspaces";
 import type { ResourcePage } from "@/api/types";
 import { useOffsetResults } from "@/shared/lib/offset-results";
 
 import type { components } from "@/api/schema";
 import { useNamespaceRef } from "@/widgets/namespace-context";
+import { projectViewPath, readProjectView } from "@/shared/lib/project-view";
 export function CatalogRepositoryPage() {
   const { t } = useTranslation();
   const { id } = useParams();
@@ -59,18 +60,9 @@ export function CatalogRepositoryPage() {
   function tabLocation(nextTab: string) {
     const next = new URLSearchParams(params);
     next.set("tab", nextTab);
-    for (const key of [
-      "offset",
-      "repository_id",
-      "configuration_id",
-      "status",
-      "git_ref",
-      "since",
-      "until",
-      "environment_id",
-      "approval_state",
-    ])
-      next.delete(key);
+    if (nextTab !== "sync")
+      for (const key of ["connection_id", "sync_tab", "run_id", "runs_offset", "refs_offset", "search", "provider", "state", "offset"])
+        next.delete(key);
     return `/catalog/repositories/${id}?${next}`;
   }
   const repository = useQuery({
@@ -87,7 +79,10 @@ export function CatalogRepositoryPage() {
       ),
   });
   const repo = repository.data;
-  const project = useWorkspace(repo?.namespace ?? ref);
+  const namespace = repo?.namespace ?? ref;
+  const context = readProjectView(params.toString(), namespace ? workspaceKey(namespace) : undefined);
+  const projectId = context.ok ? context.project : null;
+  const project = useWorkspace(context.ok ? namespace : null, projectId);
   const rawPullOffset = Number(params.get("pull_offset"));
   const pullOffset = Number.isSafeInteger(rawPullOffset) && rawPullOffset >= 0 && rawPullOffset <= 0xffffffff
     ? rawPullOffset
@@ -148,7 +143,7 @@ export function CatalogRepositoryPage() {
   }
   if (repository.isPending)
     return <LoadingState message="Загружаем репозиторий…" />;
-  if (malformed || repository.isError || !repo)
+  if (malformed || !context.ok || repository.isError || !repo)
     return <ErrorState message="Репозиторий недоступен." />;
   if (
     ref &&
@@ -158,15 +153,17 @@ export function CatalogRepositoryPage() {
   )
     return <ErrorState message="Репозиторий принадлежит другому проекту." />;
   const clone = repo.clone_url ?? repo.external_url;
+  const repositoryHref = (path: string) =>
+    withNamespaceLocation(projectViewPath(path, params.toString(), projectId), repo.namespace ?? null);
+  const canSync = canAdmin && repo.kind === "hosted";
   return (
     <div className="space-y-5">
       <TextLink asChild>
         <Link
-          to={withNamespaceLocation(
+          to={repositoryHref(
             repo.namespace
               ? workspacePath(repo.namespace, "repositories")
               : "/repositories",
-            repo.namespace ?? null,
           )}
         >
           Репозитории проекта
@@ -180,30 +177,18 @@ export function CatalogRepositoryPage() {
       )}
       <PageHeader
         title={repo.public_name}
-        actions={
-          <>
-            {canAdmin && repo.kind === "hosted" && (
-              <TextLink asChild>
-                <Link
-                  to={withNamespaceLocation(
-                    `/catalog/repositories/${id}/sync`,
-                    repo.namespace ?? null,
-                  )}
-                >
-                  Синхронизация с внешним репозиторием
-                </Link>
-              </TextLink>
-            )}
-          </>
-        }
+        actions={repo.namespace && (
+          <Button asChild size="sm" variant="outline">
+            <Link to={repositoryHref(workspaceDeliveryPath(repo.namespace, "pipelines", { repository_id: repo.id }))}>CI/CD</Link>
+          </Button>
+        )}
       />
       <SectionNavigation aria-label="Разделы репозитория">
         {[
           ["git", "Git / PR"],
           ...(repo.kind === "hosted" ? [["files", "Файлы и история"]] : []),
-          ["pipelines", "Пайплайны"],
-          ["deployments", "Деплои"],
           ...(canAdmin ? [["configurations", "CI-конфигурации"]] : []),
+          ...(canSync ? [["sync", "Синхронизации"]] : []),
         ].map(([key, label]) => (
           <SectionNavigationItem key={key} asChild active={tab === key}>
             <Link
@@ -217,7 +202,7 @@ export function CatalogRepositoryPage() {
           </SectionNavigationItem>
         ))}
       </SectionNavigation>
-      {!["git", "files", "pipelines", "deployments", "configurations"].includes(
+      {!["git", "files", "sync", "configurations"].includes(
         tab,
       ) && <ErrorState message="Раздел репозитория не найден." />}
       {tab === "files" && repo.kind === "external" && (
@@ -233,20 +218,10 @@ export function CatalogRepositoryPage() {
         ) : (
           <RepositoryBrowserPage repositoryName={repo.public_name} embedded />
         ))}
-      {tab === "pipelines" && (
-        <ExecutionList
-          key={id + tab}
-          namespace={repo.namespace ?? undefined}
-          repositoryId={id}
-        />
-      )}
-      {tab === "deployments" && (
-        <ExecutionList
-          key={id + tab}
-          namespace={repo.namespace ?? undefined}
-          repositoryId={id}
-          deployment
-        />
+      {tab === "sync" && (
+        canSync ? (
+          <RepositorySyncPage namespace={repo.namespace ?? null} projectView={context.project ? context.view : undefined} />
+        ) : <ErrorState message="Синхронизации репозитория недоступны." />
       )}
       {tab === "configurations" && (
         <RepositoryConfigurations

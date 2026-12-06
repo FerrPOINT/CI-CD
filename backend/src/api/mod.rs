@@ -99,6 +99,8 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::workspace_spaces::summary,
         crate::workspace_spaces::pipelines,
         crate::workspace_spaces::deployments,
+        crate::workspace_spaces::stands,
+        crate::workspace_spaces::development_workspaces,
         crate::workspace_spaces::repository_pipelines,
         crate::workspace_spaces::repository_deployments,
         delivery_config_routes::unbound,

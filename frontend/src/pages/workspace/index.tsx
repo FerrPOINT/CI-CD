@@ -23,9 +23,8 @@ import type { components } from "@/api/schema";
 import { useNamespaceRef } from "@/widgets/namespace-context";
 import { WorkspaceLinks } from "@/widgets/workspace-links";
 import { ExecutionList } from "@/widgets/execution-list";
-import { RepositorySyncsPage } from "@/features/repository-sync";
-import { DevelopmentWorkspacesPage } from "@/features/development-workspaces";
 import { WorkspaceRepositories } from "./repositories";
+import { WorkspaceDelivery } from "./ci-cd";
 import { projectViewPath, readProjectView } from "@/shared/lib/project-view";
 export function WorkspacePage() {
   const { search } = useLocation();
@@ -117,21 +116,10 @@ export function WorkspacePage() {
           groupId={data.group_id}
           writable={data.state === "active"}
           view={view}
-        />
-      ) : section === "syncs" ? (
-        <RepositorySyncsPage groupId={data.group_id} malformed={malformed} projectView={scopedView} />
-      ) : section === "development-workspaces" ? (
-        <DevelopmentWorkspacesPage key={workspaceKey(ref)} namespace={ref} projectView={scopedView} />
-      ) : section === "pipelines" ? (
-        <ExecutionList key={workspaceKey(ref) + section} namespace={ref} projectView={scopedView} project={project} />
-      ) : section === "deployments" ? (
-        <ExecutionList
-          key={workspaceKey(ref) + section}
-          namespace={ref}
-          deployment
-          projectView={scopedView}
           project={project}
         />
+      ) : section === "ci-cd" ? (
+        <WorkspaceDelivery key={workspaceKey(ref) + (project ?? "")} namespace={ref} view={view} project={project} writable={data.state === "active"} />
       ) : (
         <>
           {summary.isError ? (
@@ -161,13 +149,13 @@ export function WorkspacePage() {
                   summary.data.configurations,
                   "repositories",
                 ],
-                ["В очереди", summary.data.queued, "pipelines?status=queued"],
+                ["В очереди", summary.data.queued, "ci-cd?history=1&status=queued"],
                 [
                   "Выполняются",
                   summary.data.running,
-                  "pipelines?status=running",
+                  "ci-cd?history=1&status=running",
                 ],
-                ["С ошибкой", summary.data.failed, "pipelines?status=failed"],
+                ["С ошибкой", summary.data.failed, "ci-cd?history=1&status=failed"],
               ].map(([label, count, target]) => (
                 <Card asChild interactive key={label}>
                   <Link
@@ -192,7 +180,7 @@ export function WorkspacePage() {
               <>
                 <TextLink asChild>
                   <Link
-                    to={sectionLink("pipelines")}
+                    to={sectionLink("ci-cd?history=1")}
                   >
                     Все пайплайны
                   </Link>

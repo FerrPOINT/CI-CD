@@ -6,7 +6,7 @@ import {
   ResourceListDescription,
   EmptyState,
   ResourceListTitle,
-  AdaptivePageNavigation,
+  PaginatedResults,
   PageHeader,
   Input,
   ProjectAvatar,
@@ -19,7 +19,7 @@ import {
 import { transportViewSelection, useViewSearch, withNamespaceLocation } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
 import type { components } from "@/api/schema";
-import { readWorkspaceSection, workspaceKey, workspaceLocation, workspacePath } from "@/api/workspaces";
+import { readWorkspaceSection, workspaceDeliveryPath, workspaceKey, workspaceLocation, workspacePath } from "@/api/workspaces";
 import { useOffsetResults } from "@/shared/lib/offset-results";
 import { WorkspaceLinks } from "@/widgets/workspace-links";
 import { projectViewPath, readProjectView } from "@/shared/lib/project-view";
@@ -92,15 +92,17 @@ function SpaceCatalog({ section, view, search: locationSearch, project }: {
         }}
         className="max-w-md"
       />
-      <div
+      <PaginatedResults
         ref={resultsRef}
-        className="flex flex-col"
-        style={{ height: minHeight }}
+        height={minHeight}
+        navigation={catalog.first && catalog.total > catalog.size ? {
+          ...catalog.navigation,
+          label: "Страницы пространств",
+          previousLabel: "Назад",
+          nextLabel: "Далее",
+          summary: `Найдено ${catalog.total}`,
+        } : undefined}
       >
-        <div
-          data-page-viewport
-          className={catalog.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}
-        >
         {catalog.pending ? (
           <LoadingState message="Загружаем пространства…" />
         ) : catalog.unavailable ? (
@@ -164,17 +166,17 @@ function SpaceCatalog({ section, view, search: locationSearch, project }: {
                       </Link>
                       <Button asChild variant="outline" size="sm">
                         <Link
-                          aria-label={`Стенды и workspace пространства ${space.slug}`}
+                          aria-label={`CI/CD пространства ${space.slug}`}
                           to={withNamespaceLocation(
                             projectViewPath(
-                              workspacePath(workspaceLocation(space), "development-workspaces"),
+                              workspaceDeliveryPath(workspaceLocation(space), "pipelines"),
                               locationSearch,
                               project,
                             ),
                             workspaceLocation(space),
                           )}
                         >
-                          Стенды и workspace
+                          CI/CD
                         </Link>
                       </Button>
                     </li>
@@ -189,19 +191,7 @@ function SpaceCatalog({ section, view, search: locationSearch, project }: {
             )}
           </>
         )}
-        </div>
-        {catalog.first && (catalog.total > 0 || catalog.navigation.mobile) && (
-          <AdaptivePageNavigation
-            {...catalog.navigation}
-            className="shrink-0"
-            compact
-            label="Страницы пространств"
-            previousLabel="Назад"
-            nextLabel="Далее"
-            summary={`Найдено ${catalog.total}`}
-          />
-        )}
-      </div>
+      </PaginatedResults>
     </div>
   );
 }

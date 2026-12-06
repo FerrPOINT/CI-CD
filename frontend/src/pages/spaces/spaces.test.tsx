@@ -101,9 +101,9 @@ describe("shared workspace catalog", () => {
     vi.mocked(api).mockResolvedValue({ items: [project(1)], total: 1 });
     const ref = registry + "/" + namespaces[0];
     const selection = new URLSearchParams({ view_spaces: "all", view_projects: "all", project: ref });
-    mount("/spaces/deployments?" + selection);
+    mount("/spaces/ci-cd?" + selection);
     expect(await screen.findByText(
-      `/workspaces/${registry}/${namespaces[1]}/deployments?${selection}`,
+      `/workspaces/${registry}/${namespaces[1]}/ci-cd?${selection}`,
     )).toBeVisible();
     const catalogUrl = new URL(String(vi.mocked(api).mock.calls[0]?.[0]), "https://forge.test");
     expect(catalogUrl.searchParams.get("view_projects")).toBe(ref);
@@ -126,13 +126,13 @@ describe("shared workspace catalog", () => {
   it("shows an empty project catalog without opening another space", async () => {
     vi.mocked(api).mockResolvedValue({ items: [], total: 0 });
     const ref = registry + "/" + namespaces[0];
-    mount("/spaces/syncs?" + new URLSearchParams({ project: ref }));
+    mount("/spaces/ci-cd?" + new URLSearchParams({ project: ref }));
     expect(await screen.findByText("Нет доступных пространств проекта.")).toBeVisible();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
   it("rejects a project outside the header selection before requesting the catalog", async () => {
-    mount("/spaces/syncs?" + new URLSearchParams({
+    mount("/spaces/ci-cd?" + new URLSearchParams({
       project: registry + "/" + namespaces[0],
       view_projects: registry + "/" + namespaces[1],
     }));
@@ -175,12 +175,12 @@ describe("shared workspace catalog", () => {
       ).not.toBeNull();
       expect(
         screen.getByRole("link", {
-          name: `Стенды и workspace пространства ${index ? "TWO" : "ONE"}`,
+          name: `CI/CD пространства ${index ? "TWO" : "ONE"}`,
         }),
       ).toHaveAttribute(
         "href",
         expect.stringContaining(
-          `/workspaces/${registry}/${namespaces[index]}/development-workspaces?`,
+          `/workspaces/${registry}/${namespaces[index]}/ci-cd?`,
         ),
       );
     });
@@ -238,7 +238,7 @@ describe("shared workspace catalog", () => {
     fireEvent.click(screen.getByRole("button", { name: /Повторить/ }));
     expect(
       await screen.findByRole("link", {
-        name: "Стенды и workspace пространства ONE",
+        name: "CI/CD пространства ONE",
       }),
     ).toBeInTheDocument();
   });

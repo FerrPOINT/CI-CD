@@ -3,7 +3,7 @@ import { useState } from "react";
 import {
   ResourceListDescription,
   EmptyState,
-  AdaptivePageNavigation,
+  PaginatedResults,
   PageHeader,
   CardTitle,
   Card,
@@ -64,17 +64,17 @@ export function RepositoriesPage() {
           setOffset(0);
         }}
       />
-      <div
+      <PaginatedResults
         ref={listRef}
-        className="flex flex-col"
-        style={{ height: minHeight }}
+        height={minHeight}
+        navigation={catalog.total > catalog.size ? {
+          ...catalog.navigation,
+          summary: `Найдено ${catalog.total}`,
+          label: "Страницы репозиториев",
+          previousLabel: "Назад",
+          nextLabel: "Далее",
+        } : undefined}
       >
-        <div
-          data-page-viewport
-          className={
-            catalog.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"
-          }
-        >
           {catalog.pending ? (
             <LoadingState message="Загружаем репозитории…" />
           ) : catalog.unavailable ? (
@@ -120,19 +120,7 @@ export function RepositoriesPage() {
               )}
             </div>
           )}
-        </div>
-        {(catalog.total > 0 || catalog.navigation.mobile) && (
-          <AdaptivePageNavigation
-            {...catalog.navigation}
-            className="shrink-0"
-            compact
-            summary={`Найдено ${catalog.total}`}
-            label="Страницы репозиториев"
-            previousLabel="Назад"
-            nextLabel="Далее"
-          />
-        )}
-      </div>
+      </PaginatedResults>
     </div>
   );
 }

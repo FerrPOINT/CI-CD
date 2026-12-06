@@ -45,7 +45,7 @@ for(const width of [375,768,1440,1920,2560]) test(`two connections keep independ
   expect(observed.every(id=>id===gitlab)).toBe(true)
   await page.goBack()
   await expect(page.getByRole('tab',{name:'Подключение',exact:true})).toHaveAttribute('aria-selected','true')
-  await page.getByRole('link',{name:'Все синхронизации'}).click()
+  await page.getByRole('link',{name:'Синхронизации репозитория'}).click()
   await page.locator(`a[href*="connection_id=${github}"]`).first().click()
   const history=page.waitForResponse(response=>{
     const url=new URL(response.url())

@@ -2511,6 +2511,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspace-spaces/{registry}/{space}/development-workspaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["forge_space_development_workspaces"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspace-spaces/{registry}/{space}/pipelines": {
         parameters: {
             query?: never;
@@ -2519,6 +2535,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["forge_workspace_pipelines"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspace-spaces/{registry}/{space}/stands": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["forge_workspace_stands"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3481,9 +3513,11 @@ export interface components {
             /** Format: uuid */
             repository_id: string;
             repository_name: string;
+            stages?: string[] | null;
             /** Format: date-time */
             started_at?: string | null;
             status: string;
+            tasks?: components["schemas"]["PipelineTask"][] | null;
         };
         GitGroupAttachment: {
             /** Format: int64 */
@@ -4007,6 +4041,10 @@ export interface components {
             plan_sha256: string;
             raw_config: string;
             resolved_commit_sha?: string | null;
+        };
+        PipelineTask: {
+            task: components["schemas"]["TaskRef"];
+            task_key?: string | null;
         };
         PrAction: {
             action: string;
@@ -5333,6 +5371,24 @@ export interface components {
             /** Format: int32 */
             revision: number;
         };
+        WorkspaceDevelopmentPage: {
+            items: components["schemas"]["WorkspaceDevelopmentRow"][];
+            /** Format: int64 */
+            total: number;
+        };
+        WorkspaceDevelopmentRow: {
+            /** Format: uuid */
+            configuration_id: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            occupied: boolean;
+            preparation: string;
+            repository_name: string;
+            /** Format: date-time */
+            retired_at?: string | null;
+            runtime: string;
+        };
         /** @enum {string} */
         WorkspaceOperationBlocker: "tracker_admission_unavailable" | "tracker_workspace_binding_unavailable" | "physical_workspace_observation_unavailable";
         WorkspaceOperationLookup: {
@@ -5414,6 +5470,28 @@ export interface components {
         };
         WorkspaceSpacePage: {
             items: components["schemas"]["WorkspaceSpace"][];
+            /** Format: int64 */
+            total: number;
+        };
+        WorkspaceStand: {
+            /** Format: uuid */
+            configuration_id: string;
+            configuration_name: string;
+            /** Format: date-time */
+            confirmed_at?: string | null;
+            confirmed_commit?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            latest_at?: string | null;
+            latest_ref?: string | null;
+            latest_status?: string | null;
+            name: string;
+            repository_name: string;
+            url?: string | null;
+        };
+        WorkspaceStandPage: {
+            items: components["schemas"]["WorkspaceStand"][];
             /** Format: int64 */
             total: number;
         };
@@ -6282,6 +6360,7 @@ export interface operations {
                 until?: string | null;
                 environment_id?: string | null;
                 approval_state?: string | null;
+                latest?: boolean | null;
             };
             header?: never;
             path: {
@@ -6349,6 +6428,7 @@ export interface operations {
                 until?: string | null;
                 environment_id?: string | null;
                 approval_state?: string | null;
+                latest?: boolean | null;
             };
             header?: never;
             path: {
@@ -11909,6 +11989,7 @@ export interface operations {
                 until?: string | null;
                 environment_id?: string | null;
                 approval_state?: string | null;
+                latest?: boolean | null;
             };
             header?: never;
             path?: never;
@@ -12008,6 +12089,7 @@ export interface operations {
                 until?: string | null;
                 environment_id?: string | null;
                 approval_state?: string | null;
+                latest?: boolean | null;
             };
             header?: never;
             path: {
@@ -12028,6 +12110,47 @@ export interface operations {
             };
         };
     };
+    forge_space_development_workspaces: {
+        parameters: {
+            query?: {
+                view_spaces?: string;
+                view_projects?: string;
+                repository_id?: string;
+                limit?: number;
+                offset?: number;
+                workspace_id?: string;
+            };
+            header?: never;
+            path: {
+                registry: string;
+                space: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceDevelopmentPage"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     forge_workspace_pipelines: {
         parameters: {
             query?: {
@@ -12044,6 +12167,7 @@ export interface operations {
                 until?: string | null;
                 environment_id?: string | null;
                 approval_state?: string | null;
+                latest?: boolean | null;
             };
             header?: never;
             path: {
@@ -12061,6 +12185,46 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ExecutionPage"];
                 };
+            };
+        };
+    };
+    forge_workspace_stands: {
+        parameters: {
+            query?: {
+                view_spaces?: string;
+                view_projects?: string;
+                repository_id?: string;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                registry: string;
+                space: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceStandPage"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

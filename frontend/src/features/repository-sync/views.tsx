@@ -24,8 +24,7 @@ import {
   Input,
   Label,
   NamespaceLink as Link,
-  AdaptivePageNavigation,
-  OffsetPageNavigation,
+  PaginatedResults,
   Table,
   TableBody,
   TableCell,
@@ -46,7 +45,7 @@ import {
   UnsavedChangesGuard,
 } from "@pdlc/ui/ui";
 import { resolveNamespaceLocation, withNamespaceLocation, type NamespaceLocation } from "@pdlc/ui/lib";
-import { api, ApiError } from "@/api/client";
+import { ApiError } from "@/api/client";
 import { useViewSearch } from "@pdlc/ui/lib";
 import {
   repositorySync,
@@ -55,7 +54,6 @@ import {
   type SyncRun,
   type SyncSettings,
 } from "./api";
-import type { components } from "@/api/schema";
 
 const modes = [
   {
@@ -144,8 +142,8 @@ const syncFilters = {
 };
 
 type RepositorySyncListProps = {
-  groupId?: string;
   repositoryId?: string;
+  namespace?: NamespaceLocation | null;
   malformed: boolean;
   projectView?: string;
 };
@@ -155,7 +153,7 @@ export function RepositorySyncsPage(props: RepositorySyncListProps) {
     <ListFilterPreference
       fields={syncFilters}
       explicit={["search", "offset"]}
-      context={JSON.stringify([props.groupId, props.repositoryId])}
+      context={props.repositoryId ?? "monitoring"}
     >
       {(applyFilters) => <RepositorySyncList {...props} applyFilters={applyFilters} />}
     </ListFilterPreference>
@@ -163,8 +161,8 @@ export function RepositorySyncsPage(props: RepositorySyncListProps) {
 }
 
 function RepositorySyncList({
-  groupId,
   repositoryId,
+  namespace,
   malformed,
   projectView,
   applyFilters,
@@ -172,14 +170,11 @@ function RepositorySyncList({
   const [params, setParams] = useSearchParams();
   const headerView = useViewSearch();
   const view = projectView ?? headerView;
-  const [adding, setAdding] = useState(false);
-  const [selection, setSelection] = useState("");
-  const [newConnection, setNewConnection] = useState(() => crypto.randomUUID());
+  const [newConnection] = useState(() => crypto.randomUUID());
   const query = new URLSearchParams(view);
   for (const key of ["search", "provider", "state"])
     if (params.get(key)) query.set(key, params.get(key)!);
   if (repositoryId) query.set("repository_id", repositoryId);
-  if (groupId) query.set("group_id", groupId);
   const enabled = !malformed;
   const { ref: listRef, minHeight: listHeight, ...list } = useOffsetResults({
     key: ["repository-syncs", query.toString()],
@@ -196,29 +191,11 @@ function RepositorySyncList({
     retainOnRefreshFailure: true,
     onOffsetChange: (next) => update("offset", next ? String(next) : ""),
   });
-  const availableQuery = new URLSearchParams({
-    sync_available: "true",
-    limit: "20",
-    offset: String(offsetOf(params.get("select_offset"))),
-    search: params.get("select_search") ?? "",
-  });
-  for (const [key, value] of new URLSearchParams(projectView)) availableQuery.set(key, value);
-  if (groupId) availableQuery.set("group_id", groupId);
-  const available = useQuery({
-    queryKey: ["sync-available", availableQuery.toString()],
-    enabled: enabled && adding,
-    queryFn: ({ signal }) =>
-      api<components["schemas"]["CatalogPage"]>(
-        `/catalog/repositories?${availableQuery}`,
-        { signal },
-      ),
-  });
   function update(key: string, value: string) {
     const next = new URLSearchParams(params);
     if (value) next.set(key, value);
     else next.delete(key);
     if (["search", "provider", "state"].includes(key)) next.delete("offset");
-    if (key === "select_search") next.delete("select_offset");
     if (key === "provider" || key === "state") applyFilters(() => next);
     else setParams(next, { replace: key.endsWith("search") });
   }
@@ -229,128 +206,34 @@ function RepositorySyncList({
     connectionId?: string,
   ) => {
     const next = new URLSearchParams(params);
+    if (!repositoryId)
+      for (const key of ["search", "provider", "state", "offset"]) next.delete(key);
+    next.set("tab", "sync");
     next.set("connection_id", connectionId ?? newConnection);
     next.delete("run_id");
     next.delete("runs_offset");
     next.delete("refs_offset");
-    next.set("tab", history ? "history" : "connection");
+    if (history) next.set("sync_tab", "history");
+    else next.delete("sync_tab");
     return withNamespaceLocation(
-      `/catalog/repositories/${id}/sync?${next}`,
+      `/catalog/repositories/${id}?${next}`,
       namespace ?? null,
     );
   };
   if (malformed) return <ErrorState message="Некорректная ссылка на проект." />;
   return (
     <div className="space-y-5">
-      <PageHeader
-        title={repositoryId ? "Синхронизации репозитория" : "Синхронизации"}
-        context={
-          <>
-            {repositoryId
-              ? list.items[0]?.repository_name
-              : "Подключения репозиториев Forge к GitLab и GitHub.com."}
-          </>
-        }
-        actions={
-          <>
-            {repositoryId ? (
-              <Button asChild>
-                <Link to={location(repositoryId)}>
-                  <Plus aria-hidden size={16} />
-                  Добавить синхронизацию
-                </Link>
-              </Button>
-            ) : (
-              <Button
-                onClick={() => {
-                  setAdding(!adding);
-                  setNewConnection(crypto.randomUUID());
-                }}
-                aria-expanded={adding}
-              >
-                <Plus aria-hidden size={16} />
-                Добавить синхронизацию
-              </Button>
-            )}
-          </>
-        }
-      />
-      {adding && (
-        <ContentSection asChild dividers="both">
-          <section className="space-y-3" aria-label="Выбор репозитория">
-            <Label htmlFor="select-search">Поиск репозитория Forge</Label>
-            <Input
-              id="select-search"
-              value={params.get("select_search") ?? ""}
-              onChange={(event) => update("select_search", event.target.value)}
-            />
-            {available.isError && (
-              <Notice
-                role="alert"
-                tone="danger"
-                appearance="panel"
-                actions={
-                  <Button
-                    variant="outline"
-                    onClick={() => void available.refetch()}
-                  >
-                    Повторить
-                  </Button>
-                }
-              >
-                Не удалось загрузить репозитории.{" "}
-              </Notice>
-            )}
-            {available.isPending && (
-              <LoadingState message="Загружаем репозитории…" />
-            )}
-            {available.data && (
-              <>
-                <Label htmlFor="new-repository">Репозиторий Forge</Label>
-                <Select
-                  id="new-repository"
-                  className="w-full"
-                  value={selection}
-                  onValueChange={(nextValue) => setSelection(nextValue)}
-                  options={[
-                    { value: "", label: "Выберите репозиторий" },
-                    ...(available.data.items.map((repo) => ({
-                      value: String(repo.id),
-                      label: String(repo.public_name),
-                    })) ?? []),
-                  ]}
-                />
-                {selection &&
-                  available.data.items.some(
-                    (repo) => repo.id === selection,
-                  ) && (
-                    <Button asChild>
-                      <Link
-                        to={location(
-                          selection,
-                          false,
-                          available.data.items.find(
-                            (repo) => repo.id === selection,
-                          )?.namespace,
-                        )}
-                      >
-                        Настроить подключение
-                      </Link>
-                    </Button>
-                  )}
-                <OffsetPageNavigation
-                  label="Доступные репозитории"
-                  offset={offsetOf(params.get("select_offset"))}
-                  total={available.data.total}
-                  limit={20}
-                  onOffsetChange={(next) =>
-                    update("select_offset", String(next))
-                  }
-                />
-              </>
-            )}
-          </section>
-        </ContentSection>
+      {repositoryId ? (
+        <SectionHeader title="Синхронизации" actions={
+          <Button asChild size="sm">
+            <Link to={location(repositoryId, false, namespace)}>
+              <Plus aria-hidden size={16} />
+              Добавить синхронизацию
+            </Link>
+          </Button>
+        } />
+      ) : (
+        <PageHeader title="Синхронизации" context="Подключения репозиториев Forge к GitLab и GitHub.com." />
       )}
       <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
         <div>
@@ -407,7 +290,12 @@ function RepositorySyncList({
           Сбросить фильтры
         </Button>
       )}
-      <div ref={listRef} className="flex flex-col gap-3" style={{ minHeight: listHeight }}>
+      <PaginatedResults ref={listRef} height={listHeight}
+        navigation={list.first && list.total > list.size ? {
+          ...list.navigation,
+          label: "Синхронизации репозиториев",
+          summary: syncRange(list),
+        } : undefined}>
       {(list.unavailable || list.refreshError) && (
         <Notice
           role="alert"
@@ -447,7 +335,7 @@ function RepositorySyncList({
                 ))}
               </TableRow>
             </TableHeader>
-            <TableBody>
+            <TableBody data-page-rows>
               {list.items.map((connection) => (
                 <TableRow key={connection.id}>
                   <TableCell>
@@ -529,52 +417,43 @@ function RepositorySyncList({
           {!list.total && (
             <EmptyState
               message={
-                "Синхронизации не найдены. Измените фильтры или добавьте подключение."
+                repositoryId
+                  ? "Синхронизации не найдены. Измените фильтры или добавьте подключение."
+                  : "Синхронизации не найдены."
               }
             />
           )}
-          <AdaptivePageNavigation
-            label="Синхронизации репозиториев"
-            className="mt-auto"
-            {...list.navigation}
-            summary={syncRange(list)}
-
-          />
         </>
       )}
-      </div>
+      </PaginatedResults>
     </div>
   );
 }
 
-type RepositorySyncScope = {
-  ref: NamespaceLocation | null;
-  malformed: boolean;
-};
-
-export function RepositorySyncPage({ scope }: { scope: RepositorySyncScope }) {
+export function RepositorySyncPage({ namespace, projectView }: {
+  namespace: NamespaceLocation | null;
+  projectView?: string;
+}) {
   const { id = "" } = useParams();
   const [params] = useSearchParams();
-  // Old explicit tab links still target the original connection. The repository
-  // entry itself opens the complete server-paged list, never an arbitrary first row.
-  return params.has("connection_id") || params.has("tab") ? (
-    <RepositorySyncDetail scope={scope} />
+  const connectionId = params.get("connection_id");
+  return connectionId ? (
+    <RepositorySyncDetail repositoryId={id} connectionId={connectionId} namespace={namespace} />
   ) : (
-    <RepositorySyncsPage repositoryId={id} malformed={scope.malformed} />
+    <RepositorySyncsPage repositoryId={id} namespace={namespace} malformed={false} projectView={projectView} />
   );
 }
 
-function RepositorySyncDetail({ scope: { ref, malformed } }: { scope: RepositorySyncScope }) {
-  const { id = "" } = useParams();
-  const [params] = useSearchParams();
-  const connectionId = params.get("connection_id") ?? id;
+function RepositorySyncDetail({ repositoryId: id, connectionId, namespace: ref }: {
+  repositoryId: string;
+  connectionId: string;
+  namespace: NamespaceLocation | null;
+}) {
   const connection = useQuery({
     queryKey: ["repository-sync", id, connectionId],
-    enabled: !malformed,
     queryFn: ({ signal }) => repositorySync.get(id, signal, connectionId),
     refetchInterval: 3000,
   });
-  if (malformed) return <ErrorState message="Некорректная ссылка на проект." />;
   if (
     connection.data &&
     ref &&
@@ -637,7 +516,7 @@ export function RepositorySyncEditor({
   const [runUncertain, setRunUncertain] = useState(false);
   const pending = useRef<{ key: string; payload: SaveSync } | null>(null);
   const runKey = useRef<string | null>(null);
-  const activeTab = params.get("tab") === "history" ? "history" : "connection";
+  const activeTab = params.get("sync_tab") === "history" ? "history" : "connection";
   const requestedTab = useRef(activeTab);
   useEffect(() => {
     requestedTab.current = activeTab;
@@ -757,18 +636,19 @@ export function RepositorySyncEditor({
     if (requestedTab.current === value) return;
     requestedTab.current = value;
     const next = new URLSearchParams(params);
-    next.set("tab", value);
+    next.set("sync_tab", value);
     setParams(next);
   }
   const back = new URLSearchParams(params);
   for (const key of [
-    "tab",
+    "sync_tab",
     "run_id",
     "runs_offset",
     "refs_offset",
     "connection_id",
   ])
     back.delete(key);
+  back.set("tab", "sync");
   return (
     <div className="space-y-4">
       <UnsavedChangesGuard
@@ -786,7 +666,10 @@ export function RepositorySyncEditor({
             shouldBlockNavigation?.(navigation)
           )
             return true;
-          // The catalog editor retains its draft across view changes, but not a namespace boundary.
+          const currentParams = new URLSearchParams(currentLocation.search);
+          const nextParams = new URLSearchParams(nextLocation.search);
+          if (["tab", "connection_id", "project"].some((key) => currentParams.get(key) !== nextParams.get(key)))
+            return true;
           const current = resolveNamespaceLocation(currentLocation.search);
           const next = resolveNamespaceLocation(nextLocation.search);
           return (
@@ -809,12 +692,12 @@ export function RepositorySyncEditor({
                 to={
                   backLocation ??
                   withNamespaceLocation(
-                    `/repository-syncs?${back}`,
+                    `/catalog/repositories/${connection.repository_id}?${back}`,
                     connection.namespace ?? null,
                   )
                 }
-                aria-label="Все синхронизации"
-                title="Все синхронизации"
+                aria-label="Синхронизации репозитория"
+                title="Синхронизации репозитория"
               >
                 <ArrowLeft aria-hidden size={20} />
               </Link>
@@ -1258,7 +1141,13 @@ function SyncHistory({
   }
   return (
     <div className="space-y-4">
-      <div ref={runsRef} className="flex flex-col gap-3" style={{ minHeight: runsHeight }}>
+      <PaginatedResults ref={runsRef} height={runsHeight}
+        className="sm:max-h-[max(15rem,calc(100dvh_-_12rem))]"
+        navigation={runs.first && runs.total > runs.size ? {
+          ...runs.navigation,
+          label: "История синхронизации",
+          summary: syncRange(runs),
+        } : undefined}>
       {(runs.unavailable || runs.refreshError) && (
         <Notice
           role="alert"
@@ -1285,7 +1174,7 @@ function SyncHistory({
                 <TableHead>Подключение</TableHead>
               </TableRow>
             </TableHeader>
-            <TableBody>
+            <TableBody data-page-rows>
               {runs.items.map((run: SyncRun) => (
                 <TableRow key={run.id}>
                   <TableCell>
@@ -1316,14 +1205,19 @@ function SyncHistory({
               ))}
             </TableBody>
           </Table>
-          <AdaptivePageNavigation label="История синхронизации" className="mt-auto" {...runs.navigation} summary={syncRange(runs)} />
         </>
       )}
-      </div>
+      </PaginatedResults>
       {runId && (
         <section className="space-y-3">
           <SectionHeader title={<>Результаты веток и тегов</>} />
-          <div ref={refsRef} className="flex flex-col gap-3" style={{ minHeight: refsHeight }}>
+          <PaginatedResults ref={refsRef} height={refsHeight}
+            className="sm:max-h-[max(15rem,calc(100dvh_-_12rem))]"
+            navigation={refs.first && refs.total > refs.size ? {
+              ...refs.navigation,
+              label: "Результаты веток и тегов",
+              summary: syncRange(refs),
+            } : undefined}>
           {(refs.unavailable || refs.refreshError) && (
             <Notice
               role="alert"
@@ -1354,7 +1248,7 @@ function SyncHistory({
                     <TableHead>Результат</TableHead>
                   </TableRow>
                 </TableHeader>
-                <TableBody>
+                <TableBody data-page-rows>
                   {refs.items.map((reference) => (
                     <TableRow key={reference.ref_name}>
                       <TableCell className="min-w-60 break-all">
@@ -1392,10 +1286,9 @@ function SyncHistory({
                   ))}
                 </TableBody>
               </Table>
-              <AdaptivePageNavigation label="Результаты веток и тегов" className="mt-auto" {...refs.navigation} summary={syncRange(refs)} />
             </>
           )}
-          </div>
+          </PaginatedResults>
         </section>
       )}
     </div>

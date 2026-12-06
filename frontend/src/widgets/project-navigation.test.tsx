@@ -89,15 +89,15 @@ it('toggles a project in place and opens its section without changing the header
     view_spaces: registry + '/' + first + ',' + registry + '/' + second,
     view_projects: registry + '/' + first + ',' + registry + '/' + second,
   })
-  const currentPath = `/workspaces/${registry}/${first}/pipelines?` + new URLSearchParams({
+  const currentPath = `/workspaces/${registry}/${first}/ci-cd?` + new URLSearchParams({
     ...Object.fromEntries(view), project: registry + '/' + first,
   })
   mount(currentPath, onNavigate)
   const pdlc = await screen.findByRole('button', { name: 'PDLC · PDLC' })
   const marketplace = screen.getByRole('button', { name: 'Marketplace · MARKET' })
-  const pipelines = (group: HTMLElement) => within(document.getElementById(group.getAttribute('aria-controls')!)!)
-    .getByRole('link', { name: 'Пайплайны' })
-  expect(pipelines(pdlc)).toHaveAttribute('aria-current', 'page')
+  const delivery = (group: HTMLElement) => within(document.getElementById(group.getAttribute('aria-controls')!)!)
+    .getByRole('link', { name: 'CI/CD' })
+  expect(delivery(pdlc)).toHaveAttribute('aria-current', 'page')
   fireEvent.click(marketplace)
   expect(marketplace).toHaveAttribute('aria-expanded', 'false')
   expect(marketplace).toHaveAttribute('type', 'button')
@@ -113,14 +113,14 @@ it('toggles a project in place and opens its section without changing the header
   expect(catalogUrl.searchParams.get('view_spaces')).toBe(view.get('view_spaces'))
   expect(catalogUrl.searchParams.get('view_projects')).toBe(view.get('view_projects'))
 
-  fireEvent.click(pipelines(marketplace))
+  fireEvent.click(delivery(marketplace))
   const destination = new URL(screen.getByRole('status').textContent!, 'https://forge.test')
-  expect(destination.pathname).toBe('/spaces/pipelines')
+  expect(destination.pathname).toBe('/spaces/ci-cd')
   expect(destination.searchParams.get('view_projects')).toBe(view.get('view_projects'))
   expect(destination.searchParams.get('view_spaces')).toBe(view.get('view_spaces'))
   expect(destination.searchParams.get('project')).toBe(registry + '/' + second)
-  expect(pipelines(marketplace)).toHaveAttribute('aria-current', 'page')
-  expect(pipelines(pdlc)).not.toHaveAttribute('aria-current')
+  expect(delivery(marketplace)).toHaveAttribute('aria-current', 'page')
+  expect(delivery(pdlc)).not.toHaveAttribute('aria-current')
   expect(onNavigate).toHaveBeenCalledOnce()
 })
 

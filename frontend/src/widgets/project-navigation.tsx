@@ -1,18 +1,15 @@
 import { Link, useLocation, useMatch } from 'react-router'
-import { Code2, GitFork, LayoutDashboard, Play, RefreshCw, Rocket } from 'lucide-react'
+import { GitFork, LayoutDashboard, Rocket } from 'lucide-react'
 import { Button, LoadingState, Notice, ProjectNavigationGroup, SidebarItem, SidebarItemLabel, SidebarList } from '@pdlc/ui/ui'
 import { readViewSelection, sortProjectNavigation, type useProjectDisclosures } from '@pdlc/ui/lib'
 import { projectReference, useProjectNavigation } from '@/api/view-catalog'
-import { projectSpacesPath, readWorkspaceSection, workspaceSections } from '@/api/workspaces'
+import { projectSpacesPath, readWorkspaceSection, standRoute, workspaceSections } from '@/api/workspaces'
 import { projectViewPath, readProjectView } from '@/shared/lib/project-view'
 
 const sectionIcons = {
   '': LayoutDashboard,
   repositories: GitFork,
-  syncs: RefreshCw,
-  pipelines: Play,
-  deployments: Rocket,
-  'development-workspaces': Code2,
+  'ci-cd': Rocket,
 }
 
 export function ProjectNavigation({ disclosures, compact = false, onNavigate }: {
@@ -23,10 +20,12 @@ export function ProjectNavigation({ disclosures, compact = false, onNavigate }: 
   const { search } = useLocation()
   const space = useMatch('/workspaces/:registry/:namespace/*')
   const projectSpaces = useMatch('/spaces/:section')
-  const routeSection = space?.params['*'] ?? projectSpaces?.params.section
+  const repository = useMatch('/catalog/repositories/:id/*')
+  const stand = useMatch(standRoute)
+  const routeSection = stand ? 'ci-cd' : repository ? 'repositories' : space?.params['*'] ?? projectSpaces?.params.section
   const section = readWorkspaceSection(routeSection === 'overview' ? '' : routeSection)
   const context = readProjectView(search)
-  const current = (space || projectSpaces) && context.ok ? context.project : null
+  const current = (space || projectSpaces || repository || stand) && context.ok ? context.project : null
   const view = readViewSelection(search)
   const catalog = useProjectNavigation(view.ok ? view.selection : null)
   if (!view.ok || (catalog.isError && !catalog.data)) {
