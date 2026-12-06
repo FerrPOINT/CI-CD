@@ -10,7 +10,8 @@ repository.workspace = true
 chrono.workspace = true
 jsonwebtoken = { workspace = true }
 serde.workspace = true
-sqlx.workspace = true
+sqlx = { workspace = true, features = ["time"] }
+time.workspace = true
 subtle = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }

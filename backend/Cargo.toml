@@ -11,6 +11,7 @@ license-file = "LICENSE"
 repository = "https://github.com/FerrPOINT/CI-CD"
 
 [workspace.dependencies]
+time = "=0.3.47"
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -96,7 +97,7 @@ flate2 = "1"
 serde.workspace = true
 serde_json.workspace = true
 # time pinned: 0.3.42+ requires rustc 1.88; fleet toolchain is 1.86
-time = "=0.3.47"
+time = { workspace = true }
 # Fleet auth core: sibling services-base checkout (umbrella compose + CI).
 pdlc-telemetry = { path = "../../services-base/base-modules/rust/pdlc-telemetry", features = ["otlp"] }
 pdlc-auth-core = { path = "../../services-base/base-modules/rust/pdlc-auth-core" }

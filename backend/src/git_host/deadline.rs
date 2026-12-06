@@ -43,7 +43,7 @@ impl GitDeadline {
     ) -> Self {
         Self {
             instant: Some(proof.monotonic_deadline()),
-            until: Some(proof.decision.expires_at.timestamp()),
+            until: Some(proof.decision.expires_at.unix_timestamp()),
         }
     }
     pub(crate) fn request(
@@ -149,7 +149,7 @@ impl GitDeadline {
     ) -> Self {
         Self {
             instant: Some(source.owner().monotonic_deadline()),
-            until: Some(source.owner().decision.expires_at.timestamp()),
+            until: Some(source.owner().decision.expires_at.unix_timestamp()),
         }
     }
     pub(crate) fn admission(source: &pdlc_auth_core::service_bridge::ConfirmedSpaceRead) -> Self {

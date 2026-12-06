@@ -162,7 +162,7 @@ pub(crate) async fn saved_repository(
     validate_repository_proof(
         &proof,
         &identity,
-        Some(owner.decision.expires_at.timestamp()),
+        Some(owner.decision.expires_at.unix_timestamp()),
         &space,
         revision,
         &state,

@@ -29,7 +29,7 @@ struct Profile {
 const OWNER_READER_TOKEN: &str = "forge-current-owner-reader-fixture";
 
 fn application_access(issuer: String, subject: Uuid, role: HumanRole) -> ApplicationAccessV1 {
-    let observed_at = chrono::Utc::now();
+    let observed_at = time::OffsetDateTime::now_utc();
     ApplicationAccessV1 {
         schema_version: 1,
         issuer,
@@ -39,7 +39,7 @@ fn application_access(issuer: String, subject: Uuid, role: HumanRole) -> Applica
         revision: 1,
         enforced: true,
         observed_at,
-        expires_at: observed_at + chrono::Duration::seconds(60),
+        expires_at: observed_at + time::Duration::seconds(60),
     }
 }
 
@@ -139,7 +139,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
             async move {
                 assert!(uri.query().is_none(), "one current introspection contract");
                 assert_eq!(headers["authorization"], "Bearer pdlc_pat_fixture_product_roles");
-                let observed_at = chrono::Utc::now();
+                let observed_at = time::OffsetDateTime::now_utc();
                 let access = (profile.role != "service_account").then(|| {
                     let role = if profile.role == "admin" { HumanRole::Admin } else { HumanRole::User };
                     application_access(issuer, profile.subject, role)
