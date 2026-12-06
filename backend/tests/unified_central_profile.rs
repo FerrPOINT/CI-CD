@@ -139,7 +139,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
             async move {
                 assert!(uri.query().is_none(), "one current introspection contract");
                 assert_eq!(headers["authorization"], "Bearer pdlc_pat_fixture_product_roles");
-                let observed_at = time::OffsetDateTime::now_utc();
+                let observed_at = chrono::Utc::now();
                 let access = (profile.role != "service_account").then(|| {
                     let role = if profile.role == "admin" { HumanRole::Admin } else { HumanRole::User };
                     application_access(issuer, profile.subject, role)

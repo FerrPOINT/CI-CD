@@ -330,7 +330,7 @@ mod tests {
                 assert_eq!(origin.admin, role == HumanRole::Admin);
                 assert_eq!(
                     origin.clock.valid_until().unwrap().unwrap().timestamp(),
-                    expires_at.timestamp()
+                    expires_at.unix_timestamp()
                 );
             } else {
                 assert!(matches!(origin, Err(AuthorityError::Forbidden)));
