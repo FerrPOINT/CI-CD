@@ -81,6 +81,45 @@
   },
   "gates": [
     {
+      "id": "frontend:architecture",
+      "component": "frontend",
+      "test_tier": "static",
+      "profiles": [
+        "fast",
+        "release"
+      ],
+      "argv": [
+        "pnpm",
+        "lint:architecture"
+      ],
+      "cwd": "frontend",
+      "inputs": [
+        "frontend/src/**",
+        "frontend/eslint.architecture.config.js",
+        "frontend/package.json",
+        "frontend/pnpm-lock.yaml",
+        ".base-ui-revision"
+      ],
+      "cacheable": false,
+      "prepare_frontend": "22.22.2",
+      "tools": [
+        {
+          "argv": [
+            "node",
+            "--version"
+          ],
+          "pattern": "^v22\\.22\\.2\\s*$"
+        },
+        {
+          "argv": [
+            "pnpm",
+            "--version"
+          ],
+          "pattern": "^10\\.28\\.1\\s*$"
+        }
+      ]
+    },
+    {
       "id": "tooling:quality-routes",
       "component": "tooling",
       "profiles": [
