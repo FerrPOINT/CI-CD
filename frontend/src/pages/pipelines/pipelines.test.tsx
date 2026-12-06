@@ -93,7 +93,7 @@ describe('PipelinesPage', () => {
     expect(mocks.listPipelines.mock.lastCall?.slice(0, 3)).toEqual(['project-1', 20, 0])
     fireEvent.click(screen.getByRole('button', { name: 'baseUi.page 2' }))
     await waitFor(() => expect(mocks.listPipelines.mock.lastCall?.slice(0, 3)).toEqual(['project-1', 20, 20]))
-    expect(await screen.findAllByRole('link', { name: /#000000/ })).toHaveLength(1)
+    await waitFor(() => expect(screen.getAllByRole('link', { name: /#000000/ })).toHaveLength(1))
     expect(screen.getByRole('button', { name: 'projects.next' })).toBeDisabled()
   })
 

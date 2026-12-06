@@ -98,6 +98,8 @@ export function useOffsetResults<
   const unavailable = query.isError && !loadMoreError && !refreshError;
   const pages =
     !enabled || unavailable || pending ? [] : (query.data?.pages ?? []);
+  const confirmedOffset = pages.length ? query.data?.pageParams[0] : undefined;
+  const visibleOffset = !mobile && typeof confirmedOffset === "number" ? confirmedOffset : offset;
   const total = pages[0]?.total;
   const { pageCount, lastOffset } = total === undefined ? {} : countedPageBounds(total, size);
   useEffect(() => {
@@ -119,14 +121,14 @@ export function useOffsetResults<
     first: pages[0],
     error: unavailable ? query.error : null,
     size,
-    offset,
+    offset: visibleOffset,
     pending,
     unavailable,
     refreshError,
     retry: () => void query.refetch({ cancelRefetch: false }),
     navigation: {
       mobile,
-      page: mobile ? Math.max(1, pages.length) : offset / size + 1,
+      page: mobile ? Math.max(1, pages.length) : alignPageOffset(visibleOffset, size) / size + 1,
       ...(mobile || pageCount === undefined
         ? { hasNext: !unavailable && query.hasNextPage }
         : { pageCount, numbered: true }),

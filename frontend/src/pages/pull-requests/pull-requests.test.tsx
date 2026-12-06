@@ -213,12 +213,8 @@ describe("pull request workflow", () => {
     );
     expect(screen.getByText("pulls.shown 20/21")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "pulls.next" }));
-    expect(await screen.findAllByRole("link", { name: /^#\d+ Change/ })).toHaveLength(
-      1,
-    );
-    expect(
-      screen.getByRole("link", { name: "#1 Change 1" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "#1 Change 1" })).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: /^#\d+ Change/ })).toHaveLength(1);
     expect(screen.getByTestId("location")).toHaveTextContent("?offset=20");
     expect(mocks.list).toHaveBeenLastCalledWith(
       "platform",

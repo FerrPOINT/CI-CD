@@ -67,8 +67,10 @@ it.each([true, false])("keeps the previous desktop page inside the filter scope 
   expect(result.current.items).toEqual([{ id: "first" }]);
   expect(result.current.pending).toBe(false);
   expect(result.current.navigation.pending).toBe(true);
+  expect(result.current.navigation.page).toBe(1);
   act(() => resolvePage({ items: [{ id: "second" }], total: 25 }));
   await waitFor(() => expect(result.current.items).toEqual([{ id: "second" }]));
+  expect(result.current.navigation.page).toBe(2);
   rerender({ anchor: 0, filter: "failed" });
   expect(result.current.items).toEqual([]);
   await waitFor(() => expect(result.current.items).toEqual([{ id: "filtered" }]));
