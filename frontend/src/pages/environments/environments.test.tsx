@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { EnvironmentsPage } from './index'
+import { EnvironmentStandPage, EnvironmentsPage } from './index'
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string, options?: { name?: string; ref?: string; count?: number; total?: number }) =>
@@ -135,12 +135,24 @@ function renderEnvironmentsPage(requests: string[], override?: (url: string, met
       <MemoryRouter initialEntries={[`/delivery-configs/${projectId}/environments${suffix}`]}>
         <Routes>
           <Route path="/delivery-configs/:projectId/environments" element={<EnvironmentsPage />} />
+          <Route path="/delivery-configs/:projectId/environments/:environmentId" element={<EnvironmentStandPage />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   )
   return client
 }
+
+it('opens the exact stand with its address and deployment history', async () => {
+  const requests: string[] = []
+  renderEnvironmentsPage(requests, undefined, `/${environmentId}`)
+  expect(await screen.findByRole('heading', { name: 'Стенд production' })).toBeVisible()
+  expect(screen.getByRole('link', { name: 'https://prod.example.invalid' })).toHaveAttribute('href', 'https://prod.example.invalid/')
+  expect(await screen.findByText('release-2026-08')).toBeVisible()
+  expect(screen.queryByText('temporary workspace')).not.toBeInTheDocument()
+  const reads = requests.filter((request) => request.includes(`/projects/${projectId}/environments?`))
+  expect(reads).toEqual([expect.stringContaining(`id=${environmentId}&limit=1`)])
+})
 
 type ListRow = {
   id: string; status: string; name?: string; git_ref?: string;

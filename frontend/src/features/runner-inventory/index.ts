@@ -7,9 +7,10 @@ import type { ResourcePage, Runner } from '@/api/types'
 const runnersKey = ['runners'] as const
 const runnersPath = '/runners'
 
-export function useRunnerSummary() {
+export function useRunnerSummary(enabled = true) {
   return useQuery({
     queryKey: [...runnersKey, 'overview'],
+    enabled,
     queryFn: async ({ signal }) => {
       const [all, online] = await Promise.all([
         api<ResourcePage<Runner>>(`${runnersPath}?limit=1`, { signal }),

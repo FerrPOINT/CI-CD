@@ -11,6 +11,71 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("keeps the pagination controls usable during a background refresh", async () => {
+  type Page = { items: { id: string; status: string }[]; total: number };
+  const first: Page = { items: [{ id: "run", status: "running" }], total: 25 };
+  const updated: Page = { items: [{ id: "run", status: "success" }], total: 25 };
+  let finishRefresh: (page: Page) => void = () => {};
+  const load = vi.fn<() => Promise<Page>>()
+    .mockResolvedValueOnce(first)
+    .mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve; }));
+  const client = new QueryClient();
+  const { result } = renderHook(() => useOffsetResults({
+    key: ["background-refresh"],
+    anchor: 0,
+    fitViewport: true,
+    rowHeight: 65,
+    load,
+    onOffsetChange: vi.fn(),
+  }), {
+    wrapper: ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  act(() => result.current.ref(document.createElement("div")));
+  await waitFor(() => expect(result.current.items).toEqual(first.items));
+  act(() => { void client.invalidateQueries({ queryKey: ["background-refresh"] }); });
+  await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+  expect(result.current.items).toEqual(first.items);
+  expect(result.current.navigation.pending).toBe(false);
+  act(() => finishRefresh(updated));
+  await waitFor(() => expect(result.current.items).toEqual(updated.items));
+});
+
+it.each([true, false])("keeps the previous desktop page inside the filter scope (fitViewport %s)", async (fitViewport) => {
+  vi.stubGlobal("innerHeight", 420);
+  type Page = { items: { id: string }[]; total: number };
+  let resolvePage: (page: Page) => void = () => {};
+  const load = vi.fn<(limit: number, offset: number) => Promise<Page>>()
+    .mockResolvedValueOnce({ items: [{ id: "first" }], total: 25 })
+    .mockImplementationOnce(() => new Promise(resolve => { resolvePage = resolve; }))
+    .mockResolvedValueOnce({ items: [{ id: "filtered" }], total: 1 });
+  const client = new QueryClient();
+  const changeOffset = vi.fn();
+  const { result, rerender } = renderHook(({ anchor, filter }) => useOffsetResults({
+    key: ["view", filter],
+    fitViewport,
+    anchor,
+    rowHeight: 65,
+    load,
+    onOffsetChange: changeOffset,
+  }), {
+    initialProps: { anchor: 0, filter: "all" },
+    wrapper: ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  act(() => result.current.ref(document.createElement("div")));
+  await waitFor(() => expect(result.current.items).toEqual([{ id: "first" }]));
+  rerender({ anchor: result.current.size, filter: "all" });
+  expect(result.current.items).toEqual([{ id: "first" }]);
+  expect(result.current.pending).toBe(false);
+  expect(result.current.navigation.pending).toBe(true);
+  expect(result.current.navigation.page).toBe(1);
+  act(() => resolvePage({ items: [{ id: "second" }], total: 25 }));
+  await waitFor(() => expect(result.current.items).toEqual([{ id: "second" }]));
+  expect(result.current.navigation.page).toBe(2);
+  rerender({ anchor: 0, filter: "failed" });
+  expect(result.current.items).toEqual([]);
+  await waitFor(() => expect(result.current.items).toEqual([{ id: "filtered" }]));
+});
+
 it("continues the same mobile audit view when events are written before every scroll", async () => {
   vi.stubGlobal("matchMedia", () => ({
     matches: true,

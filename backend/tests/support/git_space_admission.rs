@@ -472,6 +472,9 @@ async fn verify_workspace_pages(
     assert!(rows.iter().all(|row| row["configuration_id"] == configuration.to_string()));
     let success = repository_read(http, origin, &format!("{base}/pipelines?status=success&git_ref=release"), 200).await;
     assert_eq!(success["total"], 28);
+    let latest = repository_read(http, origin, &format!("{base}/pipelines?latest=true"), 200).await;
+    assert_eq!(latest["total"], 1);
+    assert_eq!(latest["items"][0]["configuration_id"], configuration.to_string());
     let summary = repository_read(http, origin, &format!("{base}/summary"), 200).await;
     assert_eq!(summary["failed"], 27);
     assert_eq!(summary["repositories"], 1);
@@ -502,6 +505,26 @@ async fn verify_workspace_pages(
         assert_eq!(page["total"], 1);
         assert_eq!(page["items"][0]["id"], approved.to_string());
         assert_eq!(page["items"][0]["approval_state"], "approved");
+    }
+    sqlx::query("INSERT INTO environments(id,project_id,name,purpose) VALUES(gen_random_uuid(),$1,'Developer','workspace_target')")
+        .bind(configuration).execute(pool).await.unwrap();
+    sqlx::query("UPDATE deployments SET runtime_receipt=$2 WHERE id=$1")
+        .bind(approved)
+        .bind(serde_json::json!({"phase": "deployed", "receipt": {"sourceCommit": "a".repeat(40)}}))
+        .execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO deployments(id,environment_id,git_ref,status,created_at)
+                 VALUES(gen_random_uuid(),$1,'release','failed',clock_timestamp())")
+        .bind(environment).execute(pool).await.unwrap();
+    let stands = repository_read(http, origin, &format!("{base}/stands?repository_id={repository}&limit=1"), 200).await;
+    assert_eq!(stands["total"], 1);
+    assert_eq!(stands["items"][0]["id"], environment.to_string());
+    assert_eq!(stands["items"][0]["latest_status"], "failed");
+    assert!(stands["items"][0]["latest_at"].is_string());
+    assert_eq!(stands["items"][0]["confirmed_commit"], "a".repeat(40));
+    assert!(stands["items"][0]["confirmed_at"].is_string());
+    for query in [format!("repository_id={foreign_repository}"), "view_projects=none".to_owned()] {
+        let empty = repository_read(http, origin, &format!("{base}/stands?{query}"), 200).await;
+        assert_eq!(empty["total"], 0);
     }
 }
 

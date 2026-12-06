@@ -1001,9 +1001,10 @@ async fn list_deployments(
     Query(query): Query<DeploymentListParams>,
 ) -> ApiResult<ResourcePage<Deployment>> {
     let (limit, offset, search) = params.bounds()?;
-    let filter = "d.environment_id = $1
+    let confirmed = cicd_infra::workspace_spaces::CONFIRMED_DEPLOYMENT;
+    let filter = &format!("d.environment_id = $1
          AND strpos(lower(d.git_ref), lower($2)) > 0
-         AND (NOT $3 OR (d.status='success' AND d.runtime_receipt->>'phase'='deployed' AND d.runtime_receipt->'receipt' <> 'null'::jsonb))";
+         AND (NOT $3 OR ({confirmed}))");
     read_resource_page(
         pool(&state)?,
         &format!("FROM deployments d JOIN environments e ON e.id = d.environment_id WHERE {filter}"),

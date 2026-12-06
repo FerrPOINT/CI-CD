@@ -461,6 +461,18 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     ),
     work(
         GET,
+        "/api/v1/workspace-spaces/{registry}/{space}/stands",
+        Action::Read,
+        Role::Viewer,
+    ),
+    work(
+        GET,
+        "/api/v1/workspace-spaces/{registry}/{space}/development-workspaces",
+        Action::Read,
+        Role::Viewer,
+    ),
+    work(
+        GET,
         "/api/v1/catalog/repositories/{id}/pipelines",
         Action::Read,
         Role::Viewer,

@@ -78,7 +78,7 @@ describe('RunnersPage', () => {
     expect(screen.getAllByRole('button', { name: /runners.deleteRunner/ })).toHaveLength(4)
     fireEvent.change(screen.getByRole('searchbox', { name: 'runners.search' }), { target: { value: 'runner-07' } })
     expect(screen.getByRole('button', { name: 'runners.deleteRunner runner-07' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'runners.next' })).toBeDisabled()
+    expect(screen.queryByRole('navigation', { name: 'runners.pages' })).not.toBeInTheDocument()
 
     fireEvent.change(screen.getByRole('searchbox', { name: 'runners.search' }), { target: { value: '' } })
     await chooseValue(screen.getByLabelText('runners.status'), 'online')

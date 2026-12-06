@@ -5,7 +5,7 @@ import { useEffect } from 'react'
 import { useOffsetResults } from '@/shared/lib/offset-results'
 import { sessionRevision } from './auth'
 import { api, apiRetry, authenticatedFetch } from './client'
-import { invalidateExecutionViews, pipelineListKey } from './execution-cache'
+import { invalidateExecutionViews, pipelineListKey, standListKey } from './execution-cache'
 import { usePlatformResults, type ResourceListOptions } from './platform-results'
 import type {
   BlobContent,
@@ -344,7 +344,22 @@ export function useCreateEnvironment(projectId: string | undefined) {
   return useMutation({
     mutationFn: (input: { name: string; url?: string; protected?: boolean; required_approvals?: number }) =>
       api<Environment>(`/projects/${projectId}/environments`, { method: 'POST', body: JSON.stringify(input) }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: PLATFORM_KEYS.environments(projectId ?? '') }),
+    onSuccess: () => Promise.all([
+      qc.invalidateQueries({ queryKey: PLATFORM_KEYS.environments(projectId ?? '') }),
+      qc.invalidateQueries({ queryKey: standListKey }),
+    ]),
+  })
+}
+
+export function useUpdateEnvironment(id: string | undefined) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (input: components['schemas']['UpdateEnvironment']) =>
+      api<Environment>(`/environments/${id}`, { method: 'PATCH', body: JSON.stringify(input) }),
+    onSuccess: (stand) => Promise.all([
+      qc.invalidateQueries({ queryKey: PLATFORM_KEYS.environments(stand.project_id) }),
+      qc.invalidateQueries({ queryKey: standListKey }),
+    ]),
   })
 }
 
@@ -352,14 +367,17 @@ export function useDeleteEnvironment() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (id: string) => api<{ deleted: string }>(`/environments/${id}`, { method: 'DELETE' }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['environments'] }),
+    onSuccess: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ['environments'] }),
+      qc.invalidateQueries({ queryKey: standListKey }),
+    ]),
   })
 }
 
 export function useDeployments(environmentId: string, options: ResourceListOptions) {
   return usePlatformResults<Deployment>(
     PLATFORM_KEYS.deployments(environmentId), `/environments/${environmentId}/deployments`,
-    options, 92,
+    { ...options, fitViewport: true }, 92,
   );
 }
 

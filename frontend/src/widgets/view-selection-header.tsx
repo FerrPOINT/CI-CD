@@ -14,7 +14,7 @@ import {
 export function ForgeViewSelection() {
   const state = useViewSelectionHeader(async (selection, signal) =>
     viewProjectOptions(await readViewProjects(EXACT_VIEW_PAGE, selection, signal)).map(({ value }) => value),
-    ['repository_offset', 'runs_offset', 'run_id', 'refs_offset', 'select_offset'],
+    ['repository_offset', 'runs_offset', 'run_id', 'refs_offset'],
   )
   const { selection } = state
   const spaces = useViewSpaces(state.spaceQuery)

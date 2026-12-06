@@ -219,7 +219,6 @@ export function ExecutionFilterForm({
   view,
   params,
   namespace,
-  repositoryId,
   deployment,
   onApply,
   onCancel,
@@ -227,7 +226,6 @@ export function ExecutionFilterForm({
   view: string;
   params: URLSearchParams;
   namespace?: NamespaceLocation;
-  repositoryId?: string;
   deployment: boolean;
   onApply: (filters: ExecutionFilters) => void;
   onCancel: () => void;
@@ -274,32 +272,30 @@ export function ExecutionFilterForm({
       }}
     >
       <div className="grid min-w-0 gap-4 sm:grid-cols-2">
-        {!repositoryId && (
-          <div className="space-y-1.5">
-            <p className="text-sm font-medium">Репозиторий</p>
-            <ResourceChoice
-              view={view}
-              kind="repository"
-              namespace={namespace}
-              value={draft.repository_id}
-              onChange={(value) =>
-                setDraft((current) => ({
-                  ...current,
-                  repository_id: value,
-                  configuration_id: "",
-                  environment_id: "",
-                }))
-              }
-            />
-          </div>
-        )}
+        <div className="space-y-1.5">
+          <p className="text-sm font-medium">Репозиторий</p>
+          <ResourceChoice
+            view={view}
+            kind="repository"
+            namespace={namespace}
+            value={draft.repository_id}
+            onChange={(value) =>
+              setDraft((current) => ({
+                ...current,
+                repository_id: value,
+                configuration_id: "",
+                environment_id: "",
+              }))
+            }
+          />
+        </div>
         <div className="space-y-1.5">
           <p className="text-sm font-medium">CI-конфигурация</p>
           <ResourceChoice
             view={view}
             kind="configuration"
             namespace={namespace}
-            repositoryId={repositoryId ?? draft.repository_id}
+            repositoryId={draft.repository_id}
             value={draft.configuration_id}
             onChange={(value) =>
               setDraft((current) => ({

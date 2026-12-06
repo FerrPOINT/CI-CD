@@ -83,7 +83,7 @@ describe('ArtifactsPage UX', () => {
     expect(screen.getAllByRole('listitem')).toHaveLength(5)
     fireEvent.change(screen.getByRole('searchbox', { name: 'artifacts.search' }), { target: { value: 'report-07' } })
     expect(screen.getByRole('button', { name: 'artifacts.downloadFor report-07.txt' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'artifacts.next' })).toBeDisabled()
+    expect(screen.queryByRole('navigation', { name: 'artifacts.pages' })).not.toBeInTheDocument()
 
     fireEvent.change(screen.getByRole('searchbox', { name: 'artifacts.search' }), { target: { value: '' } })
     await chooseValue(screen.getByRole('combobox', { name: 'artifacts.status' }), 'expired')

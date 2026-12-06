@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ActionGroup,
   DescriptionItem,
-  AdaptivePageNavigation,
+  Badge,
+  Disclosure,
+  EmptyState,
+  ResourceList,
+  ResourceListRow,
   SectionHeader,
   TextLink,
   Button,
@@ -16,6 +20,7 @@ import {
   Label,
   LoadingState,
   Notice,
+  PaginatedResults,
   SearchableSelect,
   Select,
   NamespaceLink as Link,
@@ -63,230 +68,168 @@ const records = (value: unknown) =>
 const active = (state?: string) =>
   !!state && ["queued", "running", "unknown"].includes(state);
 
-export function DevelopmentWorkspacesPage({ namespace: ref }: { namespace: NamespaceLocation }) {
+export function DevelopmentWorkspacesPage({ namespace: ref, projectView }: {
+  namespace: NamespaceLocation;
+  projectView?: string;
+}) {
   const [params, setParams] = useSearchParams();
-  const view = useViewSearch();
+  const headerView = useViewSearch();
+  const view = projectView ?? headerView;
   const selection = readViewSelection(view);
   const selectedProjects = selection.ok ? selection.selection.projects : [];
   const projects = new URLSearchParams(view).get("view_projects");
   const projectFilter = projects === null ? "" : `&${new URLSearchParams({ view_projects: projects })}`;
-  const project = params.get("workspace_configuration") ?? "";
-  const selected = params.get("development_workspace") ?? "";
-  const offset = Math.max(
-    0,
-    Number(params.get("development_workspace_offset")) || 0,
-  );
-  const [search, setSearch] = useState("");
-  const [configOffset, setConfigOffset] = useState(0);
-  const configurations = useQuery({
-    queryKey: keys.configurations(ref, search, configOffset, view),
-    queryFn: ({ signal }) =>
-      service.configurations(ref, search, configOffset, view, signal),
-  });
-  const onlyConfigurationId =
-    !search &&
-    configOffset === 0 &&
-    configurations.isSuccess &&
-    configurations.data.total === 1
-      ? configurations.data.items[0]?.id
-      : undefined;
-  useEffect(() => {
-    if (!project && onlyConfigurationId) {
-      setParams(
-        (current) => {
-          const next = new URLSearchParams(current);
-          next.set("workspace_configuration", onlyConfigurationId);
-          return next;
-        },
-        { replace: true },
-      );
-    }
-  }, [onlyConfigurationId, project, setParams]);
-  const configuration = useQuery({
-    queryKey: keys.configuration(project),
-    enabled: !!project,
-    queryFn: ({ signal }) => service.configuration(project, signal),
-    retry: false,
-  });
-  const repositoryId = configuration.data?.repository_id ?? "";
-  const repository = useQuery({
-    queryKey: keys.repository(repositoryId),
-    enabled: !!repositoryId,
-    queryFn: ({ signal }) => service.repository(repositoryId, signal),
-    retry: false,
-  });
-  const correctProject =
-    selection.ok &&
-    selectedProjects?.length !== 0 &&
-    !configuration.isError &&
-    !repository.isError &&
-    repository.data?.namespace?.namespace_id === ref.namespace_id &&
-    repository.data?.namespace?.registry_instance_id ===
-      ref.registry_instance_id;
-  const {
-    ref: listRef,
-    minHeight,
-    ...list
-  } = useOffsetResults({
-    key: keys.list(project, projectFilter),
-    anchor: offset,
-    rowHeight: 171,
-    enabled: !!project && correctProject,
-    load: (limit, at, signal) => service.list(project, limit, at, projectFilter, signal),
+  const repository = params.get("repository_id");
+  const selected = params.get("development_workspace");
+  const offset = Number(params.get("development_workspace_offset"));
+  const [registrationOpened, setRegistrationOpened] = useState(false);
+  const listKey = keys.list(ref, view, repository);
+  const list = useOffsetResults({
+    key: listKey,
+    anchor: Number.isSafeInteger(offset) ? Math.max(0, offset) : 0,
+    rowHeight: 66,
+    fitViewport: true,
+    enabled: selection.ok && !selected,
+    load: (limit, at, signal) => service.list(ref, view, repository, limit, at, signal),
     refetchInterval: 10000,
     onOffsetChange: (value, replace) =>
       select("development_workspace_offset", value ? String(value) : "", replace),
   });
+  const direct = useQuery({
+    queryKey: [...listKey, selected],
+    enabled: selection.ok && !!selected,
+    queryFn: ({ signal }) => service.list(ref, view, repository, 1, 0, signal, selected!),
+    retry: false,
+    refetchInterval: 10000,
+  });
+  const workspace = direct.isError ? undefined : direct.data?.items[0];
   function select(key: string, value: string, replace = false) {
     setParams((current) => {
       const next = new URLSearchParams(current);
       if (value) next.set(key, value);
       else next.delete(key);
-      if (key === "workspace_configuration") {
+      if (key === "repository_id") {
         next.delete("development_workspace");
         next.delete("development_workspace_offset");
       }
       return next;
     }, { replace });
   }
+
+  if (selected) {
+    return (
+      <section className="space-y-4" aria-label="Рабочее окружение">
+        <Button size="sm" variant="outline" onClick={() => select("development_workspace", "")}>К списку окружений</Button>
+        {workspace ? <WorkspaceCard key={selected} id={selected} configuration={workspace.configuration_id} selectedProjects={selectedProjects} />
+          : direct.isError ? <ErrorState message={message(direct.error)} onRetry={() => void direct.refetch()} />
+            : selection.ok && direct.isPending
+              ? <LoadingState message="Загружаем окружение…" />
+              : <ErrorState message="Окружение не входит в выбранный проект или репозиторий." />}
+      </section>
+    );
+  }
   return (
-    <section className="space-y-5" aria-label="Рабочие окружения">
-      <SectionHeader
-        title="Рабочие окружения"
-        context="Здесь можно открыть workspace и перейти к списку стендов проекта."
-      />
-      <SearchableSelect
-        label="Конфигурация проекта"
-        placeholder="Выберите конфигурацию"
-        value={project}
-        selectedLabel={
-          (correctProject ? configuration.data?.name : undefined) ??
-          configurations.data?.items.find((item) => item.id === project)?.name
-        }
-        options={(configurations.data?.items ?? []).map((item) => ({
-          value: item.id,
-          label: `${item.repository_name ?? "Репозиторий"} / ${item.name}`,
-        }))}
-        search={search}
-        onSearch={(value) => {
-          setSearch(value);
-          setConfigOffset(0);
+    <section className="space-y-4" aria-label="Рабочие окружения">
+      <SectionHeader title="Рабочие окружения" />
+      {repository && <Button variant="ghost" size="sm" onClick={() => select("repository_id", "")}>Показать окружения всех репозиториев</Button>}
+      <Disclosure
+        summary="Добавить окружение"
+        onToggle={(event) => {
+          if (event.currentTarget.open) setRegistrationOpened(true);
         }}
-        offset={configOffset}
-        onPage={setConfigOffset}
+      >
+        {registrationOpened && (
+          <RegistrationSetup
+            key={repository ?? "all"}
+            namespace={ref}
+            view={view}
+            repository={repository}
+            projectFilter={projectFilter}
+            onRegistered={(id) => select("development_workspace", id)}
+          />
+        )}
+      </Disclosure>
+      <PaginatedResults ref={list.ref} height={list.minHeight}
+        navigation={list.first && list.total > list.size ? {
+          ...list.navigation, label: "Страницы окружений", summary: `Найдено ${list.total}`,
+        } : undefined}>
+          {list.pending ? <LoadingState message="Загружаем окружения…" />
+            : list.unavailable ? <ErrorState message="Не удалось загрузить окружения." onRetry={list.retry} />
+              : list.items.length ? (
+                <ResourceList asChild>
+                  <ul data-page-rows>
+                    {list.items.map((item) => (
+                      <ResourceListRow asChild key={item.id}>
+                        <li className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="break-words font-medium">{item.name}</p>
+                            <p className="break-all text-sm text-text-muted">{item.repository_name}</p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {item.retired_at ? <Badge tone="muted">Закрыто</Badge> : (
+                              <>
+                                <Badge tone={item.runtime === "running" ? "success" : "muted"}>{stateName(item.runtime)}</Badge>
+                                <span className="text-sm text-text-muted">{stateName(item.preparation)} · {item.occupied ? "Занято" : "Свободно"}</span>
+                              </>
+                            )}
+                            <Button size="sm" variant="outline" onClick={() => select("development_workspace", item.id)}>
+                              Открыть
+                            </Button>
+                          </div>
+                        </li>
+                      </ResourceListRow>
+                    ))}
+                  </ul>
+                </ResourceList>
+              ) : <EmptyState message="Рабочих окружений пока нет." />}
+      </PaginatedResults>
+    </section>
+  );
+}
+
+function RegistrationSetup({ namespace, view, repository, projectFilter, onRegistered }: {
+  namespace: NamespaceLocation;
+  view: string;
+  repository: string | null;
+  projectFilter: string;
+  onRegistered: (id: string) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [choice, setChoice] = useState<{ value: string; label: string }>();
+  const configurations = useQuery({
+    queryKey: keys.configurations(namespace, search, offset, view, repository),
+    queryFn: ({ signal }) => service.configurations(namespace, search, offset, view, repository, signal),
+  });
+  const options = (configurations.data?.items ?? []).map((item) => ({
+    value: item.id,
+    label: `${item.repository_name ?? "Репозиторий"} / ${item.name}`,
+  }));
+  const selected = choice ?? (!search && offset === 0 && configurations.data?.total === 1 ? options[0] : undefined);
+  return (
+    <div className="space-y-4">
+      <SearchableSelect
+        label="Репозиторий и CI-конфигурация"
+        placeholder="Выберите, с каким репозиторием будет работать окружение"
+        value={selected?.value ?? ""}
+        selectedLabel={selected?.label}
+        options={options}
+        search={search}
+        onSearch={(value) => { setSearch(value); setOffset(0); }}
+        offset={offset}
+        onPage={setOffset}
         pageSize={20}
         total={configurations.data?.total ?? 0}
         loading={configurations.isFetching}
-        error={
-          configurations.isError ? message(configurations.error) : undefined
-        }
+        error={configurations.isError ? message(configurations.error) : undefined}
         onRetry={() => void configurations.refetch()}
-        onChange={(value) => select("workspace_configuration", value)}
+        onChange={(value) => {
+          const option = options.find((item) => item.value === value);
+          if (option) setChoice(option);
+        }}
       />
-      {correctProject && (
-        <TextLink asChild>
-          <Link
-            to={`/delivery-configs/${encodeURIComponent(project)}/environments`}
-          >
-            Стенды и адреса приложений
-          </Link>
-        </TextLink>
-      )}
-      {project && (configuration.isError || repository.isError) && (
-        <ErrorState message="Конфигурация проекта недоступна." />
-      )}
-      {project &&
-        repository.data &&
-        !repository.isError &&
-        !configuration.isError &&
-        !correctProject && (
-          <ErrorState message="Выбранная конфигурация принадлежит другому проекту. Выберите конфигурацию текущего проекта." />
-        )}
-      {project && correctProject && (
-        <Registration
-          key={project + projectFilter}
-          project={project}
-          projectFilter={projectFilter}
-          onRegistered={(id) => select("development_workspace", id)}
-        />
-      )}
-      {project && correctProject && (
-        <div
-          ref={listRef}
-          className="flex flex-col gap-3"
-          style={{ height: minHeight }}
-        >
-          <div
-            data-page-viewport
-            className={list.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}
-          >
-          {list.pending && <LoadingState message="Загружаем окружения…" />}
-          {list.unavailable && (
-            <ErrorState message={message(list.error)} onRetry={list.retry} />
-          )}
-          {!list.pending && !list.unavailable && (
-            <>
-              <div
-                className="grid gap-3 md:grid-cols-2 xl:grid-cols-3"
-                data-page-rows={list.items.length > 0 || undefined}
-              >
-                {list.items.map((workspace) => (
-                  <Card key={workspace.id}>
-                    <CardContent className="space-y-3">
-                      <CardTitle>{workspace.name}</CardTitle>
-                      <p>
-                        {workspace.retired_at ? (
-                          "Закрыт"
-                        ) : (
-                          <>
-                            {stateName(workspace.runtime)} ·{" "}
-                            {stateName(workspace.preparation)}
-                          </>
-                        )}
-                      </p>
-                      <p className="text-sm text-text-muted">
-                        Профиль{" "}
-                        {String(
-                          object(workspace.profile).name ??
-                            workspace.profile_id,
-                        )}
-                      </p>
-                      <Button
-                        variant="outline"
-                        onClick={() =>
-                          select("development_workspace", workspace.id)
-                        }
-                      >
-                        Открыть окружение
-                      </Button>
-                    </CardContent>
-                  </Card>
-                ))}
-              </div>
-              {!list.total && (
-                <Notice tone="neutral" appearance="inline">
-                  Рабочих окружений пока нет. Подключите существующее или
-                  создайте из опубликованного профиля.
-                </Notice>
-              )}
-            </>
-          )}
-          </div>
-          {list.first && (list.total > 0 || list.navigation.mobile) && (
-            <AdaptivePageNavigation
-              {...list.navigation}
-              className="shrink-0"
-              compact
-              summary={`Найдено ${list.total}`}
-              label="Страницы окружений"
-            />
-          )}
-        </div>
-      )}
-      {selected && correctProject && !list.unavailable && (
-        <WorkspaceCard key={selected} id={selected} configuration={project} selectedProjects={selectedProjects} />
-      )}
-    </section>
+      {selected && <Registration key={selected.value} project={selected.value} projectFilter={projectFilter} onRegistered={onRegistered} />}
+    </div>
   );
 }
 
@@ -347,7 +290,7 @@ function Registration({
       pending.current = null;
       setPendingRequest(null);
       await cache.invalidateQueries({
-        queryKey: ["development-workspaces", project],
+        queryKey: ["development-workspaces"],
       });
       onRegistered(request.id);
     } catch (error) {
@@ -560,7 +503,7 @@ function WorkspaceCard({
         queryKey: ["environments", workspace.project_id],
       }),
       cache.invalidateQueries({
-        queryKey: ["development-workspaces", workspace.project_id],
+        queryKey: ["development-workspaces"],
       }),
     ]);
   }

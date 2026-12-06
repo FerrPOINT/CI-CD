@@ -11,15 +11,11 @@ import { Outlet } from "react-router";
 import { AppShell } from "@/widgets/app-shell";
 import { AuthProvider } from "@/shared/auth/auth-provider";
 import { ProtectedRoute } from "@/shared/auth/protected-route";
+import { standRoute } from "@/api/workspaces";
 
 const RepositorySyncsPage = lazy(() =>
   import("@/pages/repository-syncs").then((m) => ({
     default: m.RepositorySyncsRoute,
-  })),
-);
-const RepositorySyncPage = lazy(() =>
-  import("@/pages/repository-syncs").then((m) => ({
-    default: m.RepositorySyncRoute,
   })),
 );
 
@@ -82,6 +78,9 @@ const ArtifactsPage = lazy(() =>
 const EnvironmentsPage = lazy(() =>
   import("@/pages/environments").then((m) => ({ default: m.EnvironmentsPage })),
 );
+const EnvironmentStandPage = lazy(() =>
+  import("@/pages/environments").then((m) => ({ default: m.EnvironmentStandPage })),
+);
 const SchedulesPage = lazy(() =>
   import("@/pages/schedules").then((m) => ({ default: m.SchedulesPage })),
 );
@@ -132,14 +131,6 @@ export const appRoutes = [
                 element: withSuspense(
                   <RequireAdministrator>
                     <RepositorySyncsPage />
-                  </RequireAdministrator>,
-                ),
-              },
-              {
-                path: "/catalog/repositories/:id/sync",
-                element: withSuspense(
-                  <RequireAdministrator>
-                    <RepositorySyncPage />
                   </RequireAdministrator>,
                 ),
               },
@@ -241,6 +232,14 @@ export const appRoutes = [
                     <RequireAdministrator>
                       <EnvironmentsPage />
                     </RequireAdministrator>
+                  </ConfigurationContext>,
+                ),
+              },
+              {
+                path: standRoute,
+                element: withSuspense(
+                  <ConfigurationContext showSettings={false}>
+                    <EnvironmentStandPage />
                   </ConfigurationContext>,
                 ),
               },

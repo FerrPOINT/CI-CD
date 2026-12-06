@@ -179,6 +179,14 @@ pub(crate) fn build_router_with_cors(
             get(crate::workspace_spaces::deployments),
         )
         .route(
+            "/api/v1/workspace-spaces/{registry}/{space}/stands",
+            get(crate::workspace_spaces::stands),
+        )
+        .route(
+            "/api/v1/workspace-spaces/{registry}/{space}/development-workspaces",
+            get(crate::workspace_spaces::development_workspaces),
+        )
+        .route(
             "/api/v1/catalog/repositories/{id}/pipelines",
             get(crate::workspace_spaces::repository_pipelines),
         )

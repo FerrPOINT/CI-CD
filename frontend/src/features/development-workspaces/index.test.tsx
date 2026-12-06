@@ -70,6 +70,10 @@ const workspace: DevelopmentWorkspace = {
   owner_name: "workspace-developer",
   created_at: now,
 };
+const workspaceRow = {
+  id, name: workspace.name, configuration_id: configuration, repository_name: "r1/r1",
+  runtime: workspace.runtime, preparation: workspace.preparation, occupied: false,
+};
 const operation: WorkspaceOperation = {
   id: "88888888-8888-4888-8888-888888888888",
   workspace_id: id,
@@ -113,24 +117,12 @@ beforeEach(() => {
     items: [config],
     total: 1,
   });
-  vi.spyOn(service, "configuration").mockResolvedValue(config);
-  vi.spyOn(service, "repository").mockResolvedValue({
-    id: repository,
-    public_name: "r1/r1",
-    slug: "r1",
-    storage_name: "repository-storage",
-    kind: "local",
-    namespace: context.ref,
-    visibility: "private",
-    ready: true,
-    provider_refs: {},
-  });
   vi.spyOn(service, "targets").mockResolvedValue({
     items: [],
     can_register: false,
     denied_reason: "Требуются права сопровождающего проекта",
   });
-  vi.spyOn(service, "list").mockResolvedValue({ items: [workspace], total: 1 });
+  vi.spyOn(service, "list").mockResolvedValue({ items: [workspaceRow], total: 1 });
   vi.spyOn(service, "detail").mockResolvedValue(detail());
   vi.spyOn(service, "operations").mockResolvedValue([]);
 });
@@ -142,7 +134,7 @@ function mount(
   cache = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   }),
-  entry = `/?workspace_configuration=${configuration}&development_workspace=${id}`,
+  entry = `/?development_workspace=${id}`,
 ) {
   return render(
     <QueryClientProvider client={cache}>
@@ -153,24 +145,29 @@ function mount(
   );
 }
 
-it("opens workspaces and provides the stands link when the project has one configuration", async () => {
+it("shows and opens an existing environment without requesting configurations", async () => {
   mount(undefined, "/");
   expect(await screen.findByText(workspace.name)).toBeVisible();
-  expect(screen.getByRole("link", { name: "Стенды и адреса приложений" }))
-    .toHaveAttribute("href", `/delivery-configs/${configuration}/environments`);
+  expect(service.configurations).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Открыть" }));
+  await screen.findByRole("button", { name: "Включить" });
+  expect(service.list).toHaveBeenLastCalledWith(context.ref, "", null, 1, 0, expect.any(AbortSignal), id);
+  fireEvent.click(screen.getByRole("button", { name: "К списку окружений" }));
+  expect(await screen.findByText(workspace.name)).toBeVisible();
 });
 
-it("requires a choice when multiple configurations exist", async () => {
+it("loads choices for registration only after expanding the form", async () => {
   vi.mocked(service.configurations).mockResolvedValue({
     items: [config, { ...config, id, name: "Verification" }],
     total: 2,
   });
   mount(undefined, "/");
-  fireEvent.click(screen.getByRole("button", { name: /Конфигурация проекта/ }));
+  expect(await screen.findByText(workspace.name)).toBeVisible();
+  expect(service.configurations).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Добавить окружение", { exact: true }));
+  fireEvent.click(await screen.findByRole("button", { name: /Репозиторий и CI-конфигурация/ }));
   expect(await screen.findByText("r1/r1 / Verification")).toBeVisible();
-  expect(service.configuration).not.toHaveBeenCalled();
-  expect(screen.queryByRole("link", { name: "Стенды и адреса приложений" }))
-    .not.toBeInTheDocument();
+  expect(service.targets).not.toHaveBeenCalled();
 });
 
 it("keeps runtime, source readiness and current session separate", async () => {
@@ -198,71 +195,41 @@ it("shows a server-held delivery as busy without an active workspace operation",
 });
 
 it("hides previously cached workspaces after switching to another namespace", async () => {
-  const cache = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  mount(cache);
-  await screen.findByRole("button", { name: "Включить" });
-  await screen.findByRole("button", { name: "Открыть окружение" });
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const previous = context.ref;
+  vi.mocked(service.list).mockImplementation(async (ref) =>
+    ref.namespace_id === previous.namespace_id
+      ? { items: [workspaceRow], total: 1 }
+      : { items: [], total: 0 },
+  );
   try {
-    context.ref = {
-      ...previous,
-      namespace_id: "99999999-9999-4999-8999-999999999999",
-    };
+    mount(cache);
+    await screen.findByRole("button", { name: "Включить" });
+    context.ref = { ...previous, namespace_id: "99999999-9999-4999-8999-999999999999" };
     cleanup();
     mount(cache);
-    await screen.findByText(
-      "Выбранная конфигурация принадлежит другому проекту. Выберите конфигурацию текущего проекта.",
-    );
+    await screen.findByText("Окружение не входит в выбранный проект или репозиторий.");
     expect(screen.queryByText(workspace.name)).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Открыть окружение" }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Включить" }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Включить" })).not.toBeInTheDocument();
   } finally {
     context.ref = previous;
     cache.clear();
   }
 });
 
-it.each(["configuration", "repository", "list"] as const)(
-  "hides cached workspace controls when access to %s is revoked",
-  async (boundary) => {
-    const cache = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    mount(cache);
-    await screen.findByRole("button", { name: "Включить" });
-    await screen.findByRole("button", { name: "Открыть окружение" });
-    vi.mocked(service[boundary]).mockRejectedValue(
-      new ApiError({
-        kind: "api",
-        status: 403,
-        message: "Доступ отозван",
-      }),
-    );
-    const queryKey =
-      boundary === "configuration"
-        ? keys.configuration(configuration)
-        : boundary === "repository"
-          ? keys.repository(repository)
-          : keys.list(configuration, "");
-    await act(async () => {
-      await cache.invalidateQueries({ queryKey });
-    });
-    await waitFor(() => expect(screen.queryAllByText(workspace.name)).toHaveLength(0));
-    expect(
-      screen.queryByRole("button", { name: "Включить" }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Открыть окружение" }),
-    ).not.toBeInTheDocument();
-    cache.clear();
-  },
-);
+it("hides cached workspace controls when access to the project list is revoked", async () => {
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  mount(cache);
+  await screen.findByRole("button", { name: "Включить" });
+  vi.mocked(service.list).mockRejectedValue(new ApiError({ kind: "api", status: 403, message: "Доступ отозван" }));
+  await act(async () => {
+    await cache.invalidateQueries({ queryKey: keys.list(context.ref, "", null) });
+  });
+  await screen.findByText("Доступ отозван");
+  expect(screen.queryByText(workspace.name)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Включить" })).not.toBeInTheDocument();
+  cache.clear();
+});
 
 it("shows the named session owner and opens its real Tracker task", async () => {
   vi.mocked(service.detail).mockResolvedValue(
@@ -281,22 +248,23 @@ it("shows the named session owner and opens its real Tracker task", async () => 
     }),
   );
   const project = new URLSearchParams({ view_projects: workspace.tracker_instance_id + "/" + workspace.tracker_project_id });
-  mount(undefined, `/?workspace_configuration=${configuration}&development_workspace=${id}&${project}`);
+  mount(undefined, `/?development_workspace=${id}&${project}`);
   const task = await screen.findByRole("link", { name: "DEV-7" });
   expect(task).toHaveAttribute(
     "href",
     "https://platform.example.invalid/tracker/issues/DEV-7?" + project,
   );
   expect(screen.getByText(/Владелец: session-developer/)).toBeVisible();
-  expect(service.list).toHaveBeenCalledWith(configuration, expect.any(Number), 0, "&" + project, expect.any(AbortSignal));
+  expect(service.list).toHaveBeenCalledWith(context.ref, project.toString(), null, 1, 0, expect.any(AbortSignal), id);
 });
 
 it("withholds workspace details and actions for another Tracker project on the same configuration", async () => {
   const selection = new URLSearchParams({ view_projects: workspace.tracker_instance_id + "/" + repository });
   vi.mocked(service.list).mockResolvedValue({ items: [], total: 0 });
-  mount(undefined, `/?workspace_configuration=${configuration}&development_workspace=${id}&${selection}`);
-  expect(await screen.findByText("Окружение не входит в выбранный проект и конфигурацию.")).toBeVisible();
+  mount(undefined, `/?development_workspace=${id}&${selection}`);
+  expect(await screen.findByText("Окружение не входит в выбранный проект или репозиторий.")).toBeVisible();
   expect(screen.queryByRole("button", { name: "Включить" })).not.toBeInTheDocument();
+  expect(service.detail).not.toHaveBeenCalled();
   expect(service.operations).not.toHaveBeenCalled();
 });
 
@@ -304,7 +272,8 @@ it("hides cached registration controls when profile access is revoked", async ()
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  mount(cache);
+  mount(cache, "/");
+  fireEvent.click(screen.getByText("Добавить окружение", { exact: true }));
   await screen.findByLabelText("Название окружения");
   vi.mocked(service.targets).mockRejectedValue(
     new ApiError({ kind: "api", status: 403, message: "Доступ отозван" }),
@@ -317,8 +286,7 @@ it("hides cached registration controls when profile access is revoked", async ()
   expect(
     screen.queryByRole("button", { name: "Создать окружение" }),
   ).not.toBeInTheDocument();
-  // Losing catalog access does not erase a separately authorized workspace.
-  expect(screen.getByRole("button", { name: "Включить" })).toBeVisible();
+  expect(screen.getByText(workspace.name)).toBeVisible();
   cache.clear();
 });
 
@@ -338,7 +306,8 @@ it("registers the explicitly selected Tracker project and preserves it after a l
   const register = vi.spyOn(service, "register")
     .mockRejectedValueOnce(new ApiError({ kind: "network", message: "reply lost" }))
     .mockResolvedValueOnce({ ...operation, state: "queued" });
-  mount();
+  mount(undefined, "/");
+  fireEvent.click(screen.getByText("Добавить окружение", { exact: true }));
   const profile = await screen.findByLabelText("Профиль и место размещения");
   fireEvent.keyDown(profile, { key: "Enter" });
   fireEvent.click(await screen.findByRole("option", { name: "R1 profile · подключить" }));
@@ -445,68 +414,6 @@ it("restores an unknown original operation explicitly after refresh", async () =
   await waitFor(() => expect(reconcile).toHaveBeenCalledWith(id, operation.id));
 });
 
-it("keeps the resolved configuration label while its catalog is loading", async () => {
-  vi.mocked(service.configurations).mockImplementation(
-    () => new Promise(() => {}),
-  );
-  mount();
-  await screen.findByRole("button", { name: "Включить" });
-  expect(screen.getByText("Development", { exact: true })).toBeVisible();
-});
-
-it("does not expose a resolved configuration label across namespace boundaries", async () => {
-  vi.mocked(service.configurations).mockImplementation(
-    () => new Promise(() => {}),
-  );
-  vi.mocked(service.configuration).mockResolvedValue({
-    ...config,
-    name: "Foreign configuration",
-  });
-  vi.mocked(service.repository).mockResolvedValue({
-    id: repository,
-    public_name: "another/product",
-    slug: "another",
-    kind: "local",
-    namespace: {
-      ...context.ref,
-      namespace_id: "99999999-9999-4999-8999-999999999999",
-    },
-    visibility: "private",
-    ready: true,
-    provider_refs: {},
-  });
-  mount();
-  await screen.findByText(
-    "Выбранная конфигурация принадлежит другому проекту. Выберите конфигурацию текущего проекта.",
-  );
-  expect(
-    screen.queryByText("Foreign configuration", { exact: true }),
-  ).not.toBeInTheDocument();
-  expect(service.list).not.toHaveBeenCalled();
-});
-
-it("does not load workspaces selected from another project namespace", async () => {
-  vi.mocked(service.repository).mockResolvedValue({
-    id: repository,
-    public_name: "other/product",
-    slug: "other",
-    kind: "local",
-    namespace: {
-      ...context.ref,
-      namespace_id: "99999999-9999-4999-8999-999999999999",
-    },
-    visibility: "private",
-    ready: true,
-    provider_refs: {},
-  });
-  mount();
-  await screen.findByText(
-    "Выбранная конфигурация принадлежит другому проекту. Выберите конфигурацию текущего проекта.",
-  );
-  expect(service.list).not.toHaveBeenCalled();
-  expect(service.detail).not.toHaveBeenCalled();
-});
-
 it("distinguishes an unavailable card from an unknown runtime", async () => {
   vi.mocked(service.detail).mockRejectedValue(
     new ApiError({ kind: "network", message: "offline" }),
@@ -520,53 +427,47 @@ it("distinguishes an unavailable card from an unknown runtime", async () => {
   ).not.toBeInTheDocument();
 });
 
-it("keeps a return action when a paged workspace catalog shrinks", async () => {
-  vi.mocked(service.list)
-    .mockResolvedValueOnce({
-      items: Array.from({ length: 20 }, (_, index) => ({
-        ...workspace,
-        id: `55555555-5555-4555-8555-${String(index + 1).padStart(12, "0")}`,
+it("loads the requested page in the current repository without choosing a configuration", async () => {
+  vi.mocked(service.list).mockImplementation(async (_space, _view, _repository, limit, offset) => ({
+    items: Array.from({ length: Math.min(limit, 40 - offset) }, (_, index) => ({
+      ...workspaceRow,
+      id: String(offset + index),
+      name: `Проверяемое окружение ${offset + index + 1}`,
+    })),
+    total: 40,
+  }));
+  mount(undefined, `/?repository_id=${repository}`);
+  await screen.findByText("Проверяемое окружение 1", { exact: true });
+  const first = vi.mocked(service.list).mock.lastCall!;
+  expect(first).toEqual([context.ref, "", repository, expect.any(Number), 0, expect.any(AbortSignal)]);
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Страницы окружений" })).getByRole("button", { name: "Далее" }));
+  expect(await screen.findByText(`Проверяемое окружение ${first[3] + 1}`, { exact: true })).toBeVisible();
+  expect(service.list).toHaveBeenLastCalledWith(context.ref, "", repository, first[3], first[3], expect.any(AbortSignal));
+  expect(service.configurations).not.toHaveBeenCalled();
+});
+
+it("returns to the first page when the workspace catalog shrinks", async () => {
+  let shrunk = false;
+  vi.mocked(service.list).mockImplementation(async (_space, _view, _repository, limit, offset) => {
+    if (offset > 0) {
+      shrunk = true;
+      return { items: [], total: 1 };
+    }
+    if (shrunk) return { items: [workspaceRow], total: 1 };
+    return {
+      items: Array.from({ length: limit }, (_, index) => ({
+        ...workspaceRow,
+        id: String(index),
         name: `Проверяемое окружение ${index + 1}`,
       })),
-      total: 21,
-    })
-    .mockResolvedValueOnce({ items: [], total: 1 });
-  mount();
-  await screen.findByText("Проверяемое окружение 20", { exact: true });
-  fireEvent.click(
-    within(
-      screen.getByRole("navigation", { name: "Страницы окружений" }),
-    ).getByRole("button", { name: "Далее" }),
-  );
-  await waitFor(() =>
-    expect(
-      screen.queryByText("Проверяемое окружение 20", { exact: true }),
-    ).not.toBeInTheDocument(),
-  );
-  await waitFor(() =>
-    expect(
-      screen.queryByLabelText("Загружаем окружения…"),
-    ).not.toBeInTheDocument(),
-  );
-  expect(service.list).toHaveBeenCalledWith(
-    configuration,
-    20,
-    20,
-    "",
-    expect.any(AbortSignal),
-  );
-  const previous = within(
-    screen.getByRole("navigation", { name: "Страницы окружений" }),
-  ).getByRole("button", { name: "Назад" });
-  expect(previous).toBeEnabled();
-  fireEvent.click(previous);
-  await waitFor(() =>
-    expect(service.list).toHaveBeenLastCalledWith(
-      configuration,
-      expect.any(Number),
-      0,
-      "",
-      expect.any(AbortSignal),
-    ),
-  );
+      total: limit + 1,
+    };
+  });
+  mount(undefined, "/");
+  await screen.findByText("Проверяемое окружение 1", { exact: true });
+  const nav = screen.getByRole("navigation", { name: "Страницы окружений" });
+  fireEvent.click(within(nav).getByRole("button", { name: "Далее" }));
+  expect(await screen.findByText(workspaceRow.name, { exact: true })).toBeVisible();
+  expect(vi.mocked(service.list).mock.lastCall?.[4]).toBe(0);
+  expect(nav).not.toBeInTheDocument();
 });

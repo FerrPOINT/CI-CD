@@ -16,7 +16,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
-import { PlatformServicesProvider } from "@pdlc/ui/lib";
+import { MAX_VIEW_REFS, PlatformServicesProvider } from "@pdlc/ui/lib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SpacesPage } from "./index";
 import { api } from "@/api/client";
@@ -99,17 +99,20 @@ afterEach(() => {
 describe("shared workspace catalog", () => {
   it("opens a single linked space in the requested section with the project selection", async () => {
     vi.mocked(api).mockResolvedValue({ items: [project(1)], total: 1 });
-    const selection = new URLSearchParams({ view_projects: registry + "/" + namespaces[0] });
-    mount("/spaces/deployments?" + selection);
+    const ref = registry + "/" + namespaces[0];
+    const selection = new URLSearchParams({ view_spaces: "all", view_projects: "all", project: ref });
+    mount("/spaces/ci-cd?" + selection);
     expect(await screen.findByText(
-      `/workspaces/${registry}/${namespaces[1]}/deployments?${selection}`,
+      `/workspaces/${registry}/${namespaces[1]}/ci-cd?${selection}`,
     )).toBeVisible();
-    expect(vi.mocked(api).mock.calls[0]?.[0]).toContain(selection.toString());
+    const catalogUrl = new URL(String(vi.mocked(api).mock.calls[0]?.[0]), "https://forge.test");
+    expect(catalogUrl.searchParams.get("view_projects")).toBe(ref);
+    expect(catalogUrl.searchParams.has("project")).toBe(false);
   });
 
   it("lets the user choose between linked spaces without losing the requested section", async () => {
     vi.mocked(api).mockResolvedValue({ items: [project(0), project(1)], total: 2 });
-    const selection = new URLSearchParams({ view_projects: registry + "/" + namespaces[0] });
+    const selection = new URLSearchParams({ project: registry + "/" + namespaces[0] });
     mount("/spaces/repositories?" + selection);
     const links = await screen.findAllByRole("link", { name: /Same name/ });
     expect(links).toHaveLength(2);
@@ -118,6 +121,36 @@ describe("shared workspace catalog", () => {
       `/workspaces/${registry}/${namespaces[1]}/repositories?`,
     );
     expect(screen.getByRole("status")).toHaveTextContent(selection.toString());
+  });
+
+  it("shows an empty project catalog without opening another space", async () => {
+    vi.mocked(api).mockResolvedValue({ items: [], total: 0 });
+    const ref = registry + "/" + namespaces[0];
+    mount("/spaces/ci-cd?" + new URLSearchParams({ project: ref }));
+    expect(await screen.findByText("Нет доступных пространств проекта.")).toBeVisible();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("rejects a project outside the header selection before requesting the catalog", async () => {
+    mount("/spaces/ci-cd?" + new URLSearchParams({
+      project: registry + "/" + namespaces[0],
+      view_projects: registry + "/" + namespaces[1],
+    }));
+    expect(await screen.findByText("Некорректная ссылка на раздел проекта.")).toBeVisible();
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  it("keeps all selected spaces when adding a project to the catalog request", async () => {
+    vi.mocked(api).mockResolvedValue({ items: [], total: 0 });
+    const ref = registry + "/" + namespaces[0];
+    const spaces = Array.from({ length: MAX_VIEW_REFS }, (_, index) =>
+      registry + "/55555555-5555-4555-8555-" + String(index + 1).padStart(12, "0"),
+    ).join(",");
+    mount("/spaces/overview?" + new URLSearchParams({ project: ref, view_spaces: spaces }));
+    expect(await screen.findByText("Нет доступных пространств проекта.")).toBeVisible();
+    const catalogUrl = new URL(String(vi.mocked(api).mock.calls[0]?.[0]), "https://forge.test");
+    expect(catalogUrl.searchParams.get("view_spaces")).toBe(spaces);
+    expect(catalogUrl.searchParams.get("view_projects")).toBe(ref);
   });
 
   it("uses slugs and stable SpaceRef routes for equally named spaces", async () => {
@@ -142,12 +175,12 @@ describe("shared workspace catalog", () => {
       ).not.toBeNull();
       expect(
         screen.getByRole("link", {
-          name: `Стенды и workspace пространства ${index ? "TWO" : "ONE"}`,
+          name: `CI/CD пространства ${index ? "TWO" : "ONE"}`,
         }),
       ).toHaveAttribute(
         "href",
         expect.stringContaining(
-          `/workspaces/${registry}/${namespaces[index]}/development-workspaces?`,
+          `/workspaces/${registry}/${namespaces[index]}/ci-cd?`,
         ),
       );
     });
@@ -205,7 +238,7 @@ describe("shared workspace catalog", () => {
     fireEvent.click(screen.getByRole("button", { name: /Повторить/ }));
     expect(
       await screen.findByRole("link", {
-        name: "Стенды и workspace пространства ONE",
+        name: "CI/CD пространства ONE",
       }),
     ).toBeInTheDocument();
   });

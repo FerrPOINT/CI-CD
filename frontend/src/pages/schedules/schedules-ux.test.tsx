@@ -86,7 +86,7 @@ describe('SchedulesPage UX', () => {
     expect(screen.getAllByRole('button', { name: /schedules.deleteFor/ })).toHaveLength(5)
     fireEvent.change(screen.getByRole('searchbox', { name: 'schedules.search' }), { target: { value: 'release/07' } })
     expect(screen.getByRole('button', { name: 'schedules.editFor 0 4 7 * *' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'schedules.next' })).toBeDisabled()
+    expect(screen.queryByRole('navigation', { name: 'schedules.pages' })).not.toBeInTheDocument()
     fireEvent.change(screen.getByRole('searchbox', { name: 'schedules.search' }), { target: { value: 'missing' } })
     expect(screen.getByRole('status')).toHaveTextContent('schedules.noMatches')
   })

@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
+import { useProjectDisclosures } from '@pdlc/ui/lib'
 import { api } from '@/api/client'
 import { ProjectNavigation } from './project-navigation'
 import { WorkspaceLinks } from './workspace-links'
@@ -32,28 +33,30 @@ const projects = [first, second].map((id, index) => ({
   name: index ? 'Marketplace' : 'PDLC',
   key: index ? 'MARKET' : 'PDLC',
 }))
-function View() {
+function View({ onNavigate }: { onNavigate?: () => void }) {
   const location = useLocation()
+  const disclosures = useProjectDisclosures('forge:test-project-disclosures')
   return (
     <>
-      <ProjectNavigation />
+      <ProjectNavigation disclosures={disclosures} onNavigate={onNavigate} />
       <output>{location.pathname + location.search}</output>
     </>
   )
 }
-function mount(path: string) {
+function mount(path: string, onNavigate?: () => void) {
   return render(
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
       <MemoryRouter initialEntries={[path]}>
-        <View />
+        <View onNavigate={onNavigate} />
       </MemoryRouter>
     </QueryClientProvider>,
   )
 }
 afterEach(() => {
   cleanup()
+  localStorage.removeItem('forge:test-project-disclosures')
   vi.resetAllMocks()
 })
 it('carries the selected view to Tracker and Wiki and opens the exact Admin space', () => {
@@ -79,31 +82,56 @@ it('carries the selected view to Tracker and Wiki and opens the exact Admin spac
   )
 })
 
-it('opens a different Tracker project in the same section and keeps both project links', async () => {
+it('toggles a project in place and opens its section without changing the header selection', async () => {
   vi.mocked(api).mockResolvedValue({ items: projects, total: 2 })
+  const onNavigate = vi.fn()
   const view = new URLSearchParams({
     view_spaces: registry + '/' + first + ',' + registry + '/' + second,
-    view_projects: registry + '/' + first,
+    view_projects: registry + '/' + first + ',' + registry + '/' + second,
   })
-  mount(`/workspaces/${registry}/${first}/pipelines?${view}`)
-  const pdlc = await screen.findByRole('link', { name: 'PDLC' })
-  const marketplace = screen.getByRole('link', { name: 'Marketplace · MARKET' })
-  expect(pdlc).toHaveAttribute('aria-current', 'true')
+  const currentPath = `/workspaces/${registry}/${first}/ci-cd?` + new URLSearchParams({
+    ...Object.fromEntries(view), project: registry + '/' + first,
+  })
+  mount(currentPath, onNavigate)
+  const pdlc = await screen.findByRole('button', { name: 'PDLC · PDLC' })
+  const marketplace = screen.getByRole('button', { name: 'Marketplace · MARKET' })
+  const delivery = (group: HTMLElement) => within(document.getElementById(group.getAttribute('aria-controls')!)!)
+    .getByRole('link', { name: 'CI/CD' })
+  expect(delivery(pdlc)).toHaveAttribute('aria-current', 'page')
+  fireEvent.click(marketplace)
+  expect(marketplace).toHaveAttribute('aria-expanded', 'false')
+  expect(marketplace).toHaveAttribute('type', 'button')
+  expect(screen.getByRole('status')).toHaveTextContent(currentPath)
+  expect(onNavigate).not.toHaveBeenCalled()
+  fireEvent.click(marketplace)
+  expect(marketplace).toHaveAttribute('aria-expanded', 'true')
   expect(api).toHaveBeenCalledWith(
     expect.stringMatching(/^\/view-projects\?/),
     expect.objectContaining({ signal: expect.any(AbortSignal) }),
   )
   const catalogUrl = new URL(String(vi.mocked(api).mock.calls[0]?.[0]), 'https://forge.test')
   expect(catalogUrl.searchParams.get('view_spaces')).toBe(view.get('view_spaces'))
-  expect(catalogUrl.searchParams.get('view_projects')).toBeNull()
+  expect(catalogUrl.searchParams.get('view_projects')).toBe(view.get('view_projects'))
 
-  fireEvent.click(marketplace)
+  fireEvent.click(delivery(marketplace))
   const destination = new URL(screen.getByRole('status').textContent!, 'https://forge.test')
-  expect(destination.pathname).toBe('/spaces/pipelines')
-  expect(destination.searchParams.get('view_projects')).toBe(registry + '/' + second)
+  expect(destination.pathname).toBe('/spaces/ci-cd')
+  expect(destination.searchParams.get('view_projects')).toBe(view.get('view_projects'))
   expect(destination.searchParams.get('view_spaces')).toBe(view.get('view_spaces'))
-  expect(marketplace).toHaveAttribute('aria-current', 'true')
-  expect(pdlc).toHaveAttribute('aria-current', 'false')
+  expect(destination.searchParams.get('project')).toBe(registry + '/' + second)
+  expect(delivery(marketplace)).toHaveAttribute('aria-current', 'page')
+  expect(delivery(pdlc)).not.toHaveAttribute('aria-current')
+  expect(onNavigate).toHaveBeenCalledOnce()
+})
+
+it('fetches the catalog for the single project chosen in the header', async () => {
+  vi.mocked(api).mockResolvedValue({ items: [projects[0]], total: 1 })
+  const ref = registry + '/' + first
+  mount('/?' + new URLSearchParams({ view_projects: ref }))
+  expect(await screen.findByRole('button', { name: 'PDLC · PDLC' })).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Marketplace · MARKET' })).not.toBeInTheDocument()
+  const catalogUrl = new URL(String(vi.mocked(api).mock.calls[0]?.[0]), 'https://forge.test')
+  expect(catalogUrl.searchParams.get('view_projects')).toBe(ref)
 })
 
 it('can reach projects returned beyond the first page', async () => {
@@ -112,7 +140,7 @@ it('can reach projects returned beyond the first page', async () => {
     total: 2,
   }))
   mount('/')
-  await screen.findByRole('link', { name: 'PDLC' })
+  await screen.findByRole('button', { name: 'PDLC · PDLC' })
   fireEvent.click(screen.getByRole('button', { name: 'Показать ещё проекты' }))
-  expect(await screen.findByRole('link', { name: 'Marketplace · MARKET' })).toBeVisible()
+  expect(await screen.findByRole('button', { name: 'Marketplace · MARKET' })).toBeVisible()
 })

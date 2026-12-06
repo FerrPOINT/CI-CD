@@ -394,6 +394,7 @@ export function SecretsPage() {
           </div>
           {list.first && list.items.length > 0 && (
             <AdaptivePageNavigation
+              hideSinglePage
               className="mt-auto pt-3"
               {...list.navigation}
               label={t("secrets.pages")}

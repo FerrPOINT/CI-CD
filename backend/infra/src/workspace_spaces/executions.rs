@@ -7,6 +7,33 @@ use uuid::Uuid;
 
 use crate::project_access::{candidate_space_predicate, view_repository_predicate};
 
+// Pipeline intent and PR source/merge SHA are recorded identities. A commit
+// message is arbitrary text and cannot establish a Tracker association.
+const PIPELINE_TASKS: &str = ",
+    'tasks',COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+            'task',jsonb_build_object('tracker_instance_id',tracker,'task_id',task_id),
+            'task_key',task_key
+        ) ORDER BY task_key NULLS LAST,tracker,task_id)
+        FROM (
+            SELECT tracker,task_id,max(task_key) AS task_key
+            FROM (
+                SELECT l.tracker_instance_id::text AS tracker,l.task_id::text AS task_id,
+                       l.task_key_snapshot AS task_key
+                FROM pull_task_links l JOIN pull_requests pr ON pr.id=l.pull_request_id
+                WHERE l.repository_id=r.id AND pr.repository_id=r.id
+                  AND l.registry_instance_id=c.registry_instance_id AND l.namespace_id=c.space_id
+                  AND x.commit_sha IN (l.source_commit_sha,pr.merge_commit_sha)
+                UNION ALL
+                SELECT ti.intent#>>'{binding,trackerInstanceId}',ti.intent#>>'{binding,taskId}',NULL::text
+                FROM task_pipeline_intents ti
+                WHERE ti.pipeline_id=x.id AND ti.project_id=p.id
+                  AND ti.intent->>'repositoryId'=r.id::text
+            ) links
+            GROUP BY tracker,task_id
+        ) tasks
+    ),'[]'::jsonb)";
+
 pub struct ExecutionFilters<'a> {
     pub namespace_id: Option<Uuid>,
     pub repository_id: Option<Uuid>,
@@ -20,6 +47,7 @@ pub struct ExecutionFilters<'a> {
     pub registry: Uuid,
     pub search: &'a str,
     pub deployment: bool,
+    pub latest: bool,
 }
 
 macro_rules! bind_filters {
@@ -48,8 +76,16 @@ impl ExecutionFilters<'_> {
             )
         } else {
             (
-                "pipelines x JOIN projects p ON p.id=x.project_id".to_owned(),
-                "'commit_sha',x.commit_sha,'pipeline_id',x.id,'started_at',x.started_at,'finished_at',x.finished_at",
+                if self.latest {
+                    "projects p JOIN LATERAL (
+                        SELECT l.* FROM pipelines l WHERE l.project_id=p.id
+                        ORDER BY l.created_at DESC,l.id DESC LIMIT 1
+                    ) x ON true".to_owned()
+                } else {
+                    "pipelines x JOIN projects p ON p.id=x.project_id".to_owned()
+                },
+                "'commit_sha',x.commit_sha,'pipeline_id',x.id,'started_at',x.started_at,'finished_at',x.finished_at,
+                 'stages',ARRAY(SELECT s.name FROM stages s WHERE s.pipeline_id=x.id ORDER BY s.position LIMIT 5)",
                 " AND $8::uuid IS NULL AND $9::text IS NULL",
             )
         };
@@ -90,6 +126,11 @@ impl ExecutionFilters<'_> {
         (limit, offset): (i64, i64),
     ) -> Result<(i64, Value), sqlx::Error> {
         let (from, extra, filter) = self.projection();
+        let tasks = if !self.deployment && self.namespace_id.is_some() {
+            PIPELINE_TASKS
+        } else {
+            ""
+        };
         let filter = format!(
             "{filter} AND r.group_id=ANY($12::uuid[]) AND {}",
             view_repository_predicate(13, 14),
@@ -101,7 +142,7 @@ impl ExecutionFilters<'_> {
                     'namespace',jsonb_build_object('registry_instance_id',c.registry_instance_id,'namespace_id',c.space_id),
                     'id',x.id,'repository_id',r.id,'repository_name',g.slug||'/'||r.slug,
                     'configuration_id',p.id,'configuration_name',p.name,'status',x.status,
-                    'git_ref',x.git_ref,'created_at',x.created_at,{extra}) AS entry
+                    'git_ref',x.git_ref,'created_at',x.created_at,{extra}{tasks}) AS entry
                 FROM {from}{filter} ORDER BY x.created_at DESC,x.id DESC LIMIT $15 OFFSET $16
              ) page),'[]'::jsonb)",
         );

@@ -141,7 +141,7 @@ fn pool(state: &AppState) -> Result<&sqlx::PgPool, ApiError> {
     state.pool.as_ref().ok_or_else(ApiError::unavailable)
 }
 
-fn principal_access(identity: &VerifiedRequestIdentity, write: bool) -> Result<(), ApiError> {
+pub(crate) fn principal_access(identity: &VerifiedRequestIdentity, write: bool) -> Result<(), ApiError> {
     if (identity.claims.service_account_name.is_some() || identity.claims.role == "service_account")
         && !machine::principal(identity)
     {

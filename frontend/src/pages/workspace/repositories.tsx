@@ -1,7 +1,7 @@
 import {
   ResourceListDescription,
   EmptyState,
-  AdaptivePageNavigation,
+  PaginatedResults,
   CardTitle,
   Card,
   CardContent,
@@ -28,27 +28,33 @@ import {
   withNamespaceLocation,
 } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
-import { useViewSearch } from "@pdlc/ui/lib";
 import { transportViewSelection } from "@pdlc/ui/lib";
 import { catalogErrorMessage } from "@/api/catalog-errors";
 import { useAuth } from "@/shared/auth/auth-provider";
 import type { components } from "@/api/schema";
 import { AttachRepository } from "./attach-repository";
 import { useOffsetResults } from "@/shared/lib/offset-results";
+import { projectViewPath } from "@/shared/lib/project-view";
+import { workspaceDeliveryPath } from "@/api/workspaces";
 type CreateRepository = components["schemas"]["CreateRepository"];
 export function WorkspaceRepositories({
   namespace,
   groupId,
   writable,
+  view,
+  project,
 }: {
   namespace: NamespaceLocation;
   groupId: string;
   writable: boolean;
+  view: string;
+  project: string | null;
 }) {
   const cache = useQueryClient();
   const { session } = useAuth();
   const [params, setParams] = useSearchParams();
-  const view = useViewSearch();
+  const href = (target: string) =>
+    withNamespaceLocation(projectViewPath(target, params.toString(), project), namespace);
   const requestedOffset = Number(params.get("repository_offset"));
   const offset =
     Number.isSafeInteger(requestedOffset) && requestedOffset >= 0
@@ -84,6 +90,7 @@ export function WorkspaceRepositories({
     ],
     anchor: offset,
     rowHeight: 84,
+    fitViewport: true,
     onOffsetChange: setOffset,
     load: (limit, offset, signal) =>
       api<components["schemas"]["CatalogPage"]>(
@@ -178,17 +185,17 @@ export function WorkspaceRepositories({
         }}
         className="max-w-md"
       />
-      <div
+      <PaginatedResults
         ref={listRef}
-        className="flex flex-col"
-        style={{ height: minHeight }}
+        height={minHeight}
+        navigation={repositories.total > repositories.size ? {
+          ...repositories.navigation,
+          summary: `Найдено ${repositories.total}`,
+          label: "Страницы репозиториев",
+          previousLabel: "Назад",
+          nextLabel: "Далее",
+        } : undefined}
       >
-        <div
-          data-page-viewport
-          className={
-            repositories.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"
-          }
-        >
           {repositories.pending ? (
             <LoadingState message="Загружаем репозитории…" />
           ) : repositories.unavailable ? (
@@ -217,10 +224,7 @@ export function WorkspaceRepositories({
                         <h2>
                           <TextLink asChild>
                             <Link
-                              to={withNamespaceLocation(
-                                `/catalog/repositories/${repo.id}`,
-                                namespace,
-                              )}
+                              to={href(`/catalog/repositories/${repo.id}`)}
                             >
                               {repo.public_name}
                             </Link>
@@ -239,24 +243,9 @@ export function WorkspaceRepositories({
                         </p>
                       </ResourceListDescription>
                       <div className="flex flex-wrap gap-3 text-sm">
-                        {[
-                          ["pipelines", "Пайплайны"],
-                          ["deployments", "Деплои"],
-                          ["configurations", "CI-конфигурации"],
-                        ].map(([tab, label]) => (
-                          <TextLink asChild>
-                            <Link
-                              key={tab}
-
-                              to={withNamespaceLocation(
-                                `/catalog/repositories/${repo.id}?tab=${tab}`,
-                                namespace,
-                              )}
-                            >
-                              {label}
-                            </Link>
-                          </TextLink>
-                        ))}
+                        <TextLink asChild>
+                          <Link to={href(workspaceDeliveryPath(namespace, "pipelines", { repository_id: repo.id }))}>CI/CD</Link>
+                        </TextLink>
                       </div>
                     </CardContent>
                   </article>
@@ -288,19 +277,7 @@ export function WorkspaceRepositories({
               )}
             </div>
           )}
-        </div>
-        {(repositories.total > 0 || repositories.navigation.mobile) && (
-          <AdaptivePageNavigation
-            {...repositories.navigation}
-            className="shrink-0"
-            compact
-            summary={`Найдено ${repositories.total}`}
-            label="Страницы репозиториев"
-            previousLabel="Назад"
-            nextLabel="Далее"
-          />
-        )}
-      </div>
+      </PaginatedResults>
       {writable && (
         <Dialog
           open={adding}

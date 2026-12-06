@@ -945,6 +945,13 @@ paths:
           type:
           - string
           - 'null'
+      - name: latest
+        in: query
+        required: false
+        schema:
+          type:
+          - boolean
+          - 'null'
       responses:
         '200':
           description: ''
@@ -1088,6 +1095,13 @@ paths:
         schema:
           type:
           - string
+          - 'null'
+      - name: latest
+        in: query
+        required: false
+        schema:
+          type:
+          - boolean
           - 'null'
       responses:
         '200':
@@ -6783,6 +6797,13 @@ paths:
           type:
           - string
           - 'null'
+      - name: latest
+        in: query
+        required: false
+        schema:
+          type:
+          - boolean
+          - 'null'
       responses:
         '200':
           description: ''
@@ -6868,6 +6889,12 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: project
+        in: query
+        description: Exact Tracker instance/project UUID pair for project navigation.
+        required: false
+        schema:
+          type: string
       responses:
         '200':
           description: ''
@@ -6875,6 +6902,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkspaceSpace'
+        '404':
+          description: Space is unavailable in the requested context
   /api/v1/workspace-spaces/{registry}/{space}/deployments:
     get:
       tags:
@@ -6991,6 +7020,13 @@ paths:
           type:
           - string
           - 'null'
+      - name: latest
+        in: query
+        required: false
+        schema:
+          type:
+          - boolean
+          - 'null'
       responses:
         '200':
           description: ''
@@ -6998,6 +7034,69 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ExecutionPage'
+  /api/v1/workspace-spaces/{registry}/{space}/development-workspaces:
+    get:
+      tags:
+      - workspace-spaces
+      operationId: forge_space_development_workspaces
+      parameters:
+      - name: registry
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: space
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: view_spaces
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: view_projects
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: repository_id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+      - name: workspace_id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceDevelopmentPage'
+        '404':
+          description: ''
+        '503':
+          description: ''
   /api/v1/workspace-spaces/{registry}/{space}/pipelines:
     get:
       tags:
@@ -7114,6 +7213,13 @@ paths:
           type:
           - string
           - 'null'
+      - name: latest
+        in: query
+        required: false
+        schema:
+          type:
+          - boolean
+          - 'null'
       responses:
         '200':
           description: ''
@@ -7121,6 +7227,63 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ExecutionPage'
+  /api/v1/workspace-spaces/{registry}/{space}/stands:
+    get:
+      tags:
+      - workspace-spaces
+      operationId: forge_workspace_stands
+      parameters:
+      - name: registry
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: space
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: view_spaces
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: view_projects
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: repository_id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceStandPage'
+        '404':
+          description: ''
+        '503':
+          description: ''
   /api/v1/workspace-spaces/{registry}/{space}/summary:
     get:
       tags:
@@ -9447,6 +9610,12 @@ components:
           format: uuid
         repository_name:
           type: string
+        stages:
+          type:
+          - array
+          - 'null'
+          items:
+            type: string
         started_at:
           type:
           - string
@@ -9454,6 +9623,12 @@ components:
           format: date-time
         status:
           type: string
+        tasks:
+          type:
+          - array
+          - 'null'
+          items:
+            $ref: '#/components/schemas/PipelineTask'
     GitGroupAttachment:
       type: object
       required:
@@ -10793,6 +10968,17 @@ components:
         raw_config:
           type: string
         resolved_commit_sha:
+          type:
+          - string
+          - 'null'
+    PipelineTask:
+      type: object
+      required:
+      - task
+      properties:
+        task:
+          $ref: '#/components/schemas/TaskRef'
+        task_key:
           type:
           - string
           - 'null'
@@ -14065,6 +14251,51 @@ components:
           type: integer
           format: int32
       additionalProperties: false
+    WorkspaceDevelopmentPage:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkspaceDevelopmentRow'
+        total:
+          type: integer
+          format: int64
+    WorkspaceDevelopmentRow:
+      type: object
+      required:
+      - id
+      - name
+      - configuration_id
+      - repository_name
+      - runtime
+      - preparation
+      - occupied
+      properties:
+        configuration_id:
+          type: string
+          format: uuid
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        occupied:
+          type: boolean
+        preparation:
+          type: string
+        repository_name:
+          type: string
+        retired_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        runtime:
+          type: string
     WorkspaceOperationBlocker:
       type: string
       enum:
@@ -14275,6 +14506,66 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/WorkspaceSpace'
+        total:
+          type: integer
+          format: int64
+    WorkspaceStand:
+      type: object
+      required:
+      - id
+      - name
+      - configuration_id
+      - configuration_name
+      - repository_name
+      properties:
+        configuration_id:
+          type: string
+          format: uuid
+        configuration_name:
+          type: string
+        confirmed_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        confirmed_commit:
+          type:
+          - string
+          - 'null'
+        id:
+          type: string
+          format: uuid
+        latest_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        latest_ref:
+          type:
+          - string
+          - 'null'
+        latest_status:
+          type:
+          - string
+          - 'null'
+        name:
+          type: string
+        repository_name:
+          type: string
+        url:
+          type:
+          - string
+          - 'null'
+    WorkspaceStandPage:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkspaceStand'
         total:
           type: integer
           format: int64

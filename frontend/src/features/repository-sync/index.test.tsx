@@ -12,8 +12,6 @@ import { createBrowserRouter, createMemoryRouter, RouterProvider, Routes, Route,
 import { createContext, useContext, useState, type ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ApiError } from '@/api/client'
-import * as apiClient from '@/api/client'
-import type { components } from '@/api/schema'
 import { repositorySync, type SyncConnection, type SyncRun } from './api'
 import {
   RepositorySyncEditor,
@@ -127,7 +125,7 @@ describe('production repository synchronization', () => {
     vi.spyOn(repositorySync,'list').mockResolvedValue({items:[connection,second],total:2})
     const get=vi.spyOn(repositorySync,'get').mockImplementation(async (_repository,_signal,id) => id===second.id?second:connection)
     const runs=vi.spyOn(repositorySync,'runs').mockResolvedValue({items:[],total:0})
-    mount(<Routes><Route path="/repository-syncs" element={<RepositorySyncsPage malformed={context.malformed}/>}/><Route path="/catalog/repositories/:id/sync" element={<RepositorySyncPage scope={context}/>}/></Routes>,'/repository-syncs?view_projects=none')
+    mount(<Routes><Route path="/repository-syncs" element={<RepositorySyncsPage malformed={context.malformed}/>}/><Route path="/catalog/repositories/:id" element={<RepositorySyncPage namespace={context.ref}/>}/></Routes>,'/repository-syncs?view_projects=none')
     const links=await screen.findAllByRole('link',{name:connection.repository_name})
     expect(links).toHaveLength(2)
     expect(links.map(link=>new URL(link.getAttribute('href')!,'https://fixture.invalid').searchParams.get('connection_id'))).toEqual([connection.id,second.id])
@@ -139,12 +137,13 @@ describe('production repository synchronization', () => {
   })
   it('lists existing repository connections and allocates a stable UUID for an additional one', async () => {
     const list=vi.spyOn(repositorySync,'list').mockResolvedValue({items:[connection],total:1})
-    mount(<Routes><Route path="/catalog/repositories/:id/sync" element={<RepositorySyncPage scope={context}/>}/></Routes>,'/catalog/repositories/repo/sync?view_projects=none')
+    mount(<Routes><Route path="/catalog/repositories/:id" element={<RepositorySyncPage namespace={context.ref}/>}/></Routes>,'/catalog/repositories/repo?tab=sync&view_projects=none')
     await screen.findByRole('link',{name:connection.repository_name})
     expect(list.mock.calls[0][0].get('repository_id')).toBe('repo')
     const link=screen.getByRole('link',{name:'Добавить синхронизацию'})
     const url=new URL(link.getAttribute('href')!,'https://fixture.invalid')
-    expect(url.pathname).toBe('/catalog/repositories/repo/sync')
+    expect(url.pathname).toBe('/catalog/repositories/repo')
+    expect(url.searchParams.get('tab')).toBe('sync')
     expect(url.searchParams.get('connection_id')).toMatch(/^[0-9a-f-]{36}$/)
     expect(url.searchParams.get('connection_id')).not.toBe(connection.id)
     expect(url.searchParams.get('view_projects')).toBe('none')
@@ -176,13 +175,13 @@ describe('production repository synchronization', () => {
       .mockResolvedValueOnce({ ...second, version: 2 })
     mount(<Routes>
       <Route path="/repository-syncs" element={<RepositorySyncsPage malformed={context.malformed} />} />
-      <Route path="/catalog/repositories/:id/sync" element={<RepositorySyncPage scope={context} />} />
-    </Routes>, '/catalog/repositories/repo/sync?view_projects=none&connection_id=repo')
+      <Route path="/catalog/repositories/:id" element={<RepositorySyncPage namespace={context.ref} />} />
+    </Routes>, '/catalog/repositories/repo?tab=sync&view_projects=none&connection_id=repo')
     fireEvent.change(await screen.findByLabelText('Токен доступа'), { target: { value: 'fixture-first-connection-token' } })
     fireEvent.change(screen.getByLabelText('Владелец / репозиторий'), { target: { value: 'team/unsaved-first' } })
     fireEvent.click(screen.getByText('Сохранить подключение'))
     await screen.findByText('Проверить результат сохранения')
-    fireEvent.click(screen.getByRole('link', { name: 'Все синхронизации' }))
+    fireEvent.click(screen.getByRole('link', { name: 'Синхронизации репозитория' }))
     const leave = await screen.findByRole('alertdialog', { name: 'Покинуть страницу?' })
     fireEvent.click(within(leave).getByRole('button', { name: 'Покинуть' }))
     const rows = await screen.findAllByRole('link', { name: connection.repository_name })
@@ -202,7 +201,7 @@ describe('production repository synchronization', () => {
   })
   it('pushes one entry for pointer focus plus mousedown and retains browser Back/Forward', async () => {
     vi.spyOn(repositorySync, 'runs').mockResolvedValue({ items: [], total: 0 })
-    window.history.replaceState({}, '', '/repository-syncs?view_projects=none&provider=github&search=service&tab=connection')
+    window.history.replaceState({}, '', '/repository-syncs?view_projects=none&provider=github&search=service&sync_tab=connection')
     const pushes = vi.spyOn(window.history, 'pushState')
     const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
@@ -217,15 +216,15 @@ describe('production repository synchronization', () => {
     // Radix focuses inside mousedown; automatic focus and pointer activation
     // both report the same value before the URL-controlled value commits.
     fireEvent.mouseDown(history, { button: 0, ctrlKey: false })
-    await screen.findByRole('navigation', { name: 'История синхронизации' })
+    await screen.findByRole('table')
     expect(history).toHaveFocus()
     expect(pushes).toHaveBeenCalledTimes(1)
     act(() => window.history.back())
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Подключение' })).toHaveAttribute('aria-selected', 'true'))
-    expect(window.location.search).toContain('tab=connection')
+    expect(window.location.search).toContain('sync_tab=connection')
     act(() => window.history.forward())
     await waitFor(() => expect(history).toHaveAttribute('aria-selected', 'true'))
-    expect(window.location.search).toContain('tab=history')
+    expect(window.location.search).toContain('sync_tab=history')
     expect(pushes).toHaveBeenCalledTimes(1)
     act(() => window.history.back())
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Подключение' })).toHaveAttribute('aria-selected', 'true'))
@@ -241,24 +240,11 @@ describe('production repository synchronization', () => {
     async (offset) => {
       const list = vi.spyOn(repositorySync, 'list').mockResolvedValue({ items: [], total: 0 })
       mount(<RepositorySyncsPage malformed={context.malformed} />, `/repository-syncs?offset=${offset}&provider=github&search=service`)
-      await screen.findByRole('navigation', { name: 'Синхронизации репозиториев' })
+      await screen.findByText('Синхронизации не найдены.')
       expect(list.mock.calls[0][0].get('offset')).toBe('0')
       expect(list.mock.calls[0][0].get('provider')).toBe('github')
       expect(list.mock.calls[0][0].get('search')).toBe('service')
-      expect(screen.getByRole('button', { name: 'Назад' })).toBeDisabled()
-    },
-  )
-  it.each(['Infinity', '-1', '1.5', 'not-a-number', '9007199254740992'])(
-    'normalizes invalid catalog offset %s before requesting data',
-    async (offset) => {
-      vi.spyOn(repositorySync, 'list').mockResolvedValue({ items: [], total: 0 })
-      const catalog = vi.spyOn(apiClient, 'api').mockResolvedValue({ items: [], total: 0 })
-      mount(<RepositorySyncsPage malformed={context.malformed} />, `/repository-syncs?select_offset=${offset}&select_search=service`)
-      fireEvent.click(screen.getByRole('button', { name: 'Добавить синхронизацию' }))
-      await screen.findByRole('navigation', { name: 'Доступные репозитории' })
-      const query = new URL(catalog.mock.calls[0][0], 'https://unit.invalid').searchParams
-      expect(query.get('offset')).toBe('0')
-      expect(query.get('search')).toBe('service')
+      expect(screen.queryByRole('navigation', { name: 'Синхронизации репозиториев' })).not.toBeInTheDocument()
     },
   )
   it.each(['Infinity', '-1', '1.5', 'not-a-number', '9007199254740992'])(
@@ -267,31 +253,18 @@ describe('production repository synchronization', () => {
       const runs = vi.spyOn(repositorySync, 'runs').mockResolvedValue({ items: [], total: 0 })
       const refs = vi.spyOn(repositorySync, 'refs').mockResolvedValue({ items: [], total: 0 })
       mount(<RepositorySyncEditor connection={connection} reload={vi.fn()} />,
-        `/?tab=history&run_id=run&runs_offset=${offset}&refs_offset=${offset}`)
+        `/?sync_tab=history&run_id=run&runs_offset=${offset}&refs_offset=${offset}`)
       await waitFor(() => expect(runs).toHaveBeenCalled())
       await waitFor(() => expect(refs).toHaveBeenCalled())
       expect(runs.mock.calls[0][2]).toBe(0)
       expect(refs.mock.calls[0][3]).toBe(0)
     },
   )
-  it('preserves an unaligned catalog offset and advances only that pager', async () => {
-    vi.spyOn(repositorySync, 'list').mockResolvedValue({ items: [], total: 55 })
-    const catalog = vi.spyOn(apiClient, 'api').mockResolvedValue({ items: [], total: 55 })
-    mount(<RepositorySyncsPage malformed={context.malformed} />, '/repository-syncs?offset=15&select_offset=15&select_search=service')
-    fireEvent.click(screen.getByRole('button', { name: 'Добавить синхронизацию' }))
-    const nav = await screen.findByRole('navigation', { name: 'Доступные репозитории' })
-    expect(new URL(catalog.mock.calls[0][0], 'https://unit.invalid').searchParams.get('offset')).toBe('15')
-    fireEvent.click(within(nav).getByRole('button', { name: 'Далее' }))
-    await waitFor(() => expect(catalog).toHaveBeenCalledTimes(2))
-    const query = new URL(catalog.mock.calls[1][0], 'https://unit.invalid').searchParams
-    expect(query.get('offset')).toBe('35')
-    expect(query.get('search')).toBe('service')
-  })
-  it('paginates history and refs independently', async () => {
+  it('keeps history and refs page positions independent', async () => {
     const runs = vi.spyOn(repositorySync, 'runs').mockResolvedValue({ items: [], total: 55 })
     const refs = vi.spyOn(repositorySync, 'refs').mockResolvedValue({ items: [], total: 125 })
     mount(<RepositorySyncEditor connection={connection} reload={vi.fn()} />,
-      '/?tab=history&run_id=run&runs_offset=15&refs_offset=15')
+      '/?sync_tab=history&run_id=run&runs_offset=15&refs_offset=15')
     const historyNav = await screen.findByRole('navigation', { name: 'История синхронизации' })
     const refsNav = await screen.findByRole('navigation', { name: 'Результаты веток и тегов' })
     expect(runs.mock.calls[0][2]).toBe(0)
@@ -313,79 +286,6 @@ describe('production repository synchronization', () => {
     expect(next.get('offset')).toBe(String(LIST_LIMIT))
     expect(next.get('provider')).toBe('github')
     expect(next.get('search')).toBe('service')
-  })
-  it.each([
-    { scope: 'all projects', all: true },
-    { scope: 'one project', all: false },
-  ])('pages and searches the hosted selector in $scope and links the selected UUID in its own namespace', async ({ all }) => {
-    const registry = '10000000-0000-4000-8000-000000000001'
-    const namespaceA = '20000000-0000-4000-8000-000000000001'
-    const namespaceB = '20000000-0000-4000-8000-000000000002'
-    const groupA = '30000000-0000-4000-8000-000000000001'
-    const groupB = '30000000-0000-4000-8000-000000000002'
-    const selected = '40000000-0000-4000-8000-000000000100'
-    const first: components['schemas']['CatalogRepository'][] = Array.from({ length: 20 }, (_, index) => ({
-      id: `40000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
-      kind: 'hosted', ready: true, state: 'active', visibility: 'private',
-      public_name: index === 0 && all ? 'platform/service' : `platform/worker-${index}`,
-      slug: index === 0 && all ? 'service' : `worker-${index}`,
-      provider_refs: {}, group_id: all ? groupA : groupB,
-      namespace: { registry_instance_id: registry, namespace_id: all ? namespaceA : namespaceB },
-    }))
-    const second: components['schemas']['CatalogRepository'] = {
-      ...first[0], id: selected, public_name: 'platform/service', slug: 'service',
-      group_id: groupB, namespace: { registry_instance_id: registry, namespace_id: namespaceB },
-    }
-    const pages: components['schemas']['CatalogPage'][] = [
-      { items: first, total: 21 }, { items: [second], total: 21 }, { items: [first[1]], total: 1 },
-    ]
-    context.ref = { registry_instance_id: registry, namespace_id: all ? namespaceA : namespaceB }
-    vi.spyOn(repositorySync, 'list').mockResolvedValue({ items: [], total: 0 })
-    const catalog = vi.spyOn(apiClient, 'api')
-      .mockResolvedValueOnce(pages[0]).mockResolvedValueOnce(pages[1]).mockResolvedValueOnce(pages[2])
-    const save = vi.spyOn(repositorySync, 'save')
-    const start = vi.spyOn(repositorySync, 'start')
-    mount(<RepositorySyncsPage malformed={context.malformed} groupId={all ? undefined : groupB} />,
-      `/repository-syncs?provider=github${all ? '&view_projects=none' : `&registry_instance_id=${registry}&namespace_id=${namespaceB}`}`)
-    await screen.findByText(/Синхронизации не найдены/)
-    expect(catalog).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Добавить синхронизацию' }))
-    const picker = await screen.findByLabelText('Репозиторий Forge')
-    fireEvent.click(picker)
-    expect(screen.getAllByRole('option')).toHaveLength(21)
-    const query = (index: number) => new URL(catalog.mock.calls[index][0], 'http://fixture.invalid').searchParams
-    expect(query(0).get('sync_available')).toBe('true')
-    expect(query(0).get('limit')).toBe('20')
-    expect(query(0).get('offset')).toBe('0')
-    expect(query(0).get('group_id')).toBe(all ? null : groupB)
-    fireEvent.click(screen.getByRole('option', { name: first[0].public_name }))
-    expect(screen.getByRole('link', { name: 'Настроить подключение' }).getAttribute('href')).toContain(first[0].id)
-
-    const selector = screen.getByRole('region', { name: 'Выбор репозитория' })
-    fireEvent.click(within(selector).getByRole('button', { name: 'Далее' }))
-    await waitFor(() => expect(catalog).toHaveBeenCalledTimes(2))
-    await screen.findByText('21–21 из 21')
-    expect(query(1).get('offset')).toBe('20')
-    expect(query(1).get('group_id')).toBe(all ? null : groupB)
-    expect(screen.queryByRole('link', { name: 'Настроить подключение' })).not.toBeInTheDocument()
-    await choose('Репозиторий Forge', second.public_name)
-    const link = new URL(screen.getByRole('link', { name: 'Настроить подключение' }).getAttribute('href')!, 'http://fixture.invalid')
-    expect(link.pathname).toBe(`/catalog/repositories/${selected}/sync`)
-    expect(link.searchParams.get('registry_instance_id')).toBe(registry)
-    expect(link.searchParams.get('namespace_id')).toBe(namespaceB)
-    expect(link.searchParams.get('view_projects')).toBe(all ? 'none' : null)
-    expect(link.searchParams.get('provider')).toBe('github')
-
-    fireEvent.change(screen.getByLabelText('Поиск репозитория Forge'), { target: { value: 'worker-1' } })
-    await waitFor(() => expect(catalog).toHaveBeenCalledTimes(3))
-    await screen.findByText('1–1 из 1')
-    expect(query(2).get('search')).toBe('worker-1')
-    expect(query(2).get('offset')).toBe('0')
-    expect(query(2).get('group_id')).toBe(all ? null : groupB)
-    expect(screen.queryByRole('link', { name: 'Настроить подключение' })).not.toBeInTheDocument()
-    expect(save).not.toHaveBeenCalled()
-    expect(start).not.toHaveBeenCalled()
-    expect(catalog.mock.calls.every(([, init]) => init?.method === undefined)).toBe(true)
   })
   it('creates a disabled manual connection from version zero without persisting its credential in browser storage', async () => {
     const save = vi.spyOn(repositorySync, 'save').mockResolvedValue({
@@ -495,8 +395,8 @@ describe('production repository synchronization', () => {
     const get = vi.spyOn(repositorySync, 'get').mockResolvedValueOnce(connection)
       .mockRejectedValue(new ApiError({ kind: 'network', message: 'Failed to fetch' }))
     const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(<QueryClientProvider client={cache}><DataRouter initialEntries={['/catalog/repositories/repo/sync?connection_id=repo']}>
-      <Routes><Route path="/catalog/repositories/:id/sync" element={<RepositorySyncPage scope={context} />} /></Routes>
+    render(<QueryClientProvider client={cache}><DataRouter initialEntries={['/catalog/repositories/repo?tab=sync&connection_id=repo']}>
+      <Routes><Route path="/catalog/repositories/:id" element={<RepositorySyncPage namespace={context.ref} />} /></Routes>
     </DataRouter></QueryClientProvider>)
     const input = await screen.findByLabelText('Владелец / репозиторий')
     fireEvent.change(input, { target: { value: 'team/unsaved' } })
@@ -517,7 +417,7 @@ describe('production repository synchronization', () => {
     expect(list.mock.lastCall?.[0].get('search')).toBe('service')
   })
   it('pages the list and resets its offset when editing or clearing search and state while retaining project and provider', async () => {
-    const group = '30000000-0000-4000-8000-000000000002'
+    const repositoryId = '30000000-0000-4000-8000-000000000002'
     const list = vi.spyOn(repositorySync, 'list').mockImplementation(async (query) => {
       const offset = Number(query.get('offset') ?? 0)
       const total = query.get('search') === 'narrow' ? 1 : query.get('state') === 'failed' ? 21 : 41
@@ -527,12 +427,12 @@ describe('production repository synchronization', () => {
         settings: { ...connection.settings, provider: 'gitlab' as const, instance_url: 'https://fixture-gitlab.invalid' },
       })) }
     })
-    mount(<><RepositorySyncsPage malformed={context.malformed} groupId={group} /><RouterLocation /></>,
-      '/repository-syncs?provider=gitlab&state=conflict&search=service')
+    mount(<><RepositorySyncsPage malformed={context.malformed} repositoryId={repositoryId} /><RouterLocation /></>,
+      '/catalog/repositories/30000000-0000-4000-8000-000000000002?tab=sync&provider=gitlab&state=conflict&search=service')
     const url = () => new URL(screen.getByTestId('router-location').textContent!, 'https://fixture-forge.invalid').searchParams
     const expectQuery = async (offset: string | null, search: string | null, state: string | null) => {
       await waitFor(() => expect(Object.fromEntries(list.mock.lastCall![0])).toEqual({
-        provider: 'gitlab', limit: '20', group_id: group,
+        provider: 'gitlab', limit: '20', repository_id: repositoryId,
         offset: offset ?? '0', ...(search === null ? {} : { search }),
         ...(state === null ? {} : { state }),
       }))
@@ -553,9 +453,9 @@ describe('production repository synchronization', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Далее' }))
     await screen.findByText('21–40 из 41')
     fireEvent.change(screen.getByLabelText('Поиск'), { target: { value: 'narrow' } })
-    await screen.findByText('1–1 из 1')
+    await screen.findByRole('link', { name: 'fixture/service-0' })
     await expectQuery(null, 'narrow', 'conflict')
-    expect(screen.getByRole('button', { name: 'Далее' })).toBeDisabled()
+    expect(screen.queryByRole('navigation', { name: 'Синхронизации репозиториев' })).not.toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Поиск'), { target: { value: '' } })
     await screen.findByText('1–20 из 41')
     await expectQuery(null, null, 'conflict')
@@ -591,7 +491,7 @@ describe('production repository synchronization', () => {
       total: run === 'fixture-run-0' ? 51 : 1,
     }))
     mount(<><RepositorySyncEditor connection={{ ...connection, last_run: allRuns[0] }} reload={vi.fn()} /><RouterLocation /></>,
-      '/?tab=history&provider=github&view_projects=none&runs_offset=0&run_id=fixture-run-0&refs_offset=20')
+      '/?sync_tab=history&provider=github&view_projects=none&runs_offset=0&run_id=fixture-run-0&refs_offset=20')
     const url = () => new URL(screen.getByTestId('router-location').textContent!, 'https://fixture-forge.invalid').searchParams
     const historyNavigation = () => within(screen.getByRole('navigation', { name: 'История синхронизации' }))
     const historyNext = () => historyNavigation().getByRole('button', { name: 'Далее' })
@@ -601,6 +501,7 @@ describe('production repository synchronization', () => {
     expect(historyBack()).toBeDisabled()
     fireEvent.click(historyNext())
     await screen.findByText('21–26 из 26')
+    await waitFor(() => expect(historyNext()).toBeDisabled())
     await waitFor(() => expect(runs.mock.lastCall?.slice(0, 3)).toEqual(['repo', RUNS_LIMIT, RUNS_LIMIT]))
     expect(url().get('runs_offset')).toBe(String(RUNS_LIMIT))
     expect(url().get('run_id')).toBe('fixture-run-0')
@@ -620,9 +521,9 @@ describe('production repository synchronization', () => {
     expect(url().has('refs_offset')).toBe(false)
     expect(url().get('provider')).toBe('github')
     expect(url().get('view_projects')).toBe('none')
-    expect(url().get('tab')).toBe('history')
+    expect(url().get('sync_tab')).toBe('history')
     expect(screen.queryByText('refs/heads/fixture-run-0-20')).not.toBeInTheDocument()
-    expect(screen.getByText('1–1 из 1')).toBeVisible()
+    expect(screen.queryByRole('navigation', { name: 'Результаты веток и тегов' })).not.toBeInTheDocument()
     expect(refs.mock.calls.some(([repository, run, , offset]) => repository === 'repo' && run === 'fixture-run-1' && offset === REFS_LIMIT)).toBe(false)
   })
   it('refreshes visible history and refs when the parent observes completion first', async () => {
@@ -642,7 +543,7 @@ describe('production repository synchronization', () => {
     const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const view = (current: SyncConnection) => (
       <QueryClientProvider client={cache}>
-        <DataRouter initialEntries={['/?tab=history&run_id=run']}>
+        <DataRouter initialEntries={['/?sync_tab=history&run_id=run']}>
           <RepositorySyncEditor connection={current} reload={vi.fn()} />
         </DataRouter>
       </QueryClientProvider>
@@ -678,7 +579,7 @@ describe('production repository synchronization', () => {
     const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const page = (value: SyncConnection) => (
       <QueryClientProvider client={cache}>
-        <DataRouter initialEntries={['/?tab=history&run_id=run']}>
+        <DataRouter initialEntries={['/?sync_tab=history&run_id=run']}>
           <RepositorySyncEditor connection={value} reload={vi.fn()} />
         </DataRouter>
       </QueryClientProvider>
@@ -708,7 +609,7 @@ describe('production repository synchronization', () => {
     }], total: 1 })
     mount(
       <RepositorySyncEditor connection={{ ...connection, active_run: run }} reload={vi.fn()} />,
-      '/?tab=history&run_id=run',
+      '/?sync_tab=history&run_id=run',
     )
     const historyRow = await screen.findByRole('row', {
       name: /Не удалось подтвердить доступ к репозиторию/,
@@ -751,7 +652,7 @@ describe('production repository synchronization', () => {
     expect(list.mock.calls[0][0].has('group_id')).toBe(false)
     expect(link.getAttribute('href')).toContain('namespace_id=namespace-b')
     expect(link.getAttribute('href')).toContain('view_projects=none')
-    expect(link.getAttribute('href')).toContain('search=service')
+    expect(link.getAttribute('href')).not.toContain('search=service')
   })
   it('blocks an editor whose URL context belongs to another namespace', async () => {
     context.ref = {
@@ -768,11 +669,11 @@ describe('production repository synchronization', () => {
     mount(
       <Routes>
         <Route
-          path="/catalog/repositories/:id/sync"
-          element={<RepositorySyncPage scope={context} />}
+          path="/catalog/repositories/:id"
+          element={<RepositorySyncPage namespace={context.ref} />}
         />
       </Routes>,
-      '/catalog/repositories/repo/sync?connection_id=repo',
+      '/catalog/repositories/repo?tab=sync&connection_id=repo',
     )
     await screen.findByText('Репозиторий принадлежит другому проекту.')
     expect(screen.queryByLabelText('Токен доступа')).not.toBeInTheDocument()
@@ -820,7 +721,7 @@ describe('production repository synchronization', () => {
         new ApiError({ kind: 'network', message: 'Failed to fetch' }),
       )
       .mockResolvedValue({ ...connection, version: 2 })
-    const initialLocation = '/catalog/repositories/repo/sync?provider=github&connection_id=repo'
+    const initialLocation = '/catalog/repositories/repo?tab=sync&provider=github&connection_id=repo'
     mount(<><RepositorySyncEditor connection={connection} reload={vi.fn()} /><RouterLocation /></>, initialLocation)
     fireEvent.change(screen.getByLabelText('Токен доступа'), {
       target: { value: 'fixture-test-token' },
@@ -1011,7 +912,7 @@ describe('production repository synchronization', () => {
     else refs.mockResolvedValueOnce(reference).mockRejectedValueOnce(unavailable)
     const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(<QueryClientProvider client={cache}>
-      <DataRouter initialEntries={['/?tab=history&run_id=previous&runs_offset=20&refs_offset=40']}>
+      <DataRouter initialEntries={['/?sync_tab=history&run_id=previous&runs_offset=20&refs_offset=40']}>
         <RepositorySyncEditor connection={{ ...connection, version: 2, last_run: previous }} reload={vi.fn()} />
       </DataRouter>
     </QueryClientProvider>)
@@ -1088,7 +989,7 @@ describe('production repository synchronization', () => {
       old_sha: null, new_sha: 'b'.repeat(40), state, reason, event_delivered: transmitted,
     }], total: 1 })
     mount(<RepositorySyncEditor connection={{ ...connection, last_run: run }} reload={vi.fn()} />,
-      '/?tab=history&run_id=reason-run')
+      '/?sync_tab=history&run_id=reason-run')
     const row = await screen.findByRole('row', { name: /refs\/(heads\/qa-rejected|tags\/qa-tree)/ })
     expect(within(row).getByText(label)).toBeVisible()
     expect(within(row).getByText(explanation)).toBeVisible()

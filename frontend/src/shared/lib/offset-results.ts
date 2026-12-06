@@ -1,5 +1,6 @@
 import {
   useInfiniteQuery,
+  hashKey,
   type InfiniteData,
   type QueryKey,
 } from "@tanstack/react-query";
@@ -20,6 +21,7 @@ export function useOffsetResults<
   key,
   anchor,
   rowHeight,
+  fitViewport = false,
   load,
   enabled = true,
   refetchInterval,
@@ -32,6 +34,7 @@ export function useOffsetResults<
   key: QueryKey;
   anchor: number;
   rowHeight: number;
+  fitViewport?: boolean;
   load: (limit: number, offset: number, signal: AbortSignal, cursor?: string) => Promise<Page>;
   enabled?: boolean;
   refetchInterval?: number;
@@ -45,9 +48,10 @@ export function useOffsetResults<
   const { ref, size, height, ready, mobile } = usePageCapacity(
     rowHeight,
     rowLimit,
-    { serverPage: true },
+    fitViewport ? { measureRows: true, measurementKey: JSON.stringify(key) } : { serverPage: true },
   );
   const offset = alignPageOffset(anchor, size);
+  const scope = [...key, revision, mobile];
   const query = useInfiniteQuery<
     Page,
     Error,
@@ -55,9 +59,13 @@ export function useOffsetResults<
     QueryKey,
     number | string
   >({
-    queryKey: [...key, revision, mobile, mobile ? 0 : offset, mobile ? 0 : size],
+    queryKey: [...scope, mobile ? 0 : offset, mobile ? 0 : size],
     enabled: ready && enabled,
     retry: false,
+    ...(!mobile && {
+      placeholderData: (previous, previousQuery) =>
+        previousQuery && hashKey(previousQuery.queryKey.slice(0, -2)) === hashKey(scope) ? previous : undefined,
+    }),
     ...(mobile && selectNextCursor && {
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
@@ -86,18 +94,20 @@ export function useOffsetResults<
     (query.error.kind === "network" || query.error.status >= 500);
   const loadMoreError = query.isFetchNextPageError && transient;
   const refreshError = retainOnRefreshFailure && query.isRefetchError && transient && !loadMoreError;
-  const pending = enabled && (query.isPending || (!mobile && query.isFetching && !query.data));
+  const pending = enabled && (query.isPending || (!mobile && !query.data && query.isFetching));
   const unavailable = query.isError && !loadMoreError && !refreshError;
   const pages =
     !enabled || unavailable || pending ? [] : (query.data?.pages ?? []);
+  const confirmedOffset = pages.length ? query.data?.pageParams[0] : undefined;
+  const visibleOffset = !mobile && typeof confirmedOffset === "number" ? confirmedOffset : offset;
   const total = pages[0]?.total;
   const { pageCount, lastOffset } = total === undefined ? {} : countedPageBounds(total, size);
   useEffect(() => {
-    if (!mobile && total !== undefined && lastOffset !== undefined && offset > lastOffset) {
+    if (!mobile && !query.isPlaceholderData && total !== undefined && lastOffset !== undefined && offset > lastOffset) {
       // Keep the last record visible when the measured page size changes.
       onOffsetChange(Math.max(0, total - 1), true);
     }
-  }, [lastOffset, mobile, offset, onOffsetChange, total]);
+  }, [lastOffset, mobile, offset, onOffsetChange, query.isPlaceholderData, total]);
   const items: Page["items"] = Array.from(
     new Map(
       pages.flatMap((page) => page.items).map((item) => [item.id, item]),
@@ -111,18 +121,19 @@ export function useOffsetResults<
     first: pages[0],
     error: unavailable ? query.error : null,
     size,
-    offset,
+    offset: visibleOffset,
     pending,
     unavailable,
     refreshError,
-    retry: () => void query.refetch(),
+    retry: () => void query.refetch({ cancelRefetch: false }),
     navigation: {
       mobile,
-      page: mobile ? Math.max(1, pages.length) : offset / size + 1,
+      page: mobile ? Math.max(1, pages.length) : alignPageOffset(visibleOffset, size) / size + 1,
       ...(mobile || pageCount === undefined
         ? { hasNext: !unavailable && query.hasNextPage }
         : { pageCount, numbered: true }),
-      pending: query.isFetching,
+      // Pagination stays interactive while the already visible page refreshes.
+      pending: pending || query.isPlaceholderData || query.isFetchingNextPage,
       loadMore: () => void query.fetchNextPage(),
       loadMoreError,
       onPageChange: (page: number) => onOffsetChange((page - 1) * size),

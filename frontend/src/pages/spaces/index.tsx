@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Navigate, useParams } from "react-router";
+import { Navigate, useLocation, useParams } from "react-router";
 import {
   Button,
   ResourceListDescription,
   EmptyState,
   ResourceListTitle,
-  AdaptivePageNavigation,
+  PaginatedResults,
   PageHeader,
   Input,
   ProjectAvatar,
@@ -16,24 +16,32 @@ import {
   LoadingState,
   ErrorState,
 } from "@pdlc/ui/ui";
-import { readViewSelection, transportViewSelection, useViewSearch, withNamespaceLocation } from "@pdlc/ui/lib";
+import { transportViewSelection, useViewSearch, withNamespaceLocation } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
 import type { components } from "@/api/schema";
-import { readWorkspaceSection, workspaceKey, workspaceLocation, workspacePath } from "@/api/workspaces";
+import { readWorkspaceSection, workspaceDeliveryPath, workspaceKey, workspaceLocation, workspacePath } from "@/api/workspaces";
 import { useOffsetResults } from "@/shared/lib/offset-results";
 import { WorkspaceLinks } from "@/widgets/workspace-links";
+import { projectViewPath, readProjectView } from "@/shared/lib/project-view";
 export function SpacesPage() {
   const { section } = useParams();
   const view = useViewSearch();
-  const selected = readViewSelection(view);
+  const { search } = useLocation();
+  if (!section) return <SpaceCatalog view={view} search={search} project={null} />;
+  const selected = readProjectView(search);
   const target = readWorkspaceSection(section === "overview" ? "" : section);
-  if (section && (target === undefined || !selected.ok || selected.selection.projects?.length !== 1)) {
+  if (target === undefined || !selected.ok || !selected.project) {
     return <ErrorState message="Некорректная ссылка на раздел проекта." />;
   }
-  return <SpaceCatalog key={section ? view : "spaces"} section={section ? target : undefined} view={view} />;
+  return <SpaceCatalog key={selected.view} section={target} view={selected.view} search={search} project={selected.project} />;
 }
 
-function SpaceCatalog({ section, view }: { section?: string; view: string }) {
+function SpaceCatalog({ section, view, search: locationSearch, project }: {
+  section?: string;
+  view: string;
+  search: string;
+  project: string | null;
+}) {
   const { t } = useTranslation();
   const [search, setSearch] = useState("");
   const [page, setPage] = useState({ view, offset: 0 });
@@ -62,7 +70,7 @@ function SpaceCatalog({ section, view }: { section?: string; view: string }) {
   });
   if (section !== undefined && catalog.total === 1 && !search && catalog.items.length === 1) {
     const ref = workspaceLocation(catalog.items[0]);
-    return <Navigate replace to={transportViewSelection(workspacePath(ref, section), view)} />;
+    return <Navigate replace to={projectViewPath(workspacePath(ref, section), locationSearch, project)} />;
   }
   return (
     <div className="space-y-5">
@@ -84,15 +92,17 @@ function SpaceCatalog({ section, view }: { section?: string; view: string }) {
         }}
         className="max-w-md"
       />
-      <div
+      <PaginatedResults
         ref={resultsRef}
-        className="flex flex-col"
-        style={{ height: minHeight }}
+        height={minHeight}
+        navigation={catalog.first && catalog.total > catalog.size ? {
+          ...catalog.navigation,
+          label: "Страницы пространств",
+          previousLabel: "Назад",
+          nextLabel: "Далее",
+          summary: `Найдено ${catalog.total}`,
+        } : undefined}
       >
-        <div
-          data-page-viewport
-          className={catalog.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}
-        >
         {catalog.pending ? (
           <LoadingState message="Загружаем пространства…" />
         ) : catalog.unavailable ? (
@@ -113,7 +123,7 @@ function SpaceCatalog({ section, view }: { section?: string; view: string }) {
                       <Link
                         className="flex min-w-0 flex-1 flex-wrap items-center gap-3"
                         to={withNamespaceLocation(
-                          workspacePath(workspaceLocation(space), section),
+                          projectViewPath(workspacePath(workspaceLocation(space), section), locationSearch, project),
                           workspaceLocation(space),
                         )}
                       >
@@ -156,16 +166,17 @@ function SpaceCatalog({ section, view }: { section?: string; view: string }) {
                       </Link>
                       <Button asChild variant="outline" size="sm">
                         <Link
-                          aria-label={`Стенды и workspace пространства ${space.slug}`}
+                          aria-label={`CI/CD пространства ${space.slug}`}
                           to={withNamespaceLocation(
-                            workspacePath(
-                              workspaceLocation(space),
-                              "development-workspaces",
+                            projectViewPath(
+                              workspaceDeliveryPath(workspaceLocation(space), "pipelines"),
+                              locationSearch,
+                              project,
                             ),
                             workspaceLocation(space),
                           )}
                         >
-                          Стенды и workspace
+                          CI/CD
                         </Link>
                       </Button>
                     </li>
@@ -180,19 +191,7 @@ function SpaceCatalog({ section, view }: { section?: string; view: string }) {
             )}
           </>
         )}
-        </div>
-        {catalog.first && (catalog.total > 0 || catalog.navigation.mobile) && (
-          <AdaptivePageNavigation
-            {...catalog.navigation}
-            className="shrink-0"
-            compact
-            label="Страницы пространств"
-            previousLabel="Назад"
-            nextLabel="Далее"
-            summary={`Найдено ${catalog.total}`}
-          />
-        )}
-      </div>
+      </PaginatedResults>
     </div>
   );
 }

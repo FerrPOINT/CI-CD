@@ -9,7 +9,7 @@ import {
   within,
 } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createMemoryRouter, RouterProvider, useNavigate } from 'react-router'
+import { createMemoryRouter, RouterProvider, useLocation, useNavigate } from 'react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Button } from '@pdlc/ui/ui'
 import { ApiError } from '@/api/client'
@@ -18,8 +18,8 @@ import {
   type SyncConnection,
   type SyncRun,
 } from './api'
-import { RepositorySyncEditor } from './index'
-import { RepositorySyncRoute } from '@/pages/repository-syncs'
+import { RepositorySyncEditor, RepositorySyncPage } from './index'
+import { useNamespaceRef } from '@/widgets/namespace-context'
 import '@/shared/i18n/config'
 
 const original: SyncConnection = {
@@ -46,9 +46,10 @@ const original: SyncConnection = {
 const registry = 'aaaa1111-bbbb-4ccc-8ddd-eeeeeeeeeeee'
 const namespace = 'bbbb2222-cccc-4ddd-8eee-ffffffffffff'
 const otherNamespace = 'cccc3333-dddd-4eee-8fff-aaaaaaaaaaaa'
-const path = '/catalog/repositories/guard-repository/sync'
+const path = '/catalog/repositories/guard-repository'
 function withConnection(location: string) {
   const url = new URL(location, 'http://fixture.invalid')
+  url.searchParams.set('tab', 'sync')
   url.searchParams.set('connection_id', original.id)
   return url.pathname + url.search
 }
@@ -77,6 +78,13 @@ function EphemeralNavigation() {
       </Button>
     )
   )
+}
+function RepositorySyncTab() {
+  const { search } = useLocation()
+  const { ref } = useNamespaceRef()
+  return new URLSearchParams(search).has('connection_id')
+    ? <RepositorySyncPage namespace={ref} />
+    : <h1>Список синхронизаций</h1>
 }
 function mount(
   options: {
@@ -111,7 +119,7 @@ function mount(
   const router = createMemoryRouter(
     [
       {
-        path: '/catalog/repositories/:id/sync',
+        path: '/catalog/repositories/:id',
         element: (
           <>
             <EphemeralNavigation />
@@ -127,7 +135,7 @@ function mount(
                 }
               />
             ) : (
-              <RepositorySyncRoute />
+              <RepositorySyncTab />
             )}
           </>
         ),
@@ -166,7 +174,7 @@ function beforeUnload() {
   return event.defaultPrevented
 }
 function back() {
-  const link = screen.getByRole('link', { name: 'Все синхронизации' })
+  const link = screen.getByRole('link', { name: 'Синхронизации репозитория' })
   link.focus()
   fireEvent.click(link)
   return link
@@ -235,17 +243,17 @@ describe('repository synchronization leave safety', () => {
     fireEvent.keyDown(screen.getByRole('tab', { name: 'История запусков' }), {
       key: 'Enter',
     })
-    await screen.findByRole('navigation', { name: 'История синхронизации' })
+    await screen.findByRole('table')
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     await act(() =>
       fixture.router.navigate(
-        withConnection(`${path}?namespace_id=${namespace.toUpperCase()}&registry_instance_id=${registry.toUpperCase()}&tab=history&run_id=selected&runs_offset=20&refs_offset=50`),
+        withConnection(`${path}?namespace_id=${namespace.toUpperCase()}&registry_instance_id=${registry.toUpperCase()}&sync_tab=history&run_id=selected&runs_offset=20&refs_offset=50`),
       ),
     )
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     await act(() =>
       fixture.router.navigate(
-        withConnection(`${path}?view_projects=none&namespace_id=${namespace}&registry_instance_id=${registry}&tab=history`),
+        withConnection(`${path}?view_projects=none&namespace_id=${namespace}&registry_instance_id=${registry}&sync_tab=history`),
       ),
     )
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
