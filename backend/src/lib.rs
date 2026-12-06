@@ -1,10 +1,12 @@
 pub mod api;
-pub mod authz;
+mod authentication;
 #[cfg(test)]
 mod authz_route_coverage;
 pub(crate) mod body_limits;
 pub mod central_auth;
 pub mod config;
+mod database_readiness;
+mod local_auth;
 pub mod delegated_credentials;
 pub mod dispatch_signal;
 pub mod metrics;
@@ -15,6 +17,7 @@ pub(crate) mod product_tokens;
 pub mod quiescence;
 pub mod rate_limit;
 pub mod request_database;
+pub(crate) mod request_identity;
 pub(crate) mod schedule;
 use std::path::{Path, PathBuf};
 #[path = "../migration/catalog.rs"]
@@ -39,7 +42,6 @@ pub async fn migrations_from_path(
 }
 pub mod background_source;
 pub(crate) mod candidate_evidence;
-pub mod delivery_configs;
 pub mod development_workspaces;
 pub mod execution;
 pub mod git_host;
@@ -50,7 +52,7 @@ pub mod pulls;
 pub mod registered_devops_evidence;
 pub mod registered_source;
 pub mod repository_catalog;
-pub mod repository_sync;
+pub mod repository_sync_worker;
 pub mod runner;
 pub(crate) mod runner_docker;
 pub(crate) mod runner_image_build;

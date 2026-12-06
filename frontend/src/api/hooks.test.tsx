@@ -1,5 +1,5 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { act, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const clientMocks = vi.hoisted(() => ({
@@ -8,23 +8,24 @@ const clientMocks = vi.hoisted(() => ({
   authenticatedFetch: vi.fn(),
 }))
 
-vi.mock('./client', () => clientMocks)
+vi.mock('./client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./client')>()),
+  ...clientMocks,
+}))
 
 import {
   useNotificationEvents,
-  usePullRequest,
-  usePullRequests,
-  useRepositoryCommits,
+  listRepositoryCommits,
   useRepositoryRefs,
   useRepositoryTags,
-  useRepositoryTree,
+  listRepositoryTree,
 } from './hooks'
 
 const projectId = '22222222-2222-4222-8222-222222222222'
 const originalUserAgent = window.navigator.userAgent
 
 function NotificationEventsProbe() {
-  useNotificationEvents(projectId)
+  useNotificationEvents(projectId, 0, () => {})
   return null
 }
 
@@ -35,23 +36,12 @@ function RepositoryRefsProbe() {
 }
 
 function RepositoryTreeProbe() {
-  useRepositoryTree('demo', 'refs/heads/main', 'src', { limit: 101, offset: 200, search: ' release ' })
+  useQuery({queryKey: ['tree-test'], queryFn: ({signal}) => listRepositoryTree('demo', 'refs/heads/main', 'src', { limit: 100, offset: 200, search: ' release ' }, signal)})
   return null
 }
 
 function RepositoryCommitsProbe() {
-  useRepositoryCommits('platform core', 'refs/heads/release/v1', 2, 50)
-  return null
-}
-
-function PullRequestsProbe() {
-  usePullRequests('platform core', {
-    limit: 25,
-    offset: 50,
-    status: 'closed',
-    search: ' release branch ',
-  })
-  usePullRequest('platform core', 7)
+  useQuery({queryKey: ['commits-test'], queryFn: ({signal}) => listRepositoryCommits('platform core', 'refs/heads/release/v1', 50, 50, signal)})
   return null
 }
 
@@ -62,7 +52,7 @@ describe('notification event stream', () => {
       configurable: true,
       value: 'Mozilla/5.0',
     })
-    clientMocks.api.mockResolvedValue([])
+    clientMocks.api.mockResolvedValue({ items: [], total: 0 })
     clientMocks.authenticatedFetch.mockResolvedValue(new Response('expired', { status: 401 }))
   })
 
@@ -86,6 +76,34 @@ describe('notification event stream', () => {
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     ))
   })
+
+  it('refreshes current project delivery data once for committed changes in the same batch', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({
+      start(value) { controller = value },
+    })
+    clientMocks.authenticatedFetch.mockResolvedValue(new Response(body))
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <NotificationEventsProbe />
+      </QueryClientProvider>,
+    )
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({
+      queryKey: ['notification-events', projectId],
+    }))
+    invalidate.mockClear()
+    const encoder = new TextEncoder()
+    await act(async () => controller.enqueue(encoder.encode(': keepalive\n\n')))
+    expect(invalidate).not.toHaveBeenCalled()
+    await act(async () => controller.enqueue(encoder.encode('event: notification\ndata: {}\n\nevent: notification\ndata: {}\n\n')))
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['notification-events', projectId] })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['outbox-deliveries', projectId] })
+    expect(invalidate).toHaveBeenCalledTimes(3)
+    view.unmount()
+    controller.close()
+  })
 })
 describe('repository ref queries', () => {
   beforeEach(() => {
@@ -102,8 +120,8 @@ describe('repository ref queries', () => {
     )
 
     await waitFor(() => {
-      expect(clientMocks.api).toHaveBeenCalledWith('/repos/demo/refs?limit=101&offset=200&search=release&kind=branch')
-      expect(clientMocks.api).toHaveBeenCalledWith('/repos/demo/tags?limit=51&offset=100&search=v1')
+      expect(clientMocks.api).toHaveBeenCalledWith('/repos/demo/refs?limit=101&offset=200&search=release&kind=branch', {signal: expect.any(AbortSignal)})
+      expect(clientMocks.api).toHaveBeenCalledWith('/repos/demo/tags?limit=51&offset=100&search=v1', {signal: expect.any(AbortSignal)})
     })
   })
 })
@@ -111,7 +129,7 @@ describe('repository ref queries', () => {
 describe('repository tree query', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    clientMocks.api.mockResolvedValue([])
+    clientMocks.api.mockResolvedValue({ items: [], total: 0 })
   })
 
   it('sends bounded pagination and trimmed search parameters', async () => {
@@ -123,7 +141,8 @@ describe('repository tree query', () => {
     )
 
     await waitFor(() => expect(clientMocks.api).toHaveBeenCalledWith(
-      '/repos/demo/tree?ref=refs%2Fheads%2Fmain&path=src&limit=101&offset=200&search=release',
+      '/repos/demo/tree?ref=refs%2Fheads%2Fmain&limit=100&offset=200&path=src&search=release',
+      { signal: expect.any(AbortSignal) },
     ))
   })
 })
@@ -131,10 +150,10 @@ describe('repository tree query', () => {
 describe('repository commit queries', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    clientMocks.api.mockResolvedValue([])
+    clientMocks.api.mockResolvedValue({ items: [], total: 0 })
   })
 
-  it('requests one look-ahead row at the requested history offset', async () => {
+  it('sends the requested history page size and offset', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <QueryClientProvider client={queryClient}>
@@ -143,33 +162,8 @@ describe('repository commit queries', () => {
     )
 
     await waitFor(() => expect(clientMocks.api).toHaveBeenCalledWith(
-      '/repos/platform%20core/commits?branch=refs%2Fheads%2Frelease%2Fv1&limit=51&offset=50',
+      '/repos/platform%20core/commits?branch=refs%2Fheads%2Frelease%2Fv1&limit=50&offset=50',
+      { signal: expect.any(AbortSignal) },
     ))
-  })
-})
-
-describe('pull request queries', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    clientMocks.api.mockImplementation((path: string) => Promise.resolve(
-      path.includes('/pulls/page')
-        ? { items: [], total: 0, limit: 25, offset: 50 }
-        : { id: 'pr-7', number: 7 },
-    ))
-  })
-
-  it('uses the paged list contract and a dedicated detail endpoint', async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(
-      <QueryClientProvider client={queryClient}>
-        <PullRequestsProbe />
-      </QueryClientProvider>,
-    )
-
-    await waitFor(() => expect(clientMocks.api).toHaveBeenCalledTimes(2))
-    expect(clientMocks.api).toHaveBeenCalledWith(
-      '/repos/platform%20core/pulls/page?limit=25&offset=50&status=closed&search=release+branch',
-    )
-    expect(clientMocks.api).toHaveBeenCalledWith('/repos/platform%20core/pulls/7')
   })
 })

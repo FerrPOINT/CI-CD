@@ -41,6 +41,7 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("@/shared/auth/auth-provider", () => ({
+  ssoConfig: { issuer: "https://auth.forge.test" },
   useAuth: () => ({
     status: "authenticated",
     session: authState.session,
@@ -83,7 +84,6 @@ function renderShell(path = "/") {
 }
 
 beforeEach(() => {
-  vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "true");
   workspaceRequest.mockReset();
   workspaceRequest.mockImplementation(async (path: string) => {
     if (path.startsWith("/view-spaces?")) return { spaces: [], total: 0 };
@@ -95,6 +95,11 @@ beforeEach(() => {
   authState.logout.mockReset();
   authState.logout.mockResolvedValue(undefined);
   authState.session.username = "admin";
+  vi.stubGlobal("fetch", vi.fn(async (url: URL | string) =>
+    String(url) === "https://auth.forge.test/auth/v2/account/presentation"
+      ? Response.json({ id: 'forge-operator', display_name: authState.session.username, avatar_png: null })
+      : new Response(null, { status: 404 }),
+  ));
 });
 
 afterEach(() => {
@@ -104,6 +109,20 @@ afterEach(() => {
 });
 
 describe("AppShell navigation", () => {
+  it("keeps the home link neutral when the dashboard is current", () => {
+    renderShell("/repository-syncs?view_spaces=all");
+
+    const home = screen.getByRole("link", { name: "app.name" });
+    const dashboard = screen.getByRole("link", { name: "navigation.dashboard" });
+    expect(home).toHaveAttribute("href", "/?view_spaces=all");
+    expect(dashboard).not.toHaveAttribute("aria-current");
+
+    fireEvent.click(dashboard);
+
+    expect(dashboard).toHaveAttribute("aria-current", "page");
+    expect(home).not.toHaveAttribute("aria-current");
+  });
+
   it("shares the utility disclosure between desktop and mobile", async () => {
     renderShell();
     fireEvent.click(screen.getByRole("button", { name: "Служебное" }));
@@ -188,7 +207,7 @@ describe("AppShell navigation", () => {
     await waitFor(() => expect(trigger).toHaveFocus());
   });
 
-  it("[REQ-AUTH-001] exposes the current user once in the account menu and signs out", () => {
+  it("[REQ-AUTH-001] exposes the current user once in the account menu and signs out", async () => {
     renderShell();
     expect(screen.queryByText("admin")).not.toBeInTheDocument();
     fireEvent.keyDown(
@@ -199,7 +218,7 @@ describe("AppShell navigation", () => {
     );
     const menu = screen.getByRole("menu", { hidden: true });
     expect(menu).toHaveAttribute("data-state", "open");
-    expect(within(menu).getAllByText("admin")).toHaveLength(1);
+    expect(await within(menu).findAllByText("admin")).toHaveLength(1);
     fireEvent.click(
       within(menu).getByRole("menuitem", { name: "Выйти" }),
     );
@@ -271,21 +290,22 @@ describe("AppShell navigation", () => {
     ).toHaveAttribute("href", "/");
     expect(container.querySelector("aside")).not.toContainElement(header);
     expect(container.querySelector("aside")).not.toHaveTextContent("admin");
-    expect(await screen.findByRole("navigation", { name: "Пространства" })).toBeInTheDocument();
+    expect(await screen.findByRole("navigation", { name: "Проекты" })).toBeInTheDocument();
     expect(workspaceRequest).toHaveBeenCalledWith(
       expect.stringMatching(/^\/view-spaces\?limit=10&offset=0&q=$/),
       { signal: expect.any(AbortSignal) },
     );
     expect(workspaceRequest).toHaveBeenCalledWith(
-      expect.stringMatching(/^\/workspace-spaces\?.*include_metrics=false$/),
+      expect.stringMatching(/^\/view-projects\?limit=10&offset=0&q=$/),
       { signal: expect.any(AbortSignal) },
     );
-    for (const endpoint of ["/view-spaces?", "/workspace-spaces?"]) {
+    for (const endpoint of ["/view-spaces?", "/view-projects?"]) {
       expect(workspaceRequest.mock.calls.filter(([path]) => path.startsWith(endpoint))).toHaveLength(1);
     }
+    expect(workspaceRequest.mock.calls.some(([path]) => path.startsWith("/workspace-spaces?"))).toBe(false);
   });
 
-  it("keeps a long identity outside header layout and closes the account menu with Escape", () => {
+  it("keeps a long identity outside header layout and closes the account menu with Escape", async () => {
     authState.session.username =
       "long-account-name-that-must-not-expand-the-platform-header@example.test";
     renderShell();
@@ -296,7 +316,7 @@ describe("AppShell navigation", () => {
       },
     );
     expect(
-      within(screen.getByRole("menu", { hidden: true })).getByText(
+      await within(screen.getByRole("menu", { hidden: true })).findByText(
         authState.session.username,
       ),
     ).toBeInTheDocument();

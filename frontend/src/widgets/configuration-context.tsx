@@ -1,4 +1,4 @@
-import { useForgePermissions } from "@/shared/auth/application-policy";
+import { useApplicationAccess } from "@pdlc/ui/auth";
 import { Fragment, type ReactNode } from "react";
 import { useParams, useLocation } from "react-router";
 import { useQuery } from "@tanstack/react-query";
@@ -13,12 +13,12 @@ import {
 } from "@pdlc/ui/ui";
 import { withNamespaceLocation } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
+import { useConfiguration } from "@/api/delivery-configurations";
 import {
   useWorkspace,
   workspaceKey,
   workspaceLocation,
   workspacePath,
-  type Configuration,
 } from "@/api/workspaces";
 import { useNamespaceRef } from "./namespace-context";
 import type { components } from "@/api/schema";
@@ -33,19 +33,10 @@ export function ConfigurationContext({
 }) {
   const { projectId: routeId } = useParams();
   const location = useLocation();
-  const canAdmin = useForgePermissions()?.permits([], true) === true;
+  const canAdmin = useApplicationAccess()?.permits([], true) === true;
   const projectId = configurationId ?? routeId;
   const { ref, malformed } = useNamespaceRef();
-  const config = useQuery({
-    queryKey: [
-      "delivery-config",
-      ref?.registry_instance_id,
-      ref?.namespace_id,
-      projectId,
-    ],
-    queryFn: ({ signal }) =>
-      api<Configuration>(`/delivery-configurations/${projectId}`, { signal }),
-  });
+  const config = useConfiguration(projectId, ref);
   const repository = useQuery({
     queryKey: [
       "catalog-repository",

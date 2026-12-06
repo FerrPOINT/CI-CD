@@ -1,0 +1,142 @@
+import {
+  useInfiniteQuery,
+  hashKey,
+  type InfiniteData,
+  type QueryKey,
+} from "@tanstack/react-query";
+import { useEffect } from "react";
+import { alignPageOffset, countedPageBounds, usePageCapacity } from "@pdlc/ui/ui";
+import { ApiError } from "@/api/client";
+import { sessionRevision } from "@/api/auth";
+
+interface OffsetPage<T> {
+  items: T[];
+  total?: number;
+  hasNext?: boolean;
+}
+
+export function useOffsetResults<
+  Page extends OffsetPage<{ id: string | number }>,
+>({
+  key,
+  anchor,
+  rowHeight,
+  fitViewport = false,
+  load,
+  enabled = true,
+  refetchInterval,
+  rowLimit = 100,
+  isActive,
+  retainOnRefreshFailure = false,
+  selectNextCursor,
+  onOffsetChange,
+}: {
+  key: QueryKey;
+  anchor: number;
+  rowHeight: number;
+  fitViewport?: boolean;
+  load: (limit: number, offset: number, signal: AbortSignal, cursor?: string) => Promise<Page>;
+  enabled?: boolean;
+  refetchInterval?: number;
+  rowLimit?: number;
+  isActive?: (row: Page["items"][number]) => boolean;
+  retainOnRefreshFailure?: boolean;
+  selectNextCursor?: (page: Page) => string | null;
+  onOffsetChange: (offset: number, replace?: boolean) => void;
+}) {
+  const revision = sessionRevision();
+  const { ref, size, height, ready, mobile } = usePageCapacity(
+    rowHeight,
+    rowLimit,
+    fitViewport ? { measureRows: true, measurementKey: JSON.stringify(key) } : { serverPage: true },
+  );
+  const offset = alignPageOffset(anchor, size);
+  const scope = [...key, revision, mobile];
+  const query = useInfiniteQuery<
+    Page,
+    Error,
+    InfiniteData<Page, number | string>,
+    QueryKey,
+    number | string
+  >({
+    queryKey: [...scope, mobile ? 0 : offset, mobile ? 0 : size],
+    enabled: ready && enabled,
+    retry: false,
+    ...(!mobile && {
+      placeholderData: (previous, previousQuery) =>
+        previousQuery && hashKey(previousQuery.queryKey.slice(0, -2)) === hashKey(scope) ? previous : undefined,
+    }),
+    ...(mobile && selectNextCursor && {
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    }),
+    refetchInterval: isActive
+      ? (query) =>
+          query.state.data?.pages.some((page) => page.items.some(isActive))
+            ? 3000
+            : false
+      : refetchInterval,
+    initialPageParam: mobile ? 0 : offset,
+    queryFn: ({ pageParam, signal }) => typeof pageParam === "string"
+      ? load(size, 0, signal, pageParam)
+      : load(size, pageParam, signal),
+    getNextPageParam: (page, _pages, at) => {
+      if (mobile && selectNextCursor) return selectNextCursor(page) ?? undefined;
+      const { items, total, hasNext } = page;
+      return typeof at === "number" && items.length > 0 &&
+        (hasNext ?? (total !== undefined && at + items.length < total))
+        ? at + items.length
+        : undefined;
+    },
+  });
+  const transient =
+    query.error instanceof ApiError &&
+    (query.error.kind === "network" || query.error.status >= 500);
+  const loadMoreError = query.isFetchNextPageError && transient;
+  const refreshError = retainOnRefreshFailure && query.isRefetchError && transient && !loadMoreError;
+  const pending = enabled && (query.isPending || (!mobile && !query.data && query.isFetching));
+  const unavailable = query.isError && !loadMoreError && !refreshError;
+  const pages =
+    !enabled || unavailable || pending ? [] : (query.data?.pages ?? []);
+  const confirmedOffset = pages.length ? query.data?.pageParams[0] : undefined;
+  const visibleOffset = !mobile && typeof confirmedOffset === "number" ? confirmedOffset : offset;
+  const total = pages[0]?.total;
+  const { pageCount, lastOffset } = total === undefined ? {} : countedPageBounds(total, size);
+  useEffect(() => {
+    if (!mobile && !query.isPlaceholderData && total !== undefined && lastOffset !== undefined && offset > lastOffset) {
+      // Keep the last record visible when the measured page size changes.
+      onOffsetChange(Math.max(0, total - 1), true);
+    }
+  }, [lastOffset, mobile, offset, onOffsetChange, query.isPlaceholderData, total]);
+  const items: Page["items"] = Array.from(
+    new Map(
+      pages.flatMap((page) => page.items).map((item) => [item.id, item]),
+    ).values(),
+  ) as Page["items"];
+  return {
+    ref,
+    minHeight: mobile ? undefined : height,
+    items,
+    total: total ?? 0,
+    first: pages[0],
+    error: unavailable ? query.error : null,
+    size,
+    offset: visibleOffset,
+    pending,
+    unavailable,
+    refreshError,
+    retry: () => void query.refetch({ cancelRefetch: false }),
+    navigation: {
+      mobile,
+      page: mobile ? Math.max(1, pages.length) : alignPageOffset(visibleOffset, size) / size + 1,
+      ...(mobile || pageCount === undefined
+        ? { hasNext: !unavailable && query.hasNextPage }
+        : { pageCount, numbered: true }),
+      // Pagination stays interactive while the already visible page refreshes.
+      pending: pending || query.isPlaceholderData || query.isFetchingNextPage,
+      loadMore: () => void query.fetchNextPage(),
+      loadMoreError,
+      onPageChange: (page: number) => onOffsetChange((page - 1) * size),
+    },
+  };
+}

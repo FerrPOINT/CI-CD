@@ -8,8 +8,11 @@ pub(crate) mod machine_git;
 mod native;
 pub(crate) mod tracker;
 pub mod worker;
-use crate::api::{ApiError, AppState, authz_mw::VerifiedRequestIdentity};
 use crate::space_admission::RepositoryWrite;
+use crate::{
+    api::{ApiError, AppState},
+    request_identity::VerifiedRequestIdentity,
+};
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
@@ -103,6 +106,22 @@ impl Page {
     }
 }
 
+#[derive(Deserialize, utoipa::IntoParams)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceProjectPage {
+    limit: Option<i64>,
+    offset: Option<i64>,
+    view_projects: Option<String>,
+}
+
+impl WorkspaceProjectPage {
+    fn scope(self) -> Result<(i64, i64, Option<Vec<ProjectRef>>), ApiError> {
+        let (limit, offset) = Page { limit: self.limit, offset: self.offset }.bounds()?;
+        let view = crate::workspace_spaces::parse_view_selection(None, self.view_projects)?;
+        Ok((limit, offset, view.projects))
+    }
+}
+
 pub(crate) fn error(error: store::Error) -> ApiError {
     match error {
         store::Error::Conflict(message) => ApiError::conflict(message),
@@ -122,13 +141,15 @@ fn pool(state: &AppState) -> Result<&sqlx::PgPool, ApiError> {
     state.pool.as_ref().ok_or_else(ApiError::unavailable)
 }
 
-fn principal_access(identity: &VerifiedRequestIdentity, write: bool) -> Result<(), ApiError> {
+pub(crate) fn principal_access(identity: &VerifiedRequestIdentity, write: bool) -> Result<(), ApiError> {
     if (identity.claims.service_account_name.is_some() || identity.claims.role == "service_account")
         && !machine::principal(identity)
     {
         return Err(ApiError::forbidden());
     }
-    identity.require_scope(if write { "ci-cd:write" } else { "ci-cd:read" })
+    identity
+        .require_scope(if write { "ci-cd:write" } else { "ci-cd:read" })
+        .map_err(ApiError::from)
 }
 
 async fn require_maintainer(
@@ -137,10 +158,11 @@ async fn require_maintainer(
     role: &str,
     configuration: Uuid,
 ) -> Result<(), ApiError> {
-    if crate::authz::Role::parse(role).is_some_and(|role| role >= crate::authz::Role::Maintainer)
-        || crate::api::authz_mw::project_membership_role(pool, actor, configuration)
-            .await?
-            .is_some_and(|role| role >= crate::authz::Role::Maintainer)
+    if cicd_app::Role::parse(role).is_some_and(|role| role >= cicd_app::Role::Maintainer)
+        || cicd_infra::project_access::project_membership_role(pool, actor, configuration)
+            .await
+            .map_err(ApiError::internal)?
+            .is_some_and(|role| role >= cicd_app::Role::Maintainer)
     {
         Ok(())
     } else {
@@ -241,12 +263,9 @@ async fn enqueue(
 }
 
 async fn configuration_repository(state: &AppState, project: Uuid) -> Result<Uuid, ApiError> {
-    sqlx::query_scalar::<_, Option<Uuid>>("SELECT repository_id FROM projects WHERE id=$1")
-        .bind(project)
-        .fetch_optional(pool(state)?)
+    cicd_infra::projects::repository_id(pool(state)?, project)
         .await
         .map_err(ApiError::internal)?
-        .flatten()
         .ok_or_else(ApiError::not_found)
 }
 
@@ -289,16 +308,22 @@ pub fn routes() -> Router<Arc<AppState>> {
         ))
 }
 
-#[utoipa::path(get,path="/api/v1/projects/{project_id}/development-workspaces",params(("project_id"=Uuid,Path),Page),responses((status=200,body=DevelopmentWorkspacePage)),tag="development-workspaces")]
+#[utoipa::path(get,path="/api/v1/projects/{project_id}/development-workspaces",params(("project_id"=Uuid,Path),WorkspaceProjectPage),responses((status=200,body=DevelopmentWorkspacePage)),tag="development-workspaces")]
 pub(crate) async fn list(
     State(state): State<Arc<AppState>>,
     Path(project): Path<Uuid>,
-    Query(page): Query<Page>,
+    Query(page): Query<WorkspaceProjectPage>,
     Extension(identity): Extension<VerifiedRequestIdentity>,
 ) -> Result<Json<DevelopmentWorkspacePage>, ApiError> {
     principal_access(&identity, false)?;
-    let (limit, offset) = page.bounds()?;
-    let (items, total) = store::list(pool(&state)?, project, limit, offset)
+    let (limit, offset, selected) = page.scope()?;
+    let selected = selected.map(|projects| {
+        projects
+            .into_iter()
+            .map(|item| (item.tracker_instance_id, item.project_id))
+            .collect::<Vec<_>>()
+    });
+    let (items, total) = store::list(pool(&state)?, project, selected.as_deref(), limit, offset)
         .await
         .map_err(error)?;
     Ok(Json(DevelopmentWorkspacePage { items, total }))
@@ -331,11 +356,11 @@ pub(crate) async fn profiles(
     }))
 }
 
-#[utoipa::path(get,path="/api/v1/projects/{project_id}/development-workspace-tracker-projects",params(("project_id"=Uuid,Path),Page),responses((status=200,body=WorkspaceTrackerProjectPage)),tag="development-workspaces")]
+#[utoipa::path(get,path="/api/v1/projects/{project_id}/development-workspace-tracker-projects",params(("project_id"=Uuid,Path),WorkspaceProjectPage),responses((status=200,body=WorkspaceTrackerProjectPage)),tag="development-workspaces")]
 pub(crate) async fn registration_projects(
     State(state): State<Arc<AppState>>,
     Path(project): Path<Uuid>,
-    Query(page): Query<Page>,
+    Query(page): Query<WorkspaceProjectPage>,
     Extension(identity): Extension<VerifiedRequestIdentity>,
 ) -> Result<axum::response::Response, ApiError> {
     use axum::response::IntoResponse;
@@ -343,15 +368,15 @@ pub(crate) async fn registration_projects(
     if machine::principal(&identity) || !can_maintain(pool(&state)?, &identity, project).await? {
         return Err(ApiError::forbidden());
     }
-    let (limit, offset) = page.bounds()?;
+    let (limit, offset, selected) = page.scope()?;
     let offset = u32::try_from(offset).map_err(|_| ApiError::bad_request("invalid_page"))?;
     let repository = configuration_repository(&state, project).await?;
     let space = workspace_space(pool(&state)?, repository).await?;
     let proof = identity.confirm_spaces(
         crate::space_admission::client().await?, std::slice::from_ref(&space),
     ).await?;
-    let admission = proof.admission().map_err(crate::space_admission::owner_error)?;
-    let actor = proof.read_delegation().map_err(crate::space_admission::owner_error)?;
+    let admission = proof.admission().map_err(ApiError::from)?;
+    let actor = proof.read_delegation().map_err(ApiError::from)?;
     if !admission.spaces.iter().any(|item| item.space == space && item.state == SpaceState::Active)
         || !admission.can_read_space(
         &actor.identity, &space, chrono::Utc::now().timestamp(), actor.validity.valid_until,
@@ -359,7 +384,7 @@ pub(crate) async fn registration_projects(
         return Err(ApiError::forbidden());
     }
     let result = tracker::registration_projects(
-        space, actor, admission.policy_revision, limit as u32, offset,
+        space, selected, actor, admission.policy_revision, limit as u32, offset,
     ).await?;
     let page = WorkspaceTrackerProjectPage {
         items: result.projects.into_iter().map(|item| WorkspaceTrackerProject {
@@ -406,12 +431,12 @@ pub(crate) async fn detail(
             .fetch_one(pool(&state)?)
             .await
             .map_err(ApiError::internal)?;
-    let writable = crate::api::authz_mw::repository_scope_allows(
+    let writable = crate::repository_catalog::repository_scope_allows(
         pool(&state)?,
         &storage,
         identity.claims.sub,
-        crate::authz::Role::parse(&identity.claims.role).unwrap_or(crate::authz::Role::Viewer),
-        crate::authz::Role::Developer,
+        cicd_app::Role::parse(&identity.claims.role).unwrap_or(cicd_app::Role::Viewer),
+        cicd_app::Role::Developer,
         Some(workspace.project_id),
     )
     .await?;
@@ -457,7 +482,7 @@ pub(crate) async fn detail(
 pub(crate) async fn workspace_space<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     repository: Uuid,
-) -> Result<SpaceRef, ApiError> {
+) -> Result<SpaceRef, crate::space_admission::CatalogError> {
     Ok(catalog::project_source_group(executor, repository).await?.space)
 }
 
@@ -562,7 +587,7 @@ pub(crate) async fn register(
         .fetch_one(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
-    crate::api::projects_routes::enroll_default_agents(&state,&mut tx,project,repository,Some(&identity)).await?;
+    crate::execution::project_membership::enroll_default_agents(&state.config.sdlc_workspace,&mut tx,project,repository,Some(&identity)).await?;
     let operation = enqueue(
         &state,
         &mut tx,
@@ -799,11 +824,12 @@ async fn can_maintain(
     identity: &VerifiedRequestIdentity,
     project: Uuid,
 ) -> Result<bool, ApiError> {
-    Ok(crate::authz::Role::parse(&identity.claims.role)
-        .is_some_and(|role| role >= crate::authz::Role::Maintainer)
-        || crate::api::authz_mw::project_membership_role(pool, identity.claims.sub, project)
-            .await?
-            .is_some_and(|role| role >= crate::authz::Role::Maintainer))
+    Ok(cicd_app::Role::parse(&identity.claims.role)
+        .is_some_and(|role| role >= cicd_app::Role::Maintainer)
+        || cicd_infra::project_access::project_membership_role(pool, identity.claims.sub, project)
+            .await
+            .map_err(ApiError::internal)?
+            .is_some_and(|role| role >= cicd_app::Role::Maintainer))
 }
 fn action_availability(
     workspace: &Workspace,

@@ -270,6 +270,29 @@ pub struct WorkspaceOperationLookup {
     pub fencing_token: i64,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("original operation binding or hash mismatch")]
+pub struct WorkspaceOperationMismatch;
+
+impl WorkspaceOperationLookup {
+    pub fn verify(
+        &self,
+        receipt: &WorkspaceOperationReceipt,
+    ) -> Result<(), WorkspaceOperationMismatch> {
+        let binding = &receipt.request.binding;
+        if self.request_hash != receipt.request_hash
+            || self.task_id != binding.task_id
+            || self.root_task_id != binding.root_task_id
+            || self.assignment_id != binding.assignment_id
+            || self.execution_id != binding.execution_id
+            || self.fencing_token != binding.fencing_token
+        {
+            return Err(WorkspaceOperationMismatch);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkspaceOperationReadback {
@@ -345,6 +368,62 @@ mod tests {
     fn concrete_binding_accepts_separate_tracker_and_workspace_fences() {
         assert!(request().validate().is_ok());
     }
+
+    #[test]
+    fn lookup_requires_the_original_hash_and_each_binding_field() {
+        let request = request();
+        let binding = &request.binding;
+        let lookup = WorkspaceOperationLookup {
+            request_hash: "c".repeat(64),
+            task_id: binding.task_id,
+            root_task_id: binding.root_task_id,
+            assignment_id: binding.assignment_id,
+            execution_id: binding.execution_id,
+            fencing_token: binding.fencing_token,
+        };
+        let receipt = WorkspaceOperationReceipt {
+            schema: "forge/workspace-operation-receipt/v1".into(),
+            operation_id: Uuid::new_v4(),
+            project_id: Uuid::new_v4(),
+            request_hash: lookup.request_hash.clone(),
+            request,
+            recorded_at: Utc::now(),
+            status: WorkspaceOperationStatus::Blocked,
+            blockers: vec![WorkspaceOperationBlocker::TrackerAdmissionUnavailable],
+            physical_source_observed: false,
+            dispatch_allowed: false,
+        };
+        assert!(lookup.verify(&receipt).is_ok());
+        for changed in [
+            WorkspaceOperationLookup {
+                request_hash: "d".repeat(64),
+                ..lookup.clone()
+            },
+            WorkspaceOperationLookup {
+                task_id: Uuid::new_v4(),
+                ..lookup.clone()
+            },
+            WorkspaceOperationLookup {
+                root_task_id: Uuid::new_v4(),
+                ..lookup.clone()
+            },
+            WorkspaceOperationLookup {
+                assignment_id: Uuid::new_v4(),
+                ..lookup.clone()
+            },
+            WorkspaceOperationLookup {
+                execution_id: Uuid::new_v4(),
+                ..lookup.clone()
+            },
+            WorkspaceOperationLookup {
+                fencing_token: lookup.fencing_token + 1,
+                ..lookup.clone()
+            },
+        ] {
+            assert!(changed.verify(&receipt).is_err());
+        }
+    }
+
     #[test]
     fn readonly_roles_never_request_write() {
         for role in [

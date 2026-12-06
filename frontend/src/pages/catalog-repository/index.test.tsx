@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -26,9 +26,11 @@ beforeEach(() => {
         state: 'active',
         external_url: 'https://example.test/api.git',
       }
-    if (path === `/catalog/repositories/${repository}/pulls`) return []
-    if (path.split('?')[0] === '/repos/project%2Fapi/refs') return [{ name: 'main', kind: 'branch', sha: 'a'.repeat(40) }]
-    if (path.split('?')[0] === '/repos/project%2Fapi/tree') return [{ name: 'main.rs', path: 'main.rs', kind: 'blob', sha: 'a'.repeat(40) }]
+    if (path.startsWith(`/catalog/repositories/${repository}/pulls?`)) return { items: [], total: 0 }
+    if (path.split('?')[0] === '/repos/project%2Fapi/refs')
+      return { items: [{ name: 'main', kind: 'branch', sha: 'a'.repeat(40) }], total: 1 }
+    if (path.split('?')[0] === '/repos/project%2Fapi/tree')
+      return { items: [{ name: 'main.rs', path: 'main.rs', kind: 'blob', sha: 'a'.repeat(40) }], total: 1 }
     if (path.startsWith('/workspace-spaces/'))
       return { name: 'Same name', slug: 'ONE', group_id: repository }
     return { items: [], total: 0 }
@@ -55,46 +57,27 @@ function mount(selectedNamespace: string, tab: string, suffix = '') {
   )
 }
 
-it.each(['pipelines', 'deployments'])(
-  'keeps repository %s configuration choices in the verified namespace',
-  async (tab) => {
-    mount(namespace, tab)
-    await screen.findByRole('heading', { name: 'project/api' })
-    fireEvent.click(screen.getByRole('button', { name: 'Фильтры' }))
-    await waitFor(() =>
-      expect(api).toHaveBeenCalledWith(
-        `/catalog/repositories/${repository}/delivery-configs?limit=50&offset=0&search=&managed=true&registry_instance_id=${registry}&namespace_id=${namespace}`,
-        expect.objectContaining({ signal: expect.any(AbortSignal) }),
-      ),
-    )
-    expect(api).toHaveBeenCalledWith(
-      `/catalog/repositories/${repository}/${tab}?limit=50&offset=0`,
-      expect.objectContaining({ signal: expect.any(AbortSignal) }),
-    )
-    expect(vi.mocked(api).mock.calls.map(([path]) => path)).not.toContain(
-      `/namespace-contexts/${registry}/${namespace}`,
-    )
-  },
-)
+it('opens project CI/CD with the precise space, project and repository selection', async () => {
+  const project = registry + '/' + repository
+  mount(namespace, 'git', `&project=${project}&view_spaces=all`)
+  await screen.findByRole('heading', { name: 'project/api' })
+  const link = screen.getByRole('link', { name: 'CI/CD' })
+  const url = new URL(link.getAttribute('href')!, 'https://forge.test')
+  expect(url.pathname).toBe(`/workspaces/${registry}/${namespace}/ci-cd`)
+  expect(url.searchParams.get('repository_id')).toBe(repository)
+  expect(url.searchParams.get('project')).toBe(project)
+  expect(url.searchParams.get('view_spaces')).toBe('all')
+  expect(url.searchParams.get('tab')).toBe('pipelines')
+  expect(screen.queryByRole('link', { name: 'Пайплайны' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('link', { name: 'Деплои' })).not.toBeInTheDocument()
+})
 
-it('rejects a foreign namespace before loading repository executions', async () => {
-  mount('44444444-4444-4444-8444-444444444444', 'pipelines')
+it('rejects a foreign namespace before opening repository CI/CD', async () => {
+  mount('44444444-4444-4444-8444-444444444444', 'git')
   expect(await screen.findByRole('alert')).toHaveTextContent(
     'Репозиторий принадлежит другому проекту',
   )
-  expect(
-    vi.mocked(api).mock.calls.some(([path]) =>
-      path.startsWith(`/catalog/repositories/${repository}/pipelines`),
-    ),
-  ).toBe(false)
-})
-
-it('drops deployment-only filters when navigating to repository pipelines', async () => {
-  mount(namespace, 'deployments', '&environment_id=env&approval_state=pending')
-  await screen.findByRole('heading', { name: 'project/api' })
-  fireEvent.click(screen.getByRole('link', { name: 'Пайплайны' }))
-  await waitFor(() => expect(api).toHaveBeenCalledWith(`/catalog/repositories/${repository}/pipelines?limit=50&offset=0`, expect.objectContaining({ signal: expect.any(AbortSignal) })))
-  expect(vi.mocked(api).mock.calls.filter(([path]) => path.includes('/pipelines?')).every(([path]) => !path.includes('environment_id') && !path.includes('approval_state'))).toBe(true)
+  expect(screen.queryByRole('link', { name: 'CI/CD' })).not.toBeInTheDocument()
 })
 
 it('reads hosted files using the current public name', async () => {

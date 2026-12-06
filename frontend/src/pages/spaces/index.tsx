@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useQuery } from "@tanstack/react-query";
+import { Navigate, useLocation, useParams } from "react-router";
 import {
   Button,
   ResourceListDescription,
   EmptyState,
   ResourceListTitle,
-  PageNavigation,
+  PaginatedResults,
   PageHeader,
   Input,
   ProjectAvatar,
@@ -16,31 +16,66 @@ import {
   LoadingState,
   ErrorState,
 } from "@pdlc/ui/ui";
-import { transportViewSelection, withNamespaceLocation } from "@pdlc/ui/lib";
-import { useViewSearch } from "@pdlc/ui/lib";
+import { transportViewSelection, useViewSearch, withNamespaceLocation } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
 import type { components } from "@/api/schema";
-import { workspaceLocation, workspacePath } from "@/api/workspaces";
+import { readWorkspaceSection, workspaceDeliveryPath, workspaceKey, workspaceLocation, workspacePath } from "@/api/workspaces";
+import { useOffsetResults } from "@/shared/lib/offset-results";
 import { WorkspaceLinks } from "@/widgets/workspace-links";
+import { projectViewPath, readProjectView } from "@/shared/lib/project-view";
 export function SpacesPage() {
+  const { section } = useParams();
+  const view = useViewSearch();
+  const { search } = useLocation();
+  if (!section) return <SpaceCatalog view={view} search={search} project={null} />;
+  const selected = readProjectView(search);
+  const target = readWorkspaceSection(section === "overview" ? "" : section);
+  if (target === undefined || !selected.ok || !selected.project) {
+    return <ErrorState message="Некорректная ссылка на раздел проекта." />;
+  }
+  return <SpaceCatalog key={selected.view} section={target} view={selected.view} search={search} project={selected.project} />;
+}
+
+function SpaceCatalog({ section, view, search: locationSearch, project }: {
+  section?: string;
+  view: string;
+  search: string;
+  project: string | null;
+}) {
   const { t } = useTranslation();
   const [search, setSearch] = useState("");
-  const view = useViewSearch();
   const [page, setPage] = useState({ view, offset: 0 });
-  const offset = page.view === view ? page.offset : 0;
   const setOffset = (offset: number) => setPage({ view, offset });
-  const catalog = useQuery({
-    queryKey: ["workspace-spaces", view, search, offset],
-    queryFn: ({ signal }) =>
-      api<components["schemas"]["WorkspaceSpacePage"]>(
-        transportViewSelection(`/workspace-spaces?limit=50&offset=${offset}&search=${encodeURIComponent(search)}`, view),
+  const { ref: resultsRef, minHeight, ...catalog } = useOffsetResults({
+    key: ["workspace-spaces", "catalog", view, search],
+    anchor: page.view === view ? page.offset : 0,
+    rowHeight: 72,
+    onOffsetChange: setOffset,
+    load: async (limit, offset, signal) => {
+      const result = await api<components["schemas"]["WorkspaceSpacePage"]>(
+        transportViewSelection(
+          `/workspace-spaces?limit=${limit}&offset=${offset}&search=${encodeURIComponent(search)}`,
+          view,
+        ),
         { signal },
-      ),
+      );
+      return {
+        ...result,
+        items: result.items.map((space) => ({
+          ...space,
+          id: workspaceKey(workspaceLocation(space)),
+        })),
+      };
+    },
   });
+  if (section !== undefined && catalog.total === 1 && !search && catalog.items.length === 1) {
+    const ref = workspaceLocation(catalog.items[0]);
+    return <Navigate replace to={projectViewPath(workspacePath(ref, section), locationSearch, project)} />;
+  }
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Пространства"
+        title={section === undefined ? "Пространства" : "Пространства проекта"}
         actions={
           <>
             <WorkspaceLinks />
@@ -57,100 +92,106 @@ export function SpacesPage() {
         }}
         className="max-w-md"
       />
-      {catalog.isPending ? (
-        <LoadingState message="Загружаем пространства…" />
-      ) : catalog.isError ? (
-        <ErrorState
-          message={"Каталог пространств недоступен: " + catalog.error.message}
-          onRetry={() => void catalog.refetch()}
-        />
-      ) : (
-        <>
-          <ResourceList asChild variant="bordered" density="comfortable">
-            <ul>
-              {catalog.data.items.map((space) => (
-                <ResourceListRow asChild key={workspacePath(workspaceLocation(space))}>
-                  <li className="flex flex-wrap items-center gap-3">
-                    <Link
-                      className="flex min-w-0 flex-1 flex-wrap items-center gap-3"
-                      to={withNamespaceLocation(
-                        workspacePath(workspaceLocation(space)),
-                        workspaceLocation(space),
-                      )}
-                    >
-                      <ProjectAvatar
-                        projectKey={space.slug}
-                        size="md"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <ResourceListTitle asChild><span >{space.name}</span></ResourceListTitle>
-                        <ResourceListDescription asChild>
-                          <p>
-                          {space.slug} ·{" "}
-                          {space.state === "archiving"
-                            ? "Архивируется"
-                            : "Активно"}
-                        </p>
-                        </ResourceListDescription>
-                      </div>
-                      <ResourceListDescription asChild>
-                        <span>
-                        {space.group_id ? (
-                          <>
-                            {space.repositories != null && `Репозитории: ${space.repositories} · `}
-                            Git-группа {space.group_slug}
-                          </>
-                        ) : "Git не подключён"}
-                      </span>
-                      </ResourceListDescription>
-                      <ResourceListDescription asChild>
-                        <span>
-                        {space.latest_status
-                          ? t(`pipelines.${space.latest_status}`, {
-                              defaultValue: space.latest_status,
-                            })
-                          : "Нет запусков"}
-                      </span>
-                      </ResourceListDescription>
-                    </Link>
-                    <Button asChild variant="outline" size="sm">
+      <PaginatedResults
+        ref={resultsRef}
+        height={minHeight}
+        navigation={catalog.first && catalog.total > catalog.size ? {
+          ...catalog.navigation,
+          label: "Страницы пространств",
+          previousLabel: "Назад",
+          nextLabel: "Далее",
+          summary: `Найдено ${catalog.total}`,
+        } : undefined}
+      >
+        {catalog.pending ? (
+          <LoadingState message="Загружаем пространства…" />
+        ) : catalog.unavailable ? (
+          <ErrorState
+            message="Каталог пространств недоступен"
+            onRetry={catalog.retry}
+          />
+        ) : (
+          <>
+            <ResourceList asChild variant="bordered" density="comfortable">
+              <ul data-page-rows={catalog.items.length > 0 || undefined}>
+                {catalog.items.map((space) => (
+                  <ResourceListRow
+                    asChild
+                    key={space.id}
+                  >
+                    <li className="flex flex-wrap items-center gap-3">
                       <Link
-                        aria-label={`Стенды и workspace пространства ${space.slug}`}
+                        className="flex min-w-0 flex-1 flex-wrap items-center gap-3"
                         to={withNamespaceLocation(
-                          workspacePath(workspaceLocation(space), "development-workspaces"),
+                          projectViewPath(workspacePath(workspaceLocation(space), section), locationSearch, project),
                           workspaceLocation(space),
                         )}
                       >
-                        Стенды и workspace
+                        <ProjectAvatar projectKey={space.slug} size="md" />
+                        <div className="min-w-0 flex-1">
+                          <ResourceListTitle asChild>
+                            <span>{space.name}</span>
+                          </ResourceListTitle>
+                          <ResourceListDescription asChild>
+                            <p>
+                              {space.slug} ·{" "}
+                              {space.state === "archiving"
+                                ? "Архивируется"
+                                : "Активно"}
+                            </p>
+                          </ResourceListDescription>
+                        </div>
+                        <ResourceListDescription asChild>
+                          <span>
+                            {space.group_id ? (
+                              <>
+                                {space.repositories != null &&
+                                  `Репозитории: ${space.repositories} · `}
+                                Git-группа {space.group_slug}
+                              </>
+                            ) : (
+                              "Git не подключён"
+                            )}
+                          </span>
+                        </ResourceListDescription>
+                        <ResourceListDescription asChild>
+                          <span>
+                            {space.latest_status
+                              ? t(`pipelines.${space.latest_status}`, {
+                                  defaultValue: space.latest_status,
+                                })
+                              : "Нет запусков"}
+                          </span>
+                        </ResourceListDescription>
                       </Link>
-                    </Button>
-                  </li>
-                </ResourceListRow>
-              ))}
-            </ul>
-          </ResourceList>
-          {!catalog.data.total && (
-            <EmptyState message="В каталоге Forge пока нет пространств." />
-          )}
-          <p className="text-sm text-text-muted">
-            Показано: {catalog.data.items.length}
-          </p>
-        </>
-      )}
-      <PageNavigation
-        page={Math.ceil(offset / 50) + 1}
-        hasNext={!!catalog.data && offset + 50 < catalog.data.total}
-        onPageChange={(nextPage) =>
-          setOffset(
-            nextPage < Math.ceil(offset / 50) + 1
-              ? Math.max(0, offset - 50)
-              : offset + 50,
-          )
-        }
-        label="Страницы проектов"
-        previousLabel="Назад"
-        nextLabel="Далее"
-      />
+                      <Button asChild variant="outline" size="sm">
+                        <Link
+                          aria-label={`CI/CD пространства ${space.slug}`}
+                          to={withNamespaceLocation(
+                            projectViewPath(
+                              workspaceDeliveryPath(workspaceLocation(space), "pipelines"),
+                              locationSearch,
+                              project,
+                            ),
+                            workspaceLocation(space),
+                          )}
+                        >
+                          CI/CD
+                        </Link>
+                      </Button>
+                    </li>
+                  </ResourceListRow>
+                ))}
+              </ul>
+            </ResourceList>
+            {catalog.items.length === 0 && (
+              <EmptyState message={section === undefined
+                ? "В каталоге Forge пока нет пространств."
+                : "Нет доступных пространств проекта."} />
+            )}
+          </>
+        )}
+      </PaginatedResults>
     </div>
   );
 }

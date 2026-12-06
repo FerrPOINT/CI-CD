@@ -1,10 +1,10 @@
+import { readConfiguration } from "@/api/delivery-configurations";
 import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ResourceListDescription,
-  PageNavigation,
   TextLink,
   EmptyState,
   Badge,
@@ -17,13 +17,25 @@ import {
   DialogDescription,
   ResourceList,
   ResourceListRow,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  usePlatformServices,
   Notice,
   LoadingState,
+  PaginatedResults,
+  ListFilterPreference,
+  type ApplyListFilters,
 } from "@pdlc/ui/ui";
 import { type NamespaceLocation, transportViewSelection, useViewSearch, withNamespaceLocation } from "@pdlc/ui/lib";
 import type { components } from "@/api/schema";
 import { api, ApiError } from "@/api/client";
+import { useOffsetResults } from "@/shared/lib/offset-results";
 import { workspaceKey, workspacePath } from "@/api/workspaces";
+import { projectViewPath } from "@/shared/lib/project-view";
 import { executionBoundary } from "@/api/execution-filters";
 import {
   executionFilterKeys,
@@ -32,37 +44,83 @@ import {
   selectedResourceKey,
 } from "./execution-filters";
 
-export function ExecutionList({
-  namespace,
-  repositoryId,
-  deployment = false,
-  preview = false,
-}: {
+type Execution = components["schemas"]["ExecutionRow"];
+
+function statusTone(status: string) {
+  if (status === "success") return "success";
+  if (status === "failed") return "danger";
+  return ["running", "queued", "pending"].includes(status) ? "warning" : "muted";
+}
+
+function elapsedSeconds(row: Execution) {
+  if (!row.started_at || !row.finished_at) return undefined;
+  return Math.max(0, Math.round((Date.parse(row.finished_at) - Date.parse(row.started_at)) / 1000));
+}
+
+type ExecutionListProps = {
   namespace?: NamespaceLocation;
-  repositoryId?: string;
   deployment?: boolean;
   preview?: boolean;
-}) {
+  projectView?: string;
+  project?: string | null;
+  projectPipelines?: boolean;
+};
+
+const isResourceId = (value: string) => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value);
+const isDate = (value: string) => Number.isFinite(Date.parse(value));
+const executionPreferences = {
+  repository_id: isResourceId,
+  configuration_id: isResourceId,
+  status: (value: string) => /^(queued|pending|running|success|failed|canceled)$/.test(value),
+  since: isDate,
+  until: isDate,
+};
+const deploymentPreferences = {
+  ...executionPreferences,
+  environment_id: isResourceId,
+  approval_state: (value: string) => /^(pending|approved|rejected|not_required)$/.test(value),
+};
+
+export function ExecutionList(props: ExecutionListProps) {
+  if (props.preview || !props.namespace) return <ExecutionResults {...props} />;
+
+  return (
+    <ListFilterPreference
+      fields={props.deployment ? deploymentPreferences : executionPreferences}
+      explicit={["offset", "git_ref", "history"]}
+      context={`${props.deployment ? "deployments" : "pipelines"}:${props.project ?? ""}`}
+    >
+      {(applyFilters) => <ExecutionResults {...props} applyFilters={applyFilters} />}
+    </ListFilterPreference>
+  );
+}
+
+function ExecutionResults({
+  namespace,
+  deployment = false,
+  preview = false,
+  projectView,
+  project = null,
+  projectPipelines = false,
+  applyFilters,
+}: ExecutionListProps & { applyFilters?: ApplyListFilters }) {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
-  const view = useViewSearch();
+  const headerView = useViewSearch();
+  const view = projectView ?? headerView;
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const latest = projectPipelines && params.get("history") !== "1";
   const applied = readExecutionFilters(
     preview ? new URLSearchParams() : params,
   );
-  const activeKeys = executionFilterKeys.filter(
-    (key) => applied[key] && !(repositoryId && key === "repository_id"),
-  );
+  const activeKeys = executionFilterKeys.filter((key) => applied[key]);
   const requestedOffset = Number(params.get("offset"));
   const offset =
     preview || !Number.isSafeInteger(requestedOffset)
       ? 0
       : Math.max(0, requestedOffset);
-  const pageSize = preview ? 5 : 50;
-  const query = new URLSearchParams({
-    limit: String(pageSize),
-    offset: String(offset),
-  });
+  const query = new URLSearchParams();
+  if (latest) query.set("latest", "true");
   for (const key of executionFilterKeys)
     if (applied[key])
       query.set(
@@ -71,47 +129,46 @@ export function ExecutionList({
           ? executionBoundary(applied[key], key === "until")
           : applied[key],
       );
-  const path = repositoryId
-    ? `/catalog/repositories/${repositoryId}/${deployment ? "deployments" : "pipelines"}`
-    : namespace
-      ? `/workspace-spaces/${workspaceKey(namespace)}/${deployment ? "deployments" : "pipelines"}`
-      : "/workspace-pipelines";
-  const list = useQuery({
-    queryKey: [
-      "executions",
-      namespace?.registry_instance_id,
-      namespace?.namespace_id,
-      repositoryId,
-      deployment,
-      query.toString(),
-      view,
-    ],
-    queryFn: ({ signal }) =>
-      api<components["schemas"]["ExecutionPage"]>(transportViewSelection(`${path}?${query}`, view), {
-        signal,
-      }),
-    refetchInterval: (current) =>
-      current.state.data?.items.some((row) =>
-        ["queued", "running", "pending"].includes(row.status),
-      )
-        ? 3000
-        : false,
+  const path = namespace
+    ? `/workspace-spaces/${workspaceKey(namespace)}/${deployment ? "deployments" : "pipelines"}`
+    : "/workspace-pipelines";
+  const list = useOffsetResults({
+    key: ["executions", namespace?.registry_instance_id, namespace?.namespace_id, deployment, query.toString(), view, preview],
+    anchor: offset,
+    rowHeight: 76,
+    fitViewport: !preview,
+    rowLimit: preview ? 5 : 100,
+    load: (limit, offset, signal) => {
+      const page = new URLSearchParams(query);
+      page.set("limit", String(limit));
+      page.set("offset", String(offset));
+      return api<components["schemas"]["ExecutionPage"]>(
+        transportViewSelection(path + "?" + page.toString(), view), { signal },
+      );
+    },
+    retainOnRefreshFailure: !view,
+    isActive: (row) => ["queued", "running", "pending"].includes(row.status),
+    onOffsetChange: (offset, replace) => setParams((current) => {
+      const next = new URLSearchParams(current);
+      if (offset) next.set("offset", String(offset));
+      else next.delete("offset");
+      return next;
+    }, { replace }),
   });
   const emptyConfigurations = useQuery({
     queryKey: [
       "execution-empty-configurations",
       namespace?.registry_instance_id,
       namespace?.namespace_id,
-      repositoryId,
       view,
     ],
-    enabled: list.data?.total === 0 && !activeKeys.length,
+    enabled: list.first?.total === 0 && !activeKeys.length,
     queryFn: ({ signal }) => {
       const scope = namespace
         ? `&registry_instance_id=${namespace.registry_instance_id}&namespace_id=${namespace.namespace_id}`
         : "";
       return api<components["schemas"]["ConfigPage"]>(
-        transportViewSelection(`${repositoryId ? `/catalog/repositories/${repositoryId}/delivery-configs` : "/delivery-configurations"}?limit=1&managed=true${scope}`, view),
+        transportViewSelection(`/delivery-configurations?limit=1&managed=true${scope}`, view),
         { signal },
       );
     },
@@ -137,17 +194,12 @@ export function ExecutionList({
     ),
     enabled: !!applied.configuration_id,
     queryFn: ({ signal }) =>
-      api<components["schemas"]["DeliveryConfig"]>(
-        `/delivery-configurations/${applied.configuration_id}`,
-        { signal },
-      ).then(
+      readConfiguration(applied.configuration_id!, signal).then(
         (item) =>
           `${item.name}${item.repository_name ? ` · ${item.repository_name}` : ""}`,
       ),
   });
-  const denied =
-    list.error instanceof ApiError && [401, 403].includes(list.error.status);
-  const display = denied || (view && list.isError) ? undefined : list.data;
+  const display = list.first;
   const statusLabel = (status: string) =>
     t(
       deployment
@@ -162,8 +214,9 @@ export function ExecutionList({
       rejected: "Отклонено",
       not_required: "Не требуется",
     })[state] ?? state;
+  const apply = applyFilters ?? setParams;
   function reset() {
-    setParams((current) => {
+    apply((current) => {
       const next = new URLSearchParams(current);
       executionFilterKeys.forEach((key) => next.delete(key));
       next.delete("offset");
@@ -178,17 +231,16 @@ export function ExecutionList({
     <Button asChild variant="link">
       <Link
         to={
-          repositoryId
-            ? `/catalog/repositories/${repositoryId}?tab=configurations`
-            : namespace
-              ? workspacePath(namespace, "repositories")
-              : "/repositories"
+          namespace
+            ? projectViewPath(workspacePath(namespace, "repositories"), headerView, project)
+            : "/repositories"
         }
       >
         Открыть репозитории и CI-конфигурации
       </Link>
     </Button>
   );
+  const denied = list.error instanceof ApiError && [401, 403].includes(list.error.status);
   const errorMessage = denied
     ? "Нет доступа к этому списку."
     : list.error?.message === "invalid_execution_period"
@@ -200,13 +252,30 @@ export function ExecutionList({
     <section
       className="min-w-0 space-y-4"
       aria-label={deployment ? "Список деплоев" : "Список пайплайнов"}
-      aria-busy={list.isFetching || undefined}
+      aria-busy={list.navigation.pending || undefined}
     >
       {!preview && (
         <SectionHeader
-          title={<>{deployment ? "Деплои" : "Пайплайны"}</>}
+          className={!namespace ? "[&_.base-page-actions]:w-auto!" : undefined}
+          title={deployment ? "История выкладок" : projectPipelines ? (latest ? "Последние запуски" : "История запусков") : "Пайплайны"}
+          context={projectPipelines
+            ? latest
+              ? "По одному запуску на CI-конфигурацию. Откройте запуск, чтобы посмотреть шаги, результаты и журналы."
+              : "Все запуски сборок, проверок и других шагов CI по выбранным фильтрам."
+            : undefined}
           actions={
             <>
+              {projectPipelines && (
+                <Button type="button" variant="outline" onClick={() => setParams((current) => {
+                  const next = new URLSearchParams(current);
+                  if (latest) next.set("history", "1");
+                  else next.delete("history");
+                  next.delete("offset");
+                  return next;
+                })}>
+                  {latest ? "Все запуски" : "Последние по конфигурациям"}
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="outline"
@@ -217,8 +286,8 @@ export function ExecutionList({
               <Button
                 type="button"
                 variant="outline"
-                disabled={list.isFetching}
-                onClick={() => void list.refetch()}
+                disabled={list.navigation.pending}
+                onClick={list.retry}
               >
                 Обновить
               </Button>
@@ -261,11 +330,10 @@ export function ExecutionList({
             key={params.toString()}
             params={params}
             namespace={namespace}
-            repositoryId={repositoryId}
             deployment={deployment}
             onCancel={() => setFiltersOpen(false)}
             onApply={(draft) => {
-              setParams((current) => {
+              apply((current) => {
                 const next = new URLSearchParams(current);
                 executionFilterKeys.forEach((key) => {
                   if (draft[key].trim()) next.set(key, draft[key].trim());
@@ -279,7 +347,13 @@ export function ExecutionList({
           />
         </DialogContent>
       </Dialog>
-      {list.isError && (
+      <PaginatedResults ref={list.ref} height={preview ? undefined : list.minHeight} card={!namespace}
+        navigation={!preview && list.first && list.total > list.size ? {
+          ...list.navigation,
+          label: deployment ? "Страницы деплоев" : "Страницы пайплайнов",
+          summary: `Найдено ${list.total}`,
+        } : undefined}>
+      {(list.unavailable || list.refreshError) && (
         <Notice
           role="alert"
 
@@ -289,7 +363,7 @@ export function ExecutionList({
             <Button
               type="button"
               variant="outline"
-              onClick={() => void list.refetch()}
+              onClick={list.retry}
             >
               Повторить
             </Button>
@@ -302,39 +376,21 @@ export function ExecutionList({
           </p>
         </Notice>
       )}
-      {list.isPending ? (
+      {list.pending ? (
         <LoadingState message="Загружаем запуски…" />
       ) : (
         display && (
           <>
-            {!!display.items.length && (
+            {!!list.items.length && (!deployment && !preview ? (
+              <PipelineTable rows={list.items} view={headerView} project={project} statusLabel={statusLabel} compact={!projectPipelines} />
+            ) : (
               <ResourceList asChild variant="bordered" density="comfortable">
-                <ul>
-                  {display.items.map((row) => {
+                <ul data-page-rows={!preview || undefined}>
+                  {list.items.map((row) => {
                     const target = deployment
                       ? `/delivery-configs/${row.configuration_id}/environments?environment_id=${row.environment_id}&deployment_id=${row.id}`
                       : `/pipelines/${row.pipeline_id ?? row.id}`;
-                    const tone =
-                      row.status === "success"
-                        ? "success"
-                        : row.status === "failed"
-                          ? "danger"
-                          : ["running", "queued", "pending"].includes(
-                                row.status,
-                              )
-                            ? "warning"
-                            : "muted";
-                    const seconds =
-                      row.started_at && row.finished_at
-                        ? Math.max(
-                            0,
-                            Math.round(
-                              (Date.parse(row.finished_at) -
-                                Date.parse(row.started_at)) /
-                                1000,
-                            ),
-                          )
-                        : undefined;
+                    const seconds = elapsedSeconds(row);
                     return (
                       <ResourceListRow asChild key={row.id}>
                         <li className="flex min-w-0 flex-wrap items-start justify-between gap-3">
@@ -347,15 +403,14 @@ export function ExecutionList({
                                   row.namespace,
                                 )}
                               >
-                                {deployment ? "Деплой" : "Пайплайн"} #
-                                {row.id.slice(0, 8)}
+                                {deployment ? "Деплой" : "Пайплайн"} #{row.id.slice(0, 8)}
                               </Link>
                             </TextLink>
                             <div className="mt-1 flex flex-wrap gap-x-2 text-sm">
                               <TextLink asChild>
                                 <Link
                                   to={withNamespaceLocation(
-                                    `/catalog/repositories/${row.repository_id}`,
+                                    projectViewPath(`/catalog/repositories/${row.repository_id}`, headerView, project),
                                     row.namespace,
                                   )}
                                 >
@@ -394,7 +449,10 @@ export function ExecutionList({
                                     <Link
                                       className="font-mono"
                                       to={withNamespaceLocation(
-                                        `/catalog/repositories/${row.repository_id}?tab=files&ref=${encodeURIComponent(row.commit_sha)}`,
+                                        projectViewPath(
+                                          `/catalog/repositories/${row.repository_id}?tab=files&ref=${encodeURIComponent(row.commit_sha)}`,
+                                          headerView, project,
+                                        ),
                                         row.namespace,
                                       )}
                                     >
@@ -406,7 +464,7 @@ export function ExecutionList({
                             )}
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
-                            <Badge tone={tone}>{statusLabel(row.status)}</Badge>
+                            <Badge tone={statusTone(row.status)}>{statusLabel(row.status)}</Badge>
                             {row.approval_state && (
                               <ResourceListDescription asChild>
                                 <span>{approvalLabel(row.approval_state)}</span>
@@ -441,8 +499,8 @@ export function ExecutionList({
                   })}
                 </ul>
               </ResourceList>
-            )}
-            {!display.items.length && (
+            ))}
+            {!list.items.length && (
               <EmptyState
                 message={
                   activeKeys.length
@@ -461,47 +519,96 @@ export function ExecutionList({
                 action={!preview ? emptyAction : undefined}
               />
             )}
-            {!preview && (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-sm text-text-muted">
-                  {display.total
-                    ? `${offset + (display.items.length ? 1 : 0)}–${offset + display.items.length} из ${display.total}`
-                    : "0 результатов"}
-                </p>
-                {display.total > pageSize && (
-                  <PageNavigation
-                    page={Math.ceil(offset / pageSize) + 1}
-                    hasNext={offset + pageSize < display.total}
-                    onPageChange={(nextPage) =>
-                      setParams((current) => {
-                        const next = new URLSearchParams(current);
-                        next.set(
-                          "offset",
-                          String(
-                            nextPage < Math.ceil(offset / pageSize) + 1
-                              ? Math.max(0, offset - pageSize)
-                              : offset + pageSize,
-                          ),
-                        );
-                        return next;
-                      })
-                    }
-                    label="Страницы запусков"
-                    previousLabel="Назад"
-                    nextLabel="Далее"
-                    summary={
-                      <>
-                        {Math.floor(offset / pageSize) + 1} /{" "}
-                        {Math.ceil(display.total / pageSize)}
-                      </>
-                    }
-                  />
-                )}
-              </div>
-            )}
           </>
         )
       )}
+      </PaginatedResults>
     </section>
+  );
+}
+
+const launchDate = new Intl.DateTimeFormat("ru", { dateStyle: "medium", timeStyle: "short" });
+
+function PipelineTable({ rows, view, project, statusLabel, compact }: {
+  rows: Execution[];
+  view: string;
+  project: string | null;
+  statusLabel: (status: string) => string;
+  compact: boolean;
+}) {
+  const { services } = usePlatformServices();
+  const trackerUrl = services.find((service) => service.key === "task-tracker")?.ui_url;
+  const detailColumn = compact ? "hidden md:table-cell" : undefined;
+  return (
+    <Table aria-label="Запуски пайплайнов" className={compact
+      ? "w-full table-fixed md:table-auto [--base-control-padding-block:0.375rem] max-md:[--base-control-padding-inline:0.5rem]"
+      : "min-w-[42rem]"}>
+      <TableHeader>
+        <TableRow>
+          <TableHead scope="col" className={compact ? "max-md:w-[46%]" : undefined}>Пайплайн</TableHead>
+          <TableHead scope="col" className={detailColumn}>Задача</TableHead>
+          <TableHead scope="col" className={detailColumn}>Ветка и коммит</TableHead>
+          <TableHead scope="col" className={compact ? "max-md:w-[27%]" : undefined}>Запуск</TableHead>
+          <TableHead scope="col">Результат</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody data-page-rows>
+        {rows.map((row) => {
+          const seconds = elapsedSeconds(row);
+          const repository = `/catalog/repositories/${row.repository_id}`;
+          const repositoryHref = (suffix = "") =>
+            withNamespaceLocation(projectViewPath(repository + suffix, view, project), row.namespace);
+          return (
+            <TableRow key={row.id}>
+              <TableCell>
+                <TextLink asChild>
+                  <Link className={compact ? "block truncate font-semibold" : "font-semibold"}
+                    title={row.configuration_name}
+                    to={withNamespaceLocation(`/pipelines/${row.pipeline_id ?? row.id}`, row.namespace)}>
+                    {row.configuration_name}
+                  </Link>
+                </TextLink>
+                <p className={compact ? "truncate text-sm" : "break-all text-sm"} title={row.repository_name}>
+                  <TextLink asChild><Link to={repositoryHref()}>{row.repository_name}</Link></TextLink>
+                </p>
+                {!compact && !!row.stages?.length && <p className="line-clamp-1 text-sm text-text-muted" title={row.stages.join(" → ")}>{row.stages.join(" → ")}</p>}
+              </TableCell>
+              <TableCell className={detailColumn}>
+                {row.tasks?.length ? (
+                  <ul className="space-y-1">
+                    {row.tasks.map(({ task, task_key }) => (
+                      <li key={`${task.tracker_instance_id}:${task.task_id}`}>
+                        {trackerUrl
+                          ? <TextLink href={withNamespaceLocation(`${trackerUrl}/issues/${task.task_id}`, row.namespace, view)}>
+                              {task_key ?? "Открыть задачу"}
+                            </TextLink>
+                          : <span>{task_key ?? task.task_id}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                ) : <span aria-label="Задача не привязана" className="text-text-muted">—</span>}
+              </TableCell>
+              <TableCell className={detailColumn}>
+                <p className="break-all">{row.git_ref}</p>
+                {row.commit_sha && (
+                  <TextLink asChild>
+                    <Link className="font-mono" to={repositoryHref(`?tab=files&ref=${encodeURIComponent(row.commit_sha)}`)}>
+                      {row.commit_sha.slice(0, 8)}
+                    </Link>
+                  </TextLink>
+                )}
+              </TableCell>
+              <TableCell>
+                <time dateTime={row.created_at} className={compact ? "block text-xs md:whitespace-nowrap md:text-sm" : "whitespace-nowrap"}>
+                  {launchDate.format(new Date(row.created_at))}
+                </time>
+                {seconds !== undefined && <p className="text-sm text-text-muted">{seconds} с</p>}
+              </TableCell>
+              <TableCell><Badge tone={statusTone(row.status)}>{statusLabel(row.status)}</Badge></TableCell>
+            </TableRow>
+          );
+        })}
+      </TableBody>
+    </Table>
   );
 }

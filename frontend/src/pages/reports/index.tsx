@@ -9,10 +9,9 @@ import {
 } from "@pdlc/ui/ui";
 import { useParams } from "react-router";
 import { useTranslation } from "react-i18next";
-import { useProjectReport } from "@/api/hooks";
 import { QueryState } from "@/shared/ui/query-state";
 import { ArrowRight, BarChart3 } from "lucide-react";
-import type { ProjectReport } from "@/api/types";
+import { useProjectReport, type ProjectReport } from "./query";
 
 export function ReportsPage() {
   const { t, i18n } = useTranslation();

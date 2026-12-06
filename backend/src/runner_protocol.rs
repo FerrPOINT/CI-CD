@@ -1224,7 +1224,9 @@ pub(crate) async fn complete_runner_lease(
         ));
     }
     tx.commit().await.map_err(ApiError::internal)?;
-    crate::api::refresh_statuses(db, row.stage_id).await?;
+    crate::execution::pipeline_status::refresh(db, row.stage_id)
+        .await
+        .map_err(ApiError::internal)?;
 
     Ok(Json(RunnerCompleteResponse {
         protocol_version: PROTOCOL_VERSION,
@@ -1445,7 +1447,9 @@ async fn claim_next_work(
                     Err(error) if is_claim_serialization_failure(&error) => continue,
                     Err(error) => return Err(ApiError::internal(error)),
                 }
-                crate::api::refresh_statuses(db, row.stage_id).await?;
+                crate::execution::pipeline_status::refresh(db, row.stage_id)
+                    .await
+                    .map_err(ApiError::internal)?;
                 continue;
             }
         };
@@ -1535,7 +1539,9 @@ async fn claim_next_work(
                         Err(error) if is_claim_serialization_failure(&error) => continue,
                         Err(error) => return Err(ApiError::internal(error)),
                     }
-                    crate::api::refresh_statuses(db, row.stage_id).await?;
+                    crate::execution::pipeline_status::refresh(db, row.stage_id)
+                        .await
+                        .map_err(ApiError::internal)?;
                     continue;
                 };
                 (None, Some(offer))
@@ -1551,7 +1557,9 @@ async fn claim_next_work(
             }
             Err(error) => return Err(ApiError::internal(error)),
         }
-        crate::api::refresh_statuses(db, row.stage_id).await?;
+        crate::execution::pipeline_status::refresh(db, row.stage_id)
+            .await
+            .map_err(ApiError::internal)?;
 
         return Ok(Some(RunnerLeaseOffer {
             protocol_version: PROTOCOL_VERSION,

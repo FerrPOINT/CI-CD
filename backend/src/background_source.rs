@@ -358,26 +358,18 @@ pub async fn tree(
     }
     let offset = query.offset.unwrap_or(0);
     let (path, source) = pinned_repository(&state, &admission, grant).await?;
-    let mut items = crate::pulls::read_committed_tree(
+    let page = crate::pulls::read_committed_tree(
         &path,
         &source.sha,
         query.path.as_deref().unwrap_or(""),
-        limit + 1,
+        limit,
         offset,
     )
     .await?;
-    let next_offset = if items.len() > limit {
-        items.pop();
-        Some(
-            offset
-                .checked_add(limit)
-                .ok_or_else(|| ApiError::bad_request("invalid_tree_offset"))?,
-        )
-    } else {
-        None
-    };
+    let next = offset + page.items.len();
+    let next_offset = (next < page.total).then_some(next);
     reader.record(run, &source, None).await?;
-    Ok(Json(SourceTree { source, items, next_offset }))
+    Ok(Json(SourceTree { source, items: page.items, next_offset }))
 }
 
 #[utoipa::path(get, operation_id="background_source_blob", path="/api/v1/background/runs/{run}/repositories/{repository}/blob",
@@ -651,7 +643,8 @@ mod tests {
         let entries = crate::pulls::read_committed_tree(&bare, &pinned.sha, "", 2, 0)
             .await
             .unwrap();
-        assert_eq!(entries.len(), 1);
+        assert_eq!(entries.items.len(), 1);
+        assert_eq!(entries.total, 1);
         let original_tree = serde_json::to_value(&entries).unwrap();
         git(&bare, &["replace", &original, &current]);
         let still_original =

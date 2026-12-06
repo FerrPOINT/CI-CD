@@ -1,3 +1,4 @@
+import { ssoCallbackPath } from '@pdlc/ui/sso-relay'
 // K2: centralized auth state (FSD shared/auth slice).
 // Wraps the imperative session store (api/auth) in a React context so
 // ProtectedRoute/AppShell react to central login/logout instead of poking
@@ -13,18 +14,15 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { Fragment } from 'react'
 import { queryClient } from '@/shared/query-client'
 import { onTerminalAuthError } from '@/api/client'
 import { applySsoSession, endSso, restoreSso, isSsoLoginRequired, isSsoNavigationInterruption, type SsoSession } from '@pdlc/ui/sso'
-import { getPlatformProduct } from '@pdlc/ui/platform'
+import { getPlatformProduct, openBrowserSignIn } from '@pdlc/ui/platform'
 import {
   acceptSso as acceptApiSso,
   clearSession,
   renewSession,
-  rotateSessionAccess,
   currentSession,
-  sessionRevision,
   type Session,
 } from '@/api/auth'
 
@@ -33,7 +31,7 @@ export type AuthStatus = 'checking' | 'authenticated' | 'anonymous' | 'unavailab
 export const ssoConfig = {
   issuer: import.meta.env.VITE_AUTH_ISSUER ?? 'http://localhost:7701',
   clientId: import.meta.env.VITE_AUTH_CLIENT_ID ?? 'ci-cd',
-  callbackPath: `${import.meta.env.BASE_URL}sso/callback`,
+  callbackPath: ssoCallbackPath(import.meta.env.BASE_URL),
 }
 
 interface AuthContextValue {
@@ -44,8 +42,6 @@ interface AuthContextValue {
   replaceSession: (previous: string, session: SsoSession) => boolean
   logout: () => Promise<void>
   /** Force a session re-check (e.g. after a terminal 401). */
-  accessVersion: number
-  retireAccess: (expectedVersion: number) => void
   invalidate: () => void
 }
 
@@ -57,20 +53,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [invalidateNonce, setInvalidateNonce] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const generation = useRef(0)
-  const [accessVersion, setAccessVersion] = useState(sessionRevision)
-  const retirePrivateState = useCallback(() => {
-    const next = rotateSessionAccess()
-    queryClient.clear()
-    setAccessVersion(sessionRevision())
-    return next
-  }, [])
-  const retireAccess = useCallback((expectedVersion: number) => {
-    if (sessionRevision() !== expectedVersion) return
-    if (!currentSession()) return
-    generation.current++
-    const next = retirePrivateState()
-    setSession(next)
-  }, [retirePrivateState])
 
   const replaceSession = useCallback((previous: string, replacement: SsoSession) => {
     const next = renewSession(previous, replacement.accessToken, replacement.expiresAt, replacement.subject)
@@ -83,7 +65,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     applySsoSession(sso, () => {
       const next = acceptApiSso(sso.accessToken, sso.expiresAt, sso.name, sso.subject)
       queryClient.clear()
-      setAccessVersion(sessionRevision())
       setError(null); setSession(next); setStatus('authenticated')
     })
   }, [])
@@ -92,7 +73,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let active = true
     const epoch = generation.current
-    const cached = retirePrivateState()
+    const cached = currentSession()
     if (cached) { setSession(cached); setStatus('authenticated'); return }
     const basePath = import.meta.env.BASE_URL.replace(/\/$/, '')
     if ([`${basePath}/login`, `${basePath}/sso/callback`].includes(window.location.pathname)) { setStatus('anonymous'); return }
@@ -106,20 +87,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       else { const message = 'Не удалось восстановить сессию CI/CD.'; setError(message); setStatus('unavailable'); getPlatformProduct()?.readiness({ ready: false, error: message }) }
     })
     return () => { active = false }
-  }, [activateSession, invalidateNonce, retirePrivateState])
+  }, [activateSession, invalidateNonce])
 
-  // Terminal 401 anywhere in the app: drop to anonymous (router redirects).
   useEffect(() => {
     onTerminalAuthError(() => {
-      const product = getPlatformProduct()
       generation.current++
       clearSession()
-      retirePrivateState()
+      queryClient.clear()
       setSession(null)
-      setStatus(product ? 'checking' : 'anonymous')
-      product?.recheckAuthorization()
+      setStatus('anonymous')
+      openBrowserSignIn(`${import.meta.env.BASE_URL}login`)
     })
-  }, [retirePrivateState])
+  }, [])
 
   const acceptSso = useCallback((sso: SsoSession) => {
     generation.current++
@@ -139,11 +118,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo<AuthContextValue>(
-    () => ({ status, session, error, acceptSso, replaceSession, logout, invalidate, accessVersion, retireAccess }),
-    [status, session, error, acceptSso, replaceSession, logout, invalidate, accessVersion, retireAccess],
+    () => ({ status, session, error, acceptSso, replaceSession, logout, invalidate }),
+    [status, session, error, acceptSso, replaceSession, logout, invalidate],
   )
 
-  return <AuthContext.Provider value={value}><Fragment key={accessVersion}>{children}</Fragment></AuthContext.Provider>
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 
 export function useAuth(): AuthContextValue {

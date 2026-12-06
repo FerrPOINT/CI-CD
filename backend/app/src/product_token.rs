@@ -1,6 +1,6 @@
 //! Existing product PAT + current central owner, without a new human identity/token.
 use crate::auth::AccessClaims;
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use pdlc_auth_core::{AuthContext, application_access::VerifiedApplicationAccess};
 use sqlx::PgPool;
 use std::time::Instant;
@@ -22,9 +22,9 @@ pub struct LocalPersonalToken {
     owner: Uuid,
     project: Option<Uuid>,
     scopes: Vec<String>,
-    expires_at: Option<DateTime<Utc>>,
+    expires_at: Option<OffsetDateTime>,
     started: Instant,
-    wall_started: DateTime<Utc>,
+    wall_started: OffsetDateTime,
 }
 #[derive(Clone)]
 pub struct ConfirmedPersonalToken {
@@ -46,9 +46,7 @@ impl LocalPersonalToken {
             return Err(ProductTokenError::Denied);
         }
         let owner = if let Some(until) = self.expires_at {
-            let remaining = until
-                .signed_duration_since(self.wall_started)
-                .to_std()
+            let remaining = std::time::Duration::try_from(until - self.wall_started)
                 .map_err(|_| ProductTokenError::Denied)?;
             let deadline = self
                 .started
@@ -72,8 +70,8 @@ impl LocalPersonalToken {
             token_scopes: self.scopes,
             role: owner.decision.role.as_str().into(),
             ver: 0,
-            iat: self.wall_started.timestamp(),
-            exp: Some(owner.decision.expires_at.timestamp()),
+            iat: self.wall_started.unix_timestamp(),
+            exp: Some(owner.decision.expires_at.unix_timestamp()),
         };
         Ok(ConfirmedPersonalToken { claims, owner })
     }
@@ -106,7 +104,7 @@ pub async fn lookup(pool: &PgPool, token: &str) -> Result<LocalPersonalToken, Pr
         return Err(ProductTokenError::Invalid);
     }
     let started = Instant::now();
-    let wall_started = Utc::now();
+    let wall_started = OffsetDateTime::now_utc();
     let row = sqlx::query_as::<
         _,
         (
@@ -115,7 +113,7 @@ pub async fn lookup(pool: &PgPool, token: &str) -> Result<LocalPersonalToken, Pr
             Option<String>,
             Option<Uuid>,
             Vec<String>,
-            Option<DateTime<Utc>>,
+            Option<OffsetDateTime>,
         ),
     >(
         "SELECT t.id,u.id,u.central_sub,t.project_id,t.scopes,t.expires_at
@@ -148,7 +146,7 @@ pub async fn lookup(pool: &PgPool, token: &str) -> Result<LocalPersonalToken, Pr
 mod tests {
     use super::*;
     use pdlc_auth_core::application_access::{ApplicationAccessV1, HumanRole};
-    fn record(expires: Option<DateTime<Utc>>) -> LocalPersonalToken {
+    fn record(expires: Option<OffsetDateTime>) -> LocalPersonalToken {
         LocalPersonalToken {
             token: Uuid::from_u128(1),
             user: Uuid::from_u128(2),
@@ -157,11 +155,11 @@ mod tests {
             scopes: vec!["git:read".into()],
             expires_at: expires,
             started: Instant::now(),
-            wall_started: Utc::now(),
+            wall_started: OffsetDateTime::now_utc(),
         }
     }
     fn proof(role: HumanRole, applications: &[&str]) -> VerifiedApplicationAccess {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         VerifiedApplicationAccess::confirm(
             ApplicationAccessV1 {
                 schema_version: 1,
@@ -172,7 +170,7 @@ mod tests {
                 revision: 9,
                 enforced: true,
                 observed_at: now,
-                expires_at: now + chrono::Duration::seconds(30),
+                expires_at: now + time::Duration::seconds(30),
             },
             "https://owner.test",
             &Uuid::from_u128(3).to_string(),
@@ -209,19 +207,19 @@ mod tests {
     fn local_credential_cannot_outlive_or_renew_the_original_owner_confirmation() {
         let owner = proof(HumanRole::User, &["ci-cd"]);
         let deadline = owner.monotonic_deadline();
-        let until = Utc::now() + chrono::Duration::milliseconds(200);
+        let until = OffsetDateTime::now_utc() + time::Duration::milliseconds(200);
         let value = record(Some(until)).confirm(owner).unwrap();
         assert!(value.owner().monotonic_deadline() <= deadline);
         assert!(value.owner().decision.expires_at <= until);
         assert!(
-            record(Some(Utc::now() - chrono::Duration::seconds(1)))
+            record(Some(OffsetDateTime::now_utc() - time::Duration::seconds(1)))
                 .confirm(proof(HumanRole::User, &["ci-cd"]))
                 .is_err()
         );
         let mut expired = record(None);
         expired.started = Instant::now() - std::time::Duration::from_secs(100);
-        expired.wall_started = Utc::now() - chrono::Duration::seconds(100);
-        expired.expires_at = Some(expired.wall_started + chrono::Duration::seconds(1));
+        expired.wall_started = OffsetDateTime::now_utc() - time::Duration::seconds(100);
+        expired.expires_at = Some(expired.wall_started + time::Duration::seconds(1));
         assert!(expired.confirm(proof(HumanRole::User, &["ci-cd"])).is_err());
     }
 }

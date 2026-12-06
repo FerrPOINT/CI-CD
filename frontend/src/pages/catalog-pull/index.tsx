@@ -23,7 +23,7 @@ import { withNamespaceLocation } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
 import type { components } from "@/api/schema";
 import { useNamespaceRef } from "@/widgets/namespace-context";
-import { PullComments } from "@/pages/pull-request-detail/comments";
+import { PullComments } from "@/features/pull-request";
 export function CatalogPullPage() {
   const { search } = useLocation();
   const { id, number } = useParams();

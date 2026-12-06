@@ -1,11 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ThemeProvider } from "@pdlc/ui/lib";
 import { appRoutes } from "./router";
 import { acceptSso, clearSession, currentSession } from "@/api/auth";
 import { ssoConfig } from "@/shared/auth/auth-provider";
+import { browserToken } from "@/test/application-access";
 
 vi.mock("@pdlc/ui/sso", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@pdlc/ui/sso")>()),
@@ -27,7 +28,6 @@ vi.mock("@pdlc/ui/ui", async (importOriginal) => ({
   }))()),
 }));
 
-let admissionAvailable = true;
 let humanRole: "user" | "admin" = "admin";
 let humanApplications = ["ci-cd"];
 const projectId = "22222222-2222-4222-8222-222222222222";
@@ -37,6 +37,7 @@ const jobId = "44444444-4444-4444-8444-444444444444";
 const attemptId = "55555555-5555-4555-8555-555555555555";
 const environmentId = "66666666-6666-4666-8666-666666666666";
 const userId = "88888888-8888-4888-8888-888888888888";
+const repositoryId = "77777777-7777-4777-8777-777777777777";
 const repoName = "forge-api";
 const now = "2026-08-31T12:00:00Z";
 
@@ -71,12 +72,12 @@ const job = {
 };
 
 const comparison = {
-  from: "main",
-  to: "feature/route-smoke",
-  merge_base: "abc0000abc0000abc0000abc0000abc0000abc0",
-  files: [
-    { path: "src/main.rs", status: "modified", additions: 12, deletions: 3 },
-  ],
+  head: "b".repeat(40),
+  merge_base: "a".repeat(40),
+  total: 1,
+  has_text: true,
+  additions: 12,
+  deletions: 3,
   patch:
     "diff --git a/src/main.rs b/src/main.rs\n@@ -1 +1 @@\n-route smoke old\n+route smoke new\n",
   patch_truncated: false,
@@ -84,6 +85,7 @@ const comparison = {
 
 const pullRequest = {
   id: "99999999-9999-4999-8999-999999999999",
+  repository_id: repositoryId,
   repository_name: "private-storage-id",
   number: 7,
   title: "Add route smoke",
@@ -96,6 +98,13 @@ const pullRequest = {
   updated_at: now,
   merged_at: null,
   merge_commit_sha: null,
+};
+
+const reviewContext = {
+  pull_request_id: pullRequest.id,
+  base_sha: "a".repeat(40),
+  head_sha: "b".repeat(40),
+  merge_base: comparison.merge_base,
 };
 
 const routeCases = [
@@ -132,7 +141,6 @@ const routeCases = [
 
 afterEach(() => {
   cleanup();
-  admissionAvailable = true;
   humanRole = "admin";
   humanApplications = ["ci-cd"];
   clearSession();
@@ -142,10 +150,34 @@ afterEach(() => {
 });
 
 describe("app router smoke", () => {
-  it("keeps PR diff navigation on the current public name, not stored history", async () => {
-    renderRoute(`/repositories/${repoName}/pulls/7`);
-    expect(await screen.findByRole("link", { name: "pulls.viewDiff" }))
-      .toHaveAttribute("href", `/repositories/${repoName}/pulls/7?view=diff`);
+  it.each([
+    { search: "", selection: { view_spaces: "all" } },
+    {
+      search: "?view_spaces=all&view_projects=none",
+      selection: { view_spaces: "all", view_projects: "none" },
+    },
+  ])("keeps the public PR route and selection through the diff ($search)", async ({ search, selection }) => {
+    const path = `/repositories/${repoName}/pulls/7`;
+    const router = renderRoute(path + search);
+    const diffLink = await screen.findByRole("link", { name: "pulls.viewDiff" });
+    const target = new URL(diffLink.getAttribute("href")!, window.location.origin);
+    expect(target.pathname).toBe(path);
+    expect(Object.fromEntries(target.searchParams)).toEqual({ ...selection, view: "diff" });
+
+    fireEvent.click(diffLink);
+    expect(await screen.findByText(comparison.merge_base)).toBeVisible();
+    expect(router.state.location.pathname).toBe(path);
+    expect(Object.fromEntries(new URLSearchParams(router.state.location.search)))
+      .toEqual({ ...selection, view: "diff" });
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringContaining(`/repos/${repoName}/compare?from=${reviewContext.base_sha}&to=${reviewContext.head_sha}`),
+      expect.anything(),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+    expect(await screen.findByText(pullRequest.description)).toBeVisible();
+    expect(router.state.location.pathname).toBe(path);
+    expect(Object.fromEntries(new URLSearchParams(router.state.location.search))).toEqual(selection);
   });
   it.each(["pipelines", "secrets", "environments", "schedules", "webhooks", "reports"])(
     "rejects the retired project configuration route %s",
@@ -162,17 +194,8 @@ describe("app router smoke", () => {
     await expectText(marker);
   });
 
-  it("does not mount private routes when admission cannot be confirmed", async () => {
-    admissionAvailable = false;
-    renderRoute("/spaces");
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Не удалось подтвердить доступ",
-    );
-    expect(screen.queryByText("forge-api")).not.toBeInTheDocument();
-  });
 
   it("rejects direct management navigation for a current ordinary Forge user", async () => {
-    vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "true");
     humanRole = "user";
     renderRoute("/runners");
     expect(await screen.findByText("Нет доступа")).toBeInTheDocument();
@@ -181,7 +204,6 @@ describe("app router smoke", () => {
   });
 
   it("keeps the session and destination while showing denied application access", async () => {
-    vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "true");
     humanRole = "user";
     humanApplications = [];
     const router = renderRoute("/spaces");
@@ -191,8 +213,7 @@ describe("app router smoke", () => {
     expect(screen.queryByText("forge-api")).not.toBeInTheDocument();
   });
 
-  it("allows management navigation for a current administrator under required policy", async () => {
-    vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "true");
+  it("allows management navigation for a current administrator", async () => {
     renderRoute("/runners");
     await expectText("linux-runner-1");
     expect(screen.queryByText("Нет доступа")).not.toBeInTheDocument();
@@ -211,18 +232,10 @@ function renderRoute(entry: string) {
   installLocalStorage();
   if (entry === "/login") clearSession();
   else {
-    const payload = btoa(
-      JSON.stringify({
-        sub: userId,
-        exp: Math.floor(Date.now() / 1000) + 3600,
-      }),
-    )
-      .replace(/=/g, "")
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_");
+    const expiresAt = Date.now() + 900_000;
     acceptSso(
-      `e30.${payload}.fixture-signature`,
-      Date.now() + 3600_000,
+      browserToken({ issuer: ssoConfig.issuer, subject: userId, role: humanRole, applications: humanApplications, expiresAt }),
+      expiresAt,
       "Fixture",
       userId,
     );
@@ -299,32 +312,6 @@ function mockFetch(
 
   if (method !== "GET") return json({});
 
-  if (path === "/auth/access") {
-    const now = Date.now();
-    return json({
-      schema_version: 1,
-      issuer: ssoConfig.issuer,
-      subject: userId,
-      role: humanRole,
-      applications: humanApplications,
-      revision: 1,
-      enforced: true,
-      observed_at: new Date(now).toISOString(),
-      expires_at: new Date(now + 30000).toISOString(),
-    });
-  }
-
-  if (path === "/space-admission") {
-    if (!admissionAvailable)
-      return Promise.resolve(new Response("unavailable", { status: 503 }));
-    return json({
-      schema_version: 1,
-      enforced: true,
-      remaining_millis: 60000,
-      scope_revision: "a".repeat(64),
-    });
-  }
-
   if (path.startsWith("/delivery-configurations/"))
     return json({ ...project, repository_id: null });
   if (path === "/workspace-spaces")
@@ -380,7 +367,7 @@ function mockFetch(
       ],
     });
   if (path === "/projects") return json([project]);
-  if (path === `/projects/${projectId}/pipelines`) return json([pipeline]);
+  if (path === `/projects/${projectId}/pipelines`) return json({ items: [pipeline], total: 1 });
   if (path === `/pipelines/${pipelineId}`) {
     return json({
       pipeline,
@@ -407,20 +394,19 @@ function mockFetch(
     });
   }
   if (path === `/jobs/${jobId}/attempts`) {
-    return json([
-      {
-        id: attemptId,
-        job_id: jobId,
-        attempt_no: 1,
-        status: "running",
-        trigger: "initial",
-        exit_code: null,
-        error_tail: null,
-        created_at: now,
-        started_at: now,
-        finished_at: null,
-      },
-    ]);
+    const latest = {
+      id: attemptId,
+      job_id: jobId,
+      attempt_no: 1,
+      status: "running",
+      trigger: "initial",
+      exit_code: null,
+      error_tail: null,
+      created_at: now,
+      started_at: now,
+      finished_at: null,
+    };
+    return json({ items: [latest], total: 1, latest, latest_diagnostic: null });
   }
   if (path === `/jobs/${jobId}/attempts/${attemptId}/logs/page`) {
     return json({
@@ -438,25 +424,25 @@ function mockFetch(
     });
   }
   if (path === `/jobs/${jobId}/test-report`) {
-    return json([
-      {
+    const summary = { tests_total: 24, tests_passed: 24, tests_failed: 0, tests_skipped: 0 };
+    return json({
+      items: [{
         id: "test-report-1",
         job_id: jobId,
         suite_name: "unit",
-        tests_total: 24,
-        tests_passed: 24,
-        tests_failed: 0,
-        tests_skipped: 0,
+        ...summary,
         duration_ms: 1200,
         created_at: now,
-      },
-    ]);
+      }],
+      total: 1,
+      summary,
+    });
   }
   if (path === "/repositories") {
     return json([{ id: "repo-1", name: repoName, created_at: now }]);
   }
   if (path === `/repos/${repoName}/refs`) {
-    return json([
+    return json({ items: [
       {
         name: "main",
         kind: "branch",
@@ -469,10 +455,10 @@ function mockFetch(
         sha: "fedcba0987654321",
         target: "refs/heads/feature/route-smoke",
       },
-    ]);
+    ], total: 2 });
   }
   if (path === `/repos/${repoName}/commits`) {
-    return json([
+    return json({ items: [
       {
         sha: "abcdef1234567890abcdef1234567890abcdef12",
         short_sha: "abcdef1",
@@ -481,16 +467,26 @@ function mockFetch(
         message: "Add route smoke",
         date: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/repos/${repoName}/compare`) return json(comparison);
-  if (path === `/repos/${repoName}/pulls/page`) {
-    return json({ items: [pullRequest], total: 1, limit: 20, offset: 0 });
+  if (path === `/repos/${repoName}/compare/files`) {
+    return json({
+      items: [{ path: "src/main.rs", status: "modified", additions: 12, deletions: 3, binary: false }],
+      total: 1,
+    });
+  }
+  if (path === `/repos/${repoName}/pulls`) {
+    return json({ items: [pullRequest], total: 1 });
   }
   if (path === `/repos/${repoName}/pulls/7`) return json(pullRequest);
-  if (path === `/repos/${repoName}/pulls`) return json([pullRequest]);
+  if (path === `/catalog/repositories/${repositoryId}/pulls/7/review-context`) return json(reviewContext);
+  if (
+    path === `/catalog/repositories/${repositoryId}/pulls/7/comments` ||
+    path === `/catalog/repositories/${repositoryId}/pulls/7/checks`
+  ) return json({ items: [], total: 0 });
   if (path === `/repos/${repoName}/tree`) {
-    return json([
+    return json({ items: [
       {
         path: "src/main.rs",
         name: "main.rs",
@@ -498,7 +494,7 @@ function mockFetch(
         size: 42,
         sha: "abcdef1234567890",
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/repos/${repoName}/blob`) {
     return json({
@@ -511,12 +507,12 @@ function mockFetch(
     });
   }
   if (path === `/repos/${repoName}/tags`) {
-    return json([
+    return json({ items: [
       { name: "v0.1.0", sha: "abcdef1234567890", message: "Initial release" },
-    ]);
+    ], total: 1 });
   }
   if (path === `/repos/${repoName}/releases`) {
-    return json([
+    return json({ items: [
       {
         id: "release-1",
         repository_name: repoName,
@@ -527,10 +523,10 @@ function mockFetch(
         created_by: userId,
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === "/runners") {
-    return json([
+    return json({ items: [
       {
         id: "runner-1",
         name: "linux-runner-1",
@@ -539,10 +535,10 @@ function mockFetch(
         last_seen_at: now,
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/projects/${projectId}/secrets`) {
-    return json([
+    return json({ items: [
       {
         id: "secret-1",
         project_id: projectId,
@@ -550,7 +546,7 @@ function mockFetch(
         created_at: now,
         updated_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === "/users") {
     return json([
@@ -576,7 +572,7 @@ function mockFetch(
     ]);
   }
   if (path === `/jobs/${jobId}/artifacts`) {
-    return json([
+    return json({ items: [
       {
         id: "66666666-6666-4666-8666-666666666666",
         job_id: jobId,
@@ -589,10 +585,10 @@ function mockFetch(
         expires_at: "2026-09-30T12:00:00Z",
         purged_at: null,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/projects/${projectId}/environments`) {
-    return json([
+    return json({ items: [
       {
         id: environmentId,
         project_id: projectId,
@@ -603,10 +599,10 @@ function mockFetch(
         required_approvals: 1,
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/environments/${environmentId}/deployments`) {
-    return json([
+    return json({ items: [
       {
         id: "deploy-1",
         environment_id: environmentId,
@@ -620,10 +616,10 @@ function mockFetch(
         required_approvals: 1,
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/projects/${projectId}/schedules`) {
-    return json([
+    return json({ items: [
       {
         id: "schedule-1",
         project_id: projectId,
@@ -635,22 +631,23 @@ function mockFetch(
         last_fire_error: null,
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/projects/${projectId}/webhooks`) {
-    return json([
-      {
+    return json({
+      items: [{
         id: "webhook-1",
         project_id: projectId,
         url: "https://hooks.example.com/ci",
         events: ["pipeline.failed"],
         enabled: true,
         created_at: now,
-      },
-    ]);
+      }],
+      total: 1,
+    });
   }
   if (path === `/projects/${projectId}/outbox-deliveries`) {
-    return json([
+    return json({ items: [
       {
         id: "delivery-1",
         project_id: projectId,
@@ -671,7 +668,7 @@ function mockFetch(
         last_error: "receiver returned 500",
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/projects/${projectId}/notifications`) {
     return json([
@@ -684,7 +681,7 @@ function mockFetch(
     ]);
   }
   if (path === `/projects/${projectId}/notification-events`) {
-    return json([
+    return json({ items: [
       {
         id: "notification-event-1",
         event_id: "event-1",
@@ -700,7 +697,7 @@ function mockFetch(
         last_error: null,
         created_at: now,
       },
-    ]);
+    ], total: 1 });
   }
   if (path === `/projects/${projectId}/reports/summary`) {
     return json({

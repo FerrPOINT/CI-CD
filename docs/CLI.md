@@ -345,9 +345,13 @@ cicd-cli secret set --project <project-id> --key API_KEY --from-file -
 cicd-cli artifact download --id <artifact-id> --output result.zip --overwrite
 ```
 
+`pr checks` и `pr comments` возвращают одну страницу `{items, total}`. Передайте
+`--offset` и `--limit` для перехода по списку. `pr comments --operation-id`
+ищет в том же PR сохранённое замечание текущего автора.
+
 `pipeline wait` по умолчанию опрашивает каждые 2 секунды, до 10 минут. Обе настройки — положительные целые секунды. Каждый HTTP-запрос, включая чтение тела, ограничен минимумом HTTP timeout (`--timeout-seconds` / `CICD_TIMEOUT_SECONDS`, default 60 секунд) и остатка общего ожидания; deadline включает sleep. При истечении HTTP timeout возвращается `TRANSPORT_ERROR`, общего ожидания — `WAIT_TIMEOUT`; при совпадении ограничений приоритет у `WAIT_TIMEOUT`. Оба возвращают код `3`. Timeout не отправляет cancel и не вызывает автоматический повтор неуспешного запроса. Статусы `failed`/`canceled` печатают последний pipeline JSON и возвращают `3`; `success` возвращает `0`. Переходящие queued/running продолжают ожидание; неизвестное состояние считается ошибкой.
 
-`job play` вызывает endpoint запуска manual job. Прежний `job start` сохраняет ручное изменение статуса на running и не заменяет play. `job logs`/`job trace` сохраняют snapshot-семантику; `logs-page` использует `/logs/page`, опциональный attempt и взаимоисключающие `--after/--before`, а также `--limit/--q`. Live streaming не добавлен.
+`job play` запускает manual job. `job start` вручную меняет статус на running. `job logs` и `job trace` читают снимок одной попытки страницами из `/logs/page`. `job logs-page` возвращает одну страницу с опциональной попыткой, фильтром `--q`, размером `--limit` и одним из курсоров `--after` или `--before`.
 
 `--variable KEY=VALUE` повторяется; первое `=` разделяет имя и значение, пустое значение разрешено. При повторе имени используется последнее значение. PR description поддерживает прежний inline `--description` или `--from-file`. Secret input поддерживает прежний `--value` или `--from-file`, включая stdin; значение не выводится в ошибках.
 
@@ -361,8 +365,9 @@ cicd-cli artifact download --id <artifact-id> --output result.zip --overwrite
 | job retry/play/start | POST `/jobs/{id}/retry`, `/start`; прежний status endpoint | attempts/manual, compatibility; workflows |
 | job logs-page | GET `/jobs/{id}/logs/page`, `/jobs/{id}/attempts/{attempt}/logs/page` | after/before/limit/q; workflows |
 | repository list/create/delete | GET/POST `/repositories`; DELETE `/repositories/{name}` | name/visibility; workflows |
-| repository refs/tree/blob/tags/commits/compare | GET `/repos/{repo}/refs`, `/tree`, `/blob`, `/tags`, `/commits`, `/compare` | ref/path, filters/pages; workflows |
-| pr list/get/create/merge/close/reopen | GET `/repos/{repo}/pulls/page`, `/{number}`; POST `/pulls`, `/{number}/action` | branch/title/description/stdin; workflows |
+| repository refs/tags/tree/commits | GET `/repos/{repo}/refs`, `/tags`, `/tree`, `/commits` | Порция `items` и итог `total` по выбранному списку и его фильтрам |
+| repository blob/compare | GET `/repos/{repo}/blob`, `/compare` | Содержимое файла и сравнение ссылок |
+| pr list/get/create/merge/close/reopen | GET `/repos/{repo}/pulls`, `/{number}`; POST `/pulls`, `/{number}/action` | branch/title/description/stdin; workflows |
 | environment → deployment → approve/reject → rollback | существующие `/environments`, `/deployments` и actions | protected environment, approval count/state; cli_real_api и серверные deployment tests |
 | secret set / artifact download | существующие secrets/artifacts endpoints | stdin, credential redaction, atomic/no clobber; workflows |
 

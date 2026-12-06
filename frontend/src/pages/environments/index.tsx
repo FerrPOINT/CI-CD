@@ -2,6 +2,7 @@ import { ContentSection } from "@pdlc/ui/ui";
 import {
   Badge,
   ActionGroup,
+  DescriptionItem,
   ResourceListTitle,
   ResourceListDescription,
   TextLink,
@@ -9,8 +10,7 @@ import {
 } from "@pdlc/ui/ui";
 import {
   Notice,
-  PageNavigation,
-  Checkbox,
+  PaginatedResults,
   Button,
   toast,
   Input,
@@ -18,29 +18,43 @@ import {
   ResourceList,
   ResourceListRow,
   ConfirmDialog,
+  Dialog,
+  DialogContent,
+  DialogTitle,
   SearchInput,
   PageHeader,
   SectionHeader,
+  ErrorState,
+  LoadingState,
+  NamespaceLink as Link,
 } from "@pdlc/ui/ui";
+import { useApplicationAccess } from "@pdlc/ui/auth";
+import { withNamespaceLocation } from "@pdlc/ui/lib";
 import { useState, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router";
 import { ChevronDown, Globe, Plus, RotateCcw, Trash2 } from "lucide-react";
 
 import {
+  useConfirmedDeployment,
   useCreateDeployment,
-  useCreateEnvironment,
   useDeleteEnvironment,
   useDeployments,
   useEnvironments,
   useRecordDeploymentApproval,
   useRollbackDeployment,
+  useSelectedDeployment,
+  useSelectedEnvironment,
 } from "@/api/hooks";
 import type { Deployment, Environment, EnvironmentStatus } from "@/api/types";
 
 import { QueryState } from "@/shared/ui/query-state";
+import { useWorkspace, workspaceDeliveryPath, workspaceKey } from "@/api/workspaces";
+import { projectViewPath, readProjectView } from "@/shared/lib/project-view";
+import { externalUrl } from "@/shared/lib/external-url";
+import { useNamespaceRef } from "@/widgets/namespace-context";
+import { StandForm } from "./stand-form";
 
-const pageSize = 20;
 type StatusFilter = "all" | EnvironmentStatus;
 type DeploymentAction = {
   deployment: Deployment;
@@ -51,26 +65,20 @@ export function EnvironmentsPage() {
   const { t } = useTranslation();
   const { projectId } = useParams();
   const [params, setParams] = useSearchParams();
-  const {
-    data: environments = [],
-    isLoading,
-    error,
-    refetch,
-  } = useEnvironments(projectId);
-  const createEnv = useCreateEnvironment(projectId);
   const deleteEnv = useDeleteEnvironment();
   const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({
-    name: "",
-    url: "",
-    protected: false,
-    required_approvals: 1,
-  });
-  const [formError, setFormError] = useState<string | null>(null);
   const [pendingEnv, setPendingEnv] = useState<Environment | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const selectedEnvId = params.get("environment_id");
+  const [deploymentPage, setDeploymentPage] = useState({
+    environmentId: selectedEnvId,
+    search: "",
+    offset: 0,
+  });
+  const deploymentSearch = deploymentPage.environmentId === selectedEnvId ? deploymentPage.search : "";
+  const deploymentOffset = deploymentPage.environmentId === selectedEnvId ? deploymentPage.offset : 0;
   function setSelectedEnvId(value: string | null) {
+    setDeploymentPage({ environmentId: value, search: "", offset: 0 });
     setParams((current) => {
       const next = new URLSearchParams(current);
       if (value) next.set("environment_id", value);
@@ -81,56 +89,30 @@ export function EnvironmentsPage() {
   }
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<StatusFilter>("all");
-  const [page, setPage] = useState(1);
+  const [offset, setOffset] = useState(0);
 
-  const query = search.trim().toLocaleLowerCase();
-  const filtered = environments.filter(
-    (env) =>
-      (env.purpose !== "workspace_target" || env.id === selectedEnvId) &&
-      (status === "all" || env.status === status) &&
-      (env.name.toLocaleLowerCase().includes(query) ||
-        env.url?.toLocaleLowerCase().includes(query)),
+  const { ref, minHeight, ...environments } = useEnvironments(projectId, {
+    search,
+    status,
+    anchor: offset,
+    fitViewport: true,
+    onOffsetChange: setOffset,
+  });
+  const environmentOnPage = environments.items.find(
+    (env) => env.id === selectedEnvId,
   );
-  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const currentPage = Math.min(page, totalPages);
-  const visiblePage = filtered.slice(
-    (currentPage - 1) * pageSize,
-    currentPage * pageSize,
+  const selectedResult = useSelectedEnvironment(
+    projectId,
+    selectedEnvId,
+    !environmentOnPage,
   );
-  const selectedEnvironment = environments.find(
-    (environment) => environment.id === selectedEnvId,
-  );
+  const selectedOutsidePage =
+    !environmentOnPage && selectedResult.isSuccess ? selectedResult.data : null;
   const visible =
-    selectedEnvironment &&
-    !visiblePage.some((environment) => environment.id === selectedEnvId)
-      ? [selectedEnvironment, ...visiblePage]
-      : visiblePage;
-
-  function createEnvironment(event: React.FormEvent) {
-    event.preventDefault();
-    setFormError(null);
-    createEnv.mutate(
-      {
-        name: form.name.trim(),
-        url: form.url.trim() || undefined,
-        protected: form.protected,
-        required_approvals: form.protected ? form.required_approvals : 0,
-      },
-      {
-        onSuccess: () => {
-          setShowForm(false);
-          setForm({
-            name: "",
-            url: "",
-            protected: false,
-            required_approvals: 1,
-          });
-          toast.success(t("environments.created"));
-        },
-        onError: () => setFormError(t("environments.createFailed")),
-      },
-    );
-  }
+    selectedOutsidePage && !environments.error
+      ? [selectedOutsidePage, ...environments.items]
+      : environments.items;
+  const hasFilters = Boolean(search.trim() || status !== "all");
 
   function deleteEnvironment() {
     if (!pendingEnv) return;
@@ -156,10 +138,7 @@ export function EnvironmentsPage() {
             size="sm"
 
             aria-expanded={showForm}
-            onClick={() => {
-              setShowForm(!showForm);
-              setFormError(null);
-            }}
+            onClick={() => setShowForm(!showForm)}
           >
             <Plus className="h-4 w-4" aria-hidden />
             {t("environments.create")}
@@ -167,295 +146,244 @@ export function EnvironmentsPage() {
         }
       />
 
-      <p className="text-sm text-text-muted">{t("environments.statusContext")}</p>
+      <p className="text-sm text-text-muted">
+        {t("environments.statusContext")}
+      </p>
 
       {showForm && (
         <ContentSection asChild dividers="both">
-          <form
-            onSubmit={createEnvironment}
-            className="grid gap-3 sm:grid-cols-2"
-          >
-            <FormField id="env-name" label={t("environments.name")} required>
-              {(attrs) => (
-                <Input
-                  {...attrs}
-                  value={form.name}
-                  onChange={(event) =>
-                    setForm({ ...form, name: event.target.value })
-                  }
-                />
-              )}
-            </FormField>
-            <FormField id="env-url" label={t("environments.url")}>
-              {(attrs) => (
-                <Input
-                  {...attrs}
-                  type="url"
-                  placeholder="https://app.example.com"
-                  value={form.url}
-                  onChange={(event) =>
-                    setForm({ ...form, url: event.target.value })
-                  }
-                />
-              )}
-            </FormField>
-            <Checkbox
-              checked={form.protected}
-              onCheckedChange={(checked) =>
-                setForm({ ...form, protected: checked === true })
-              }
-            >
-              {t("environments.protected")}
-            </Checkbox>
-            {form.protected && (
-              <FormField
-                id="env-required-approvals"
-                label={t("environments.requiredApprovals")}
-                required
-              >
-                {(attrs) => (
-                  <Input
-                    {...attrs}
-                    type="number"
-                    min={1}
-                    max={10}
-                    value={form.required_approvals}
-                    onChange={(event) =>
-                      setForm({
-                        ...form,
-                        required_approvals: Number(event.target.value) || 1,
-                      })
-                    }
-                  />
-                )}
-              </FormField>
-            )}
-            {formError && (
-              <Notice role="alert" tone="danger" appearance="inline">
-                {formError}
-              </Notice>
-            )}
-            <ActionGroup align="start" className="sm:col-span-2">
-              <Button type="submit" disabled={createEnv.isPending}>
-                {t("environments.create")}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setShowForm(false);
-                  setFormError(null);
-                }}
-              >
-                {t("common.cancel")}
-              </Button>
-            </ActionGroup>
-          </form>
+          <StandForm configurationId={projectId} onCancel={() => setShowForm(false)}
+            onSaved={() => { setShowForm(false); toast.success(t("environments.created")); }} />
         </ContentSection>
       )}
 
-      <QueryState
-        data={environments}
-        isLoading={isLoading}
-        error={error}
-        errorMessage={t("environments.loadFailed")}
-        isEmpty={(list) => list.length === 0}
-        empty={{ title: t("environments.empty") }}
-        onRetry={() => void refetch()}
-      >
-        {() => (
-          <section aria-label={t("environments.title")} className="space-y-3">
-            <div className="flex flex-wrap gap-2">
-              <div className="min-w-0 flex-1 sm:max-w-xl">
-                <SearchInput
-                  aria-label={t("environments.search")}
-                  placeholder={t("environments.search")}
-                  value={search}
-                  onChange={(event) => {
-                    setSearch(event.target.value);
-                    setPage(1);
-                  }}
-                />
-              </div>
-              <Select
-                aria-label={t("environments.statusFilter")}
-                className="w-auto"
-                value={status}
-                onValueChange={(nextValue) => {
-                  setStatus(nextValue as StatusFilter);
-                  setPage(1);
-                }}
-                options={[
-                  { value: "all", label: String(t("environments.all")) },
-                  {
-                    value: "available",
-                    label: String(t("environments.statusAvailable")),
-                  },
-                  {
-                    value: "stopped",
-                    label: String(t("environments.statusStopped")),
-                  },
-                  {
-                    value: "degraded",
-                    label: String(t("environments.statusDegraded")),
-                  },
-                ]}
-              />
-            </div>
-            <p className="text-xs text-text-muted">
-              {t("environments.shown", {
-                count: visible.length,
-                total: filtered.length,
-              })}
-            </p>
-            {filtered.length === 0 ? (
-              <Notice tone="neutral" appearance="inline" role="status">
-                {t("environments.noMatches")}
-              </Notice>
-            ) : (
-              <ResourceList asChild>
-                <ul>
-                  {visible.map((env) => {
-                    const expanded = selectedEnvId === env.id;
-                    const safeUrl = externalUrl(env.url);
-                    return (
-                      <ResourceListRow asChild key={env.id}>
-                        <li className="min-w-0">
-                          <div className="flex min-w-0 items-start gap-2">
-                            <Globe
-                              className="mt-1 h-4 w-4 shrink-0 text-accent"
-                              aria-hidden
-                            />
-                            <div className="min-w-0 flex-1">
-                              <ResourceListTitle asChild className="break-all">
-                                <p>{env.name}</p>
-                              </ResourceListTitle>
-                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-secondary">
-                                <Badge
-                                  appearance="dot"
-                                  tone={
-                                    env.status === "available"
-                                      ? "success"
-                                      : env.status === "degraded"
-                                        ? "warning"
-                                        : "muted"
-                                  }
-                                >
-                                  {t(
-                                    "environments.status" +
-                                      capitalize(env.status),
-                                  )}
-                                </Badge>
-                                {env.protected && (
-                                  <span>
-                                    {t("environments.protected")} ·{" "}
-                                    {env.required_approvals}
-                                  </span>
-                                )}
-                              </div>
-                              {env.url &&
-                                (safeUrl ? (
-                                  <TextLink
-                                    href={safeUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="block w-fit max-w-full truncate text-xs"
-                                    title={env.url}
+      <section aria-label={t("environments.title")} className="space-y-3">
+        <div className="flex flex-wrap gap-2">
+          <div className="min-w-0 flex-1 sm:max-w-xl">
+            <SearchInput
+              aria-label={t("environments.search")}
+              placeholder={t("environments.search")}
+              value={search}
+              maxLength={200}
+              onChange={(event) => {
+                setSearch(event.target.value);
+                setOffset(0);
+              }}
+            />
+          </div>
+          <Select
+            aria-label={t("environments.statusFilter")}
+            className="w-auto"
+            value={status}
+            onValueChange={(nextValue) => {
+              setStatus(nextValue as StatusFilter);
+              setOffset(0);
+            }}
+            options={[
+              { value: "all", label: String(t("environments.all")) },
+              {
+                value: "available",
+                label: String(t("environments.statusAvailable")),
+              },
+              {
+                value: "stopped",
+                label: String(t("environments.statusStopped")),
+              },
+              {
+                value: "degraded",
+                label: String(t("environments.statusDegraded")),
+              },
+            ]}
+          />
+        </div>
+        <PaginatedResults ref={ref} height={minHeight}
+          navigation={environments.first && environments.total > environments.size ? {
+            ...environments.navigation,
+            label: t("environments.pages"),
+            previousLabel: t("environments.previous"),
+            nextLabel: t("environments.next"),
+          } : undefined}>
+            <QueryState
+              data={environments.first}
+              isLoading={environments.pending}
+              error={environments.error}
+              errorMessage={t("environments.loadFailed")}
+              isEmpty={(page) =>
+                !hasFilters &&
+                !visible.length &&
+                page.items.length === 0 &&
+                environments.offset === 0
+              }
+              empty={{ title: t("environments.empty") }}
+              onRetry={environments.retry}
+            >
+              {() => (
+                <>
+                  <p className="text-xs text-text-muted">
+                    {t("environments.shown", {
+                      count: visible.length,
+                    })}
+                  </p>
+                  {visible.length === 0 ? (
+                    <Notice tone="neutral" appearance="inline" role="status">
+                      {t("environments.noMatches")}
+                    </Notice>
+                  ) : (
+                    <ResourceList asChild>
+                      <ul data-page-rows>
+                        {visible.map((env) => {
+                          const expanded = selectedEnvId === env.id;
+                          const safeUrl = externalUrl(env.url);
+                          return (
+                            <ResourceListRow asChild key={env.id}>
+                              <li className="min-w-0">
+                                <div data-page-row-size className="flex min-w-0 items-start gap-2">
+                                  <Globe
+                                    className="mt-1 h-4 w-4 shrink-0 text-accent"
+                                    aria-hidden
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <ResourceListTitle
+                                      asChild
+                                      className="break-all"
+                                    >
+                                      <p>{env.name}</p>
+                                    </ResourceListTitle>
+                                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-secondary">
+                                      <Badge
+                                        appearance="dot"
+                                        tone={
+                                          env.status === "available"
+                                            ? "success"
+                                            : env.status === "degraded"
+                                              ? "warning"
+                                              : "muted"
+                                        }
+                                      >
+                                        {t(
+                                          "environments.status" +
+                                            capitalize(env.status),
+                                        )}
+                                      </Badge>
+                                      {env.protected && (
+                                        <span>
+                                          {t("environments.protected")} ·{" "}
+                                          {env.required_approvals}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {env.url &&
+                                      (safeUrl ? (
+                                        <TextLink
+                                          href={safeUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="block w-fit max-w-full truncate text-xs"
+                                          title={env.url}
+                                        >
+                                          {env.url}
+                                        </TextLink>
+                                      ) : (
+                                        <ResourceListDescription
+                                          asChild
+                                          className="block max-w-full truncate"
+                                        >
+                                          <span title={env.url}>{env.url}</span>
+                                        </ResourceListDescription>
+                                      ))}
+                                  </div>
+                                  <Button
+                                    variant="ghost"
+                                    type="button"
+                                    aria-label={t("environments.deploymentsFor", {
+                                      name: env.name,
+                                    })}
+                                    title={t("environments.deploymentsFor", {
+                                      name: env.name,
+                                    })}
+                                    aria-expanded={expanded}
+                                    aria-controls={`deployments-${env.id}`}
+                                    size="icon"
+                                    className="shrink-0"
+                                    onClick={() =>
+                                      setSelectedEnvId(expanded ? null : env.id)
+                                    }
                                   >
-                                    {env.url}
-                                  </TextLink>
-                                ) : (
-                                  <ResourceListDescription
+                                    <ChevronDown
+                                      className={`h-4 w-4 transition-transform ${expanded ? "rotate-180" : ""}`}
+                                      aria-hidden
+                                    />
+                                  </Button>
+                                  <Button
+                                    size="icon"
+                                    variant="destructive-outline"
+                                    type="button"
+                                    aria-label={t("environments.deleteFor", {
+                                      name: env.name,
+                                    })}
+                                    title={t("environments.deleteFor", {
+                                      name: env.name,
+                                    })}
+                                    className="shrink-0"
+                                    onClick={() => {
+                                      setPendingEnv(env);
+                                      setDeleteError(null);
+                                    }}
+                                  >
+                                    <Trash2 className="h-4 w-4" aria-hidden />
+                                  </Button>
+                                </div>
+                                {expanded && (
+                                  <ContentSection
                                     asChild
-                                    className="block max-w-full truncate"
+                                    dividers="start"
+                                    density="compact"
                                   >
-                                    <span title={env.url}>{env.url}</span>
-                                  </ResourceListDescription>
-                                ))}
-                            </div>
-                            <Button
-                              variant="ghost"
-                              type="button"
-                              aria-label={t("environments.deploymentsFor", {
-                                name: env.name,
-                              })}
-                              title={t("environments.deploymentsFor", {
-                                name: env.name,
-                              })}
-                              aria-expanded={expanded}
-                              aria-controls={`deployments-${env.id}`}
-                              size="icon"
-                              className="shrink-0"
-                              onClick={() =>
-                                setSelectedEnvId(expanded ? null : env.id)
-                              }
-                            >
-                              <ChevronDown
-                                className={`h-4 w-4 transition-transform ${expanded ? "rotate-180" : ""}`}
-                                aria-hidden
-                              />
-                            </Button>
-                            <Button
-                              size="icon"
-                              variant="destructive-outline"
-                              type="button"
-                              aria-label={t("environments.deleteFor", {
-                                name: env.name,
-                              })}
-                              title={t("environments.deleteFor", {
-                                name: env.name,
-                              })}
-                              className="shrink-0"
-                              onClick={() => {
-                                setPendingEnv(env);
-                                setDeleteError(null);
-                              }}
-                            >
-                              <Trash2 className="h-4 w-4" aria-hidden />
-                            </Button>
-                          </div>
-                          {expanded && (
-                            <ContentSection
-                              asChild
-                              dividers="start"
-                              density="compact"
-                            >
-                              <div
-                                id={`deployments-${env.id}`}
-                                className="ml-6 mt-3"
-                              >
-                                <DeploymentsSection environmentId={env.id} acceptsPublication={
-                                  env.purpose === "stand" && !!Object.keys(env.kubernetes_target?.publication_images ?? {}).length
-                                } />
-                              </div>
-                            </ContentSection>
-                          )}
-                        </li>
-                      </ResourceListRow>
-                    );
-                  })}
-                </ul>
-              </ResourceList>
-            )}
-            {filtered.length > pageSize && (
-              <PageNavigation
-                label={t("environments.pages")}
-                page={currentPage}
-                pageCount={totalPages}
-                previousLabel={t("environments.previous")}
-                nextLabel={t("environments.next")}
-                onPageChange={setPage}
-              />
-            )}
-          </section>
-        )}
-      </QueryState>
+                                    <div
+                                      id={`deployments-${env.id}`}
+                                      className="ml-6 mt-3"
+                                    >
+                                      <DeploymentsSection
+                                        environmentId={env.id}
+                                        search={deploymentSearch}
+                                        offset={deploymentOffset}
+                                        onPageChange={(search, offset) =>
+                                          setDeploymentPage({ environmentId: env.id, search, offset })
+                                        }
+                                        acceptsPublication={
+                                          env.purpose === "stand" &&
+                                          !!Object.keys(
+                                            env.kubernetes_target
+                                              ?.publication_images ?? {},
+                                          ).length
+                                        }
+                                      />
+                                    </div>
+                                  </ContentSection>
+                                )}
+                              </li>
+                            </ResourceListRow>
+                          );
+                        })}
+                      </ul>
+                    </ResourceList>
+                  )}
+                </>
+              )}
+            </QueryState>
+        </PaginatedResults>
+      </section>
 
-      {!isLoading && !error && selectedEnvId && !selectedEnvironment && (
-        <Notice role="alert" tone="danger" appearance="inline">
-          Указанное окружение недоступно в этой CI-конфигурации.
-        </Notice>
-      )}
+      {!environments.pending &&
+        !environments.error &&
+        selectedEnvId &&
+        !environmentOnPage &&
+        (selectedResult.isError ||
+          (selectedResult.isSuccess && !selectedOutsidePage)) && (
+          <Notice role="alert" tone="danger" appearance="inline">
+            Указанное окружение недоступно в этой CI-конфигурации.
+          </Notice>
+        )}
       <ConfirmDialog
         open={pendingEnv !== null}
         title={
@@ -480,17 +408,107 @@ export function EnvironmentsPage() {
   );
 }
 
-function DeploymentsSection({ environmentId, acceptsPublication }: { environmentId: string; acceptsPublication: boolean }) {
+export function EnvironmentStandPage() {
+  const { t } = useTranslation();
+  const { projectId, environmentId } = useParams();
+  const [params] = useSearchParams();
+  const { ref, malformed } = useNamespaceRef();
+  const access = useApplicationAccess();
+  const [editing, setEditing] = useState(false);
+  const [page, setPage] = useState({ search: "", offset: 0 });
+  const view = readProjectView(params.toString(), ref ? workspaceKey(ref) : undefined);
+  const workspace = useWorkspace(view.ok && !malformed ? ref : null, view.ok ? view.project : null);
+  const canManage = access?.permits([], true) === true && (!ref || workspace.data?.state === "active");
+  const environment = useSelectedEnvironment(projectId, environmentId ?? null, view.ok && !malformed);
+  if (!view.ok || malformed)
+    return <ErrorState message="Некорректная ссылка на стенд." />;
+  const returnFilters: Record<string, string> = {};
+  for (const key of ["repository_id", "offset"]) {
+    const value = params.get(key);
+    if (value) returnFilters[key] = value;
+  }
+  const back = withNamespaceLocation(
+    projectViewPath(
+      ref ? workspaceDeliveryPath(ref, "stands", returnFilters) : `/delivery-configs/${projectId}/environments`,
+      params.toString(),
+      view.project,
+    ),
+    ref,
+  );
+  const stand = environment.data;
+  const target = stand?.kubernetes_target;
+  const url = externalUrl(stand?.url ?? null);
+  return (
+    <div className="min-w-0 space-y-4">
+      <TextLink asChild><Link to={back}>К списку стендов</Link></TextLink>
+      {environment.isPending ? <LoadingState message="Загружаем стенд…" />
+        : environment.isError || !stand || stand.purpose !== "stand" ? (
+          <ErrorState message="Стенд недоступен." onRetry={environment.isError ? () => void environment.refetch() : undefined} />
+        ) : (
+          <>
+            <PageHeader title={`Стенд ${stand.name}`} actions={canManage && (
+              <Button size="sm" variant="outline" onClick={() => setEditing(true)}>Настройки стенда</Button>
+            )} />
+            {canManage && (
+              <Dialog open={editing} onOpenChange={setEditing}>
+                <DialogContent>
+                  <DialogTitle>Настройки стенда</DialogTitle>
+                  <StandForm configurationId={projectId} stand={stand} onCancel={() => setEditing(false)}
+                    onSaved={() => { setEditing(false); toast.success("Настройки стенда сохранены"); }} />
+                </DialogContent>
+              </Dialog>
+            )}
+            <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_repeat(3,minmax(0,1fr))]">
+              <DescriptionItem label="Адрес">
+                {url ? (
+                  <TextLink href={url} target="_blank" rel="noopener noreferrer" className="[overflow-wrap:anywhere]">
+                    {stand.url}
+                  </TextLink>
+                ) : stand.url || "Не указан"}
+              </DescriptionItem>
+              <DescriptionItem label="Состояние по настройкам">
+                <Badge appearance="dot" tone={stand.status === "available" ? "success" : stand.status === "degraded" ? "warning" : "muted"}>
+                  {t("environments.status" + capitalize(stand.status))}
+                </Badge>
+              </DescriptionItem>
+              <DescriptionItem label="Подтверждения выкладки">
+                {stand.protected ? stand.required_approvals : "Не требуются"}
+              </DescriptionItem>
+              {target && <DescriptionItem label="Размещение" technical>{target.cluster} / {target.namespace}</DescriptionItem>}
+            </dl>
+            <DeploymentsSection
+              environmentId={stand.id}
+              acceptsPublication={!!Object.keys(target?.publication_images ?? {}).length}
+              canManage={canManage}
+              search={page.search}
+              offset={page.offset}
+              onPageChange={(search, offset) => setPage({ search, offset })}
+            />
+          </>
+        )}
+    </div>
+  );
+}
+
+function DeploymentsSection({
+  environmentId,
+  acceptsPublication,
+  canManage = true,
+  search,
+  offset,
+  onPageChange,
+}: {
+  environmentId: string;
+  acceptsPublication: boolean;
+  canManage?: boolean;
+  search: string;
+  offset: number;
+  onPageChange: (search: string, offset: number) => void;
+}) {
   const { t } = useTranslation();
   const [params] = useSearchParams();
   const requestedDeployment = params.get("deployment_id");
   const selectedRowRef = useRef<HTMLLIElement>(null);
-  const {
-    data: deployments = [],
-    isLoading,
-    error,
-    refetch,
-  } = useDeployments(environmentId);
   const createDep = useCreateDeployment(environmentId);
   const recordApproval = useRecordDeploymentApproval(environmentId);
   const rollbackDeployment = useRollbackDeployment(environmentId);
@@ -499,30 +517,28 @@ function DeploymentsSection({ environmentId, acceptsPublication }: { environment
   const [formError, setFormError] = useState<string | null>(null);
   const [action, setAction] = useState<DeploymentAction | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
-  const [page, setPage] = useState(1);
-  const confirmedRelease = deployments.find((item) =>
-    item.status === "success" && item.runtime_receipt?.phase === "deployed" && item.runtime_receipt.receipt,
+  const { ref, minHeight, ...deployments } = useDeployments(environmentId, {
+    search,
+    anchor: offset,
+    onOffsetChange: (next) => onPageChange(search, next),
+  });
+  const confirmed = useConfirmedDeployment(environmentId);
+  const confirmedRelease = confirmed.isSuccess ? confirmed.data : null;
+  const deploymentOnPage = deployments.items.find(
+    (item) => item.id === requestedDeployment,
   );
-  const filtered = deployments.filter((deployment) =>
-    deployment.git_ref
-      .toLocaleLowerCase()
-      .includes(search.trim().toLocaleLowerCase()),
+  const selectedResult = useSelectedDeployment(
+    environmentId,
+    requestedDeployment,
+    !deploymentOnPage,
   );
-  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const currentPage = Math.min(page, totalPages);
-  const visiblePage = filtered.slice(
-    (currentPage - 1) * pageSize,
-    currentPage * pageSize,
-  );
-  const selectedDeployment = deployments.find(
-    (deployment) => deployment.id === requestedDeployment,
-  );
+  const selectedOutsidePage =
+    !deploymentOnPage && selectedResult.isSuccess ? selectedResult.data : null;
   const visible =
-    selectedDeployment &&
-    !visiblePage.some((deployment) => deployment.id === requestedDeployment)
-      ? [selectedDeployment, ...visiblePage]
-      : visiblePage;
+    selectedOutsidePage && !deployments.error
+      ? [selectedOutsidePage, ...deployments.items]
+      : deployments.items;
+  const selectedDeployment = deploymentOnPage ?? selectedOutsidePage;
   const selectedId = selectedDeployment?.id;
   useEffect(() => {
     if (selectedId) {
@@ -539,7 +555,9 @@ function DeploymentsSection({ environmentId, acceptsPublication }: { environment
     createDep.mutate(
       {
         git_ref: gitRef.trim(),
-        ...(acceptsPublication && sourcePipeline.trim() ? { source_pipeline_id: sourcePipeline.trim() } : {}),
+        ...(acceptsPublication && sourcePipeline.trim()
+          ? { source_pipeline_id: sourcePipeline.trim() }
+          : {}),
       },
       {
         onSuccess: () => {
@@ -584,17 +602,20 @@ function DeploymentsSection({ environmentId, acceptsPublication }: { environment
       className="min-w-0 space-y-3"
     >
       <SectionHeader title={t("environments.deployments")} />
-      {confirmedRelease?.runtime_receipt?.receipt && (
+      {confirmed.isSuccess && (
         <p className="break-all text-sm text-text-muted">
-          Последняя подтверждённая версия {confirmedRelease.runtime_receipt.receipt.sourceCommit}
+          {confirmedRelease?.runtime_receipt?.receipt ? (
+            <>Последняя подтверждённая версия <code>{confirmedRelease.runtime_receipt.receipt.sourceCommit}</code></>
+          ) : "Подтверждённой версии пока нет."}
         </p>
       )}
-      {!isLoading && !error && requestedDeployment && !selectedDeployment && (
-        <Notice role="alert" tone="danger" appearance="inline">
-          Указанный деплой не найден в выбранном окружении.
-        </Notice>
-      )}
-      <form
+      {!deployments.pending && !deployments.error && requestedDeployment && !selectedDeployment &&
+        (selectedResult.isError || selectedResult.isSuccess) && (
+          <Notice role="alert" tone="danger" appearance="inline">
+            Указанный деплой не найден в выбранном окружении.
+          </Notice>
+        )}
+      {canManage && <form
         onSubmit={createDeployment}
         className="flex flex-wrap items-end gap-2"
       >
@@ -615,8 +636,17 @@ function DeploymentsSection({ environmentId, acceptsPublication }: { environment
           </FormField>
         </div>
         {acceptsPublication && (
-          <FormField id={`source-pipeline-${environmentId}`} label="ID pipeline сборки">
-            {(attrs) => <Input {...attrs} value={sourcePipeline} onChange={(event) => setSourcePipeline(event.target.value)} />}
+          <FormField
+            id={`source-pipeline-${environmentId}`}
+            label="ID pipeline сборки"
+          >
+            {(attrs) => (
+              <Input
+                {...attrs}
+                value={sourcePipeline}
+                onChange={(event) => setSourcePipeline(event.target.value)}
+              />
+            )}
           </FormField>
         )}
         <Button
@@ -627,176 +657,185 @@ function DeploymentsSection({ environmentId, acceptsPublication }: { environment
         >
           {t("deployments.create")}
         </Button>
-      </form>
+      </form>}
       {formError && (
         <Notice role="alert" tone="danger" appearance="inline">
           {formError}
         </Notice>
       )}
-      <QueryState
-        data={deployments}
-        isLoading={isLoading}
-        error={error}
-        errorMessage={t("deployments.loadFailed")}
-        isEmpty={(list) => list.length === 0}
-        empty={{ title: t("deployments.empty") }}
-        onRetry={() => void refetch()}
-      >
-        {() => (
-          <div className="space-y-2">
-            {deployments.length > pageSize && (
-              <SearchInput
-                aria-label={t("deployments.search")}
-                placeholder={t("deployments.search")}
-                containerClassName="sm:max-w-xs"
-                value={search}
-                onChange={(event) => {
-                  setSearch(event.target.value);
-                  setPage(1);
-                }}
-              />
-            )}
-            {filtered.length === 0 ? (
-              <Notice role="status" tone="neutral" appearance="inline">
-                {t("deployments.noMatches")}
-              </Notice>
-            ) : (
-              <ResourceList asChild>
-                <ul>
-                  {visible.map((deployment) => (
-                    <ResourceListRow
-                      asChild
-                      key={deployment.id}
-                      highlighted={deployment.id === selectedId}
-                    >
-                      <li
-                        ref={
-                          deployment.id === selectedId
-                            ? selectedRowRef
-                            : undefined
-                        }
-                        tabIndex={deployment.id === selectedId ? -1 : undefined}
-                        aria-current={
-                          deployment.id === selectedId ? "true" : undefined
-                        }
-                        className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs"
-                      >
-                        <div className="min-w-0 flex-1 basis-40">
-                          <ResourceListTitle asChild>
-                            <p>
-                              Деплой #{deployment.id.slice(0, 8)}
-                              {deployment.id === selectedId ? " · Выбран" : ""}
-                            </p>
-                          </ResourceListTitle>
-                          <ResourceListTitle asChild technical>
-                            <p className="break-all">{deployment.git_ref}</p>
-                          </ResourceListTitle>
-                          <ResourceListDescription asChild>
-                            <p>
-                              {t(
-                                "deployments.status" +
-                                  capitalize(deployment.status),
-                              )}{" "}
-                              · {approvalLabel(deployment, t)}
-                            </p>
-                          </ResourceListDescription>
-                          <ResourceListDescription asChild>
-                            <p>
-                              <time
-                                dateTime={deployment.created_at}
-                                title={new Date(
-                                  deployment.created_at,
-                                ).toLocaleString()}
-                              >
-                                {formatDate(deployment.created_at)}
-                              </time>{" "}
-                              ·{" "}
-                              <span
-                                title={
-                                  deployment.rollback_of_id ??
-                                  deployment.pipeline_id ??
-                                  undefined
-                                }
-                              >
-                                {traceLabel(deployment, t)}
-                              </span>
-                            </p>
-                          </ResourceListDescription>
-                        </div>
-                        <ActionGroup align="start">
-                          {deployment.approval_required &&
-                            deployment.approval_state === "pending" && (
-                              <>
+      <SearchInput
+        aria-label={t("deployments.search")}
+        placeholder={t("deployments.search")}
+        containerClassName="sm:max-w-xs"
+        value={search}
+        maxLength={200}
+        onChange={(event) => onPageChange(event.target.value, 0)}
+      />
+      <PaginatedResults ref={ref} height={minHeight}
+        navigation={deployments.first && deployments.total > deployments.size ? {
+          ...deployments.navigation,
+          label: t("deployments.pages"),
+          previousLabel: t("deployments.previous"),
+          nextLabel: t("deployments.next"),
+        } : undefined}>
+          <QueryState
+            data={deployments.first}
+            isLoading={deployments.pending}
+            error={deployments.error}
+            errorMessage={t("deployments.loadFailed")}
+            isEmpty={(page) =>
+              !search.trim() &&
+              !visible.length &&
+              page.items.length === 0 &&
+              deployments.offset === 0
+            }
+            empty={{ title: t("deployments.empty") }}
+            onRetry={deployments.retry}
+          >
+            {() => (
+              <>
+                {visible.length === 0 ? (
+                  <Notice role="status" tone="neutral" appearance="inline">
+                    {t("deployments.noMatches")}
+                  </Notice>
+                ) : (
+                  <ResourceList asChild>
+                    <ul data-page-rows>
+                      {visible.map((deployment) => (
+                        <ResourceListRow
+                          asChild
+                          key={deployment.id}
+                          highlighted={deployment.id === selectedId}
+                        >
+                          <li
+                            ref={
+                              deployment.id === selectedId
+                                ? selectedRowRef
+                                : undefined
+                            }
+                            tabIndex={
+                              deployment.id === selectedId ? -1 : undefined
+                            }
+                            aria-current={
+                              deployment.id === selectedId ? "true" : undefined
+                            }
+                            className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs"
+                          >
+                            <div className="min-w-0 flex-1 basis-40">
+                              <ResourceListTitle asChild>
+                                <p>
+                                  Деплой #{deployment.id.slice(0, 8)}
+                                  {deployment.id === selectedId
+                                    ? " · Выбран"
+                                    : ""}
+                                </p>
+                              </ResourceListTitle>
+                              <ResourceListTitle asChild technical>
+                                <p className="break-all">{deployment.git_ref}</p>
+                              </ResourceListTitle>
+                              <ResourceListDescription asChild>
+                                <p>
+                                  {t(
+                                    "deployments.status" +
+                                      capitalize(deployment.status),
+                                  )}{" "}
+                                  · {approvalLabel(deployment, t)}
+                                </p>
+                              </ResourceListDescription>
+                              <ResourceListDescription asChild>
+                                <p>
+                                  <time
+                                    dateTime={deployment.created_at}
+                                    title={new Date(
+                                      deployment.created_at,
+                                    ).toLocaleString()}
+                                  >
+                                    {formatDate(deployment.created_at)}
+                                  </time>{" "}
+                                  ·{" "}
+                                  <span
+                                    title={
+                                      deployment.rollback_of_id ??
+                                      deployment.pipeline_id ??
+                                      undefined
+                                    }
+                                  >
+                                    {traceLabel(deployment, t)}
+                                  </span>
+                                </p>
+                              </ResourceListDescription>
+                            </div>
+                            {canManage && <ActionGroup align="start">
+                              {deployment.approval_required &&
+                                deployment.approval_state === "pending" && (
+                                  <>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      aria-label={t("deployments.approveFor", {
+                                        ref: deployment.git_ref,
+                                      })}
+
+                                      onClick={() => {
+                                        setAction({
+                                          deployment,
+                                          kind: "approved",
+                                        });
+                                        setActionError(null);
+                                      }}
+                                    >
+                                      {t("deployments.approve")}
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      aria-label={t("deployments.rejectFor", {
+                                        ref: deployment.git_ref,
+                                      })}
+
+                                      onClick={() => {
+                                        setAction({
+                                          deployment,
+                                          kind: "rejected",
+                                        });
+                                        setActionError(null);
+                                      }}
+                                    >
+                                      {t("deployments.reject")}
+                                    </Button>
+                                  </>
+                                )}
+                              {deployment.status === "success" && (
                                 <Button
                                   type="button"
                                   size="sm"
                                   variant="outline"
-                                  aria-label={t("deployments.approveFor", {
+                                  aria-label={t("deployments.rollbackFor", {
                                     ref: deployment.git_ref,
                                   })}
 
                                   onClick={() => {
-                                    setAction({ deployment, kind: "approved" });
+                                    setAction({ deployment, kind: "rollback" });
                                     setActionError(null);
                                   }}
                                 >
-                                  {t("deployments.approve")}
+                                  <RotateCcw className="h-4 w-4" aria-hidden />
+                                  {t("deployments.rollback")}
                                 </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  aria-label={t("deployments.rejectFor", {
-                                    ref: deployment.git_ref,
-                                  })}
-
-                                  onClick={() => {
-                                    setAction({ deployment, kind: "rejected" });
-                                    setActionError(null);
-                                  }}
-                                >
-                                  {t("deployments.reject")}
-                                </Button>
-                              </>
-                            )}
-                          {deployment.status === "success" && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              aria-label={t("deployments.rollbackFor", {
-                                ref: deployment.git_ref,
-                              })}
-
-                              onClick={() => {
-                                setAction({ deployment, kind: "rollback" });
-                                setActionError(null);
-                              }}
-                            >
-                              <RotateCcw className="h-4 w-4" aria-hidden />
-                              {t("deployments.rollback")}
-                            </Button>
-                          )}
-                        </ActionGroup>
-                      </li>
-                    </ResourceListRow>
-                  ))}
-                </ul>
-              </ResourceList>
+                              )}
+                            </ActionGroup>}
+                          </li>
+                        </ResourceListRow>
+                      ))}
+                    </ul>
+                  </ResourceList>
+                )}
+              </>
             )}
-            {filtered.length > pageSize && (
-              <PageNavigation
-                label={t("deployments.pages")}
-                page={currentPage}
-                pageCount={totalPages}
-                previousLabel={t("deployments.previous")}
-                nextLabel={t("deployments.next")}
-                onPageChange={setPage}
-              />
-            )}
-          </div>
-        )}
-      </QueryState>
+          </QueryState>
+      </PaginatedResults>
       <ConfirmDialog
         open={action !== null}
         title={
@@ -839,18 +878,6 @@ function DeploymentsSection({ environmentId, acceptsPublication }: { environment
       />
     </section>
   );
-}
-
-function externalUrl(value: string | null): string | null {
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" || url.protocol === "http:"
-      ? url.href
-      : null;
-  } catch {
-    return null;
-  }
 }
 
 function capitalize(value: string): string {

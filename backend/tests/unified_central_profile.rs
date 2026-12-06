@@ -29,7 +29,7 @@ struct Profile {
 const OWNER_READER_TOKEN: &str = "forge-current-owner-reader-fixture";
 
 fn application_access(issuer: String, subject: Uuid, role: HumanRole) -> ApplicationAccessV1 {
-    let observed_at = chrono::Utc::now();
+    let observed_at = time::OffsetDateTime::now_utc();
     ApplicationAccessV1 {
         schema_version: 1,
         issuer,
@@ -39,7 +39,7 @@ fn application_access(issuer: String, subject: Uuid, role: HumanRole) -> Applica
         revision: 1,
         enforced: true,
         observed_at,
-        expires_at: observed_at + chrono::Duration::seconds(60),
+        expires_at: observed_at + time::Duration::seconds(60),
     }
 }
 

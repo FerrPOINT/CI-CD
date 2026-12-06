@@ -219,7 +219,7 @@ impl Fixture {
         timeout(Duration::from_secs(150),async {
             loop {
                 let row: Option<(Uuid,Uuid,i64)>=sqlx::query_as(
-                    "SELECT l.id,l.attempt_id,l.generation FROM job_leases l JOIN execution_attempts a ON a.id=l.attempt_id JOIN jobs j ON j.id=l.job_id WHERE l.job_id=$1 AND (($3::uuid IS NULL AND l.runner_id IS NULL AND l.runner_name='embedded') OR ($3::uuid IS NOT NULL AND l.runner_id=$3 AND l.completion_received_at IS NOT NULL)) AND l.generation=(SELECT max(generation) FROM job_leases WHERE job_id=$1) AND l.completed_at IS NOT NULL AND l.lease_status IN ('completed','canceled') AND l.terminal_status=$2 AND a.status=$2 AND a.finished_at IS NOT NULL AND j.status=$2")
+                    "SELECT l.id,l.attempt_id,l.generation FROM job_leases l JOIN execution_attempts a ON a.id=l.attempt_id JOIN jobs j ON j.id=l.job_id WHERE l.job_id=$1 AND (($3::uuid IS NULL AND l.runner_id IS NULL AND l.runner_name='embedded') OR ($3::uuid IS NOT NULL AND l.runner_id=$3)) AND l.generation=(SELECT max(generation) FROM job_leases WHERE job_id=$1) AND l.completed_at IS NOT NULL AND l.completion_received_at IS NOT NULL AND l.lease_status IN ('completed','canceled') AND l.terminal_status=$2 AND a.status=$2 AND a.finished_at IS NOT NULL AND j.status=$2")
                     .bind(job).bind(expected).bind(*self.runner_id.lock().await).fetch_optional(&self.pool).await?;
                 if let Some((lease,attempt,generation))=row {
                     let root=Path::new("/workspaces");
@@ -780,7 +780,7 @@ async fn exercise(f: Arc<Fixture>) -> Result<Value> {
             "source pin/plan mismatch"
         );
         let job: Uuid = serde_json::from_value(created["stages"][0]["jobs"][0]["id"].clone())?;
-        if branch == "cancel" {
+        let neighbor = if branch == "cancel" {
             timeout(Duration::from_secs(90),async {
                 loop {
                     let lease: Option<(Uuid,Uuid,i64)>=sqlx::query_as("SELECT attempt_id,id,generation FROM job_leases WHERE job_id=$1 ORDER BY generation DESC LIMIT 1").bind(job).fetch_optional(&f.pool).await?;
@@ -807,14 +807,28 @@ async fn exercise(f: Arc<Fixture>) -> Result<Value> {
                     sleep(Duration::from_millis(100)).await;
                 }
             }).await.context("actual cancel start marker deadline")??;
-            f.json(
-                Method::POST,
-                &format!("/api/v1/pipelines/{pipeline}/cancel"),
-                token,
-                json!({}),
-            )
-            .await?;
-        }
+            let path = format!("/api/v1/pipelines/{pipeline}/cancel");
+            let accepted = f.json(Method::POST, &path, token, json!({})).await?;
+            let repeated = f.json(Method::POST, &path, token, json!({})).await?;
+            ensure!(
+                accepted == json!({"canceled": pipeline}) && accepted == repeated,
+                "repeated cancellation changed the acceptance receipt"
+            );
+            let other = f
+                .json(
+                    Method::POST,
+                    &format!("/api/v1/projects/{project}/pipelines"),
+                    token,
+                    json!({"git_ref":"success","variables":{"qualification":f.input.operation_id.to_string()}}),
+                )
+                .await?;
+            Some((
+                serde_json::from_value::<Uuid>(other["pipeline"]["id"].clone())?,
+                serde_json::from_value::<Uuid>(other["stages"][0]["jobs"][0]["id"].clone())?,
+            ))
+        } else {
+            None
+        };
         let done = f
             .pipeline(
                 pipeline,
@@ -830,13 +844,13 @@ async fn exercise(f: Arc<Fixture>) -> Result<Value> {
             let logs = f
                 .json(
                     Method::GET,
-                    &format!("/api/v1/jobs/{job}/logs"),
+                    &format!("/api/v1/jobs/{job}/logs/page"),
                     token,
                     Value::Null,
                 )
                 .await?;
             ensure!(
-                logs.to_string()
+                logs["items"].to_string()
                     .contains(&format!("main-canary:{}", f.input.operation_id)),
                 "actual job log missing"
             );
@@ -878,8 +892,17 @@ async fn exercise(f: Arc<Fixture>) -> Result<Value> {
                 },
             )
             .await?;
-        receipts
-            .push(json!({"branch":branch,"pipeline":done,"sourceCommit":pin,"custody":custody}));
+        let neighbor = if let Some((pipeline, job)) = neighbor {
+            Some(json!({
+                "pipeline": f.pipeline(pipeline, token, "success").await?,
+                "custody": f.completed(job, "success").await?,
+            }))
+        } else {
+            None
+        };
+        receipts.push(
+            json!({"branch":branch,"pipeline":done,"sourceCommit":pin,"custody":custody,"neighbor":neighbor}),
+        );
     }
     evidence(&f.root, "http-cases.json", &json!(receipts))?;
     f.unknown_workspace_neighbor().await?;

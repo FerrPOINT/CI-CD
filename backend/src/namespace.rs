@@ -51,35 +51,60 @@ pub async fn reader_auth(req: Request, next: Next) -> Result<Response, ApiError>
     }
     Ok(response)
 }
-pub async fn binding(pool: &PgPool, id: Uuid) -> Result<Option<NamespaceRef>, ApiError> {
+#[derive(Debug, thiserror::Error)]
+pub enum ProjectionError {
+    #[error("namespace_projection_missing")]
+    Missing,
+    #[error("invalid_namespace_projection")]
+    Invalid,
+    #[error(transparent)]
+    Configuration(#[from] crate::space_owner::OwnerConfigError),
+    #[error(transparent)]
+    Storage(#[from] sqlx::Error),
+}
+
+pub async fn binding(pool: &PgPool, id: Uuid) -> Result<Option<NamespaceRef>, ProjectionError> {
     binding_on(pool, id).await
 }
 
 pub async fn binding_on<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     id: Uuid,
-) -> Result<Option<NamespaceRef>, ApiError> {
-    let row = sqlx::query(
-        "SELECT g.namespace_managed,c.registry_instance_id,c.space_id,
-                c.command->>'participant_instance_id' AS participant_instance_id
-         FROM git_groups g LEFT JOIN forge_space_catalog c ON c.group_id=g.id WHERE g.id=$1",
-    )
-    .bind(id)
-    .fetch_optional(executor)
-    .await
-    .map_err(ApiError::internal)?;
-    let Some(row) = row else { return Ok(None) };
-    let registry: Option<Uuid> = row.get("registry_instance_id");
-    let space: Option<Uuid> = row.get("space_id");
-    let managed: bool = row.get("namespace_managed");
-    match (registry, space, managed) {
-        (None, None, false) => Ok(None),
-        (Some(registry), Some(space), true) => {
-            confirm_space_owner(registry, space, row.get("participant_instance_id"))
-                .map(Some)
-        }
-        _ => Err(ApiError::service_unavailable("namespace_projection_missing")),
+) -> Result<Option<NamespaceRef>, ProjectionError> {
+    Ok(bindings_on(executor, &[id]).await?.remove(&id))
+}
+
+pub(crate) async fn bindings_on<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    ids: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, NamespaceRef>, ProjectionError> {
+    if ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
     }
+    let rows = sqlx::query(
+        "SELECT g.id,g.namespace_managed,c.registry_instance_id,c.space_id,
+                c.command->>'participant_instance_id' AS participant_instance_id
+         FROM git_groups g LEFT JOIN forge_space_catalog c ON c.group_id=g.id WHERE g.id=ANY($1)",
+    )
+    .bind(ids)
+    .fetch_all(executor)
+    .await?;
+    let mut bindings = std::collections::HashMap::new();
+    for row in rows {
+        let registry: Option<Uuid> = row.get("registry_instance_id");
+        let space: Option<Uuid> = row.get("space_id");
+        let managed: bool = row.get("namespace_managed");
+        match (registry, space, managed) {
+            (None, None, false) => {}
+            (Some(registry), Some(space), true) => {
+                let owner =
+                    confirm_space_owner(registry, space, row.get("participant_instance_id"))?;
+                bindings.insert(row.get("id"), owner);
+            }
+            _ => return Err(ProjectionError::Missing),
+        }
+    }
+    Ok(bindings)
 }
 
 /// Validate the installation and space before returning a catalog identity.
@@ -87,13 +112,13 @@ pub(crate) fn confirm_space_owner(
     registry: Uuid,
     space: Uuid,
     participant: Option<String>,
-) -> Result<NamespaceRef, ApiError> {
+) -> Result<NamespaceRef, ProjectionError> {
     let expected_registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
     let instance = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?;
     if registry != expected_registry || space.is_nil()
         || participant.as_deref().and_then(|id| id.parse::<Uuid>().ok()) != Some(instance)
     {
-        return Err(ApiError::service_unavailable("invalid_namespace_projection"));
+        return Err(ProjectionError::Invalid);
     }
     Ok(NamespaceRef { registry_instance_id: registry, namespace_id: space })
 }

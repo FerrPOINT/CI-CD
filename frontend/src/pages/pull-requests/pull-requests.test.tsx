@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { chooseValue } from "../../test/choice";
 import {
   act,
@@ -12,13 +13,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { toast } from "@pdlc/ui/ui";
 import { PullRequestsPage } from "./index";
 import { PullRequestDetailPage } from "@/pages/pull-request-detail";
-import type { PullRequest } from "@/api/types";
+import type { ChangedFile, PullRequest } from "@/api/types";
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   detail: vi.fn(),
   refs: vi.fn(),
   comparison: vi.fn(),
+  files: vi.fn(),
   create: vi.fn(),
   action: vi.fn(),
   refetchList: vi.fn(),
@@ -49,19 +51,25 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 vi.mock("@/api/hooks", () => ({
-  usePullRequests: mocks.list,
-  usePullRequest: mocks.detail,
   useRepositoryRefs: mocks.refs,
   useRepositoryComparison: mocks.comparison,
+  readComparisonFiles: mocks.files,
   usePullReviewContext: () => ({ data: { base_sha: "a".repeat(40), head_sha: "b".repeat(40) } }),
+}));
+vi.mock("@/features/pull-request/queries", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/features/pull-request/queries")>()),
+  listPullRequests: mocks.list,
+  usePullRequest: mocks.detail,
   useCreatePullRequest: () => ({ mutate: mocks.create, isPending: false }),
   usePullRequestAction: () => ({ mutate: mocks.action, isPending: false }),
+  usePullReviewContext: () => ({ data: { base_sha: "a".repeat(40), head_sha: "b".repeat(40) } }),
 }));
 vi.mock("@/api/client", async (original) => ({
   ...await original<typeof import("@/api/client")>(),
   api: vi.fn(async () => ({ task: { tracker_instance_id: "tracker-id", task_id: "task-id" } })),
 }));
 vi.mock("@/api/auth", () => ({
+  sessionRevision: () => 0,
   currentSession: () => ({ username: "reviewer" }),
 }));
 vi.mock("@pdlc/ui/ui", async (importOriginal) => ({
@@ -98,8 +106,10 @@ function setup(
     detail?: Error;
     diff?: Error;
     comparison?: unknown;
+    files?: ChangedFile[];
   } = {},
 ) {
+  vi.stubGlobal('innerHeight', 1640);
   mocks.list.mockImplementation(
     (
       _repo: string,
@@ -127,21 +137,13 @@ function setup(
         );
       const offset = query.offset ?? 0;
       const limit = query.limit ?? 20;
-      return {
-        data: options.list
-          ? undefined
-          : {
-              items: filtered.slice(offset, offset + limit),
-              total: filtered.length,
-              limit,
-              offset,
-            },
-        isLoading: false,
-        isFetching: false,
-        isPlaceholderData: false,
-        error: options.list ?? null,
-        refetch: mocks.refetchList,
-      };
+      if (options.list) return Promise.reject(options.list);
+      return Promise.resolve({
+        items: filtered.slice(offset, offset + limit),
+        total: filtered.length,
+        limit,
+        offset,
+      });
     },
   );
   mocks.detail.mockImplementation((_repo: string, number: number) => ({
@@ -153,15 +155,19 @@ function setup(
     refetch: mocks.refetchDetail,
   }));
   mocks.refs.mockReturnValue({
-    data: [
-      { name: "main", kind: "branch", sha: "abc", target: "" },
-      { name: "feature/1", kind: "branch", sha: "def", target: "" },
-      { name: "v1.0.0", kind: "tag", sha: "fed", target: "" },
-    ],
+    data: {
+      items: [
+        { name: "main", kind: "branch", sha: "abc", target: "" },
+        { name: "feature/1", kind: "branch", sha: "def", target: "" },
+      ],
+      total: 2,
+    },
     isLoading: false,
     error: null,
     refetch: mocks.refetchRefs,
   });
+  const files = options.files ?? [];
+  mocks.files.mockResolvedValue({ items: files.map((file) => ({ ...file, id: file.path })), total: files.length });
   mocks.comparison.mockReturnValue({
     data: options.comparison ?? null,
     isLoading: false,
@@ -170,6 +176,7 @@ function setup(
     refetch: mocks.refetchDiff,
   });
   render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
     <MemoryRouter initialEntries={[path]}>
       <LocationProbe />
       <Routes>
@@ -182,7 +189,8 @@ function setup(
           element={<PullRequestDetailPage />}
         />
       </Routes>
-    </MemoryRouter>,
+    </MemoryRouter>
+    </QueryClientProvider>,
   );
 }
 
@@ -193,45 +201,39 @@ function LocationProbe() {
 
 afterEach(() => {
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
 describe("pull request workflow", () => {
-  it("loads compact server pages and keeps search and page state in the URL", () => {
-    vi.useFakeTimers();
+  it("loads compact server pages and keeps search and page state in the URL", async () => {
     setup(Array.from({ length: 21 }, (_, index) => pullRequest(index + 1)));
-    expect(screen.getAllByRole("link", { name: /^#\d+ Change/ })).toHaveLength(
+    expect(await screen.findAllByRole("link", { name: /^#\d+ Change/ })).toHaveLength(
       20,
     );
     expect(screen.getByText("pulls.shown 20/21")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "pulls.next" }));
-    expect(screen.getAllByRole("link", { name: /^#\d+ Change/ })).toHaveLength(
-      1,
-    );
-    expect(
-      screen.getByRole("link", { name: "#1 Change 1" }),
-    ).toBeInTheDocument();
-    expect(screen.getByTestId("location")).toHaveTextContent("?page=2");
+    expect(await screen.findByRole("link", { name: "#1 Change 1" })).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: /^#\d+ Change/ })).toHaveLength(1);
+    expect(screen.getByTestId("location")).toHaveTextContent("?offset=20");
     expect(mocks.list).toHaveBeenLastCalledWith(
       "platform",
       expect.objectContaining({ limit: 20, offset: 20 }),
+      expect.any(AbortSignal),
     );
     fireEvent.change(screen.getByRole("searchbox", { name: "pulls.search" }), {
       target: { value: "feature/7" },
     });
-    act(() => vi.advanceTimersByTime(300));
     expect(
-      screen.getByRole("link", { name: "#7 Change 7" }),
+      await screen.findByRole("link", { name: "#7 Change 7" }),
     ).toBeInTheDocument();
     expect(screen.getByTestId("location")).toHaveTextContent("?q=feature%2F7");
-    expect(
-      screen.queryByRole("navigation", { name: "pulls.pages" }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByText("Page 1 of 1")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "pulls.next" })).toBeDisabled();
     fireEvent.change(screen.getByRole("searchbox", { name: "pulls.search" }), {
       target: { value: "missing" },
     });
-    act(() => vi.advanceTimersByTime(300));
-    expect(screen.getByRole("status")).toHaveTextContent("pulls.noMatches");
+    expect(await screen.findByText("pulls.noMatches")).toBeInTheDocument();
   });
 
   it("requests a server status filter and resets pagination", async () => {
@@ -240,20 +242,20 @@ describe("pull request workflow", () => {
         ...Array.from({ length: 20 }, (_, index) => pullRequest(index + 1)),
         pullRequest(21, "closed"),
       ],
-      "/repositories/platform/pulls?page=2",
+      "/repositories/platform/pulls?offset=20",
     );
     await chooseValue(screen.getByLabelText("pulls.statusFilter"), "closed");
     expect(
-      screen.getByRole("link", { name: "#21 Change 21" }),
+      await screen.findByRole("link", { name: "#21 Change 21" }),
     ).toBeInTheDocument();
     expect(screen.getByTestId("location")).toHaveTextContent("?status=closed");
     expect(mocks.list).toHaveBeenLastCalledWith(
       "platform",
       expect.objectContaining({ offset: 0, status: "closed" }),
+      expect.any(AbortSignal),
     );
-    expect(
-      screen.queryByRole("navigation", { name: "pulls.pages" }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByText("Page 1 of 1")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "pulls.next" })).toBeDisabled();
   });
 
   it("requires distinct, user-entered branches and closes the form only after create succeeds", async () => {
@@ -262,7 +264,7 @@ describe("pull request workflow", () => {
     const form = screen.getByRole("form", { name: "pulls.create" });
     expect(mocks.refs).toHaveBeenCalledWith("platform", {
       kind: "branch",
-      limit: 51,
+      limit: 50,
       search: "",
     });
     expect(
@@ -345,9 +347,9 @@ describe("pull request workflow", () => {
     }
   });
 
-  it("confirms merge with branch context and keeps confirmation open after failure", () => {
+  it("confirms merge with branch context and keeps confirmation open after failure", async () => {
     setup([pullRequest(1)]);
-    fireEvent.click(screen.getByRole("button", { name: "pulls.merge" }));
+    fireEvent.click(await screen.findByRole("button", { name: "pulls.merge" }));
     const dialog = screen.getByRole("alertdialog");
     expect(dialog).toHaveTextContent(
       "pulls.confirmDescription #1 feature/1 main",
@@ -444,12 +446,13 @@ describe("pull request workflow", () => {
       refetch: mocks.refetchList,
     });
     mocks.refs.mockReturnValue({
-      data: [],
+      data: undefined,
       isLoading: false,
       error: new Error("Unavailable"),
       refetch: mocks.refetchRefs,
     });
     render(
+      <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter initialEntries={["/repositories/platform/pulls"]}>
         <Routes>
           <Route
@@ -457,7 +460,8 @@ describe("pull request workflow", () => {
             element={<PullRequestsPage />}
           />
         </Routes>
-      </MemoryRouter>,
+      </MemoryRouter>
+      </QueryClientProvider>,
     );
     fireEvent.click(screen.getByRole("button", { name: "pulls.create" }));
     expect(screen.getByRole("alert")).toHaveTextContent(
@@ -494,56 +498,63 @@ describe("pull request workflow", () => {
     );
   });
 
-  it("loads the PR diff using branch refs when a tag has the same short name", () => {
+  it("loads the PR diff using branch refs when a tag has the same short name", async () => {
     setup([pullRequest(1)], "/repositories/platform/pulls/1?view=diff", {
       comparison: {
-        from: "refs/heads/main",
-        to: "refs/heads/feature/1",
-        merge_base: "base",
+        head: "b".repeat(40),
+        merge_base: "a".repeat(40),
         patch: "+actual branch change",
         patch_truncated: false,
-        files: [
-          {
-            path: "source.txt",
-            status: "modified",
-            additions: 1,
-            deletions: 0,
-          },
-        ],
+        total: 1,
+        additions: 1,
+        deletions: 0,
+        has_text: true,
       },
+      files: [
+        {
+          path: "source.txt",
+          status: "modified",
+          additions: 1,
+          deletions: 0,
+          binary: false,
+        },
+      ],
     });
     expect(mocks.comparison).toHaveBeenCalledWith(
       "platform",
       "a".repeat(40),
       "b".repeat(40),
     );
-    expect(screen.getByText("source.txt")).toBeInTheDocument();
+    expect(await screen.findByText("source.txt")).toBeInTheDocument();
     expect(screen.getByLabelText("compare.patch")).toHaveTextContent(
       "+actual branch change",
     );
   });
 
-  it("labels binary changes instead of presenting invented line counts", () => {
+  it("labels binary changes instead of presenting invented line counts", async () => {
     setup([pullRequest(1)], "/repositories/platform/pulls/1?view=diff", {
       comparison: {
-        from: "main",
-        to: "feature/1",
-        merge_base: "abc123",
+        head: "b".repeat(40),
+        merge_base: "a".repeat(40),
         patch: "+bounded change",
         patch_truncated: true,
-        files: [
-          {
-            path: "assets/screenshot.png",
-            status: "modified",
-            additions: 0,
-            deletions: 0,
-            binary: true,
-          },
-        ],
+        total: 1,
+        additions: 0,
+        deletions: 0,
+        has_text: false,
       },
+      files: [
+        {
+          path: "assets/screenshot.png",
+          status: "modified",
+          additions: 0,
+          deletions: 0,
+          binary: true,
+        },
+      ],
     });
 
-    const file = screen.getByText("assets/screenshot.png").closest("li");
+    const file = (await screen.findByText("assets/screenshot.png")).closest("li");
     expect(file).toHaveTextContent("compare.binaryFile");
     expect(screen.queryByText("+0")).not.toBeInTheDocument();
     expect(screen.queryByText("−0")).not.toBeInTheDocument();

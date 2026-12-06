@@ -147,7 +147,7 @@ async fn worker_process() {
     config.secrets.key = Some([19; 32]);
     config.git_sync.enabled = true;
     config.git_sync.allowed_gitlab_origins = vec![input["origin"].as_str().unwrap().to_owned()];
-    cicd::repository_sync::supervisor(pool, config).await;
+    cicd::repository_sync_worker::supervisor(pool, config).await;
 }
 
 impl Live {
@@ -912,7 +912,7 @@ impl Live {
         for _ in 0..2 {
             value
                 .workers
-                .push(tokio::spawn(cicd::repository_sync::supervisor(
+                .push(tokio::spawn(cicd::repository_sync_worker::supervisor(
                     value.pool.clone(),
                     config.clone(),
                 )));

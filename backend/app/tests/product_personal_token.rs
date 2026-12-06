@@ -1,5 +1,5 @@
 //! Real stored credential lookup against the complete current migration chain.
-use chrono::Utc;
+use time::OffsetDateTime;
 use cicd_app::product_token::{ProductTokenError, lookup};
 use pdlc_auth_core::application_access::{
     ApplicationAccessV1, HumanRole, VerifiedApplicationAccess,
@@ -8,7 +8,7 @@ use sqlx::postgres::PgPoolOptions;
 use std::time::Instant;
 use uuid::Uuid;
 fn proof(subject: Uuid, apps: &[&str]) -> VerifiedApplicationAccess {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     VerifiedApplicationAccess::confirm(
         ApplicationAccessV1 {
             schema_version: 1,
@@ -19,7 +19,7 @@ fn proof(subject: Uuid, apps: &[&str]) -> VerifiedApplicationAccess {
             revision: 1,
             enforced: true,
             observed_at: now,
-            expires_at: now + chrono::Duration::seconds(30),
+            expires_at: now + time::Duration::seconds(30),
         },
         "https://owner.test",
         &subject.to_string(),
@@ -123,7 +123,8 @@ async fn original_product_token_keeps_scope_project_and_current_owner_limits() {
         .unwrap()
         .confirm(proof(owner, &["ci-cd"]))
         .unwrap();
-    assert!(current.claims().exp.unwrap() <= (Utc::now() + chrono::Duration::seconds(30)).timestamp());
+    let expiry_limit = OffsetDateTime::now_utc() + time::Duration::seconds(30);
+    assert!(current.claims().exp.unwrap() <= expiry_limit.unix_timestamp());
     sqlx::query("UPDATE users SET enabled=false WHERE id=$1")
         .bind(user)
         .execute(&pool)

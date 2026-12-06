@@ -1,4 +1,4 @@
-import { RequireForgeAdministrator as RequireAdministrator } from "@/shared/auth/application-policy";
+import { RequireAdministrator } from "@pdlc/ui/auth";
 import { ErrorState, LoadingState } from "@pdlc/ui/ui";
 import { createProductRouter, PlatformRoute } from "@pdlc/ui/platform";
 import { ConfigurationContext } from "@/widgets/configuration-context";
@@ -11,15 +11,11 @@ import { Outlet } from "react-router";
 import { AppShell } from "@/widgets/app-shell";
 import { AuthProvider } from "@/shared/auth/auth-provider";
 import { ProtectedRoute } from "@/shared/auth/protected-route";
+import { standRoute } from "@/api/workspaces";
 
 const RepositorySyncsPage = lazy(() =>
   import("@/pages/repository-syncs").then((m) => ({
-    default: m.RepositorySyncsPage,
-  })),
-);
-const RepositorySyncPage = lazy(() =>
-  import("@/pages/repository-syncs").then((m) => ({
-    default: m.RepositorySyncPage,
+    default: m.RepositorySyncsRoute,
   })),
 );
 
@@ -41,7 +37,7 @@ const RepositoriesPage = lazy(() =>
   import("@/pages/repositories").then((m) => ({ default: m.RepositoriesPage })),
 );
 const RepositoryBrowserPage = lazy(() =>
-  import("@/pages/repository-browser").then((m) => ({
+  import("@/features/repository-browser").then((m) => ({
     default: m.RepositoryBrowserPage,
   })),
 );
@@ -68,7 +64,7 @@ const SsoCallbackPage = lazy(() =>
   import("@/pages/sso-callback").then((m) => ({ default: m.SsoCallbackPage })),
 );
 const ForbiddenPage = lazy(() =>
-  import("@/pages/forbidden").then((m) => ({ default: m.ForbiddenPage })),
+  import("@/shared/ui/forbidden-state").then((m) => ({ default: m.ForbiddenState })),
 );
 const RunnersPage = lazy(() =>
   import("@/pages/runners").then((m) => ({ default: m.RunnersPage })),
@@ -81,6 +77,9 @@ const ArtifactsPage = lazy(() =>
 );
 const EnvironmentsPage = lazy(() =>
   import("@/pages/environments").then((m) => ({ default: m.EnvironmentsPage })),
+);
+const EnvironmentStandPage = lazy(() =>
+  import("@/pages/environments").then((m) => ({ default: m.EnvironmentStandPage })),
 );
 const SchedulesPage = lazy(() =>
   import("@/pages/schedules").then((m) => ({ default: m.SchedulesPage })),
@@ -136,14 +135,6 @@ export const appRoutes = [
                 ),
               },
               {
-                path: "/catalog/repositories/:id/sync",
-                element: withSuspense(
-                  <RequireAdministrator>
-                    <RepositorySyncPage />
-                  </RequireAdministrator>,
-                ),
-              },
-              {
                 path: "/delivery-configs",
                 element: withSuspense(
                   <RequireAdministrator>
@@ -171,6 +162,7 @@ export const appRoutes = [
               },
               { path: "/", element: withSuspense(<DashboardPage />) },
               { path: "/spaces", element: withSuspense(<SpacesPage />) },
+              { path: "/spaces/:section", element: withSuspense(<SpacesPage />) },
               {
                 path: "/delivery-configs/:projectId/pipelines",
                 element: withSuspense(
@@ -240,6 +232,14 @@ export const appRoutes = [
                     <RequireAdministrator>
                       <EnvironmentsPage />
                     </RequireAdministrator>
+                  </ConfigurationContext>,
+                ),
+              },
+              {
+                path: standRoute,
+                element: withSuspense(
+                  <ConfigurationContext showSettings={false}>
+                    <EnvironmentStandPage />
                   </ConfigurationContext>,
                 ),
               },

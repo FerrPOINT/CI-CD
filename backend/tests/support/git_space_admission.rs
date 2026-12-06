@@ -268,11 +268,12 @@ async fn verify_repository_reads(
         let prefix = format!("/api/v1/repos/{path}");
         let refs = repository_read(http, origin, &format!("{prefix}/refs"), 200).await;
         assert!(
-            refs.as_array()
+            refs["items"].as_array()
                 .unwrap()
                 .iter()
                 .any(|r| r["name"] == "task/current")
         );
+        assert!(refs["total"].as_u64().unwrap() > 0);
         let tree = repository_read(
             http,
             origin,
@@ -280,7 +281,8 @@ async fn verify_repository_reads(
             200,
         )
         .await;
-        assert!(tree.as_array().unwrap().iter().any(|r| r["name"] == "data"));
+        assert!(tree["items"].as_array().unwrap().iter().any(|r| r["name"] == "data"));
+        assert!(tree["total"].as_u64().unwrap() > 0);
         let blob = repository_read(
             http,
             origin,
@@ -289,7 +291,9 @@ async fn verify_repository_reads(
         )
         .await;
         assert_eq!(blob["content"], "original proof\n");
-        repository_read(http, origin, &format!("{prefix}/tags"), 200).await;
+        let tags = repository_read(http, origin, &format!("{prefix}/tags"), 200).await;
+        assert!(tags["items"].is_array());
+        assert!(tags["total"].is_number());
         let commits = repository_read(
             http,
             origin,
@@ -297,7 +301,8 @@ async fn verify_repository_reads(
             200,
         )
         .await;
-        assert!(!commits.as_array().unwrap().is_empty());
+        assert!(!commits["items"].as_array().unwrap().is_empty());
+        assert!(commits["total"].as_u64().unwrap() > 0);
         repository_read(
             http,
             origin,
@@ -306,12 +311,13 @@ async fn verify_repository_reads(
         )
         .await;
         let list = repository_read(http, origin, &format!("{prefix}/pulls"), 200).await;
-        assert_eq!(list.as_array().unwrap().len(), 1);
-        assert_eq!(list[0]["title"], "Allowed review");
+        assert_eq!(list["total"], 1);
+        assert_eq!(list["items"].as_array().unwrap().len(), 1);
+        assert_eq!(list["items"][0]["title"], "Allowed review");
         let page = repository_read(
             http,
             origin,
-            &format!("{prefix}/pulls/page?limit=1&offset=1"),
+            &format!("{prefix}/pulls?limit=1&offset=1"),
             200,
         )
         .await;
@@ -331,7 +337,8 @@ async fn verify_repository_reads(
             200,
         )
         .await;
-        assert_eq!(list.as_array().unwrap().len(), 1);
+        assert_eq!(list["total"], 1);
+        assert_eq!(list["items"].as_array().unwrap().len(), 1);
         let detail = repository_read(
             http,
             origin,
@@ -436,6 +443,14 @@ async fn verify_workspace_pages(
     let list = repository_read(http, origin, "/api/v1/workspace-spaces?limit=1", 200).await;
     assert_eq!(list["total"], 1);
     assert_eq!(list["items"][0]["space_id"], space.space_id.to_string());
+    assert_eq!(list["items"][0]["repositories"], 1);
+    let metadata_only = repository_read(
+        http, origin, "/api/v1/workspace-spaces?limit=1&include_metrics=false", 200,
+    ).await;
+    assert_eq!(metadata_only["total"], list["total"]);
+    assert_eq!(metadata_only["items"][0]["space_id"], list["items"][0]["space_id"]);
+    assert!(metadata_only["items"][0]["repositories"].is_null());
+    assert!(metadata_only["items"][0]["latest_status"].is_null());
     let next = repository_read(http, origin, "/api/v1/workspace-spaces?limit=1&offset=1", 200).await;
     assert_eq!(next["total"], 1);
     assert!(next["items"].as_array().unwrap().is_empty());
@@ -457,6 +472,9 @@ async fn verify_workspace_pages(
     assert!(rows.iter().all(|row| row["configuration_id"] == configuration.to_string()));
     let success = repository_read(http, origin, &format!("{base}/pipelines?status=success&git_ref=release"), 200).await;
     assert_eq!(success["total"], 28);
+    let latest = repository_read(http, origin, &format!("{base}/pipelines?latest=true"), 200).await;
+    assert_eq!(latest["total"], 1);
+    assert_eq!(latest["items"][0]["configuration_id"], configuration.to_string());
     let summary = repository_read(http, origin, &format!("{base}/summary"), 200).await;
     assert_eq!(summary["failed"], 27);
     assert_eq!(summary["repositories"], 1);
@@ -487,6 +505,26 @@ async fn verify_workspace_pages(
         assert_eq!(page["total"], 1);
         assert_eq!(page["items"][0]["id"], approved.to_string());
         assert_eq!(page["items"][0]["approval_state"], "approved");
+    }
+    sqlx::query("INSERT INTO environments(id,project_id,name,purpose) VALUES(gen_random_uuid(),$1,'Developer','workspace_target')")
+        .bind(configuration).execute(pool).await.unwrap();
+    sqlx::query("UPDATE deployments SET runtime_receipt=$2 WHERE id=$1")
+        .bind(approved)
+        .bind(serde_json::json!({"phase": "deployed", "receipt": {"sourceCommit": "a".repeat(40)}}))
+        .execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO deployments(id,environment_id,git_ref,status,created_at)
+                 VALUES(gen_random_uuid(),$1,'release','failed',clock_timestamp())")
+        .bind(environment).execute(pool).await.unwrap();
+    let stands = repository_read(http, origin, &format!("{base}/stands?repository_id={repository}&limit=1"), 200).await;
+    assert_eq!(stands["total"], 1);
+    assert_eq!(stands["items"][0]["id"], environment.to_string());
+    assert_eq!(stands["items"][0]["latest_status"], "failed");
+    assert!(stands["items"][0]["latest_at"].is_string());
+    assert_eq!(stands["items"][0]["confirmed_commit"], "a".repeat(40));
+    assert!(stands["items"][0]["confirmed_at"].is_string());
+    for query in [format!("repository_id={foreign_repository}"), "view_projects=none".to_owned()] {
+        let empty = repository_read(http, origin, &format!("{base}/stands?{query}"), 200).await;
+        assert_eq!(empty["total"], 0);
     }
 }
 
@@ -908,7 +946,7 @@ pub(super) async fn verify(
     )
     .await;
     assert_eq!(
-        reviews[0]["title"], "Hidden review",
+        reviews["items"][0]["title"], "Hidden review",
         "all admits the legitimate neighboring Space"
     );
     let future = SpaceRef {

@@ -1,15 +1,11 @@
-import { InlineCode, ContentSection } from "@pdlc/ui/ui";
+import { InlineCode } from "@pdlc/ui/ui";
 import {
   ActionGroup,
-  ResourceListDescription,
   Prose,
   ResourceStateView,
   NamespaceLink as Link,
-  ResourceList,
-  ResourceListRow,
-  DiffBlock,
   Button,
-  InitialsAvatar as UserAvatar,
+  UserAvatar,
   TextLink,
 } from "@pdlc/ui/ui";
 import {
@@ -20,12 +16,11 @@ import {
   CardContent,
   DescriptionItem,
   LoadingState,
-  EmptyState,
   Notice,
 } from "@pdlc/ui/ui";
 import { useParams, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
-import { usePullRequest, usePullReviewContext, useRepositoryComparison } from "@/api/hooks";
+import { useRepositoryComparison } from "@/api/hooks";
 import { ApiError } from "@/api/client";
 
 import {
@@ -37,8 +32,8 @@ import {
 import type { PullRequestStatus } from "@/api/types";
 import { formatDate } from "@/shared/lib/format";
 import { QueryState } from "@/shared/ui/query-state";
-import { PullRequestActions } from "@/pages/pull-requests/actions";
-import { PullComments } from "./comments";
+import { RepositoryComparison } from "@/widgets/repository-comparison";
+import { PullComments, PullRequestActions, usePullRequest, usePullReviewContext } from "@/features/pull-request";
 
 const statusTones = {
   open: "info",
@@ -125,6 +120,9 @@ export function PullRequestDetailPage() {
       />
     );
 
+  const pullsPath = `/repositories/${encodeURIComponent(repo)}/pulls`;
+  const pullPath = `${pullsPath}/${pr.number}`;
+
   if (showDiff) {
     return (
       <div className="space-y-6">
@@ -141,7 +139,7 @@ export function PullRequestDetailPage() {
             <ChevronRight className="h-3 w-3" />
             <TextLink asChild>
               <Link
-                to={`/repositories/${encodeURIComponent(repo)}/pulls`}
+                to={pullsPath}
                 className="inline-flex min-h-10 items-center"
               >
                 {t("repositoryBrowser.pullRequests")}
@@ -150,7 +148,7 @@ export function PullRequestDetailPage() {
             <ChevronRight className="h-3 w-3" />
             <TextLink asChild>
               <Link
-                to={`/repositories/${encodeURIComponent(repo)}/pulls/${pr.number}`}
+                to={pullPath}
                 className="inline-flex min-h-10 items-center"
               >
                 #{pr.number}
@@ -202,86 +200,9 @@ export function PullRequestDetailPage() {
               ? diffErrorValue.message
               : String(diffErrorValue)}
           </Notice>
-        ) : !comparison || comparison.files.length === 0 ? (
-          <EmptyState message={t("compare.noChanges")} />
-        ) : (
-          <>
-            <ContentSection asChild dividers="both" density="compact">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                <span className="text-text-muted">
-                  {t("compare.mergeBase")}:{" "}
-                </span>
-                <InlineCode className="break-all">
-                  {comparison.merge_base}
-                </InlineCode>
-                {comparison.files.some((file) => !file.binary) ? (
-                  <>
-                    <span className="text-success">
-                      +
-                      {comparison.files.reduce(
-                        (sum, file) => sum + file.additions,
-                        0,
-                      )}
-                    </span>
-                    <span className="text-danger">
-                      −
-                      {comparison.files.reduce(
-                        (sum, file) => sum + file.deletions,
-                        0,
-                      )}
-                    </span>
-                  </>
-                ) : null}
-              </div>
-            </ContentSection>
-            <div>
-              <SectionHeader title={t("compare.filesChanged")} />
-              <ResourceList asChild variant="bordered">
-                <ul className="mt-3 overflow-hidden">
-                  {comparison.files.map((file) => (
-                    <ResourceListRow asChild key={file.path}>
-                      <li className="flex items-center gap-3 text-sm">
-                        <FileDiff
-                          className="h-4 w-4 text-text-muted"
-                          aria-hidden
-                        />
-                        <code className="flex-1 truncate">{file.path}</code>
-                        {file.binary ? (
-                          <ResourceListDescription asChild>
-                            <span>{t("compare.binaryFile")}</span>
-                          </ResourceListDescription>
-                        ) : (
-                          <>
-                            <span className="text-success">
-                              +{file.additions}
-                            </span>
-                            <span className="text-danger">
-                              −{file.deletions}
-                            </span>
-                          </>
-                        )}
-                      </li>
-                    </ResourceListRow>
-                  ))}
-                </ul>
-              </ResourceList>
-            </div>
-            {comparison.patch.trim() && (
-              <>
-                <SectionHeader title={t("compare.patch")} />
-                <DiffBlock
-                  patch={comparison.patch}
-                  aria-label={t("compare.patch")}
-                  notice={
-                    comparison.patch_truncated
-                      ? t("compare.patchTruncated")
-                      : undefined
-                  }
-                />
-              </>
-            )}
-          </>
-        )}
+        ) : comparison ? (
+          <RepositoryComparison repository={repo} comparison={comparison} />
+        ) : null}
       </div>
     );
   }
@@ -310,7 +231,7 @@ export function PullRequestDetailPage() {
           <ChevronRight className="h-3 w-3" />
           <TextLink asChild>
             <Link
-              to={`/repositories/${encodeURIComponent(repo)}/pulls`}
+              to={pullsPath}
               className="inline-flex min-h-10 items-center"
             >
               {t("repositoryBrowser.pullRequests")}
@@ -361,7 +282,10 @@ export function PullRequestDetailPage() {
                   </InlineCode>
                 </DescriptionItem>
                 <DescriptionItem layout="inline" label={t("pulls.createdBy")}>
-                  <UserAvatar name={pr.created_by} size="sm" withName />
+                  <span className="inline-flex items-center gap-1">
+                    <UserAvatar name={pr.created_by} userId={pr.creator_avatar_subject} />
+                    {pr.created_by}
+                  </span>
                 </DescriptionItem>
                 <DescriptionItem layout="inline" label={t("pulls.createdAt")}>
                   {formatDate(pr.created_at, i18n.language)}
@@ -384,7 +308,6 @@ export function PullRequestDetailPage() {
           </section>
         </Card>
 
-        {pr.repository_id && <PullComments repositoryId={pr.repository_id} number={pr.number} repo={repo} />}
         <aside className="min-w-0" aria-labelledby="pull-actions-title">
           <SectionHeader
             headingId="pull-actions-title"
@@ -392,7 +315,7 @@ export function PullRequestDetailPage() {
           />
           <ActionGroup orientation="vertical" className="mt-3">
             <Button asChild variant="outline" className="justify-start">
-              <Link to={`/repositories/${encodeURIComponent(repo)}/pulls/${pr.number}?view=diff`}>
+              <Link to={`${pullPath}?view=diff`}>
                 <FileDiff className="h-4 w-4" /> {t("pulls.viewDiff")}
               </Link>
             </Button>
@@ -400,6 +323,9 @@ export function PullRequestDetailPage() {
           </ActionGroup>
         </aside>
       </div>
+      {pr.repository_id && (
+        <PullComments repositoryId={pr.repository_id} number={pr.number} repo={repo} />
+      )}
     </div>
   );
 }

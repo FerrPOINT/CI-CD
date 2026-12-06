@@ -1,3 +1,4 @@
+import { readConfiguration } from "@/api/delivery-configurations";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -12,8 +13,9 @@ import {
 } from "@pdlc/ui/ui";
 import { transportViewSelection, type NamespaceLocation } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
+import { useSelectedEnvironment } from "@/api/hooks";
 import type { components } from "@/api/schema";
-import type { Environment } from "@/api/types";
+import type { Environment, ResourcePage } from "@/api/types";
 import { useWorkspace } from "@/api/workspaces";
 import { executionBoundary } from "@/api/execution-filters";
 
@@ -37,6 +39,51 @@ export function readExecutionFilters(
   return Object.fromEntries(
     executionFilterKeys.map((key) => [key, params.get(key) ?? ""]),
   ) as ExecutionFilters;
+}
+
+function EnvironmentChoice({
+  id, description, projectId, value, onChange,
+}: {
+  id: string;
+  description?: string;
+  projectId: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [offset, setOffset] = useState(0);
+  const pageSize = 50;
+  const query = new URLSearchParams({ q: search, offset: String(offset), limit: String(pageSize) });
+  const choices = useQuery({
+    queryKey: ["environments", projectId, "execution-choices", search, offset],
+    enabled: !!projectId,
+    queryFn: ({ signal }) =>
+      api<ResourcePage<Environment>>(`/projects/${projectId}/environments?${query}`, { signal }),
+  });
+  const selected = useSelectedEnvironment(projectId, value, !!value);
+  return (
+    <SearchableSelect
+      id={id}
+      aria-describedby={description}
+      label="Окружение"
+      placeholder="Все окружения"
+      allowEmpty
+      disabled={!projectId}
+      value={value}
+      selectedLabel={selected.data?.name}
+      onChange={onChange}
+      search={search}
+      onSearch={(next) => { setSearch(next); setOffset(0); }}
+      offset={offset}
+      pageSize={pageSize}
+      total={choices.data?.total ?? 0}
+      onPage={setOffset}
+      loading={!!projectId && choices.isPending}
+      error={choices.isError ? "Окружения недоступны." : undefined}
+      onRetry={() => void choices.refetch()}
+      options={choices.data?.items.map((item) => ({ value: item.id, label: item.name })) ?? []}
+    />
+  );
 }
 export function selectedResourceKey(
   kind: string,
@@ -121,10 +168,7 @@ export function ResourceChoice({
             `/catalog/repositories/${value}`,
             { signal },
           ).then((item) => item.public_name)
-        : api<components["schemas"]["DeliveryConfig"]>(
-            `/delivery-configurations/${value}`,
-            { signal },
-          ).then(
+        : readConfiguration(value!, signal).then(
             (item) =>
               `${item.name}${item.repository_name ? ` · ${item.repository_name}` : ""}`,
           ),
@@ -175,7 +219,6 @@ export function ExecutionFilterForm({
   view,
   params,
   namespace,
-  repositoryId,
   deployment,
   onApply,
   onCancel,
@@ -183,7 +226,6 @@ export function ExecutionFilterForm({
   view: string;
   params: URLSearchParams;
   namespace?: NamespaceLocation;
-  repositoryId?: string;
   deployment: boolean;
   onApply: (filters: ExecutionFilters) => void;
   onCancel: () => void;
@@ -194,19 +236,6 @@ export function ExecutionFilterForm({
     setDraft((current) => ({ ...current, [key]: value }));
     setError("");
   }
-  const environments = useQuery({
-    queryKey: [
-      "execution-environments",
-      namespace?.registry_instance_id,
-      namespace?.namespace_id,
-      draft.configuration_id,
-    ],
-    enabled: deployment && !!draft.configuration_id,
-    queryFn: ({ signal }) =>
-      api<Environment[]>(`/projects/${draft.configuration_id}/environments`, {
-        signal,
-      }),
-  });
   return (
     <form
       className="space-y-4"
@@ -243,32 +272,30 @@ export function ExecutionFilterForm({
       }}
     >
       <div className="grid min-w-0 gap-4 sm:grid-cols-2">
-        {!repositoryId && (
-          <div className="space-y-1.5">
-            <p className="text-sm font-medium">Репозиторий</p>
-            <ResourceChoice
-              view={view}
-              kind="repository"
-              namespace={namespace}
-              value={draft.repository_id}
-              onChange={(value) =>
-                setDraft((current) => ({
-                  ...current,
-                  repository_id: value,
-                  configuration_id: "",
-                  environment_id: "",
-                }))
-              }
-            />
-          </div>
-        )}
+        <div className="space-y-1.5">
+          <p className="text-sm font-medium">Репозиторий</p>
+          <ResourceChoice
+            view={view}
+            kind="repository"
+            namespace={namespace}
+            value={draft.repository_id}
+            onChange={(value) =>
+              setDraft((current) => ({
+                ...current,
+                repository_id: value,
+                configuration_id: "",
+                environment_id: "",
+              }))
+            }
+          />
+        </div>
         <div className="space-y-1.5">
           <p className="text-sm font-medium">CI-конфигурация</p>
           <ResourceChoice
             view={view}
             kind="configuration"
             namespace={namespace}
-            repositoryId={repositoryId ?? draft.repository_id}
+            repositoryId={draft.repository_id}
             value={draft.configuration_id}
             onChange={(value) =>
               setDraft((current) => ({
@@ -382,24 +409,15 @@ export function ExecutionFilterForm({
               }
             >
               {(attrs) => (
-                <Select
-                  {...attrs}
-                  disabled={
-                    !draft.configuration_id ||
-                    environments.isPending ||
-                    environments.isError
-                  }
+                <EnvironmentChoice
+                  key={draft.configuration_id}
+                  id={attrs.id}
+                  description={attrs["aria-describedby"]}
+                  projectId={draft.configuration_id}
                   value={draft.environment_id}
-                  onValueChange={(nextValue) =>
+                  onChange={(nextValue) =>
                     update("environment_id", nextValue)
                   }
-                  options={[
-                    { value: "", label: "Все окружения" },
-                    ...(environments.data?.map((item) => ({
-                      value: String(item.id),
-                      label: String(item.name),
-                    })) ?? []),
-                  ]}
                 />
               )}
             </FormField>
@@ -426,24 +444,6 @@ export function ExecutionFilterForm({
                 />
               )}
             </FormField>
-            {environments.isError && (
-              <Notice
-                role="alert"
-                tone="danger"
-                appearance="panel"
-                actions={
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => void environments.refetch()}
-                  >
-                    Повторить
-                  </Button>
-                }
-              >
-                Окружения недоступны.{" "}
-              </Notice>
-            )}
           </>
         )}
       </div>

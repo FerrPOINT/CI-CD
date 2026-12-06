@@ -554,12 +554,22 @@ async fn reviewer_http_git_migration_paging_comments_and_restart() {
         &restarted,
         token,
         "GET",
-        &format!("{pull}/comments"),
+        &format!("{pull}/comments?limit=1"),
         Value::Null,
     )
     .await;
-    assert_eq!(history.as_array().unwrap().len(), 3);
-    assert_eq!(history[0]["head_sha"], head);
+    assert_eq!(history["total"], 3);
+    assert_eq!(history["items"].as_array().unwrap().len(), 1);
+    assert_eq!(history["items"][0]["head_sha"], head);
+    for (offset, size) in [(2, 1), (3, 0)] {
+        let page = ok(&restarted, token, "GET", &format!("{pull}/comments?limit=1&offset={offset}"), Value::Null).await;
+        assert_eq!(page["total"], 3);
+        assert_eq!(page["items"].as_array().unwrap().len(), size);
+    }
+    let operation_id = saved["operation_id"].as_str().unwrap();
+    let readback = ok(&restarted, token, "GET", &format!("{pull}/comments?operation_id={operation_id}"), Value::Null).await;
+    assert_eq!(readback["total"], 1);
+    assert_eq!(readback["items"][0]["id"], saved["id"]);
     assert_eq!(
         ok(
             &restarted,
@@ -573,19 +583,22 @@ async fn reviewer_http_git_migration_paging_comments_and_restart() {
     );
     let configuration = Uuid::new_v4();
     sqlx::query("INSERT INTO projects(id,name,repository_url,repository_id) VALUES($1,'Review checks','https://example.invalid/review.git',$2)").bind(configuration).bind(repository).execute(&pool).await.unwrap();
-    for sha in [&head, &next] {
+    for sha in [&head, &next, &next] {
         sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,commit_sha,status) VALUES($1,$2,'task',$3,'success')").bind(Uuid::new_v4()).bind(configuration).bind(sha).execute(&pool).await.unwrap();
     }
-    let checks = ok(
-        &restarted,
-        token,
-        "GET",
-        &format!("{pull}/checks?head_sha={next}"),
-        Value::Null,
-    )
-    .await;
-    assert_eq!(checks.as_array().unwrap().len(), 1);
-    assert_eq!(checks[0]["commit_sha"], next);
+    let check_path = format!("{pull}/checks?head_sha={next}&limit=1");
+    let first_check = ok(&restarted, token, "GET", &check_path, Value::Null).await;
+    let last_check = ok(&restarted, token, "GET", &format!("{check_path}&offset=1"), Value::Null).await;
+    for page in [&first_check, &last_check] {
+        assert_eq!(page["total"], 2);
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["items"][0]["commit_sha"], next);
+    }
+    assert_ne!(first_check["items"][0]["pipeline_id"], last_check["items"][0]["pipeline_id"]);
+    let end = ok(&restarted, token, "GET", &format!("{check_path}&offset=2"), Value::Null).await;
+    assert_eq!(end, json!({"items": [], "total": 2}));
+    let stale_checks = format!("{pull}/checks?head_sha={head}");
+    assert_eq!(call(&restarted, token, "GET", &stale_checks, Value::Null).await.0, StatusCode::CONFLICT);
     // More than one page, including closed PRs; extra task links cannot duplicate a PR.
     for number in 5..=109 {
         let id = Uuid::now_v7();
@@ -847,7 +860,8 @@ async fn reviewer_native_commands_reuse_project_membership_with_active_space_pol
         Value::Null,
     )
     .await;
-    assert_eq!(checks[0]["pipeline_id"], pipeline.to_string());
+    assert_eq!(checks["total"], 1);
+    assert_eq!(checks["items"][0]["pipeline_id"], pipeline.to_string());
     let other_project = Uuid::new_v4();
     let other_repository = Uuid::new_v4();
     let other_pipeline = Uuid::new_v4();

@@ -117,8 +117,8 @@ async fn catalog_projection(
             space.registry_instance_id, space.space_id, Uuid::new_v4(), Uuid::new_v4()
         )).bearer_auth(TOKEN).send().await.unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);
-        let empty: Vec<pdlc_shared::resource_context::TaskPullEvidence> = response.json().await.unwrap();
-        assert!(empty.is_empty());
+        let empty: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(empty, serde_json::json!({"items": [], "total": 0}));
     } else {
         assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
     }
@@ -431,7 +431,10 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
         restored_space.space.space_id
     )).bearer_auth(TOKEN).send().await.unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    let evidence: Vec<pdlc_shared::resource_context::TaskPullEvidence> = response.json().await.unwrap();
+    let page: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(page["total"], 1);
+    let evidence: Vec<pdlc_shared::resource_context::TaskPullEvidence> =
+        serde_json::from_value(page["items"].clone()).unwrap();
     assert_eq!(evidence.len(), 1);
     assert_eq!(evidence[0].space, restored_space.space);
     assert_eq!(evidence[0].pull_request_id, pull);
@@ -689,7 +692,7 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
         for method in ["get", "post", "put", "patch", "delete", "head", "options"] {
             if let Some(op) = item.get(method) {
                 assert!(
-                    cicd::authz::route_access(&method.to_ascii_uppercase(), path).is_some(),
+                    cicd_app::route_access(&method.to_ascii_uppercase(), path).is_some(),
                     "missing route policy {method} {path}"
                 );
                 assert!(
@@ -705,14 +708,10 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
             active.space.space_id
         );
         assert_eq!(
-            cicd::authz::route_access(method, &path),
-            Some(cicd::authz::RouteAccess::NamespaceOwner)
+            cicd_app::route_access(method, &path),
+            Some(cicd_app::RouteAccess::NamespaceOwner)
         );
-        assert!(!cicd::authz::allows(
-            cicd::authz::Role::Admin,
-            method,
-            &path
-        ));
+        assert!(!cicd_app::allows(cicd_app::Role::Admin, method, &path));
     }
     unsafe {
         std::env::set_var("CICD_NAMESPACE__INSTANCE_ID", Uuid::new_v4().to_string());

@@ -24,3 +24,6 @@
 - [ ] Новые endpoint проверены curl-ом; `docker compose config -q` проходит.
 - [ ] `CHANGELOG.md` дополнен в `[Unreleased]` для пользовательских изменений.
 - [ ] В diff нет `.env`, токенов, паролей и других секретов (только `.env.example`).
+
+Для архитектурных изменений заполните применимые сведения из
+[PR-шаблона Base](https://github.com/FerrPOINT/services-base/blob/main/docs/templates/github/PULL_REQUEST_TEMPLATE.md).

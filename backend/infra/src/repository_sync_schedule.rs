@@ -86,10 +86,16 @@ impl ScheduleStore for PgSyncStore {
         sqlx::query("INSERT INTO repository_sync_schedule(id,version,interval_seconds,on_change) VALUES($1,$2,$3,$4)")
             .bind(operation).bind(version).bind(input.settings.interval_seconds).bind(input.settings.on_change)
             .execute(&mut *tx).await.map_err(db)?;
-        sqlx::query("INSERT INTO audit_log(action,resource_type,resource_id,actor,identity_refs) VALUES('repository_sync.schedule_updated','repository_sync_schedule',$1,$2,$3)")
-            .bind(operation).bind(access.actor_id.to_string())
-            .bind(serde_json::json!([{"kind":"local_principal_id","alias":access.actor_id}]))
-            .execute(&mut *tx).await.map_err(db)?;
+        crate::audit_log::append(
+            &mut *tx,
+            "repository_sync.schedule_updated",
+            "repository_sync_schedule",
+            operation,
+            Some(&access.actor_id.to_string()),
+            Some(serde_json::json!([{"kind":"local_principal_id","alias":access.actor_id}])),
+        )
+        .await
+        .map_err(db)?;
         // Keep manual runs independent. A period change reuses each connection's last automatic clock.
         let query = format!(
             "UPDATE repository_sync_connections c SET next_check_at=COALESCE((SELECT max(run.created_at) FROM repository_sync_runs run WHERE run.connection_id=c.id AND run.source IN ('schedule','git_change'))+make_interval(secs=>$1::double precision),now()) FROM repository_catalog r WHERE r.id=c.repository_id AND {AUTOMATIC_CONNECTIONS}"

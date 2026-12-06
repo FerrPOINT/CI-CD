@@ -6,8 +6,11 @@
 
 pub mod auth;
 pub mod native_owner;
+pub mod pipeline_plan;
 pub mod product_token;
 pub mod repository_sync;
+pub mod test_reports;
+pub mod workspace_receipt;
 
 const GET: &[&str] = &["GET"];
 const POST: &[&str] = &["POST"];
@@ -53,10 +56,6 @@ impl Role {
             "service_account" => Some(Self::Developer),
             _ => None,
         }
-    }
-
-    pub fn is_project_role(self) -> bool {
-        !matches!(self, Self::Admin)
     }
 }
 
@@ -214,7 +213,6 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
         Action::Write,
         Role::Maintainer,
     ),
-    work(GET, "/api/v1/space-admission", Action::Read, Role::Viewer),
     administration(GET, "/api/v1/repository-syncs", Action::Read, Role::Viewer),
     administration(
         GET,
@@ -458,6 +456,18 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     work(
         GET,
         "/api/v1/workspace-spaces/{registry}/{space}/deployments",
+        Action::Read,
+        Role::Viewer,
+    ),
+    work(
+        GET,
+        "/api/v1/workspace-spaces/{registry}/{space}/stands",
+        Action::Read,
+        Role::Viewer,
+    ),
+    work(
+        GET,
+        "/api/v1/workspace-spaces/{registry}/{space}/development-workspaces",
         Action::Read,
         Role::Viewer,
     ),
@@ -773,19 +783,7 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     ),
     work(
         GET,
-        "/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs",
-        Action::Read,
-        Role::Viewer,
-    ),
-    work(
-        GET,
         "/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page",
-        Action::Read,
-        Role::Viewer,
-    ),
-    work(
-        GET,
-        "/api/v1/jobs/{job_id}/logs",
         Action::Read,
         Role::Viewer,
     ),
@@ -965,12 +963,6 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     ),
     work(
         GET,
-        "/api/v1/projects/{project_id}/outbox-deliveries/page",
-        Action::Read,
-        Role::Viewer,
-    ),
-    work(
-        GET,
         "/api/v1/outbox-deliveries/{delivery_id}",
         Action::Read,
         Role::Viewer,
@@ -1085,6 +1077,12 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     ),
     work(
         GET,
+        "/api/v1/repos/{repo}/compare/files",
+        Action::Read,
+        Role::Viewer,
+    ),
+    work(
+        GET,
         "/api/v1/repos/{repo}/releases",
         Action::Read,
         Role::Viewer,
@@ -1102,6 +1100,12 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
         Role::Viewer,
     ),
     work(
+        PUT,
+        "/api/v1/repos/{repo}/releases/{tag}",
+        Action::Write,
+        Role::Developer,
+    ),
+    work(
         DELETE,
         "/api/v1/repos/{repo}/releases/{tag}",
         Action::Write,
@@ -1110,12 +1114,6 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     work(
         GET,
         "/api/v1/repos/{repo}/pulls",
-        Action::Read,
-        Role::Viewer,
-    ),
-    work(
-        GET,
-        "/api/v1/repos/{repo}/pulls/page",
         Action::Read,
         Role::Viewer,
     ),
@@ -1291,6 +1289,9 @@ mod tests {
     fn viewer_reads_but_cannot_write() {
         assert!(allows(Role::Viewer, "GET", "/api/v1/projects"));
         assert!(!allows(Role::Viewer, "POST", "/api/v1/projects"));
+        let compare_files = "/api/v1/repos/team%2Frepository/compare/files";
+        assert!(allows(Role::Viewer, "GET", compare_files));
+        assert!(!allows(Role::Viewer, "POST", compare_files));
     }
 
     #[test]
@@ -1334,18 +1335,19 @@ mod tests {
     #[test]
     fn human_job_readers_cannot_publish_execution_evidence() {
         for job in ["first-job", "other-job"] {
-            for resource in ["logs", "test-report", "artifacts"] {
-                let path = format!("/api/v1/jobs/{job}/{resource}");
-                assert!(human_allows(false, "GET", &path), "work reads {path}");
-                assert!(
-                    !human_allows(false, "POST", &path),
-                    "reader cannot publish {path}"
-                );
-                assert!(
-                    human_allows(true, "POST", &path),
-                    "legacy maintenance remains admin-only"
-                );
+            for (read, write) in [
+                ("logs/page", "logs"),
+                ("test-report", "test-report"),
+                ("artifacts", "artifacts"),
+            ] {
+                let read_path = format!("/api/v1/jobs/{job}/{read}");
+                let write_path = format!("/api/v1/jobs/{job}/{write}");
+                assert!(human_allows(false, "GET", &read_path), "work reads {read_path}");
+                assert!(!human_allows(false, "POST", &write_path), "reader cannot publish {write_path}");
+                assert!(human_allows(true, "POST", &write_path), "maintenance requires admin");
             }
+            assert_eq!(route_access("GET", &format!("/api/v1/jobs/{job}/logs")), None);
+            assert_eq!(route_access("GET", &format!("/api/v1/jobs/{job}/attempts/first/logs")), None);
             assert!(human_allows(
                 false,
                 "POST",
@@ -1391,7 +1393,7 @@ mod tests {
         for (method, path) in [
             ("POST", "/api/v1/projects/p/pipelines"),
             ("POST", "/api/v1/pipelines/p/retry"),
-            ("GET", "/api/v1/jobs/j/logs"),
+            ("GET", "/api/v1/jobs/j/attempts/a/logs/page"),
             ("POST", "/api/v1/repos/r/pulls/1/action"),
             ("PUT", "/api/v1/projects/p/notification-preferences"),
         ] {

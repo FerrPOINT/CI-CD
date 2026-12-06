@@ -1,21 +1,23 @@
+import { useOffsetResults } from "@/shared/lib/offset-results";
 import {
   ActionGroup,
   EmptyState,
   ResourceListDescription,
   ResourceListTitle,
-  PageNavigation,
+  AdaptivePageNavigation,
   CardContent,
 } from "@pdlc/ui/ui";
 import { FormField } from "@pdlc/ui/ui";
 import { Notice, Badge, PageHeader, SectionHeader } from "@pdlc/ui/ui";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router";
 import {
-  useWebhooks,
+  listWebhooks,
   useCreateWebhook,
   useDeleteWebhook,
-  useOutboxDeliveries,
+  listOutboxDeliveries,
+  useProjectDeliveryChanges,
   useOutboxDelivery,
   useRequeueOutboxDelivery,
   useNotifications,
@@ -54,8 +56,6 @@ import type {
   Webhook as WebhookType,
 } from "@/api/types";
 
-const deliveryPageSize = 20;
-const maxDeliveryPage = Math.floor(0xffff_ffff / deliveryPageSize) + 1;
 const deliveryStatuses = [
   "pending",
   "retry_scheduled",
@@ -72,10 +72,29 @@ export function WebhooksPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const viewParam = searchParams.get("view");
   const view =
-    viewParam === "deliveries" || viewParam === "notifications"
+    viewParam === "deliveries" || viewParam === "notifications" || viewParam === "notification-channels"
       ? viewParam
       : "webhooks";
-  const webhooksQuery = useWebhooks(projectId);
+  const rawWebhookOffset = Number(searchParams.get("webhook_offset"));
+  const webhookOffset =
+    Number.isSafeInteger(rawWebhookOffset) && rawWebhookOffset >= 0 ? rawWebhookOffset : 0;
+  const setWebhookOffset = useCallback((offset: number, replace = false) => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      if (offset) next.set("webhook_offset", String(offset));
+      else next.delete("webhook_offset");
+      return next;
+    }, { replace });
+  }, [setSearchParams]);
+  const { ref: webhookListRef, minHeight: webhookListHeight, ...webhooksQuery } = useOffsetResults({
+    key: ["webhooks", projectId],
+    anchor: webhookOffset,
+    enabled: Boolean(projectId) && view === "webhooks",
+    rowHeight: 66,
+    rowLimit: 200,
+    load: (limit, offset, signal) => listWebhooks(projectId!, limit, offset, signal),
+    onOffsetChange: setWebhookOffset,
+  });
   const createWebhook = useCreateWebhook(projectId);
   const deleteWebhook = useDeleteWebhook();
   const [showForm, setShowForm] = useState(false);
@@ -105,6 +124,7 @@ export function WebhooksPage() {
       },
       {
         onSuccess: () => {
+          setWebhookOffset(0);
           setShowForm(false);
           setForm({ url: "", events: "pipeline.started, pipeline.finished" });
           toast.success(t("webhooks.created"));
@@ -126,7 +146,7 @@ export function WebhooksPage() {
         leading={<Webhook className="h-5 w-5 text-accent" />}
       />
       <Tabs value={view} onValueChange={changeView}>
-        <TabsList className="grid h-auto w-full max-w-xl grid-cols-3">
+        <TabsList className="grid h-auto w-full max-w-3xl grid-cols-2 sm:grid-cols-4">
           <TabsTrigger value="webhooks" className="min-w-0 whitespace-normal">
             {t("webhooks.title")}
           </TabsTrigger>
@@ -138,6 +158,9 @@ export function WebhooksPage() {
             className="min-w-0 whitespace-normal"
           >
             {t("notifications.title")}
+          </TabsTrigger>
+          <TabsTrigger value="notification-channels" className="min-w-0 whitespace-normal">
+            {t("notifications.capabilityTitle")}
           </TabsTrigger>
         </TabsList>
 
@@ -205,19 +228,22 @@ export function WebhooksPage() {
             </Card>
           )}
 
+          <section ref={webhookListRef} className="flex flex-col gap-4"
+            style={{ height: webhookListHeight }}>
+          <div data-page-viewport className={webhooksQuery.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}>
           <QueryState
-            data={webhooksQuery.data}
-            isLoading={webhooksQuery.isLoading}
+            data={webhooksQuery.items}
+            isLoading={webhooksQuery.pending}
             error={webhooksQuery.error}
             errorMessage={t("webhooks.loadFailed")}
-            onRetry={() => void webhooksQuery.refetch()}
+            onRetry={webhooksQuery.retry}
             isEmpty={(list) => list.length === 0}
             empty={{ title: t("webhooks.empty") }}
           >
             {(webhooks) => (
               <Card className="overflow-hidden">
                 <ResourceList asChild>
-                  <div className="md:hidden">
+                  <div data-page-rows className="md:hidden">
                     {webhooks.map((w) => (
                       <ResourceListRow asChild key={w.id}>
                         <div className="flex items-start gap-2">
@@ -262,7 +288,7 @@ export function WebhooksPage() {
                         </TableHead>
                       </TableRow>
                     </TableHeader>
-                    <TableBody>
+                    <TableBody data-page-rows>
                       {webhooks.map((w) => (
                         <TableRow key={w.id}>
                           <TableCell className="max-w-xl break-all" technical size="sm">
@@ -295,12 +321,22 @@ export function WebhooksPage() {
               </Card>
             )}
           </QueryState>
+          </div>
+          {webhooksQuery.first && webhooksQuery.items.length > 0 && (
+            <AdaptivePageNavigation className="shrink-0"
+              label={t("webhooks.title")} previousLabel={t("common.previous")}
+              nextLabel={t("common.next")} {...webhooksQuery.navigation} />
+          )}
+          </section>
         </TabsContent>
         <TabsContent value="deliveries" className="mt-4">
           <DeliveryHistorySection />
         </TabsContent>
         <TabsContent value="notifications" className="mt-4">
-          <NotificationsSection />
+          <NotificationHistorySection />
+        </TabsContent>
+        <TabsContent value="notification-channels" className="mt-4">
+          <NotificationChannelsSection />
         </TabsContent>
       </Tabs>
 
@@ -319,6 +355,9 @@ export function WebhooksPage() {
           if (pendingDelete)
             deleteWebhook.mutate(pendingDelete.id, {
               onSuccess: () => {
+                if (!webhooksQuery.navigation.mobile && webhooksQuery.items.length === 1) {
+                  setWebhookOffset(Math.max(0, webhooksQuery.offset - webhooksQuery.size));
+                }
                 setPendingDelete(null);
                 toast.success(t("webhooks.deleted"));
               },
@@ -344,13 +383,11 @@ function WebhookStatusBadge({ enabled }: { enabled: boolean }) {
 function DeliveryHistorySection() {
   const { t } = useTranslation();
   const { projectId } = useParams();
+  useProjectDeliveryChanges(projectId);
   const [searchParams, setSearchParams] = useSearchParams();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const rawPage = Number(searchParams.get("page"));
-  const page =
-    Number.isSafeInteger(rawPage) && rawPage > 0 && rawPage <= maxDeliveryPage
-      ? rawPage
-      : 1;
+  const rawOffset = Number(searchParams.get("offset"));
+  const anchor = Number.isSafeInteger(rawOffset) && rawOffset >= 0 && rawOffset <= 0xffffffff ? rawOffset : 0;
   const rawStatus = searchParams.get("status");
   const status: DeliveryStatusFilter = deliveryStatuses.includes(
     rawStatus as (typeof deliveryStatuses)[number],
@@ -363,50 +400,34 @@ function DeliveryHistorySection() {
   )
     ? (rawChannel as (typeof deliveryChannels)[number])
     : "all";
-  const deliveriesQuery = useOutboxDeliveries(projectId, {
-    limit: deliveryPageSize,
-    offset: (page - 1) * deliveryPageSize,
-    status: status === "all" ? undefined : status,
-    channel: channel === "all" ? undefined : channel,
+  const changeOffset = useCallback((offset: number, replace = false) => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      if (offset) next.set("offset", String(offset));
+      else next.delete("offset");
+      return next;
+    }, { replace });
+  }, [setSearchParams]);
+  const { ref, minHeight, ...deliveries } = useOffsetResults({
+    key: ["outbox-deliveries", projectId, status, channel],
+    anchor,
+    enabled: !!projectId,
+    rowHeight: 78,
+    rowLimit: 200,
+    retainOnRefreshFailure: true,
+    load: (limit, offset, signal) => listOutboxDeliveries(projectId!, {
+      limit, offset,
+      status: status === "all" ? undefined : status,
+      channel: channel === "all" ? undefined : channel,
+    }, signal),
+    onOffsetChange: changeOffset,
   });
   const detail = useOutboxDelivery(selectedId);
   const requeue = useRequeueOutboxDelivery();
   const selectedDelivery = detail.data?.delivery;
   const hasFilters = status !== "all" || channel !== "all";
 
-  useEffect(() => setSelectedId(null), [page, status, channel]);
-
-  useEffect(() => {
-    if (!deliveriesQuery.data || deliveriesQuery.isPlaceholderData) return;
-    const lastPage = Math.max(
-      1,
-      Math.ceil(deliveriesQuery.data.total / deliveryPageSize),
-    );
-    if (page <= lastPage) return;
-    setSearchParams(
-      (current) => {
-        const next = new URLSearchParams(current);
-        if (lastPage === 1) next.delete("page");
-        else next.set("page", String(lastPage));
-        return next;
-      },
-      { replace: true },
-    );
-  }, [
-    deliveriesQuery.data,
-    deliveriesQuery.isPlaceholderData,
-    page,
-    setSearchParams,
-  ]);
-
-  function changePage(nextPage: number) {
-    setSearchParams((current) => {
-      const next = new URLSearchParams(current);
-      if (nextPage <= 1) next.delete("page");
-      else next.set("page", String(nextPage));
-      return next;
-    });
-  }
+  useEffect(() => setSelectedId(null), [anchor, status, channel, projectId]);
 
   function changeFilter(key: "status" | "channel", value: string) {
     setSearchParams(
@@ -414,7 +435,7 @@ function DeliveryHistorySection() {
         const next = new URLSearchParams(current);
         if (value === "all") next.delete(key);
         else next.set(key, value);
-        next.delete("page");
+        next.delete("offset");
         return next;
       },
       { replace: true },
@@ -433,28 +454,6 @@ function DeliveryHistorySection() {
 
   return (
     <div className="space-y-4">
-      <QueryState
-        data={deliveriesQuery.data}
-        isLoading={deliveriesQuery.isLoading}
-        error={deliveriesQuery.error}
-        errorMessage={t("deliveries.loadFailed")}
-        onRetry={() => void deliveriesQuery.refetch()}
-        isEmpty={(result) => result.total === 0 && !hasFilters}
-        empty={{ title: t("deliveries.empty") }}
-      >
-        {(result) => {
-          const pageCount = Math.max(
-            1,
-            Math.ceil(result.total / deliveryPageSize),
-          );
-          const firstItem = result.total === 0 ? 0 : result.offset + 1;
-          const lastItem = result.offset + result.items.length;
-          return (
-            <section
-              aria-label={t("deliveries.title")}
-              aria-busy={deliveriesQuery.isFetching}
-              className="space-y-3"
-            >
               <div className="grid gap-2 sm:grid-cols-2">
                 <FormField
                   id="delivery-status"
@@ -513,6 +512,28 @@ function DeliveryHistorySection() {
                   )}
                 </FormField>
               </div>
+      <div ref={ref} className="flex flex-col gap-3" style={{ height: minHeight }}>
+      <div data-page-viewport className={deliveries.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}>
+      <QueryState
+        data={deliveries.first}
+        isLoading={deliveries.pending}
+        error={deliveries.error}
+        errorMessage={t("deliveries.loadFailed")}
+        onRetry={deliveries.retry}
+        isEmpty={(result) => result.total === 0 && !hasFilters}
+        empty={{ title: t("deliveries.empty") }}
+      >
+        {(result) => {
+          const offset = deliveries.navigation.mobile ? 0 : deliveries.offset;
+          const firstItem = deliveries.items.length === 0 ? 0 : offset + 1;
+          const lastItem = deliveries.items.length === 0 ? 0 : offset + deliveries.items.length;
+          return (
+            <section
+              aria-label={t("deliveries.title")}
+              aria-busy={deliveries.navigation.pending}
+              className="flex grow flex-col gap-3"
+            >
+
               <p
                 className="flex flex-wrap gap-2 text-xs text-text-muted"
                 aria-live="polite"
@@ -524,7 +545,7 @@ function DeliveryHistorySection() {
                     total: result.total,
                   })}
                 </span>
-                {deliveriesQuery.isFetching && (
+                {deliveries.navigation.pending && (
                   <span>{t("common.loading")}</span>
                 )}
               </p>
@@ -535,8 +556,8 @@ function DeliveryHistorySection() {
               ) : (
                 <Card className="overflow-hidden">
                   <ResourceList asChild>
-                    <div className="md:hidden">
-                      {result.items.map((delivery) => (
+                    <div data-page-rows className="md:hidden">
+                      {deliveries.items.map((delivery) => (
                         <ResourceListRow asChild key={delivery.id}>
                           <div className="space-y-2">
                             <DeliveryOpenButton
@@ -596,8 +617,8 @@ function DeliveryHistorySection() {
                           </TableHead>
                         </TableRow>
                       </TableHeader>
-                      <TableBody>
-                        {result.items.map((delivery) => (
+                      <TableBody data-page-rows>
+                        {deliveries.items.map((delivery) => (
                           <TableRow key={delivery.id}>
                             <TableCell className="max-w-xl">
                               <DeliveryOpenButton
@@ -648,21 +669,27 @@ function DeliveryHistorySection() {
                   </div>
                 </Card>
               )}
-              {result.total > deliveryPageSize && (
-                <PageNavigation
-                  page={page}
-                  pageCount={pageCount}
-                  onPageChange={changePage}
-                  label={t("deliveries.pages")}
-                  previousLabel={t("deliveries.previous")}
-                  nextLabel={t("deliveries.next")}
-                  pending={deliveriesQuery.isFetching}
-                />
-              )}
             </section>
           );
         }}
       </QueryState>
+      {deliveries.refreshError && (
+        <Notice role="alert" appearance="inline" tone="warning">
+          {t("deliveries.loadFailed")}
+          <Button variant="outline" size="sm" onClick={deliveries.retry}>{t("common.retry")}</Button>
+        </Notice>
+      )}
+      </div>
+      {deliveries.first && deliveries.items.length > 0 && (
+        <AdaptivePageNavigation
+          className="shrink-0"
+          {...deliveries.navigation}
+          label={t("deliveries.pages")}
+          previousLabel={t("deliveries.previous")}
+          nextLabel={t("deliveries.next")}
+        />
+      )}
+      </div>
       {selectedId && (
         <Card id="delivery-details">
           <CardContent>
@@ -838,11 +865,10 @@ function DeliveryStatusBadge({ status }: { status: string }) {
   return <Badge tone={tone}>{t(labelKey)}</Badge>;
 }
 
-function NotificationsSection() {
+function NotificationChannelsSection() {
   const { t } = useTranslation();
   const { projectId } = useParams();
   const notificationsQuery = useNotifications(projectId);
-  const eventsQuery = useNotificationEvents(projectId);
   const save = useSaveNotifications(projectId);
   const [items, setItems] = useState<NotificationInput[]>([]);
   const [loadedData, setLoadedData] = useState<
@@ -878,7 +904,6 @@ function NotificationsSection() {
   }
 
   return (
-    <div className="space-y-3">
       <Card>
         <CardContent>
           <QueryState
@@ -981,12 +1006,34 @@ function NotificationsSection() {
           </QueryState>
         </CardContent>
       </Card>
+  );
+}
+
+function NotificationHistorySection() {
+  const { t } = useTranslation();
+  const { projectId } = useParams();
+  const [params, setParams] = useSearchParams();
+  const rawOffset = Number(params.get("events_offset"));
+  const anchor = Number.isSafeInteger(rawOffset) && rawOffset >= 0 && rawOffset <= 0xffffffff ? rawOffset : 0;
+  const changeOffset = useCallback((offset: number, replace = false) => {
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      if (offset) next.set("events_offset", String(offset));
+      else next.delete("events_offset");
+      return next;
+    }, { replace });
+  }, [setParams]);
+  const { ref: eventsRef, minHeight: eventsHeight, ...eventsQuery } = useNotificationEvents(projectId, anchor, changeOffset);
+
+  return (
+      <div ref={eventsRef} className="flex flex-col gap-3" style={{ height: eventsHeight }}>
+      <div data-page-viewport className={eventsQuery.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}>
       <QueryState
-        data={eventsQuery.data}
-        isLoading={eventsQuery.isLoading}
+        data={eventsQuery.items}
+        isLoading={eventsQuery.pending}
         error={eventsQuery.error}
         errorMessage={t("notifications.eventsFailed")}
-        onRetry={() => void eventsQuery.refetch()}
+        onRetry={eventsQuery.retry}
       >
         {(events) =>
           events.length === 0 ? (
@@ -994,7 +1041,7 @@ function NotificationsSection() {
           ) : (
             <Card className="overflow-hidden">
               <ResourceList asChild>
-                <div className="md:hidden">
+                <div data-page-rows className="md:hidden">
                   {events.map((event) => (
                     <ResourceListRow asChild key={event.id}>
                       <div className="space-y-2">
@@ -1034,7 +1081,7 @@ function NotificationsSection() {
                       <TableHead>{t("notifications.created")}</TableHead>
                     </TableRow>
                   </TableHeader>
-                  <TableBody>
+                  <TableBody data-page-rows>
                     {events.map((event) => (
                       <TableRow key={event.id}>
                         <TableCell>
@@ -1066,7 +1113,19 @@ function NotificationsSection() {
           )
         }
       </QueryState>
-    </div>
+        {eventsQuery.refreshError && (
+          <Notice role="alert" appearance="inline" tone="warning">
+            {t("notifications.eventsFailed")}
+            <Button variant="outline" size="sm" onClick={eventsQuery.retry}>{t("common.retry")}</Button>
+          </Notice>
+        )}
+      </div>
+        {eventsQuery.first && eventsQuery.items.length > 0 && (
+          <AdaptivePageNavigation className="shrink-0"
+            {...eventsQuery.navigation} label={t("notifications.eventsPages")}
+            previousLabel={t("common.previous")} nextLabel={t("common.next")} />
+        )}
+      </div>
   );
 }
 

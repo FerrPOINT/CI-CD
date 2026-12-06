@@ -1,3 +1,4 @@
+import { fixtureResourcePage, type FixturePageOptions } from '@/test/resource-page'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
@@ -13,7 +14,7 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, options?: { name?: string }) => options?.name ? key + ' ' + options.name : key }),
 }))
 vi.mock('@/api/hooks', () => ({
-  useArtifacts: () => ({
+  useArtifacts: (_id: string | undefined, options: FixturePageOptions) => fixtureResourcePage({
     data: [{
       id: 'artifact-id',
       name: 'build.txt',
@@ -26,7 +27,7 @@ vi.mock('@/api/hooks', () => ({
     }],
     isLoading: false,
     error: null,
-  }),
+  }, options, row => row.name),
 }))
 vi.mock('@/api/client', () => clientMocks)
 vi.mock('@pdlc/ui/ui', async (importOriginal) => ({...(await importOriginal<typeof import('@pdlc/ui/ui')>()),...await (() => ({ toast: { error: vi.fn() } }))()}))

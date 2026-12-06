@@ -493,9 +493,9 @@ async fn child(data: serde_json::Value) {
         .append_pair("registry_instance_id", data["registry"].as_str().unwrap())
         .append_pair("namespace_id", data["namespace"].as_str().unwrap())
         .append_pair("base_ref", "refs/heads/main")
+        .append_pair("development_workspace_id", &workspace.to_string())
         .append_pair("tracker_instance_id", data["tracker_instance_id"].as_str().unwrap())
-        .append_pair("project_id", data["tracker_project_id"].as_str().unwrap())
-        .append_pair("development_workspace_id", &workspace.to_string());
+        .append_pair("project_id", data["tracker_project_id"].as_str().unwrap());
     let endpoint = format!("{}?{}", observation.path(), observation.query().unwrap());
     let (status, proof) = http(&app, "GET", &endpoint, Some(SOURCE_READER), json!(null)).await;
     assert_eq!(status, StatusCode::OK, "{proof}");
@@ -835,7 +835,7 @@ async fn child(data: serde_json::Value) {
         &app, "GET", &format!("/api/v1/projects/{project}/environments"), Some(TOKEN), json!(null),
     ).await;
     assert_eq!(status, StatusCode::OK, "{environments}");
-    assert!(environments.as_array().unwrap().iter().any(|item| item["project_id"] == project.to_string()));
+    assert!(environments["items"].as_array().unwrap().iter().any(|item| item["project_id"] == project.to_string()));
     assert_eq!(http(
         &app, "GET", &format!("/api/v1/projects/{}/environments", Uuid::new_v4()), Some(TOKEN), json!(null),
     ).await.0, StatusCode::FORBIDDEN);
@@ -1127,6 +1127,10 @@ async fn exercise_automatic_memberships(app: &Router, pool: &PgPool, data: &Valu
     let connect = format!("/api/v1/catalog/repositories/{repository}/delivery-configs/{project}");
     let (status, reply) = http(app, "PUT", &connect, Some(PROJECT_OWNER), json!(null)).await;
     assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        reply,
+        json!({"repository_id": repository, "project_id": project})
+    );
     let snapshot = || sqlx::query_as::<_, (Uuid, String, chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>(
         "SELECT user_id,role,created_at,updated_at FROM project_memberships WHERE project_id=$1 ORDER BY user_id").bind(project);
     let before = snapshot().fetch_all(pool).await.unwrap();
@@ -1134,7 +1138,9 @@ async fn exercise_automatic_memberships(app: &Router, pool: &PgPool, data: &Valu
         let expected = if *role == "reviewer" { "viewer" } else { "developer" };
         assert!(before.iter().any(|row| row.0 == *actor && row.1 == expected));
     }
-    assert_eq!(http(app, "PUT", &connect, Some(PROJECT_OWNER), json!(null)).await.0, StatusCode::OK);
+    let (status, replay) = http(app, "PUT", &connect, Some(PROJECT_OWNER), json!(null)).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay, reply);
     assert_eq!(snapshot().fetch_all(pool).await.unwrap(), before, "same binding must not rewrite memberships");
     assert_eq!(http(app, "PUT", &connect, Some(OTHER_HUMAN), json!(null)).await.0, StatusCode::FORBIDDEN);
     assert_eq!(http(app, "PUT", &connect, Some(TOKEN), json!(null)).await.0, StatusCode::FORBIDDEN);

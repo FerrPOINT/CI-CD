@@ -1,39 +1,41 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::{Json, Router, extract::State, http::StatusCode, response::IntoResponse};
 use sqlx::PgPool;
+#[cfg(test)]
 use uuid::Uuid;
 
 tokio::task_local! {
     static REQUEST_ID: uuid::Uuid;
 }
 
+pub(crate) mod audit_routes;
 pub(crate) mod auth_routes;
 pub(crate) mod authz_mw;
+pub(crate) mod delivery_config_routes;
 pub(crate) mod dto;
 pub(crate) mod identity_deletion;
 pub(crate) mod jobs_routes;
 pub(crate) mod pipelines_routes;
 pub(crate) mod projects_routes;
 pub(crate) mod readiness;
+pub(crate) mod release_routes;
+pub(crate) mod report_routes;
+pub mod repository_sync_routes;
 pub(crate) mod router;
+pub(crate) mod runner_inventory_routes;
 pub(crate) mod sdlc_workspace;
 #[cfg(test)]
 use authz_mw::{
     ProjectScopeRef, RateLimitRule, api_token_scope_allows, project_scope_ref, rate_limit_client,
     rate_limit_rule,
 };
-pub(crate) use authz_mw::{
-    bearer_token_has_scope, identity_for_bearer_token, list_projects_for_claims,
-    project_membership_role, rate_limit_mw, request_id_mw, verified_identity_for_bearer_token,
-};
+pub(crate) use authz_mw::{rate_limit_mw, request_id_mw};
 #[cfg(test)]
 use axum::http::{Method, header};
-use dto::{Job, Pipeline, PipelineDetail, PipelinePlan, Stage, StageDetail};
-pub(crate) use jobs_routes::refresh_statuses;
-pub(crate) use pipelines_routes::create_pipeline_with_vars_idempotent;
-pub(crate) use readiness::PageParams;
+#[cfg(test)]
+use cicd_infra::project_access::ProjectResource;
+pub(crate) use dto::PageParams;
 use router::build_router_from_env;
 pub use router::{app_with_auth_secret, app_with_git_and_auth_secret, app_with_git_and_config};
 #[cfg(test)]
@@ -53,14 +55,9 @@ pub struct AppState {
 
 type ApiResult<T> = Result<Json<T>, ApiError>;
 const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
-const READINESS_TIMEOUT: Duration = Duration::from_secs(2);
-const V1_PIPELINE_PLAN_PARSER_VERSION: &str = "forge-dsl/1.0.0";
 pub(super) const AUTH_REFRESH_COOKIE: &str = "forge_refresh";
 pub(super) const AUTH_CSRF_COOKIE: &str = "forge_csrf";
 pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
-pub(crate) const PIPELINE_TRIGGER_SOURCE_API: &str = "api";
-pub(crate) const PIPELINE_TRIGGER_SOURCE_GIT_PUSH: &str = "git-push";
-pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
 
 /// OpenAPI 3 document for the current API surface (API_CONTRACT, utoipa).
 #[derive(utoipa::OpenApi)]
@@ -86,16 +83,15 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::development_workspaces::operations,
         crate::development_workspaces::operation,
         crate::development_workspaces::reconcile,
-        crate::repository_sync::list, crate::repository_sync::get_connection,
-        crate::repository_sync::save_connection, crate::repository_sync::check,
-        crate::repository_sync::start, crate::repository_sync::runs,
-        crate::repository_sync::run, crate::repository_sync::refs,
-        crate::repository_sync::get_schedule, crate::repository_sync::save_schedule,
+        repository_sync_routes::list, repository_sync_routes::get_connection,
+        repository_sync_routes::save_connection, repository_sync_routes::check,
+        repository_sync_routes::start, repository_sync_routes::runs,
+        repository_sync_routes::run, repository_sync_routes::refs,
+        repository_sync_routes::get_schedule, repository_sync_routes::save_schedule,
         crate::workspace_spaces::all_pipelines,
         crate::workspace_spaces::all_summary,
         crate::repository_catalog::all,
-        crate::space_admission::human_window,
-        crate::delivery_configs::readback,
+        delivery_config_routes::readback,
         crate::workspace_spaces::list,
         crate::workspace_spaces::view_projects,
         crate::workspace_spaces::view_spaces,
@@ -103,14 +99,16 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::workspace_spaces::summary,
         crate::workspace_spaces::pipelines,
         crate::workspace_spaces::deployments,
+        crate::workspace_spaces::stands,
+        crate::workspace_spaces::development_workspaces,
         crate::workspace_spaces::repository_pipelines,
         crate::workspace_spaces::repository_deployments,
-        crate::delivery_configs::unbound,
-        crate::delivery_configs::get,
-        crate::delivery_configs::list,
-        crate::delivery_configs::create,
-        crate::delivery_configs::push_get,
-        crate::delivery_configs::push_put,
+        delivery_config_routes::unbound,
+        delivery_config_routes::get,
+        delivery_config_routes::list,
+        delivery_config_routes::create,
+        delivery_config_routes::push_get,
+        delivery_config_routes::push_put,
         crate::space_owner::apply,
         crate::space_owner::readback,
         crate::space_owner::attach_group,
@@ -130,7 +128,7 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::repository_catalog::verified_repositories,
         crate::repository_catalog::list,
         crate::repository_catalog::create,
-        crate::repository_catalog::connect_delivery,
+        delivery_config_routes::connect,
         crate::repository_catalog::get,
         crate::repository_catalog::available,
         crate::repository_catalog::attach,
@@ -158,12 +156,11 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::api::jobs_routes::cancel_pipeline, crate::api::jobs_routes::retry_pipeline,
         crate::api::jobs_routes::change_job_status, crate::api::jobs_routes::retry_job,
         crate::api::jobs_routes::start_manual_job, crate::api::jobs_routes::list_job_attempts,
-        crate::api::jobs_routes::list_attempt_logs,
         crate::api::jobs_routes::list_attempt_logs_page, crate::api::jobs_routes::job_log_stream,
-        crate::api::jobs_routes::list_logs, crate::api::jobs_routes::list_logs_page,
+        crate::api::jobs_routes::list_logs_page,
         crate::api::jobs_routes::append_log,
-        crate::platform::list_runners, crate::platform::register_runner,
-        crate::platform::delete_runner,
+        crate::api::runner_inventory_routes::list_runners, crate::api::runner_inventory_routes::register_runner,
+        crate::api::runner_inventory_routes::delete_runner,
         crate::runner_protocol::register_runner_protocol,
         crate::runner_protocol::runner_protocol_heartbeat,
         crate::runner_protocol::poll_runner_work, crate::runner_protocol::ack_runner_lease,
@@ -189,7 +186,7 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::platform::list_schedules, crate::platform::create_schedule,
         crate::platform::update_schedule, crate::platform::delete_schedule,
         crate::platform::list_webhooks, crate::platform::create_webhook, crate::platform::delete_webhook,
-        crate::platform::list_outbox_deliveries, crate::platform::list_outbox_delivery_page,
+        crate::platform::list_outbox_deliveries,
         crate::platform::get_outbox_delivery,
         crate::platform::requeue_outbox_delivery,
         crate::platform::list_notifications, crate::platform::replace_notifications,
@@ -202,8 +199,8 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::platform::list_notification_templates,
         crate::platform::replace_notification_templates,
         crate::platform::list_notification_events, crate::platform::notification_stream,
-        crate::platform::project_report, crate::platform::list_audit_log,
-        crate::platform::list_audit_log_page,
+        crate::api::report_routes::project_report, crate::api::audit_routes::list_audit_log,
+        crate::api::audit_routes::list_audit_log_page,
         crate::platform::list_users, crate::platform::create_user, crate::platform::update_user,
         crate::platform::list_tokens, crate::platform::create_token, crate::platform::delete_token,
         crate::platform::list_tenants,
@@ -220,18 +217,17 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::git_host::git_receive_pack_openapi, crate::git_host::internal_git_push,
         crate::development_workspaces::machine_git::callback,
         crate::pulls::list_refs, crate::pulls::list_tree, crate::pulls::get_blob,
-        crate::pulls::list_tags, crate::pulls::list_commits, crate::pulls::compare_refs,
-        crate::pulls::list_pull_requests, crate::pulls::list_pull_request_page,
+        crate::pulls::list_tags, crate::pulls::list_commits, crate::pulls::compare_refs, crate::pulls::compare_files,
+        crate::pulls::list_pull_requests,
         crate::pulls::get_pull_request,
         crate::pulls::create_pull_request, crate::pulls::pr_action,
-        crate::api::pipelines_routes::list_releases, crate::api::pipelines_routes::create_release,
-        crate::api::pipelines_routes::get_release, crate::api::pipelines_routes::delete_release,
+        crate::api::release_routes::list_releases, crate::api::release_routes::create_release,
+        crate::api::release_routes::get_release, crate::api::release_routes::update_release, crate::api::release_routes::delete_release,
         crate::api::pipelines_routes::pipeline_badge, crate::api::pipelines_routes::pipeline_variables,
-        crate::api::pipelines_routes::get_test_report, crate::api::pipelines_routes::upload_test_report,
+        crate::api::report_routes::get_test_report, crate::api::report_routes::upload_test_report,
     ),
     modifiers(&BearerSecurity),
     components(schemas(
-        crate::space_admission::HumanAdmissionWindowV1,
         pdlc_shared::space_lifecycle::SpaceOwnerCommandV2,
         pdlc_shared::space_lifecycle::SpaceOwnerReadbackV2,
         crate::registered_source::VerifiedSource,
@@ -246,16 +242,16 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         cicd_domain::repository_sync::Settings,cicd_domain::repository_sync::SaveConnection,
         cicd_domain::repository_sync::CheckConnection,cicd_domain::repository_sync::CheckResult,
         cicd_domain::repository_sync::Connection,cicd_domain::repository_sync::SyncRun,
-        cicd_domain::repository_sync::RefResult,crate::repository_sync::ConnectionPage,
-        crate::repository_sync::RunPage,crate::repository_sync::RefPage,
+        cicd_domain::repository_sync::RefResult,repository_sync_routes::ConnectionPage,
+        repository_sync_routes::RunPage,repository_sync_routes::RefPage,
         cicd_domain::repository_sync::Schedule,cicd_domain::repository_sync::SaveSchedule,
-        crate::repository_sync::ScheduleStatus,
+        repository_sync_routes::ScheduleStatus,
         cicd_domain::sdlc_workspace::WorkspaceOperationRequest,
         cicd_domain::sdlc_workspace::WorkspaceTaskBinding,
         cicd_domain::sdlc_workspace::TaskWorkspaceIntent,
         crate::delegated_credentials::TaskCredentialContext,
         sdlc_workspace::task_pipeline::renewal::RenewalRequest,
-        crate::delegated_credentials::custody::RenewalReadback,
+        cicd_infra::sdlc_workspace::credentials::RenewalReadback,
         crate::development_workspaces::machine_git::CandidateCheckReadback,
         cicd_domain::sdlc_workspace::WorkspaceOperationReceipt,
         cicd_domain::sdlc_workspace::WorkspaceOperationReadback,
@@ -277,13 +273,15 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         cicd_domain::sdlc_workspace::WorkspaceOperationStatus,
         cicd_domain::sdlc_workspace::WorkspaceOperationBlocker,
         cicd_app::auth::LoginRequest, cicd_app::auth::LogoutRequest, cicd_app::auth::LogoutResponse, cicd_app::auth::RefreshRequest, cicd_app::auth::TokenPair,
-        dto::Project, dto::CreateProject, projects_routes::UpdateProject, dto::ProjectMembership, dto::ProjectMembershipInput,
-        crate::api::readiness::Readiness,
-        crate::api::readiness::MigrationReadiness,
-        pipelines_routes::TaskTriggerPipeline, dto::Pipeline, dto::Stage, dto::Job,
-        dto::PipelineDetail, dto::PipelinePlan, dto::StageDetail, jobs_routes::JobAttempt, jobs_routes::JobLog, jobs_routes::JobLogPage, jobs_routes::ChangeStatus, jobs_routes::AppendLog,
+        cicd_infra::projects::Project, crate::execution::projects::CreateProject, crate::execution::projects::UpdateProject, cicd_infra::projects::memberships::ProjectMembership, dto::ProjectMembershipInput,
+        crate::database_readiness::Readiness,
+        crate::database_readiness::MigrationReadiness,
+        pipelines_routes::TaskTriggerPipeline, cicd_infra::pipelines::Pipeline, cicd_infra::pipelines::Stage, cicd_infra::pipelines::Job,
+        cicd_infra::pipelines::PipelineDetail, cicd_infra::pipelines::PipelinePlan, cicd_infra::pipelines::StageDetail,
+        cicd_infra::job_logs::JobAttempt, cicd_infra::job_logs::JobAttemptPage, cicd_infra::job_logs::JobLog, cicd_infra::job_logs::JobLogPage, jobs_routes::ChangeStatus, jobs_routes::AppendLog,
         jobs_routes::CanceledPipelineResult, jobs_routes::RetriedPipelineResult, jobs_routes::ManualJobStartResult,
-        pipelines_routes::Release, pipelines_routes::CreateRelease, pipelines_routes::TestReport,
+        cicd_infra::releases::Release, cicd_infra::releases::ReleasePage, release_routes::CreateRelease, release_routes::ReleaseMetadata,
+        cicd_infra::reports::TestReport, cicd_infra::reports::TestReportPage, cicd_infra::reports::TestReportSummary,
         crate::runner_protocol::RunnerRegisterRequest, crate::runner_protocol::RunnerRegisterResponse,
         crate::runner_protocol::RunnerHeartbeatRequest, crate::runner_protocol::RunnerCapacity,
         crate::runner_protocol::RunnerPollRequest, crate::runner_protocol::RunnerPollCapacity,
@@ -295,7 +293,7 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::runner_protocol::RunnerCompleteResponse, crate::runner_protocol::RunnerLeaseReceipt,
         crate::runner_protocol::RunnerLogAppendRequest,
         crate::runner_protocol::RunnerLogLine, crate::runner_protocol::RunnerLogAppendResponse,
-        crate::platform::Runner, crate::platform::RegisterRunner,
+        cicd_infra::runner_inventory::Runner, crate::api::runner_inventory_routes::RegisterRunner,
         crate::platform::SecretMetadata, crate::platform::CreateSecret,
         crate::platform::Artifact,
         crate::platform::Environment, crate::platform::CreateEnvironment, crate::platform::UpdateEnvironment,
@@ -304,7 +302,7 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::platform::RollbackDeployment,
         crate::platform::Schedule, crate::platform::ScheduleInput,
         crate::platform::Webhook, crate::platform::CreateWebhook,
-        crate::platform::OutboxDelivery, crate::platform::OutboxDeliveryPage,
+        crate::platform::OutboxDelivery,
         crate::platform::OutboxDeliveryAttempt,
         crate::platform::OutboxDeliveryDetail, crate::platform::RequeuedOutboxDelivery,
         crate::platform::Notification, crate::platform::NotificationInput,
@@ -316,7 +314,7 @@ pub(crate) const PIPELINE_TRIGGER_SOURCE_SCHEDULE: &str = "schedule";
         crate::platform::NotificationTemplate,
         crate::platform::NotificationTemplateInput,
         crate::platform::NotificationEvent,
-        crate::platform::Report, crate::platform::AuditEvent, crate::platform::AuditLogPage,
+        cicd_infra::reports::Report, cicd_infra::audit_log::AuditEvent, cicd_infra::audit_log::AuditLogPage,
         crate::platform::User, crate::platform::UserInput,
         crate::platform::ApiToken, crate::platform::CreatedToken, crate::platform::CreateToken,
         crate::git_host::Repository, crate::git_host::CreateRepositoryBody,
@@ -561,6 +559,299 @@ impl From<cicd_app::auth::AuthError> for ApiError {
     }
 }
 
+impl From<crate::central_auth::InvalidApplicationPolicy> for ApiError {
+    fn from(error: crate::central_auth::InvalidApplicationPolicy) -> Self {
+        Self::service_unavailable(error.to_string())
+    }
+}
+
+impl From<crate::central_auth::VerificationError> for ApiError {
+    fn from(error: crate::central_auth::VerificationError) -> Self {
+        use crate::central_auth::VerificationError;
+
+        match error {
+            VerificationError::Forbidden => Self::forbidden(),
+            VerificationError::Unauthorized => Self::unauthorized(),
+            VerificationError::Unavailable | VerificationError::DelegatedUnavailable => {
+                Self::service_unavailable(error.to_string())
+            }
+        }
+    }
+}
+
+impl From<crate::delegated_credentials::CredentialError> for ApiError {
+    fn from(error: crate::delegated_credentials::CredentialError) -> Self {
+        use crate::delegated_credentials::CredentialError;
+
+        match error {
+            CredentialError::Invalid(message) => Self::bad_request(message),
+            CredentialError::Forbidden => Self::forbidden(),
+            CredentialError::EncryptionUnavailable => Self::service_unavailable(error.to_string()),
+            CredentialError::Superseded => Self::conflict(error.to_string()),
+            CredentialError::RenewalUnavailable => Self::unavailable(),
+            CredentialError::Central(source) => source.into(),
+            CredentialError::Storage(source) => Self::internal(source),
+        }
+    }
+}
+
+impl From<crate::request_identity::IdentityError> for ApiError {
+    fn from(error: crate::request_identity::IdentityError) -> Self {
+        use crate::request_identity::IdentityError;
+
+        match error {
+            IdentityError::Forbidden => Self::forbidden(),
+            IdentityError::Unauthorized => Self::unauthorized(),
+            IdentityError::Admission(source) => source.into(),
+        }
+    }
+}
+
+impl From<pdlc_auth_core::service_bridge::SpaceAdmissionError> for ApiError {
+    fn from(error: pdlc_auth_core::service_bridge::SpaceAdmissionError) -> Self {
+        use pdlc_auth_core::service_bridge::SpaceAdmissionError;
+
+        match error {
+            SpaceAdmissionError::Expired => Self::forbidden(),
+            _ => Self::service_unavailable("space_admission_unavailable"),
+        }
+    }
+}
+
+impl From<crate::git_host::DeadlineError> for ApiError {
+    fn from(error: crate::git_host::DeadlineError) -> Self {
+        use crate::git_host::DeadlineError;
+
+        match error {
+            DeadlineError::Expired => Self::unauthorized(),
+            DeadlineError::InvalidTimestamp => Self::forbidden(),
+            DeadlineError::Storage(source) => Self::internal(source),
+        }
+    }
+}
+
+impl From<crate::pipeline_authority::AuthorityError> for ApiError {
+    fn from(error: crate::pipeline_authority::AuthorityError) -> Self {
+        use crate::pipeline_authority::AuthorityError;
+
+        match error {
+            AuthorityError::Forbidden => Self::forbidden(),
+            AuthorityError::Conflict(message) => Self::conflict(message),
+            AuthorityError::Unavailable(message) => Self::service_unavailable(message),
+            AuthorityError::Identity(source) => source.into(),
+            AuthorityError::Owner(source) => source.into(),
+            AuthorityError::Policy(source) => source.into(),
+            AuthorityError::Deadline(source) => source.into(),
+            AuthorityError::Storage(source) => Self::internal(source),
+        }
+    }
+}
+
+impl From<crate::product_tokens::OwnerReadError> for ApiError {
+    fn from(error: crate::product_tokens::OwnerReadError) -> Self {
+        use crate::product_tokens::OwnerReadError;
+
+        match error {
+            OwnerReadError::Forbidden => Self::forbidden(),
+            OwnerReadError::NotConfigured
+            | OwnerReadError::InvalidReader
+            | OwnerReadError::Unavailable => Self::service_unavailable(error.to_string()),
+        }
+    }
+}
+
+impl From<crate::space_owner::OwnerConfigError> for ApiError {
+    fn from(error: crate::space_owner::OwnerConfigError) -> Self {
+        Self::service_unavailable(error.to_string())
+    }
+}
+
+impl From<crate::task_owner::TaskOwnerError> for ApiError {
+    fn from(error: crate::task_owner::TaskOwnerError) -> Self {
+        use crate::task_owner::TaskOwnerError;
+
+        match error {
+            TaskOwnerError::Denied => Self::forbidden(),
+            TaskOwnerError::Unavailable => Self::service_unavailable(error.to_string()),
+            TaskOwnerError::Reader(source) => source.into(),
+        }
+    }
+}
+
+impl From<crate::task_delivery::tracker::LifecycleReadError> for ApiError {
+    fn from(error: crate::task_delivery::tracker::LifecycleReadError) -> Self {
+        Self::service_unavailable(error.to_string())
+    }
+}
+
+impl From<crate::execution::task_pipeline::TaskPipelineError> for ApiError {
+    fn from(error: crate::execution::task_pipeline::TaskPipelineError) -> Self {
+        use crate::execution::task_pipeline::TaskPipelineError;
+
+        match error {
+            TaskPipelineError::Forbidden => Self::forbidden(),
+            TaskPipelineError::NotFound => Self::not_found(),
+            TaskPipelineError::Invalid(message) => Self::bad_request(message),
+            TaskPipelineError::Conflict(message) => Self::conflict(message),
+            TaskPipelineError::Unavailable(message) => Self::service_unavailable(message),
+            TaskPipelineError::Catalog(source) => source.into(),
+            TaskPipelineError::Tracker(source) => source.into(),
+            TaskPipelineError::Lifecycle(source) => source.into(),
+            TaskPipelineError::Owner(source) => source.into(),
+            TaskPipelineError::Credential(source) => source.into(),
+            TaskPipelineError::Operation(source) => source.into(),
+            TaskPipelineError::Storage(source) => Self::internal(source),
+            TaskPipelineError::Detail(source) => Self::pipeline_read(source),
+            TaskPipelineError::Repository(source) => source.into(),
+            TaskPipelineError::Deadline(source) => source.into(),
+            TaskPipelineError::Policy(source) => source.into(),
+        }
+    }
+}
+
+impl From<crate::execution::pipeline_trigger::PipelineTriggerError> for ApiError {
+    fn from(error: crate::execution::pipeline_trigger::PipelineTriggerError) -> Self {
+        use crate::execution::pipeline_trigger::PipelineTriggerError;
+
+        match error {
+            PipelineTriggerError::Invalid(message) => Self::bad_request(message),
+            PipelineTriggerError::Conflict(message) => Self::conflict(message),
+            PipelineTriggerError::NotFound => Self::not_found(),
+            PipelineTriggerError::Forbidden => Self::forbidden(),
+            PipelineTriggerError::RecipeUnavailable => Self::service_unavailable(error.to_string()),
+            PipelineTriggerError::Repository(source) => source.into(),
+            PipelineTriggerError::Authority(source) => source.into(),
+            PipelineTriggerError::Credential(source) => source.into(),
+            PipelineTriggerError::Task(source) => source.into(),
+            PipelineTriggerError::Workspace(source) => source.into(),
+            PipelineTriggerError::Storage(source) => Self::internal(source),
+        }
+    }
+}
+
+impl From<crate::development_workspaces::machine::PipelineBindingError> for ApiError {
+    fn from(error: crate::development_workspaces::machine::PipelineBindingError) -> Self {
+        use crate::development_workspaces::machine::PipelineBindingError;
+
+        match error {
+            PipelineBindingError::Denied => Self::forbidden(),
+            PipelineBindingError::Changed => Self::conflict(error.to_string()),
+            PipelineBindingError::Deadline(source) => source.into(),
+            PipelineBindingError::Storage(source) => Self::internal(source),
+        }
+    }
+}
+
+impl From<crate::development_workspaces::tracker::TrackerReadError> for ApiError {
+    fn from(error: crate::development_workspaces::tracker::TrackerReadError) -> Self {
+        use crate::development_workspaces::tracker::TrackerReadError;
+
+        match error {
+            TrackerReadError::Denied => Self::forbidden(),
+            TrackerReadError::TaskNotInProject | TrackerReadError::InvalidContext => {
+                Self::bad_request(error.to_string())
+            }
+            TrackerReadError::ContextChanged(message) => Self::conflict(message),
+            TrackerReadError::Unavailable => Self::service_unavailable(error.to_string()),
+            TrackerReadError::Configuration(source) => source.into(),
+        }
+    }
+}
+
+impl From<crate::space_admission::CatalogError> for ApiError {
+    fn from(error: crate::space_admission::CatalogError) -> Self {
+        use crate::space_admission::CatalogError;
+
+        match error {
+            CatalogError::Forbidden => Self::forbidden(),
+            CatalogError::Conflict(message) => Self::conflict(message),
+            CatalogError::Unavailable(message) => Self::service_unavailable(message),
+            CatalogError::Identity(source) => source.into(),
+            CatalogError::Admission(source) => source.into(),
+            CatalogError::Tracker(source) => source.into(),
+            CatalogError::Configuration(source) => source.into(),
+            CatalogError::Storage(source) => Self::internal(source),
+        }
+    }
+}
+
+impl From<crate::namespace::ProjectionError> for ApiError {
+    fn from(error: crate::namespace::ProjectionError) -> Self {
+        use crate::namespace::ProjectionError;
+
+        match error {
+            ProjectionError::Storage(source) => Self::internal(source),
+            ProjectionError::Configuration(source) => source.into(),
+            ProjectionError::Missing | ProjectionError::Invalid => {
+                Self::service_unavailable(error.to_string())
+            }
+        }
+    }
+}
+
+impl From<crate::repository_catalog::RepositoryAccessError> for ApiError {
+    fn from(error: crate::repository_catalog::RepositoryAccessError) -> Self {
+        use crate::repository_catalog::RepositoryAccessError;
+
+        match error {
+            RepositoryAccessError::NotFound => Self::not_found(),
+            RepositoryAccessError::ReadOnly => Self::conflict(error.to_string()),
+            RepositoryAccessError::InitializationPending => Self::service_unavailable(error.to_string()),
+            RepositoryAccessError::InvalidStorageName(message) => Self::bad_request(message),
+            RepositoryAccessError::InvalidMetadata => Self::service_unavailable(error.to_string()),
+            RepositoryAccessError::Origin(source) => source.into(),
+            RepositoryAccessError::Projection(source) => source.into(),
+            RepositoryAccessError::Storage(source) => {
+                crate::repository_catalog::catalog_database_error(source)
+            }
+        }
+    }
+}
+
+impl From<crate::repository_catalog::GitOriginError> for ApiError {
+    fn from(error: crate::repository_catalog::GitOriginError) -> Self {
+        Self::service_unavailable(error.to_string())
+    }
+}
+
+impl ApiError {
+    fn pipeline_read(error: sqlx::Error) -> Self {
+        match error {
+            sqlx::Error::RowNotFound => Self::not_found(),
+            error => Self::internal(error),
+        }
+    }
+}
+
+impl From<cicd_app::repository_sync::Error> for ApiError {
+    fn from(error: cicd_app::repository_sync::Error) -> Self {
+        use cicd_app::repository_sync::Error;
+
+        match error {
+            Error::Invalid(message) => Self::bad_request(message),
+            Error::Conflict(message) => Self::conflict(message),
+            Error::NotFound => Self::not_found(),
+            Error::Forbidden => Self::forbidden(),
+            Error::Unavailable(message) => Self::service_unavailable(message),
+        }
+    }
+}
+
+impl From<crate::execution::repository_sync::RepositorySyncError> for ApiError {
+    fn from(error: crate::execution::repository_sync::RepositorySyncError) -> Self {
+        use crate::execution::repository_sync::RepositorySyncError;
+
+        match error {
+            RepositorySyncError::Sync(source) => source.into(),
+            RepositorySyncError::Admission(source) => source.into(),
+            RepositorySyncError::Repository(source) => source.into(),
+            RepositorySyncError::Storage(source) => Self::internal(source),
+            RepositorySyncError::Deadline(source) => source.into(),
+            RepositorySyncError::Unavailable => Self::unavailable(),
+        }
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> axum::response::Response {
         // API_CONTRACT error envelope: request_id is required; code is stable snake_case.
@@ -609,40 +900,6 @@ fn app_with(pool: Option<PgPool>, running: Option<crate::runner::RunningJobs>) -
     build_router_from_env(pool, crate::git_host::GitConfig::default(), running)
 }
 
-pub(crate) async fn pipeline_detail(
-    pool: &PgPool,
-    pipeline_id: Uuid,
-) -> Result<PipelineDetail, ApiError> {
-    let mut connection = pool.acquire().await.map_err(ApiError::internal)?;
-    pipeline_detail_on(&mut connection, pipeline_id).await
-}
-
-pub(crate) async fn pipeline_detail_on(
-    connection: &mut sqlx::PgConnection,
-    pipeline_id: Uuid,
-) -> Result<PipelineDetail, ApiError> {
-    let pipeline = sqlx::query_as::<_, Pipeline>("SELECT id, project_id, git_ref, status, created_at, started_at, finished_at FROM pipelines WHERE id = $1").bind(pipeline_id).fetch_optional(&mut *connection).await.map_err(ApiError::internal)?.ok_or_else(ApiError::not_found)?;
-    let plan = sqlx::query_as::<_, PipelinePlan>(
-        "SELECT pipeline_id, config_source, parser_version, git_ref, resolved_commit_sha, config_sha256, plan_sha256, raw_config, plan, created_at \
-         FROM pipeline_plans WHERE pipeline_id = $1",
-    )
-    .bind(pipeline_id)
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(ApiError::internal)?;
-    let stages = sqlx::query_as::<_, Stage>("SELECT id, pipeline_id, name, position, status FROM stages WHERE pipeline_id = $1 ORDER BY position").bind(pipeline_id).fetch_all(&mut *connection).await.map_err(ApiError::internal)?;
-    let mut details = Vec::with_capacity(stages.len());
-    for stage in stages {
-        let jobs = sqlx::query_as::<_, Job>("SELECT id, stage_id, name, image, command, required_tags, required_secrets, artifact_paths, position, status, started_at, finished_at FROM jobs WHERE stage_id = $1 ORDER BY position").bind(stage.id).fetch_all(&mut *connection).await.map_err(ApiError::internal)?;
-        details.push(StageDetail { stage, jobs });
-    }
-    Ok(PipelineDetail {
-        pipeline,
-        plan,
-        stages: details,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use axum::body::Body;
@@ -650,6 +907,138 @@ mod tests {
     use utoipa::OpenApi;
 
     use super::*;
+
+    #[tokio::test]
+    async fn readiness_reports_missing_database_with_migration_context() {
+        let app = app_with_auth_secret(None, None);
+        let response = app
+            .oneshot(
+                axum::http::Request::get("/api/v1/readiness")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(report["status"], "not_ready");
+        assert_eq!(report["database"], "unavailable");
+        assert_eq!(report["migrations"]["error"], "database pool is not configured");
+        assert!(report["migrations"]["latest_required_version"].as_i64().unwrap() > 0);
+    }
+
+    #[tokio::test]
+    async fn pipeline_reads_and_reports_surface_missing_database() {
+        let app = app_with_auth_secret(None, None);
+        let project = Uuid::new_v4();
+        let pipeline = Uuid::new_v4();
+        let job = Uuid::new_v4();
+        for path in [
+            format!("/api/v1/projects/{project}/pipelines"),
+            format!("/api/v1/projects/{project}/reports/summary"),
+            format!("/api/v1/pipelines/{pipeline}"),
+            format!("/api/v1/pipelines/{pipeline}/variables"),
+            format!("/api/v1/jobs/{job}/test-report"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(axum::http::Request::get(&path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn password_login_route_validates_payload_and_requires_storage() {
+        let app = app_with_auth_secret(None, Some("login-fixture-signing-key".into()));
+        for (body, status) in [
+            (r#"{"username":"editor"}"#, StatusCode::UNPROCESSABLE_ENTITY),
+            (
+                r#"{"username":"editor","password":"fixture"}"#,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::post("/api/v1/auth/login")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status);
+        }
+    }
+
+    #[tokio::test]
+    async fn release_routes_require_database() {
+        let app = app_with_auth_secret(None, Some("release-fixture-signing-key".into()));
+        let response = app
+            .oneshot(
+                axum::http::Request::post("/api/v1/repos/example/releases")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"tag_name":"v1","name":"Release"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[test]
+    fn hosted_repository_resolution_keeps_its_http_contract() {
+        use crate::repository_catalog::RepositoryAccessError;
+
+        for (error, status, message) in [
+            (
+                RepositoryAccessError::NotFound,
+                StatusCode::NOT_FOUND,
+                "resource not found",
+            ),
+            (
+                RepositoryAccessError::InitializationPending,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "repository_initialization_pending",
+            ),
+            (
+                RepositoryAccessError::InvalidStorageName(
+                    "repository name must be 1-100 characters".into(),
+                ),
+                StatusCode::BAD_REQUEST,
+                "repository name must be 1-100 characters",
+            ),
+        ] {
+            let response = ApiError::from(error);
+            assert_eq!(response.status, status);
+            assert_eq!(response.message, message);
+        }
+    }
+
+    #[test]
+    fn pipeline_read_distinguishes_missing_pipeline_from_unavailable_database() {
+        use crate::execution::task_pipeline::TaskPipelineError;
+
+        assert_eq!(
+            ApiError::pipeline_read(sqlx::Error::RowNotFound).status,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            ApiError::pipeline_read(sqlx::Error::PoolClosed).status,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            ApiError::from(TaskPipelineError::Detail(sqlx::Error::RowNotFound)).status,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            ApiError::from(TaskPipelineError::Detail(sqlx::Error::PoolClosed)).status,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
 
     #[tokio::test]
     async fn retired_namespace_readers_are_absent_from_router_and_openapi() {
@@ -763,79 +1152,73 @@ mod tests {
 
         assert_eq!(
             project_scope_ref(&format!("/api/v1/projects/{project_id}/secrets")),
-            Some(ProjectScopeRef::Project(project_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Project(project_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/projects/{project_id}/memberships")),
-            Some(ProjectScopeRef::Project(project_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Project(project_id)))
         );
         assert_eq!(
             project_scope_ref(&format!(
                 "/api/v1/projects/{project_id}/notification-events"
             )),
-            Some(ProjectScopeRef::Project(project_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Project(project_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/projects/{project_id}/outbox-deliveries")),
-            Some(ProjectScopeRef::Project(project_id))
-        );
-        assert_eq!(
-            project_scope_ref(&format!(
-                "/api/v1/projects/{project_id}/outbox-deliveries/page"
-            )),
-            Some(ProjectScopeRef::Project(project_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Project(project_id)))
         );
         assert_eq!(
             project_scope_ref(&format!(
                 "/api/v1/projects/{project_id}/notifications/stream"
             )),
-            Some(ProjectScopeRef::Project(project_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Project(project_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/outbox-deliveries/{webhook_id}")),
-            Some(ProjectScopeRef::OutboxDelivery(webhook_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::OutboxDelivery(webhook_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/outbox-deliveries/{webhook_id}/requeue")),
-            Some(ProjectScopeRef::OutboxDelivery(webhook_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::OutboxDelivery(webhook_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/pipelines/{pipeline_id}/retry")),
-            Some(ProjectScopeRef::Pipeline(pipeline_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Pipeline(pipeline_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/jobs/{job_id}/attempts")),
-            Some(ProjectScopeRef::Job(job_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Job(job_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/artifacts/{artifact_id}/download")),
-            Some(ProjectScopeRef::Artifact(artifact_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Artifact(artifact_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/secrets/{secret_id}")),
-            Some(ProjectScopeRef::Secret(secret_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Secret(secret_id)))
         );
         assert_eq!(
             project_scope_ref(&format!(
                 "/api/v1/environments/{environment_id}/deployments"
             )),
-            Some(ProjectScopeRef::Environment(environment_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Environment(environment_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/deployments/{deployment_id}/approvals")),
-            Some(ProjectScopeRef::Deployment(deployment_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Deployment(deployment_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/deployments/{deployment_id}/rollback")),
-            Some(ProjectScopeRef::Deployment(deployment_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Deployment(deployment_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/schedules/{schedule_id}")),
-            Some(ProjectScopeRef::Schedule(schedule_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Schedule(schedule_id)))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/webhooks/{webhook_id}")),
-            Some(ProjectScopeRef::Webhook(webhook_id))
+            Some(ProjectScopeRef::Resource(ProjectResource::Webhook(webhook_id)))
         );
         assert_eq!(
             project_scope_ref("/api/v1/repos/demo/refs"),

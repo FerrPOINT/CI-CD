@@ -19,7 +19,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PlatformServicesProvider, ThemeProvider } from "@pdlc/ui/lib";
 import { MemoryRouter, Route, Routes } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppShell } from "./app-shell";
 
 vi.mock("react-i18next", () => ({
@@ -29,7 +29,8 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 vi.mock("@/shared/auth/auth-provider", () => ({
-  useAuth: () => ({ session: { username: "QA" }, logout: vi.fn() }),
+  ssoConfig: { issuer: "https://auth.forge.test" },
+  useAuth: () => ({ session: { username: "QA", access_token: "account-token" }, logout: vi.fn() }),
 }));
 
 vi.mock("@/api/client", () => ({
@@ -100,9 +101,13 @@ function expectNoDestination(menu: HTMLElement) {
   }
 }
 
-beforeEach(() => {
- vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "true");
-});
+function serveCatalog(load: (url: string, init?: RequestInit) => Promise<Response>) {
+  vi.stubGlobal("fetch", (url: URL | string, init?: RequestInit) => {
+    if (String(url) === "https://auth.forge.test/auth/v2/account/presentation")
+      return Promise.resolve(Response.json({ id: "forge-operator", display_name: "Forge operator", avatar_png: null }));
+    return load(String(url), init);
+  });
+}
 afterEach(() => {
   window.history.replaceState(null, "", "/");
   vi.unstubAllEnvs();
@@ -120,7 +125,7 @@ describe("CI shell with the real Base service catalog", () => {
           complete = resolve;
         }),
     );
-    vi.stubGlobal("fetch", request);
+    serveCatalog(request);
     view();
     await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
     expect(request).toHaveBeenCalledWith(catalogUrl, { cache: "no-store" });
@@ -154,7 +159,7 @@ describe("CI shell with the real Base service catalog", () => {
     const request = vi.fn(() =>
       Promise.reject(new Error("own catalog unavailable")),
     );
-    vi.stubGlobal("fetch", request);
+    serveCatalog(request);
     view();
     await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
     const menu = await openMenu();

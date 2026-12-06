@@ -128,8 +128,8 @@ GET /api/v1/<collection>?limit=50&cursor=<opaque>
 | Operation | Current 2xx shape | Current порядок / ограничение |
 |---|---|---|
 | `GET /api/v1/projects` | `Project[]` | `created_at DESC`, без limit |
-| `GET /api/v1/projects/{project_id}/pipelines` | `Pipeline[]` | `created_at DESC`, последние 50 |
-| `GET /api/v1/jobs/{job_id}/logs` | `JobLog[]` | `sequence ASC`, без limit |
+| `GET /api/v1/projects/{project_id}/pipelines` | `{items: Pipeline[], total: number}` | `created_at DESC, id DESC`, по текущей области доступа |
+| `GET /api/v1/jobs/{job_id}/logs/page` | `JobLogPage` | Курсор по `sequence`, до 200 строк и общее количество совпадений |
 
 При переводе списка на пагинацию OpenAPI, UI/CLI и contract tests меняются
 вместе. Два пути чтения логов требуют свести consumers к одному контракту.

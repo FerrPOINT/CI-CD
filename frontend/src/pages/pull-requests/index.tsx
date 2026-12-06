@@ -3,11 +3,11 @@ import {
   ActionGroup,
   ResourceStateView,
   AutocompleteInput,
-  PageNavigation,
+  AdaptivePageNavigation,
   FormField,
   TextLink,
 } from "@pdlc/ui/ui";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "@/api/client";
 import {
   Select,
@@ -15,7 +15,7 @@ import {
   ResourceList,
   ResourceListRow,
   toast,
-  InitialsAvatar as UserAvatar,
+  UserAvatar,
   Button,
   Input,
   Label,
@@ -29,21 +29,17 @@ import { useParams, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, FileDiff, GitPullRequest, Plus } from "lucide-react";
 
-import {
-  useCreatePullRequest,
-  usePullRequests,
-  useRepositoryRefs,
-} from "@/api/hooks";
+import { useRepositoryRefs } from "@/api/hooks";
 import { currentSession } from "@/api/auth";
 import type { PullRequest, PullRequestStatus } from "@/api/types";
 import { formatDate } from "@/shared/lib/format";
+import { useOffsetResults } from "@/shared/lib/offset-results";
 import { QueryState } from "@/shared/ui/query-state";
 
 import { useDebouncedValue } from "@pdlc/ui/lib";
 
-import { PullRequestActions } from "./actions";
+import { PullRequestActions, listPullRequests, pullRequestKey, useCreatePullRequest } from "@/features/pull-request";
 
-const pageSize = 20;
 const pullRequestStatuses: PullRequestStatus[] = ["open", "closed", "merged"];
 
 const statusTones = {
@@ -73,12 +69,12 @@ function CreatePullRequestForm({
   const deferredTarget = useDebouncedValue(form.target_branch.trim());
   const sourceRefs = useRepositoryRefs(repo, {
     kind: "branch",
-    limit: 51,
+    limit: 50,
     search: deferredSource,
   });
   const targetRefs = useRepositoryRefs(repo, {
     kind: "branch",
-    limit: 51,
+    limit: 50,
     search: deferredTarget,
   });
   const refsLoading = sourceRefs.isLoading || targetRefs.isLoading;
@@ -100,29 +96,33 @@ function CreatePullRequestForm({
       return;
     setResolvingTask(true);
     try {
-    const selected = await api<{ task: { tracker_instance_id: string; task_id: string } }>(
-      `/repos/${encodeURIComponent(repo)}/task?identifier=${encodeURIComponent(form.task.trim())}`,
-    );
-    createPullRequest.mutate(
-      {
-        primary_task: selected.task,
-        repository_name: repo,
-        title: form.title.trim(),
-        description: form.description.trim() || undefined,
-        source_branch: form.source_branch.trim(),
-        target_branch: form.target_branch.trim(),
-        author: currentSession()?.username,
-      },
-      {
-        onSuccess: () => {
-          toast.success(t("pulls.created"));
-          onClose();
+      const selected = await api<{
+        task: { tracker_instance_id: string; task_id: string };
+      }>(
+        `/repos/${encodeURIComponent(repo)}/task?identifier=${encodeURIComponent(form.task.trim())}`,
+      );
+      createPullRequest.mutate(
+        {
+          primary_task: selected.task,
+          repository_name: repo,
+          title: form.title.trim(),
+          description: form.description.trim() || undefined,
+          source_branch: form.source_branch.trim(),
+          target_branch: form.target_branch.trim(),
+          author: currentSession()?.username,
         },
-        onError: (error) => toast.error(error.message),
-      },
-    );
+        {
+          onSuccess: () => {
+            toast.success(t("pulls.created"));
+            onClose();
+          },
+          onError: (error) => toast.error(error.message),
+        },
+      );
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Не удалось выбрать задачу");
+      toast.error(
+        error instanceof Error ? error.message : "Не удалось выбрать задачу",
+      );
     } finally {
       setResolvingTask(false);
     }
@@ -135,9 +135,22 @@ function CreatePullRequestForm({
         onSubmit={handleSubmit}
         className="grid gap-4 sm:grid-cols-2"
       >
-        <FormField id="pr-task" label="Задача" required hint="Номер задачи из Tracker, например PROJECT-123">
-          {(attrs) => <Input {...attrs} value={form.task} disabled={resolvingTask || createPullRequest.isPending}
-            onChange={(event) => setForm({ ...form, task: event.target.value })} />}
+        <FormField
+          id="pr-task"
+          label="Задача"
+          required
+          hint="Номер задачи из Tracker, например PROJECT-123"
+        >
+          {(attrs) => (
+            <Input
+              {...attrs}
+              value={form.task}
+              disabled={resolvingTask || createPullRequest.isPending}
+              onChange={(event) =>
+                setForm({ ...form, task: event.target.value })
+              }
+            />
+          )}
         </FormField>
         <div className="sm:col-span-2">
           <FormField id="pr-title" label={t("pulls.titleField")} required>
@@ -157,10 +170,7 @@ function CreatePullRequestForm({
             <AutocompleteInput
               {...attrs}
               options={
-                sourceRefs.data
-                  ?.filter((ref) => ref.kind === "branch")
-                  .slice(0, 50)
-                  .map((ref) => ({ value: ref.name, label: ref.name })) ?? []
+                sourceRefs.data?.items.map((ref) => ({ value: ref.name, label: ref.name })) ?? []
               }
               className="font-mono"
               value={form.source_branch}
@@ -175,10 +185,7 @@ function CreatePullRequestForm({
             <AutocompleteInput
               {...attrs}
               options={
-                targetRefs.data
-                  ?.filter((ref) => ref.kind === "branch")
-                  .slice(0, 50)
-                  .map((ref) => ({ value: ref.name, label: ref.name })) ?? []
+                targetRefs.data?.items.map((ref) => ({ value: ref.name, label: ref.name })) ?? []
               }
               className="font-mono"
               value={form.target_branch}
@@ -208,8 +215,8 @@ function CreatePullRequestForm({
             {t("pulls.loadingRefs")}
           </Notice>
         )}
-        {((sourceRefs.data?.length ?? 0) > 50 ||
-          (targetRefs.data?.length ?? 0) > 50) && (
+        {((sourceRefs.data?.total ?? 0) > 50 ||
+          (targetRefs.data?.total ?? 0) > 50) && (
           <Notice
             role="status"
             tone="neutral"
@@ -261,7 +268,9 @@ function CreatePullRequestForm({
           <Button
             type="submit"
 
-            disabled={resolvingTask || createPullRequest.isPending || sameBranch}
+            disabled={
+              resolvingTask || createPullRequest.isPending || sameBranch
+            }
           >
             {t("pulls.create")}
           </Button>
@@ -319,7 +328,7 @@ function PullRequestRow({
               <span aria-hidden>→</span>
               <code className="break-all">{pullRequest.target_branch}</code>
               <span className="inline-flex items-center gap-1">
-                <UserAvatar name={pullRequest.created_by} size="xs" />
+                <UserAvatar name={pullRequest.created_by} userId={pullRequest.creator_avatar_subject} />
                 {pullRequest.created_by || t("pulls.unknownAuthor")}
               </span>
               <time dateTime={pullRequest.created_at}>
@@ -357,16 +366,43 @@ export function PullRequestsPage() {
   )
     ? (rawStatus as PullRequestStatus)
     : "all";
-  const rawPage = Number(searchParams.get("page"));
-  const page = Number.isSafeInteger(rawPage) && rawPage > 0 ? rawPage : 1;
+  const rawOffset = Number(searchParams.get("offset"));
+  const anchor =
+    Number.isSafeInteger(rawOffset) &&
+    rawOffset >= 0 &&
+    rawOffset <= 2_147_483_647
+      ? rawOffset
+      : 0;
   const [searchDraft, setSearchDraft] = useState(urlSearch);
-  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } =
-    usePullRequests(repo, {
-      limit: pageSize,
-      offset: (page - 1) * pageSize,
-      status: status === "all" ? undefined : status,
-      search: urlSearch || undefined,
-    });
+  const changeOffset = useCallback((offset: number, replace = false) => {
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        if (offset) next.set("offset", String(offset));
+        else next.delete("offset");
+        return next;
+      },
+      { replace },
+    );
+  }, [setSearchParams]);
+  const { ref, minHeight, ...pulls } = useOffsetResults({
+    key: [...pullRequestKey(repo), "list", status, urlSearch],
+    anchor,
+    enabled: !!repo,
+    rowHeight: 78,
+    load: (limit, offset, signal) =>
+      listPullRequests(
+        repo!,
+        {
+          limit,
+          offset,
+          status: status === "all" ? undefined : status,
+          search: urlSearch,
+        },
+        signal,
+      ),
+    onOffsetChange: changeOffset,
+  });
   const hasFilters = Boolean(urlSearch || status !== "all");
 
   useEffect(() => setSearchDraft(urlSearch), [urlSearch]);
@@ -380,7 +416,7 @@ export function PullRequestsPage() {
           const next = new URLSearchParams(current);
           if (nextQuery) next.set("q", nextQuery);
           else next.delete("q");
-          next.delete("page");
+          next.delete("offset");
           return next;
         },
         { replace: true },
@@ -389,29 +425,7 @@ export function PullRequestsPage() {
     return () => window.clearTimeout(timeout);
   }, [searchDraft, setSearchParams, urlSearch]);
 
-  useEffect(() => {
-    if (!data || isPlaceholderData) return;
-    const lastPage = Math.max(1, Math.ceil(data.total / pageSize));
-    if (page <= lastPage) return;
-    setSearchParams(
-      (current) => {
-        const next = new URLSearchParams(current);
-        if (lastPage === 1) next.delete("page");
-        else next.set("page", String(lastPage));
-        return next;
-      },
-      { replace: true },
-    );
-  }, [data, isPlaceholderData, page, setSearchParams]);
 
-  function changePage(nextPage: number) {
-    setSearchParams((current) => {
-      const next = new URLSearchParams(current);
-      if (nextPage <= 1) next.delete("page");
-      else next.set("page", String(nextPage));
-      return next;
-    });
-  }
 
   function changeStatus(nextStatus: PullRequestStatus | "all") {
     setSearchParams(
@@ -419,7 +433,7 @@ export function PullRequestsPage() {
         const next = new URLSearchParams(current);
         if (nextStatus === "all") next.delete("status");
         else next.set("status", nextStatus);
-        next.delete("page");
+        next.delete("offset");
         return next;
       },
       { replace: true },
@@ -480,101 +494,105 @@ export function PullRequestsPage() {
         <CreatePullRequestForm repo={repo} onClose={() => setShowForm(false)} />
       )}
 
-      <QueryState
-        data={data}
-        isLoading={isLoading}
-        error={error}
-        onRetry={() => refetch()}
-        isEmpty={(result) => result.total === 0 && !hasFilters}
-        empty={{ title: t("pulls.empty") }}
-      >
-        {(result) => {
-          const pageCount = Math.max(1, Math.ceil(result.total / pageSize));
-          return (
-            <section
-              aria-label={t("pulls.title")}
-              aria-busy={isFetching}
-              className="space-y-3"
-            >
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                <div className="min-w-0 flex-1">
-                  <SearchInput
-                    aria-label={t("pulls.search")}
-                    placeholder={t("pulls.search")}
-                    maxLength={200}
-                    value={searchDraft}
-                    onChange={(event) => setSearchDraft(event.target.value)}
-                  />
-                </div>
-                <Label htmlFor="pr-status" className="sr-only">
-                  {t("pulls.statusFilter")}
-                </Label>
-                <Select
-                  id="pr-status"
-                  value={status}
-                  onValueChange={(nextValue) =>
-                    changeStatus(nextValue as PullRequestStatus | "all")
-                  }
-                  className="w-auto sm:w-40"
-                  options={[
-                    { value: "all", label: String(t("pulls.allStatuses")) },
-                    { value: "open", label: String(t("pulls.status_open")) },
-                    {
-                      value: "closed",
-                      label: String(t("pulls.status_closed")),
-                    },
-                    {
-                      value: "merged",
-                      label: String(t("pulls.status_merged")),
-                    },
-                  ]}
-                />
-              </div>
-              <p
-                className="flex flex-wrap gap-2 text-xs text-text-muted"
-                aria-live="polite"
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <div className="min-w-0 flex-1">
+          <SearchInput
+            aria-label={t("pulls.search")}
+            placeholder={t("pulls.search")}
+            maxLength={200}
+            value={searchDraft}
+            onChange={(event) => setSearchDraft(event.target.value)}
+          />
+        </div>
+        <Label htmlFor="pr-status" className="sr-only">
+          {t("pulls.statusFilter")}
+        </Label>
+        <Select
+          id="pr-status"
+          value={status}
+          onValueChange={(nextValue) =>
+            changeStatus(nextValue as PullRequestStatus | "all")
+          }
+          className="w-auto sm:w-40"
+          options={[
+            { value: "all", label: String(t("pulls.allStatuses")) },
+            { value: "open", label: String(t("pulls.status_open")) },
+            {
+              value: "closed",
+              label: String(t("pulls.status_closed")),
+            },
+            {
+              value: "merged",
+              label: String(t("pulls.status_merged")),
+            },
+          ]}
+        />
+      </div>
+      <div ref={ref} className="flex flex-col gap-3" style={{ height: minHeight }}>
+        <QueryState
+          data={pulls.first}
+          isLoading={pulls.pending}
+          error={pulls.error}
+          onRetry={pulls.retry}
+          isEmpty={(result) => result.total === 0 && !hasFilters}
+          empty={{ title: t("pulls.empty") }}
+        >
+          {(result) => {
+            return (
+              <section
+                data-page-viewport
+                aria-label={t("pulls.title")}
+                aria-busy={pulls.navigation.pending}
+                className={pulls.navigation.mobile
+                  ? "flex flex-col gap-3"
+                  : "flex min-h-0 flex-1 flex-col gap-3 overflow-auto"}
               >
-                <span>
-                  {t("pulls.shown", {
-                    count: result.items.length,
-                    total: result.total,
-                  })}
-                </span>
-                {isFetching && <span>{t("common.loading")}</span>}
-              </p>
-              {result.total === 0 ? (
-                <Notice tone="neutral" appearance="inline" role="status">
-                  {t("pulls.noMatches")}
-                </Notice>
-              ) : (
-                <ResourceList asChild>
-                  <ul>
-                    {result.items.map((pullRequest) => (
-                      <PullRequestRow
-                        key={pullRequest.id}
-                        repo={repo}
-                        pullRequest={pullRequest}
-                        locale={i18n.language}
-                      />
-                    ))}
-                  </ul>
-                </ResourceList>
-              )}
-              {result.total > pageSize && (
-                <PageNavigation
-                  page={page}
-                  pageCount={pageCount}
-                  onPageChange={changePage}
-                  label={t("pulls.pages")}
-                  previousLabel={t("pulls.previous")}
-                  nextLabel={t("pulls.next")}
-                  pending={isFetching}
-                />
-              )}
-            </section>
-          );
-        }}
-      </QueryState>
+                <p
+                  className="flex flex-wrap gap-2 text-xs text-text-muted"
+                  aria-live="polite"
+                >
+                  <span>
+                    {t("pulls.shown", {
+                      count: pulls.items.length,
+                      total: result.total,
+                    })}
+                  </span>
+                  {pulls.navigation.pending && (
+                    <span>{t("common.loading")}</span>
+                  )}
+                </p>
+                {result.total === 0 ? (
+                  <Notice tone="neutral" appearance="inline" role="status">
+                    {t("pulls.noMatches")}
+                  </Notice>
+                ) : (
+                  <ResourceList asChild>
+                    <ul data-page-rows>
+                      {pulls.items.map((pullRequest) => (
+                        <PullRequestRow
+                          key={pullRequest.id}
+                          repo={repo}
+                          pullRequest={pullRequest}
+                          locale={i18n.language}
+                        />
+                      ))}
+                    </ul>
+                  </ResourceList>
+                )}
+              </section>
+            );
+          }}
+        </QueryState>
+        {pulls.first && pulls.items.length > 0 && (
+          <AdaptivePageNavigation
+            className="shrink-0"
+            {...pulls.navigation}
+            label={t("pulls.pages")}
+            previousLabel={t("pulls.previous")}
+            nextLabel={t("pulls.next")}
+          />
+        )}
+      </div>
     </div>
   );
 }

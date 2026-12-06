@@ -251,7 +251,7 @@ async fn exercise(pool: sqlx::PgPool, negative: bool) {
         .bind(job).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO execution_attempts(id,job_id,attempt_no,status,started_at) VALUES($1,$2,1,'running',now())")
         .bind(receipt.request.attempt_id).bind(job).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO job_leases(id,job_id,attempt_id,runner_name,generation,lease_status,lease_expires_at,acknowledged_at) VALUES($1,$2,$3,'embedded',1,'active',now()+interval '1 hour',now())")
+    sqlx::query("INSERT INTO job_leases(id,job_id,attempt_id,runner_name,generation,lease_status,lease_expires_at,acknowledged_at,embedded_dispatch) VALUES($1,$2,$3,'embedded',1,'active',now()+interval '1 hour',now(),'pending')")
         .bind(receipt.request.lease_id).bind(job).bind(receipt.request.attempt_id).execute(&pool).await.unwrap();
     let plan = json!({"stages":[{"name":"build","jobs":[{"name":"build","artifact_paths":["product.txt"]}]}]});
     let plan_hash = sha(&serde_json::to_vec(&plan).unwrap());

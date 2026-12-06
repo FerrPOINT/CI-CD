@@ -10,24 +10,15 @@ import {
   Notice,
 } from "@pdlc/ui/ui";
 import { api } from "@/api/client";
+import { configurationKeys, useConfiguration } from "@/api/delivery-configurations";
 import { useNamespaceRef } from "@/widgets/namespace-context";
 import type { components } from "@/api/schema";
-import type { Configuration } from "@/api/workspaces";
 
 export function ConfigurationSettingsPage() {
   const { projectId } = useParams();
   const { ref } = useNamespaceRef();
   const cache = useQueryClient();
-  const config = useQuery({
-    queryKey: [
-      "delivery-config",
-      ref?.registry_instance_id,
-      ref?.namespace_id,
-      projectId,
-    ],
-    queryFn: ({ signal }) =>
-      api<Configuration>(`/delivery-configurations/${projectId}`, { signal }),
-  });
+  const config = useConfiguration(projectId, ref);
   const repository = useQuery({
     queryKey: [
       "catalog-repository",
@@ -67,8 +58,8 @@ export function ConfigurationSettingsPage() {
         body: JSON.stringify(input),
       });
       await Promise.all([
-        cache.invalidateQueries({ queryKey: ["delivery-config"] }),
-        cache.invalidateQueries({ queryKey: ["delivery-configurations"] }),
+        cache.invalidateQueries({ queryKey: configurationKeys.details }),
+        cache.invalidateQueries({ queryKey: configurationKeys.lists }),
         cache.invalidateQueries({ queryKey: ["executions"] }),
       ]);
       setMessage("Настройки сохранены.");

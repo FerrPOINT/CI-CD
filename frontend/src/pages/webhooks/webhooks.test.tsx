@@ -1,6 +1,6 @@
 import { chooseValue } from '../../test/choice'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebhooksPage } from './index'
@@ -49,43 +49,60 @@ function LocationProbe() {
 }
 
 function renderWebhooksPage(requests: string[], options: {
-  initialView?: 'webhooks' | 'deliveries' | 'notifications'
+  initialView?: 'webhooks' | 'deliveries' | 'notifications' | 'notification-channels'
   failWebhookLoadOnce?: boolean
   failDeliveryLoadOnce?: boolean
+  deliveryRefreshError?: 403 | 503
   failDetailLoadOnce?: boolean
   failEventsLoadOnce?: boolean
   failDeleteOnce?: boolean
   writes?: string[]
   notificationGetError?: boolean
   deliveryCount?: number
+  webhookCount?: number
+  notificationCount?: number
+  channelCount?: number
   initialSearch?: string
 } = {}) {
   let webhookReads = 0
   let deliveryReads = 0
   let detailReads = 0
+  vi.stubGlobal('innerHeight', 1640)
   let eventsReads = 0
   let deleteRequests = 0
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input.toString()
     requests.push(`${init?.method ?? 'GET'} ${url}`)
-    if (url === `/api/v1/projects/${projectId}/webhooks`) {
+    const parsed = new URL(url, 'https://cicd.test')
+    if (parsed.pathname === `/api/v1/projects/${projectId}/webhooks` && !init?.method) {
       webhookReads++
       if (options.failWebhookLoadOnce && webhookReads === 1) return failure()
-      return json([{
-        id: webhookId, project_id: projectId, url: webhookUrl,
-        events: ['pipeline.started', 'pipeline.finished'], enabled: true,
-        created_at: '2026-08-31T12:00:00Z',
-      }])
+      const limit = Number(parsed.searchParams.get('limit'))
+      const offset = Number(parsed.searchParams.get('offset'))
+      const count = options.webhookCount ?? 1
+      return json({
+        items: Array.from({ length: Math.min(limit, Math.max(0, count - offset)) }, (_, index) => ({
+          id: offset + index === 0 ? webhookId : `hook-${offset + index}`,
+          project_id: projectId,
+          url: offset + index === 0 ? webhookUrl : `https://example.invalid/hooks/${offset + index + 1}`,
+          events: ['pipeline.started', 'pipeline.finished'],
+          enabled: true,
+          created_at: '2026-08-31T12:00:00Z',
+        })),
+        total: count,
+      })
     }
     if (url === `/api/v1/webhooks/${webhookId}` && init?.method === 'DELETE') {
       deleteRequests++
       if (options.failDeleteOnce && deleteRequests === 1) return failure()
       return json({ deleted: webhookId })
     }
-    const parsed = new URL(url, 'https://cicd.test')
-    if (parsed.pathname === `/api/v1/projects/${projectId}/outbox-deliveries/page`) {
+    if (parsed.pathname === `/api/v1/projects/${projectId}/outbox-deliveries`) {
       deliveryReads++
       if (options.failDeliveryLoadOnce && deliveryReads === 1) return failure()
+      if (options.deliveryRefreshError && deliveryReads === 2) {
+        return Promise.resolve(new Response('unavailable', { status: options.deliveryRefreshError }))
+      }
       const limit = Number(parsed.searchParams.get('limit') ?? 20)
       const offset = Number(parsed.searchParams.get('offset') ?? 0)
       const status = parsed.searchParams.get('status')
@@ -93,7 +110,7 @@ function renderWebhooksPage(requests: string[], options: {
       const deliveries = Array.from({ length: options.deliveryCount ?? 1 }, (_, index) => deliveryFixture(index))
         .filter(delivery => !status || delivery.status === status)
         .filter(delivery => !channel || delivery.channel === channel)
-      return json({ items: deliveries.slice(offset, offset + limit), total: deliveries.length, limit, offset })
+      return json({ items: deliveries.slice(offset, offset + limit), total: deliveries.length })
     }
     if (url === `/api/v1/outbox-deliveries/${deliveryId}`) {
       detailReads++
@@ -146,30 +163,34 @@ function renderWebhooksPage(requests: string[], options: {
       if (options?.notificationGetError) {
         return Promise.resolve(new Response('unavailable', { status: 503 }))
       }
-      return json([{ id: 'n1', channel: 'in_app', target: 'dashboard', enabled: false,
+      return json(Array.from({ length: options.channelCount ?? 1 }, (_, index) => ({
+        id: `n${index + 1}`, channel: 'in_app', target: `dashboard-${index + 1}`, enabled: false,
         aggregation_window_secs: 120, quiet_start_min: 1320, quiet_end_min: 420,
-        quiet_action: 'drop', quiet_bypass_statuses: ['failed', 'canceled'] }])
+        quiet_action: 'drop', quiet_bypass_statuses: ['failed', 'canceled'],
+      })))
     }
-    if (url === `/api/v1/projects/${projectId}/notification-events?limit=20`) {
+    if (url.startsWith(`/api/v1/projects/${projectId}/notification-events?`)) {
       eventsReads++
       if (options.failEventsLoadOnce && eventsReads === 1) return failure()
-      return json([
-        {
-          id: 'e1',
-          event_id: 'de1',
+      const { searchParams } = new URL(url, 'https://fixture.invalid')
+      const offset = Number(searchParams.get('offset'))
+      const limit = Number(searchParams.get('limit'))
+      const count = options.notificationCount ?? 1
+      return json({ items: Array.from({ length: Math.max(0, Math.min(limit, count - offset)) }, (_, index) => ({
+          id: `e${offset + index + 1}`,
+          event_id: `de${offset + index + 1}`,
           subscription_id: 'notification:n1',
           channel: 'in_app',
           target: 'dashboard',
           event_type: 'pipeline.failed',
           pipeline_id: pipelineId,
           status: 'failed',
-          message: 'Pipeline failed',
+          message: count === 1 ? 'Pipeline failed' : `Event ${offset + index + 1}`,
           attempts: 0,
           delivered_at: '2026-08-31T12:00:00Z',
           last_error: null,
           created_at: '2026-08-31T12:00:00Z',
-        },
-      ])
+      })), total: count })
     }
     return Promise.resolve(new Response('not found', { status: 404 }))
   }))
@@ -190,6 +211,7 @@ function renderWebhooksPage(requests: string[], options: {
       </MemoryRouter>
     </QueryClientProvider>,
   )
+  return client
 }
 
 function failure(): Promise<Response> {
@@ -214,52 +236,103 @@ describe('WebhooksPage', () => {
     renderWebhooksPage(requests)
 
     expect(await screen.findAllByText(webhookUrl)).toHaveLength(2)
-    expect(requests).not.toContain(`GET /api/v1/projects/${projectId}/notification-events?limit=20`)
+    expect(requests.some((request) => request.includes('/notification-events?'))).toBe(false)
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'notifications.title' }), { button: 0 })
 
     expect(await screen.findAllByText('Pipeline failed')).toHaveLength(2)
     expect(screen.getAllByText('in_app / dashboard')).toHaveLength(2)
     expect(screen.getAllByText('notifications.delivered')).toHaveLength(2)
-    expect(requests).toContain(`GET /api/v1/projects/${projectId}/notification-events?limit=20`)
+    expect(requests).toContain(`GET /api/v1/projects/${projectId}/notification-events?limit=20&offset=0`)
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'deliveries.title' }), { button: 0 })
     expect(await screen.findAllByRole('button', { name: 'deliveries.openDetails' })).toHaveLength(2)
-    expect(requests).toContain(`GET /api/v1/projects/${projectId}/outbox-deliveries/page?limit=20&offset=0`)
+    expect(requests).toContain(`GET /api/v1/projects/${projectId}/outbox-deliveries?limit=20&offset=0`)
+  })
+
+  it('requests the next notification event page at the measured offset', async () => {
+    const requests: string[] = []
+    renderWebhooksPage(requests, { initialView: 'notifications', notificationCount: 23 })
+    expect(await screen.findAllByText('Event 20')).toHaveLength(2)
+    expect(screen.queryByText('Event 21')).toBeNull()
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'notifications.eventsPages' })).getByText('2', { selector: 'button' }))
+    expect(await screen.findAllByText('Event 21')).toHaveLength(2)
+    expect(screen.queryByText('Event 20')).toBeNull()
+    expect(requests).toContain(`GET /api/v1/projects/${projectId}/notification-events?limit=20&offset=20`)
+    expect(screen.getByTestId('location')).toHaveTextContent('events_offset=20')
+  })
+
+  it('replaces desktop subscription rows using the fixed server page', async () => {
+    const requests: string[] = []
+    renderWebhooksPage(requests, { webhookCount: 27 })
+    expect(await screen.findAllByText('https://example.invalid/hooks/20')).toHaveLength(2)
+    expect(screen.queryByText('https://example.invalid/hooks/21')).toBeNull()
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'webhooks.title' })).getByText('2', { selector: 'button' }))
+    expect(await screen.findAllByText('https://example.invalid/hooks/21')).toHaveLength(2)
+    expect(screen.queryByText(webhookUrl)).toBeNull()
+    expect(requests).toContain(`GET /api/v1/projects/${projectId}/webhooks?limit=20&offset=20`)
+    expect(screen.getByTestId('location')).toHaveTextContent('webhook_offset=20')
+  })
+
+  it('appends mobile subscriptions when the bottom marker is reached', async () => {
+    let reachBottom: (() => void) | undefined
+    vi.stubGlobal('matchMedia', vi.fn((media: string) => ({
+      media, matches: media.includes('639px'), addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    })))
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: IntersectionObserverCallback) {
+        reachBottom = () => callback(
+          [{ isIntersecting: true } as IntersectionObserverEntry],
+          this as unknown as IntersectionObserver,
+        )
+      }
+      observe() {}
+      disconnect() {}
+    })
+    const requests: string[] = []
+    renderWebhooksPage(requests, { webhookCount: 27 })
+    expect(await screen.findAllByText('https://example.invalid/hooks/20')).toHaveLength(2)
+    expect(screen.queryByText('https://example.invalid/hooks/21')).toBeNull()
+    await waitFor(() => expect(reachBottom).toBeDefined())
+    await act(async () => reachBottom?.())
+    expect(await screen.findAllByText('https://example.invalid/hooks/21')).toHaveLength(2)
+    expect(screen.getAllByText(webhookUrl)).toHaveLength(2)
+    expect(requests).toContain(`GET /api/v1/projects/${projectId}/webhooks?limit=20&offset=20`)
+    expect(screen.queryByRole('button', { name: 'common.next' })).toBeNull()
   })
 
   it('keeps delivery filters and pagination in the URL', async () => {
     const requests: string[] = []
     renderWebhooksPage(requests, {
       deliveryCount: 43,
-      initialSearch: '?view=deliveries&page=2&status=failed&channel=notification',
+      initialSearch: '?view=deliveries&offset=20&status=failed&channel=notification',
     })
 
     await waitFor(() => expect(requests).toContain(
-      `GET /api/v1/projects/${projectId}/outbox-deliveries/page?limit=20&offset=20&status=failed&channel=notification`,
+      `GET /api/v1/projects/${projectId}/outbox-deliveries?limit=20&offset=20&status=failed&channel=notification`,
     ))
-    expect(screen.getByTestId('location')).toHaveTextContent('?view=deliveries&page=2&status=failed&channel=notification')
+    expect(screen.getByTestId('location')).toHaveTextContent('?view=deliveries&offset=20&status=failed&channel=notification')
     expect(await screen.findByRole('combobox', { name: 'deliveries.statusFilter' })).toHaveAttribute('data-value', 'failed')
     expect(screen.getByRole('combobox', { name: 'deliveries.channelFilter' })).toHaveAttribute('data-value', 'notification')
 
     fireEvent.click(screen.getByRole('button', { name: 'deliveries.next' }))
     await waitFor(() => expect(requests).toContain(
-      `GET /api/v1/projects/${projectId}/outbox-deliveries/page?limit=20&offset=40&status=failed&channel=notification`,
+      `GET /api/v1/projects/${projectId}/outbox-deliveries?limit=20&offset=40&status=failed&channel=notification`,
     ))
-    expect(screen.getByTestId('location')).toHaveTextContent('page=3')
+    expect(screen.getByTestId('location')).toHaveTextContent('offset=40')
 
     await chooseValue(screen.getByRole('combobox', { name: 'deliveries.statusFilter' }), 'delivered')
     expect(await screen.findByText('deliveries.noMatches')).toBeInTheDocument()
     expect(screen.getByTestId('location')).toHaveTextContent('?view=deliveries&status=delivered&channel=notification')
-    expect(screen.getByTestId('location')).not.toHaveTextContent('page=')
+    expect(screen.getByTestId('location')).not.toHaveTextContent('offset=')
   })
 
   it('falls back to the first delivery page for an unsafe URL offset', async () => {
     const requests: string[] = []
     renderWebhooksPage(requests, {
-      initialSearch: '?view=deliveries&page=9999999999999999',
+      initialSearch: '?view=deliveries&offset=9999999999999999',
     })
 
     await waitFor(() => expect(requests).toContain(
-      `GET /api/v1/projects/${projectId}/outbox-deliveries/page?limit=20&offset=0`,
+      `GET /api/v1/projects/${projectId}/outbox-deliveries?limit=20&offset=0`,
     ))
     expect(await screen.findAllByRole('button', { name: 'deliveries.openDetails' })).toHaveLength(2)
   })
@@ -305,6 +378,49 @@ describe('WebhooksPage', () => {
     expect(await screen.findByText('notifications.eventsFailed')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'common.retry' }))
     expect(await screen.findAllByText('Pipeline failed')).toHaveLength(2)
+  })
+
+  it('keeps the delivery list on a transient refresh failure and refreshes it on retry', async () => {
+    const options = { initialView: 'deliveries' as const, deliveryRefreshError: 503 as const, deliveryCount: 1 }
+    const client = renderWebhooksPage([], options)
+
+    await screen.findAllByText('pipeline.failed.1')
+    await act(() => client.invalidateQueries({ queryKey: ['outbox-deliveries', projectId] }))
+
+    expect(await screen.findByText('deliveries.loadFailed')).toBeInTheDocument()
+    expect(screen.getAllByText('pipeline.failed.1')).toHaveLength(2)
+    options.deliveryCount = 2
+    fireEvent.click(screen.getByRole('button', { name: 'common.retry' }))
+    expect(await screen.findAllByText('pipeline.failed.2')).toHaveLength(2)
+    expect(screen.queryByText('deliveries.loadFailed')).not.toBeInTheDocument()
+    expect(screen.getAllByText('pipeline.failed.1')).toHaveLength(2)
+  })
+
+  it('hides delivery rows when a refresh denies access', async () => {
+    const client = renderWebhooksPage([], { initialView: 'deliveries', deliveryRefreshError: 403 })
+
+    await screen.findAllByText('pipeline.failed.1')
+    await act(() => client.invalidateQueries({ queryKey: ['outbox-deliveries', projectId] }))
+
+    expect(await screen.findByText('errors.forbidden.title')).toBeInTheDocument()
+    expect(screen.queryByText('pipeline.failed.1')).not.toBeInTheDocument()
+  })
+
+  it('saves the complete channel editor independently of notification history', async () => {
+    const requests: string[] = []
+    const writes: string[] = []
+    renderWebhooksPage(requests, { initialView: 'notification-channels', channelCount: 2, writes })
+
+    fireEvent.change(await screen.findByDisplayValue('dashboard-1'), { target: { value: 'new-dashboard' } })
+    expect(screen.getByDisplayValue('dashboard-2')).toBeInTheDocument()
+    expect(requests.some((request) => request.includes('/notification-events?'))).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'common.save' }))
+
+    await waitFor(() => expect(writes).toHaveLength(1))
+    expect(JSON.parse(writes[0])).toEqual([
+      expect.objectContaining({ target: 'new-dashboard', enabled: false, quiet_bypass_statuses: ['failed', 'canceled'] }),
+      expect.objectContaining({ target: 'dashboard-2', enabled: false, quiet_bypass_statuses: ['failed', 'canceled'] }),
+    ])
   })
 
   it('keeps deletion confirmation open on failure and allows retry', async () => {

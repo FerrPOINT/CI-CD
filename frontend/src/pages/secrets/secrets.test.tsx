@@ -9,6 +9,8 @@ import {
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { toast } from '@pdlc/ui/ui'
+import type { SecretMetadata } from '@/api/types'
+import { fixtureResourcePage, type FixturePageOptions } from '@/test/resource-page'
 import { SecretsPage } from './index'
 
 const mocks = vi.hoisted(() => ({
@@ -34,7 +36,12 @@ vi.mock('react-i18next', () => ({
   }),
 }))
 vi.mock('@/api/hooks', () => ({
-  useSecrets: mocks.useSecrets,
+  useSecrets: (_id: string | undefined, options: FixturePageOptions) =>
+    fixtureResourcePage<SecretMetadata>(mocks.useSecrets(), options, (row) => row.key),
+  useSecretKey: (_id: string | undefined, key: string) => ({
+    data: (mocks.useSecrets().data as SecretMetadata[] | undefined)?.some((row) => row.key === key),
+    isSuccess: true,
+  }),
   useUpsertSecret: () => ({
     mutate: mocks.upsert,
     isPending: mocks.upsertPending,
@@ -178,9 +185,7 @@ describe('SecretsPage', () => {
     expect(
       screen.getByRole('button', { name: 'secrets.replaceFor SECRET_07' }),
     ).toBeInTheDocument()
-    expect(
-      screen.queryByRole('navigation', { name: 'secrets.pages' }),
-    ).not.toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'secrets.pages' })).not.toBeInTheDocument()
     fireEvent.change(
       screen.getByRole('searchbox', { name: 'secrets.search' }),
       { target: { value: 'missing' } },

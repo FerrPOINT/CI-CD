@@ -1,4 +1,4 @@
-import { useForgePermissions } from "@/shared/auth/application-policy";
+import { useApplicationAccess } from "@pdlc/ui/auth";
 import {
   SidebarList,
   AccountMenu,
@@ -13,12 +13,9 @@ import {
 } from "@pdlc/ui/ui";
 
 import { ForgeViewSelection } from "./view-selection-header";
-import { transportViewSelection } from "@pdlc/ui/lib";
-import {
-  useProjectDisclosures,
-  WorkspaceNavigation,
-} from "./workspace-navigation";
-import { NavLink, Outlet, useLocation } from "react-router";
+import { transportViewSelection, useProjectDisclosures } from "@pdlc/ui/lib";
+import { ProjectNavigation } from "./project-navigation";
+import { Link, NavLink, Outlet, useLocation, useMatch } from "react-router";
 import {
   Cpu,
   FolderGit2,
@@ -30,34 +27,35 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { useAuth } from "@/shared/auth/auth-provider";
+import { ssoConfig, useAuth } from "@/shared/auth/auth-provider";
+import { standRoute } from "@/api/workspaces";
 
 type NavigationListProps = {
   onNavigate?: () => void;
   compact?: boolean;
-  disclosures: ReturnType<typeof useProjectDisclosures>;
   utilities: ReturnType<typeof useSidebarDisclosure>;
   utilityActive: boolean;
+  projects: ReturnType<typeof useProjectDisclosures>;
 };
 
 function NavigationList({
   onNavigate,
   compact = false,
-  disclosures,
   utilities,
   utilityActive,
+  projects,
 }: NavigationListProps) {
   const { t } = useTranslation();
   const location = useLocation();
 
-  const canAdmin = useForgePermissions()?.permits([], true) === true;
+  const canAdmin = useApplicationAccess()?.permits([], true) === true;
   const navItems = [
     { to: "/", icon: LayoutDashboard, label: t("navigation.dashboard") },
     { to: "/spaces", icon: FolderGit2, label: "Пространства" },
     { to: "/repositories", icon: GitFork, label: "Все репозитории" },
-    { to: "/repository-syncs", icon: RefreshCw, label: "Синхронизации" },
   ];
   const utilityItems = [
+    { to: "/repository-syncs", icon: RefreshCw, label: "Синхронизации" },
     { to: "/runners", icon: Cpu, label: t("navigation.runners") },
     { to: "/audit-log", icon: History, label: t("navigation.auditLog") },
     { to: "/settings", icon: Settings, label: "Конфигурация сервера" },
@@ -89,11 +87,9 @@ function NavigationList({
   )
   return (
     <div>
-      {links(
-        navItems.filter((item) => canAdmin || item.to !== "/repository-syncs"),
-      )}
-      <WorkspaceNavigation
-        {...disclosures}
+      {links(navItems)}
+      <ProjectNavigation
+        disclosures={projects}
         compact={compact}
         onNavigate={onNavigate}
       />
@@ -115,8 +111,9 @@ export function AppShell() {
   const { session, logout } = useAuth();
   const { t } = useTranslation();
   const location = useLocation();
-  const disclosures = useProjectDisclosures();
-  const utilityActive = [
+  const stand = useMatch(standRoute);
+  const utilityActive = !stand && [
+    "/repository-syncs",
     "/runners",
     "/audit-log",
     "/settings",
@@ -127,6 +124,7 @@ export function AppShell() {
   const utilities = useSidebarDisclosure(
     utilityActive ? location.pathname : null,
   );
+  const projects = useProjectDisclosures("forge:project-disclosures");
   const username = session?.username ?? t("navigation.profileFallback");
   const pageLayout =
     location.pathname === "/settings"
@@ -147,7 +145,7 @@ export function AppShell() {
         <NavigationList
           utilities={utilities}
           utilityActive={utilityActive}
-          disclosures={disclosures}
+          projects={projects}
           compact={compact}
           onNavigate={onNavigate}
         />
@@ -161,16 +159,20 @@ export function AppShell() {
               {navigationTrigger}
 
               <Button asChild variant="ghost" size="icon">
-                <NavLink to={transportViewSelection("/", location.search)} aria-label={t("app.name")}>
+                <Link to={transportViewSelection("/", location.search)} aria-label={t("app.name")}>
                   <PlatformMark size="shell" withName={false} />
-                </NavLink>
+                </Link>
               </Button>
             </>
           }
           actions={
             <>
               {session && (
-                <AccountMenu account={{ label: username, onLogout: () => void logout() }} />
+                <AccountMenu account={{
+                  label: username,
+                  onLogout: () => void logout(),
+                  session: { issuer: ssoConfig.issuer, token: session.access_token },
+                }} />
               )}
             </>
           }

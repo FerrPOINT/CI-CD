@@ -35,9 +35,10 @@ backend, а не читается из изменяемого checkout. Пере
 повторно проверяются task authority, current attempt, lease deadline и cancel.
 
 Неизвестный исход, timeout и неподтверждённый remote solver удерживают attempt,
-не разрешая автоматический rebuild. Disposable context/output удаляются только
-после known terminal DB ACK; image и маленькое immutable custody evidence
-сохраняются. Retry проверяет и image-build, и прежний Compose journal.
+не разрешая автоматический rebuild. После успеха временный контекст и выходные
+файлы удаляются после terminal DB ACK. При отмене порядок задаёт
+[подтверждение исходной попытки](../COMPOSE_RUNNER.md). Image и компактная
+история исполнения сохраняются. Retry проверяет журналы image-build и Compose.
 
 Authenticated HTTP OCI delivery использует тот же настроенный TLS daemon с
 точным published policy daemon ID. Legacy local CLI сохраняет Unix transport;

@@ -1,0 +1,197 @@
+import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { type PropsWithChildren } from "react";
+import { afterEach, expect, it, vi } from "vitest";
+import { ApiError } from "@/api/client";
+import { useOffsetResults } from "./offset-results";
+
+afterEach(() => {
+  focusManager.setFocused(undefined);
+  onlineManager.setOnline(true);
+  vi.unstubAllGlobals();
+});
+
+it("keeps the pagination controls usable during a background refresh", async () => {
+  type Page = { items: { id: string; status: string }[]; total: number };
+  const first: Page = { items: [{ id: "run", status: "running" }], total: 25 };
+  const updated: Page = { items: [{ id: "run", status: "success" }], total: 25 };
+  let finishRefresh: (page: Page) => void = () => {};
+  const load = vi.fn<() => Promise<Page>>()
+    .mockResolvedValueOnce(first)
+    .mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve; }));
+  const client = new QueryClient();
+  const { result } = renderHook(() => useOffsetResults({
+    key: ["background-refresh"],
+    anchor: 0,
+    fitViewport: true,
+    rowHeight: 65,
+    load,
+    onOffsetChange: vi.fn(),
+  }), {
+    wrapper: ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  act(() => result.current.ref(document.createElement("div")));
+  await waitFor(() => expect(result.current.items).toEqual(first.items));
+  act(() => { void client.invalidateQueries({ queryKey: ["background-refresh"] }); });
+  await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+  expect(result.current.items).toEqual(first.items);
+  expect(result.current.navigation.pending).toBe(false);
+  act(() => finishRefresh(updated));
+  await waitFor(() => expect(result.current.items).toEqual(updated.items));
+});
+
+it.each([true, false])("keeps the previous desktop page inside the filter scope (fitViewport %s)", async (fitViewport) => {
+  vi.stubGlobal("innerHeight", 420);
+  type Page = { items: { id: string }[]; total: number };
+  let resolvePage: (page: Page) => void = () => {};
+  const load = vi.fn<(limit: number, offset: number) => Promise<Page>>()
+    .mockResolvedValueOnce({ items: [{ id: "first" }], total: 25 })
+    .mockImplementationOnce(() => new Promise(resolve => { resolvePage = resolve; }))
+    .mockResolvedValueOnce({ items: [{ id: "filtered" }], total: 1 });
+  const client = new QueryClient();
+  const changeOffset = vi.fn();
+  const { result, rerender } = renderHook(({ anchor, filter }) => useOffsetResults({
+    key: ["view", filter],
+    fitViewport,
+    anchor,
+    rowHeight: 65,
+    load,
+    onOffsetChange: changeOffset,
+  }), {
+    initialProps: { anchor: 0, filter: "all" },
+    wrapper: ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  act(() => result.current.ref(document.createElement("div")));
+  await waitFor(() => expect(result.current.items).toEqual([{ id: "first" }]));
+  rerender({ anchor: result.current.size, filter: "all" });
+  expect(result.current.items).toEqual([{ id: "first" }]);
+  expect(result.current.pending).toBe(false);
+  expect(result.current.navigation.pending).toBe(true);
+  expect(result.current.navigation.page).toBe(1);
+  act(() => resolvePage({ items: [{ id: "second" }], total: 25 }));
+  await waitFor(() => expect(result.current.items).toEqual([{ id: "second" }]));
+  expect(result.current.navigation.page).toBe(2);
+  rerender({ anchor: 0, filter: "failed" });
+  expect(result.current.items).toEqual([]);
+  await waitFor(() => expect(result.current.items).toEqual([{ id: "filtered" }]));
+});
+
+it("continues the same mobile audit view when events are written before every scroll", async () => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  const original = Array.from({ length: 65 }, (_, index) => ({ id: 65 - index }));
+  const rows = [...original];
+  const load = vi.fn(async (limit: number, offset: number, signal: AbortSignal, cursor?: string) => {
+    signal.throwIfAborted();
+    const [through, before] = cursor?.split(":").map(Number) ?? [rows[0].id, Infinity];
+    const matching = rows.filter(({ id }) => id <= through);
+    const earlier = matching.filter(({ id }) => id < before);
+    const items = earlier.slice(offset, offset + limit);
+    return {
+      items,
+      ...(!cursor && { total: matching.length }),
+      next_cursor: offset + limit < earlier.length ? `${through}:${items.at(-1)!.id}` : null,
+    };
+  });
+  const client = new QueryClient();
+  const { result } = renderHook(
+    () =>
+      useOffsetResults({
+        key: ["audit-log"],
+        anchor: 0,
+        rowHeight: 62,
+        load,
+        selectNextCursor: (page) => page.next_cursor,
+        onOffsetChange: vi.fn(),
+      }),
+    {
+      wrapper: ({ children }: PropsWithChildren) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    },
+  );
+  act(() => result.current.ref(document.createElement("div")));
+  await waitFor(() => expect(result.current.items.length).toBeGreaterThan(0));
+  const size = result.current.size;
+  expect(result.current.items).toEqual(original.slice(0, size));
+  expect(result.current.navigation).toMatchObject({ mobile: true, hasNext: true });
+
+  const cursors: (string | undefined)[] = [undefined];
+  for (let start = size; start < original.length; start += size) {
+    cursors.push(`${original[0].id}:${original[start - 1].id}`);
+    rows.unshift({ id: rows[0].id + 1 });
+    act(() => result.current.navigation.loadMore());
+    await waitFor(() => expect(result.current.items).toEqual(original.slice(0, start + size)));
+  }
+  expect(result.current.navigation).toMatchObject({ mobile: true, hasNext: false });
+  expect(load.mock.calls.map(([, offset, , cursor]) => [offset, cursor])).toEqual(
+    cursors.map((cursor) => [0, cursor]),
+  );
+  expect(result.current.total).toBe(original.length);
+
+  rows.unshift({ id: rows[0].id + 1 });
+  await act(async () => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+  });
+  expect(load).toHaveBeenCalledTimes(cursors.length);
+  await act(async () => {
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+  });
+  expect(load).toHaveBeenCalledTimes(cursors.length);
+  expect(result.current.items).toEqual(original);
+
+  act(() => result.current.retry());
+  await waitFor(() => expect(result.current.items[0]).toEqual(rows[0]));
+});
+
+it("keeps loaded records and waits for an explicit retry after a failed mobile page", async () => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  const first = { items: [{ id: "first" }], total: 2 };
+  const second = { items: [{ id: "second" }], total: 2 };
+  const load = vi
+    .fn<(limit: number, offset: number) => Promise<typeof second>>()
+    .mockResolvedValue(second)
+    .mockResolvedValueOnce(first)
+    .mockRejectedValueOnce(
+      new ApiError({ kind: "api", status: 503, message: "Unavailable" }),
+    );
+  const client = new QueryClient();
+  const { result } = renderHook(
+    () =>
+      useOffsetResults({
+        key: ["fixture"],
+        anchor: 0,
+        rowHeight: 72,
+        load,
+        onOffsetChange: vi.fn(),
+      }),
+    {
+      wrapper: ({ children }: PropsWithChildren) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    },
+  );
+  act(() => result.current.ref(document.createElement("div")));
+  await waitFor(() => expect(result.current.items).toEqual(first.items));
+  act(() => result.current.navigation.loadMore());
+
+  await waitFor(() => expect(result.current.navigation.loadMoreError).toBe(true));
+  expect(result.current.items).toEqual(first.items);
+  expect(load.mock.calls.map(([, offset]) => offset)).toEqual([0, 1]);
+
+  act(() => result.current.navigation.loadMore());
+  await waitFor(() =>
+    expect(result.current.items).toEqual([...first.items, ...second.items]),
+  );
+  expect(load.mock.calls.map(([, offset]) => offset)).toEqual([0, 1, 1]);
+  expect(result.current.navigation).toMatchObject({ mobile: true, hasNext: false });
+});

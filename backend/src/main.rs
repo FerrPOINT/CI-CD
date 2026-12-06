@@ -115,7 +115,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let sync_pool = pool.clone();
         let sync_config = config.clone();
         tokio::spawn(async move {
-            cicd::repository_sync::supervisor(sync_pool, sync_config).await;
+            cicd::repository_sync_worker::supervisor(sync_pool, sync_config).await;
         });
         let outbox_pool = pool.clone();
         let outbox_git_root = config.git.root.clone();

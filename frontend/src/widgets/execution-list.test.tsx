@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation, useNavigate } from "react-router";
@@ -15,11 +16,15 @@ vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   api: vi.fn(),
 }));
+vi.mock("@pdlc/ui/ui", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  usePlatformServices: () => ({ services: [{ key: "task-tracker", ui_url: "https://tracker.example.test" }] }),
+}));
 const namespace = {
   registry_instance_id: "11111111-1111-4111-8111-111111111111",
   namespace_id: "22222222-2222-4222-8222-222222222222",
 };
-const initial = `/workspaces/${namespace.registry_instance_id}/${namespace.namespace_id}/pipelines?view_projects=none&registry_instance_id=${namespace.registry_instance_id}&namespace_id=${namespace.namespace_id}`;
+const initial = `/workspaces/${namespace.registry_instance_id}/${namespace.namespace_id}/ci-cd?view_projects=none&registry_instance_id=${namespace.registry_instance_id}&namespace_id=${namespace.namespace_id}`;
 function HistoryProbe() {
   const location = useLocation(),
     navigate = useNavigate();
@@ -30,19 +35,28 @@ function HistoryProbe() {
     </>
   );
 }
-function mount(deployment = false, suffix = "", preview = false, scoped = true) {
+function mount(
+  deployment = false,
+  suffix = "",
+  preview = false,
+  scoped = true,
+  previousEntry?: string,
+  projectPipelines = false,
+) {
+  const start = scoped ? initial : initial.replace("view_projects=none&", "");
   render(
     <QueryClientProvider
       client={
         new QueryClient({ defaultOptions: { queries: { retry: false } } })
       }
     >
-      <MemoryRouter initialEntries={[(scoped ? initial : initial.replace("view_projects=none&", "")) + suffix]}>
+      <MemoryRouter initialEntries={previousEntry ? [previousEntry, start + suffix] : [start + suffix]}>
         <HistoryProbe />
         <ExecutionList
           namespace={namespace}
           deployment={deployment}
           preview={preview}
+          projectPipelines={projectPipelines}
         />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -63,6 +77,30 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+});
+
+it("shows a real task link and an unlinked commit in the project pipeline table", async () => {
+  const task = { tracker_instance_id: namespace.registry_instance_id, task_id: namespace.namespace_id };
+  const run = {
+    namespace, id: "run", repository_id: "repo", repository_name: "demo/store",
+    configuration_id: "ci", configuration_name: "Витрина",
+    git_ref: "main", commit_sha: "a".repeat(40), status: "success",
+    created_at: "2026-12-04T12:15:00Z", stages: ["verify"],
+  };
+  vi.mocked(api).mockResolvedValue({
+    items: [
+      { ...run, tasks: [{ task, task_key: "MARKETDEMO-21" }] },
+      { ...run, id: "unlinked", configuration_name: "Оплата", commit_sha: "b".repeat(40), tasks: [] },
+    ],
+    total: 2,
+  });
+  mount(false, "", false, false, undefined, true);
+  const table = await screen.findByRole("table", { name: "Запуски пайплайнов" });
+  expect(within(table).getByRole("columnheader", { name: "Задача" })).toBeVisible();
+  const link = within(table).getByRole("link", { name: "MARKETDEMO-21" });
+  expect(new URL(link.getAttribute("href")!).pathname).toBe(`/issues/${task.task_id}`);
+  expect(within(table).getByLabelText("Задача не привязана")).toBeVisible();
+  expect(within(table).getByRole("link", { name: "Витрина" })).toHaveAttribute("href", expect.stringContaining("/pipelines/run"));
 });
 
 it("applies the draft once and browser Back restores the whole filter state", async () => {
@@ -194,6 +232,34 @@ it("overview preview requests five rows and omits filters and pagination", async
   ).not.toBeInTheDocument();
 });
 
+it("replaces an expired page in history and keeps the execution filters", async () => {
+  vi.mocked(api).mockImplementation(async (path) => {
+    const offset = Number(new URL(path, "http://localhost").searchParams.get("offset"));
+    return {
+      total: 24,
+      items: path.includes("/pipelines?") && offset < 24 ? [{
+        namespace,
+        id: `run-${offset}`,
+        repository_id: "repo",
+        repository_name: "project/api",
+        configuration_id: "config",
+        configuration_name: "Build",
+        status: "success",
+        git_ref: "main",
+        created_at: "2026-10-10T00:00:00Z",
+      }] : [],
+    };
+  });
+  mount(false, "&status=success&offset=999", false, true, initial + "&git_ref=previous");
+  await screen.findByRole("link", { name: "Build" });
+  const location = screen.getByTestId("location");
+  expect(location).toHaveTextContent("status=success");
+  expect(location).toHaveTextContent("offset=23");
+  expect(screen.getByRole("navigation", { name: "Страницы пайплайнов" })).toHaveTextContent("Найдено 24");
+  fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
+  await waitFor(() => expect(location).toHaveTextContent("git_ref=previous"));
+});
+
 it.each([
   { status: 403, scoped: true, retained: false },
   { status: 503, scoped: true, retained: false },
@@ -227,11 +293,11 @@ it.each([
       return { items: [], total: 0 };
     });
     mount(false, "", false, scoped);
-    await screen.findByRole("link", { name: "Пайплайн #run" });
+    await screen.findByRole("link", { name: "Build" });
     fail = true;
     fireEvent.click(screen.getByRole("button", { name: "Обновить" }));
     await screen.findByRole("alert");
-    expect(!!screen.queryByRole("link", { name: "Пайплайн #run" })).toBe(
+    expect(!!screen.queryByRole("link", { name: "Build" })).toBe(
       retained,
     );
   },

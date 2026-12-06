@@ -3,22 +3,33 @@ use super::*;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DeadlineError {
+    #[error("authority expired")]
+    Expired,
+    #[error("invalid authority timestamp")]
+    InvalidTimestamp,
+    #[error(transparent)]
+    Storage(#[from] sqlx::Error),
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct GitDeadline {
     instant: Option<Instant>,
     until: Option<i64>,
 }
 impl GitDeadline {
-    pub(crate) fn native(instant: Instant) -> Result<Self, ApiError> {
+    pub(crate) fn native(instant: Instant) -> Result<Self, DeadlineError> {
         let wall = Utc::now();
         let remaining = instant
             .checked_duration_since(Instant::now())
-            .ok_or_else(ApiError::forbidden)?;
+            .ok_or(DeadlineError::InvalidTimestamp)?;
         let until = wall
             .checked_add_signed(
-                chrono::Duration::from_std(remaining).map_err(|_| ApiError::forbidden())?,
+                chrono::Duration::from_std(remaining)
+                    .map_err(|_| DeadlineError::InvalidTimestamp)?,
             )
-            .ok_or_else(ApiError::forbidden)?
+            .ok_or(DeadlineError::InvalidTimestamp)?
             .timestamp();
         let clock = Self {
             instant: Some(instant),
@@ -32,7 +43,7 @@ impl GitDeadline {
     ) -> Self {
         Self {
             instant: Some(proof.monotonic_deadline()),
-            until: Some(proof.decision.expires_at.timestamp()),
+            until: Some(proof.decision.expires_at.unix_timestamp()),
         }
     }
     pub(crate) fn request(
@@ -59,10 +70,10 @@ impl GitDeadline {
         clock.require()?;
         Ok(Some(clock))
     }
-    pub(crate) fn valid_until(self) -> Result<Option<DateTime<Utc>>, ApiError> {
+    pub(crate) fn valid_until(self) -> Result<Option<DateTime<Utc>>, DeadlineError> {
         self.require()?;
         self.until
-            .map(|until| DateTime::from_timestamp(until, 0).ok_or_else(ApiError::forbidden))
+            .map(|until| DateTime::from_timestamp(until, 0).ok_or(DeadlineError::InvalidTimestamp))
             .transpose()
     }
     pub(crate) fn intersect(self, other: Self) -> Self {
@@ -75,7 +86,7 @@ impl GitDeadline {
     pub(crate) async fn bind_commit_clock(
         self,
         transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    ) -> Result<(), ApiError> {
+    ) -> Result<(), DeadlineError> {
         self.require()?;
         // A persistent root has no credential deadline. Independent finite owners
         // intersect this clock before reaching their existing COMMIT fence.
@@ -86,17 +97,16 @@ impl GitDeadline {
         // This fixed cap cannot be extended by DB/client clock skew or SQL waits.
         let observed_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut **transaction)
-            .await
-            .map_err(ApiError::internal)?;
+            .await?;
         let remaining = instant
             .checked_duration_since(Instant::now())
-            .ok_or_else(ApiError::unauthorized)?;
+            .ok_or(DeadlineError::Expired)?;
         let cap = observed_at
             .checked_add_signed(
-                chrono::Duration::from_std(remaining).map_err(|_| ApiError::unauthorized())?,
+                chrono::Duration::from_std(remaining).map_err(|_| DeadlineError::Expired)?,
             )
-            .ok_or_else(ApiError::unauthorized)?
-            .min(self.valid_until()?.ok_or_else(ApiError::unauthorized)?);
+            .ok_or(DeadlineError::Expired)?
+            .min(self.valid_until()?.ok_or(DeadlineError::Expired)?);
         let id = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO forge_request_commit_fences(fence_id,valid_until)
@@ -105,13 +115,11 @@ impl GitDeadline {
         .bind(id)
         .bind(cap)
         .execute(&mut **transaction)
-        .await
-        .map_err(ApiError::internal)?;
+        .await?;
         sqlx::query("DELETE FROM forge_request_commit_fences WHERE fence_id=$1")
             .bind(id)
             .execute(&mut **transaction)
-            .await
-            .map_err(ApiError::internal)?;
+            .await?;
         self.require()
     }
     pub(crate) fn identity(source: &pdlc_auth_core::service_bridge::VerifiedCentralToken) -> Self {
@@ -141,7 +149,7 @@ impl GitDeadline {
     ) -> Self {
         Self {
             instant: Some(source.owner().monotonic_deadline()),
-            until: Some(source.owner().decision.expires_at.timestamp()),
+            until: Some(source.owner().decision.expires_at.unix_timestamp()),
         }
     }
     pub(crate) fn admission(source: &pdlc_auth_core::service_bridge::ConfirmedSpaceRead) -> Self {
@@ -167,11 +175,11 @@ impl GitDeadline {
             ApiError::internal(error)
         }
     }
-    pub(crate) fn require(self) -> Result<(), ApiError> {
+    pub(crate) fn require(self) -> Result<(), DeadlineError> {
         if self.current() {
             Ok(())
         } else {
-            Err(ApiError::unauthorized())
+            Err(DeadlineError::Expired)
         }
     }
     /// Translate only the remaining fixed window, conservatively rounded down.
@@ -212,7 +220,7 @@ impl GitDeadline {
     }
     pub(crate) fn response(self, mut response: Response) -> Response {
         if let Err(error) = self.require() {
-            return git_access_error(error);
+            return git_access_error(error.into());
         }
         response.headers_mut().insert(
             header::CACHE_CONTROL,
@@ -383,6 +391,15 @@ async fn output_with_stdout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_deadline_requires_a_current_window() {
+        let past = Instant::now() - Duration::from_secs(1);
+        assert!(matches!(
+            GitDeadline::native(past),
+            Err(DeadlineError::InvalidTimestamp)
+        ));
+    }
 
     #[test]
     fn persistent_transport_preserves_an_independent_finite_owner() {

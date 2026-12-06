@@ -104,12 +104,21 @@ impl TaskPipeline {
                 }
             }
         }
+        use cicd::runner::ExecutionReservation::Native;
         let running = self.running.lock().await;
         anyhow::ensure!(
-            !running.values().any(|pid| *pid == 0),
+            running
+                .values()
+                .all(|entry| matches!(entry, Native { child_pid: Some(_), .. })),
             "owned preparation quiescence remains unknown"
         );
-        let pids: Vec<u32> = running.values().copied().collect();
+        let pids: Vec<u32> = running
+            .values()
+            .filter_map(|entry| match entry {
+                Native { child_pid, .. } => *child_pid,
+                _ => None,
+            })
+            .collect();
         drop(running);
         // Cancellation/panic drops production Child (kill_on_drop); observe actual exit too.
         tokio::time::timeout(StdDuration::from_secs(5), async {
@@ -527,6 +536,112 @@ impl TaskPipeline {
 }
 
 #[tokio::test]
+#[ignore = "requires own Forge test DB, workspace volume and local Docker gateway denying BuildKit"]
+async fn task_http_image_build_gateway_denial_allows_cancellation() {
+    assert_eq!(
+        std::env::var("DOCKER_HOST").as_deref(),
+        Ok("unix:///gateway/docker.sock")
+    );
+    fn configure(
+        config: &mut cicd::config::RuntimeConfig,
+        _: Uuid,
+        _: &TaskWorkspaceIntent,
+        _: &Path,
+    ) {
+        config.runner.mode = cicd::config::RunnerMode::Docker;
+    }
+
+    let yaml = serde_yaml::to_string(&serde_json::json!({"version":1,"jobs":{"build":{
+        "image_build":{"context":".","dockerfile":"Dockerfile","descriptor_artifact":"candidate.json","readable_schema_versions":[1]},
+        "timeout":"90s"
+    }}})).unwrap();
+    let mut fixture = TaskPipeline::new_with_source(
+        Some(yaml),
+        &[("Dockerfile", b"FROM scratch\nCOPY source.txt /source.txt\n")],
+        Some(configure),
+    )
+    .await;
+    let (status, created) = fixture.trigger(&fixture.intent).await;
+    assert_eq!(status, StatusCode::OK);
+    let pipeline: Uuid = serde_json::from_value(created["pipeline"]["id"].clone()).unwrap();
+    let job: Uuid = sqlx::query_scalar(
+        "SELECT j.id FROM jobs j JOIN stages s ON s.id=j.stage_id WHERE s.pipeline_id=$1",
+    )
+    .bind(pipeline)
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap();
+    let config = cicd::runner::RuntimeRunnerConfig::from_config(&fixture.config);
+    let supervisor = tokio::spawn(cicd::runner::supervisor_loop_with_config(
+        fixture.pool.clone(),
+        fixture.running.clone(),
+        config,
+    ));
+    let observed = tokio::time::timeout(StdDuration::from_secs(45), async {
+        loop {
+            let held: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM job_logs WHERE job_id=$1
+                 AND message LIKE 'runner: image build preparation held%')",
+            )
+            .bind(job)
+            .fetch_one(&fixture.pool)
+            .await
+            .unwrap();
+            if held {
+                break;
+            }
+            tokio::time::sleep(StdDuration::from_millis(100)).await;
+        }
+    })
+    .await;
+    let recovered = if observed.is_ok() {
+        let (status, _) = fixture
+            .request(
+                "POST",
+                &format!("/api/v1/pipelines/{pipeline}/cancel"),
+                serde_json::Value::Null,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        tokio::time::timeout(StdDuration::from_secs(15), async {
+            loop {
+                let received: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM job_leases WHERE job_id=$1 AND embedded_dispatch='pending'
+                     AND lease_status='canceled' AND terminal_status='canceled' AND completion_received_at IS NOT NULL)",
+                )
+                .bind(job)
+                .fetch_one(&fixture.pool)
+                .await
+                .unwrap();
+                if received {
+                    break;
+                }
+                tokio::time::sleep(StdDuration::from_millis(100)).await;
+            }
+        })
+        .await
+    } else {
+        observed
+    };
+    supervisor.abort();
+    let _ = supervisor.await;
+    recovered
+        .expect("blocked gateway preparation must release the pending lease after cancellation");
+    let (lease, attempt, generation): (Uuid, Uuid, i64) =
+        sqlx::query_as("SELECT id,attempt_id,generation FROM job_leases WHERE job_id=$1")
+            .bind(job)
+            .fetch_one(&fixture.pool)
+            .await
+            .unwrap();
+    let retained =
+        cicd::runner_workspace::OwnedWorkspace::inventory(Path::new("/workspaces")).unwrap();
+    assert!(retained.iter().filter(|entry| {
+        entry.lease_id == lease && entry.attempt_id == attempt && entry.generation == generation
+    }).all(|entry| entry.acknowledged && entry.terminal_status.as_deref() == Some("canceled")));
+    fixture.cleanup().await.unwrap();
+}
+
+#[tokio::test]
 #[ignore = "requires disposable CICD_TEST_DATABASE_URL, configured QA namespace IDs, Git and sh"]
 async fn task_http_trigger_embedded_checkout_shell_ack_artifact_and_original_candidate() {
     let f = Arc::new(TaskPipeline::new().await);
@@ -634,7 +749,10 @@ async fn case(f: &TaskPipeline) {
         git(&workspace.join("workspace"), &["rev-parse", "HEAD"]),
         f.intent.source_commit
     );
-    while running.lock().await.get(&job).is_none_or(|pid| *pid == 0) {
+    while !matches!(
+        running.lock().await.get(&job),
+        Some(cicd::runner::ExecutionReservation::Native { child_pid: Some(_), .. })
+    ) {
         assert!(
             !f.worker.lock().await.as_ref().unwrap().is_finished(),
             "shell stopped before barrier release"

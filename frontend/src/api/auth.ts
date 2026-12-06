@@ -73,9 +73,3 @@ export function renewSession(
 export async function logout(): Promise<void> {
   clearSession()
 }
-
-/** Retire pending requests without changing credentials or central session. */
-export function rotateSessionAccess(): Session | null {
-  if (session) revision += 1
-  return session
-}

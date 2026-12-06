@@ -1,7 +1,7 @@
 //! Explicit owner-authorized adoption. Native CID/namespace retirement is verified by Base, not JSON.
 use super::*;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{collections::{BTreeMap, BTreeSet}, io};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1000,7 +1000,9 @@ impl Coordinator {
         if let Some((state, _)) = load(&self.gate)? {
             for entry in &state.retired_compose {
                 ensure!(
-                    custody_files(&entry.root.join(".compose-control").join(&entry.name))?
+                    custody_files(&compose_custody_path(
+                        &entry.root.join(".compose-control"), &entry.name,
+                    )?.context("retired custody record missing")?)?
                         == entry.files,
                     "retired custody seal changed"
                 );
@@ -1147,7 +1149,9 @@ pub fn inherited_compose(
             let mut next = entry.clone();
             next.root = mapping.destination.path.clone();
             ensure!(
-                custody_files(&next.root.join(".compose-control").join(&next.name))? == next.files,
+                custody_files(&compose_custody_path(
+                    &next.root.join(".compose-control"), &next.name,
+            )?.context("inherited custody record missing")?)? == next.files,
                 "inherited retired custody changed"
             );
             result.push(next);
@@ -1171,11 +1175,50 @@ pub fn retired_compose_binding(root: &Path, name: &str) -> anyhow::Result<Option
         .into_iter()
         .find(|entry| entry.root == root && entry.name == name);
     if let Some(entry) = &selected {
-        let actual = custody_files(&root.join(".compose-control").join(name))?;
+        let actual = custody_files(&compose_custody_path(
+            &root.join(".compose-control"), name,
+        )?.context("retired Compose record missing")?)?;
         ensure!(actual == entry.files, "retired Compose custody changed");
     }
     Ok(selected)
 }
+pub(crate) const COMPLETED_JOURNALS: &str = ".completed";
+
+pub(crate) fn custody_directory(path: &Path) -> io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => Ok(true),
+        Ok(_) => Err(io::Error::other("recovery directory ownership is unavailable")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Resolve the one physical record for an attempt, whether active or completed.
+pub(crate) fn compose_custody_path(root: &Path, name: &str) -> io::Result<Option<PathBuf>> {
+    if Path::new(name).file_name().and_then(|part| part.to_str()) != Some(name) {
+        return Err(io::Error::other("invalid Compose custody name"));
+    }
+    if !custody_directory(root)? {
+        return Ok(None);
+    }
+    // Read active first. An atomic move can make both reads present, but
+    // cannot make both absent while the recovery proof is being relocated.
+    let active = root.join(name);
+    let active = custody_directory(&active)?.then_some(active);
+    let completed = root.join(COMPLETED_JOURNALS);
+    if !name.starts_with("sdlc-build-job-") || !custody_directory(&completed)? {
+        return Ok(active);
+    }
+    let archived = completed.join(name);
+    if custody_directory(&archived)? {
+        if active.is_some() {
+            return Err(io::Error::other("duplicate Compose custody"));
+        }
+        return Ok(Some(archived));
+    }
+    Ok(active)
+}
+
 pub fn custody_files(root: &Path) -> anyhow::Result<Vec<CustodyFile>> {
     Ok(snapshot(root, false)?
         .files

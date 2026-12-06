@@ -28,7 +28,7 @@ async fn push_refs_are_exact_and_decisions_survive_filter_changes() {
             .status(),
         StatusCode::OK
     );
-    use cicd::delivery_configs::push_decision_for_ref as decide;
+    use cicd_infra::delivery_configs::push_decision as decide;
     assert_eq!(
         decide(&pool, repository, Some("main"), Some("refs/heads/main"))
             .await

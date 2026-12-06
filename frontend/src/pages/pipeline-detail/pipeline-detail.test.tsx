@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { sessionRevision } from "@/api/auth";
 import { PipelineDetailPage } from "./index";
 
 vi.mock("react-i18next", () => ({
@@ -42,6 +43,7 @@ function renderPipelineDetail(
     failFirstOlderLogs?: boolean;
     newLogOnRefresh?: boolean;
     olderLogsResponse?: () => Promise<Response>;
+    searchResponse?: (signal: AbortSignal | null | undefined) => Promise<Response>;
     cancelResponse?: () => Promise<Response>;
   } = {},
 ) {
@@ -53,7 +55,7 @@ function renderPipelineDetail(
   let olderLogCalls = 0;
   vi.stubGlobal(
     "fetch",
-    vi.fn((input: RequestInfo | URL) => {
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       requests.push(url);
       if (url === `/api/v1/delivery-configurations/${projectId}`) {
@@ -121,24 +123,26 @@ function renderPipelineDetail(
           ],
         });
       }
-      if (url === `/api/v1/jobs/${jobId}/attempts`) {
-        return json([
-          {
-            id: attemptId,
-            job_id: jobId,
-            attempt_no: 1,
-            status: jobStatus,
-            trigger: "initial",
-            exit_code: null,
-            error_tail: attemptErrorTail,
-            created_at: now,
-            started_at: now,
-            finished_at: jobStatus === "failed" ? now : null,
-          },
-        ]);
+      if (url.startsWith(`/api/v1/jobs/${jobId}/attempts?`)) {
+        const latest = {
+          id: attemptId,
+          job_id: jobId,
+          attempt_no: 1,
+          status: jobStatus,
+          trigger: "initial",
+          exit_code: null,
+          error_tail: attemptErrorTail,
+          created_at: now,
+          started_at: now,
+          finished_at: jobStatus === "failed" ? now : null,
+        };
+        return json({ items: [latest], total: 1, latest, latest_diagnostic: attemptErrorTail });
       }
-      if (url === `/api/v1/jobs/${jobId}/test-report`) {
-        return json([]);
+      if (url.startsWith(`/api/v1/jobs/${jobId}/test-report?`)) {
+        return json({
+          items: [], total: 0,
+          summary: { tests_total: 0, tests_passed: 0, tests_failed: 0, tests_skipped: 0 },
+        });
       }
       if (url === `/api/v1/pipelines/${pipelineId}/cancel`) {
         return options.cancelResponse
@@ -156,6 +160,7 @@ function renderPipelineDetail(
         }
         const params = new URLSearchParams(url.split("?")[1]);
         if (params.get("q") === "error") {
+          if (options.searchResponse) return options.searchResponse(init?.signal);
           return json({
             items: [logRow(2, "unit error: expected status")],
             next_after: null,
@@ -322,6 +327,25 @@ describe("PipelineDetailPage logs", () => {
     });
   });
 
+  it("cancels an obsolete search when the reader returns to the log tail", async () => {
+    const searchResponse = vi.fn<(signal: RequestInit["signal"]) => Promise<Response>>(
+      () => new Promise<Response>(() => {}),
+    );
+    renderPipelineDetail([], { searchResponse });
+    fireEvent.click(await screen.findByRole("button", { name: /jobs\.logs/ }));
+    await waitFor(() => expect(logOutput()).toContain("202  deploy complete"));
+
+    const search = screen.getByPlaceholderText("jobs.searchLogs");
+    fireEvent.change(search, { target: { value: "error" } });
+    await waitFor(() => expect(searchResponse).toHaveBeenCalledTimes(1));
+    const signal = searchResponse.mock.calls[0][0];
+    expect(signal?.aborted).toBe(false);
+
+    fireEvent.change(search, { target: { value: "" } });
+    await waitFor(() => expect(signal?.aborted).toBe(true));
+    expect(logOutput()).toContain("202  deploy complete");
+  });
+
   it("shows latest attempt diagnostic on failed job cards", async () => {
     const requests: string[] = [];
     renderPipelineDetail(requests, {
@@ -332,7 +356,7 @@ describe("PipelineDetailPage logs", () => {
     expect(
       await screen.findByText("no compatible runner before queue timeout"),
     ).toBeInTheDocument();
-    expect(requests).toContain(`/api/v1/jobs/${jobId}/attempts`);
+    expect(requests).toContain(`/api/v1/jobs/${jobId}/attempts?limit=1&offset=0`);
   });
 
   it("keeps a reader in place when new live output arrives", async () => {
@@ -393,7 +417,7 @@ describe("PipelineDetailPage logs", () => {
     // The live transport updates the same cache while the older request is unresolved.
     type Page = { items: ReturnType<typeof logRow>[]; next_after: number | null; total: number; has_more_before: boolean };
     act(() => client.setQueryData<InfiniteData<Page>>(
-      ["logs", jobId, attemptId, "page", ""],
+      ["logs", jobId, attemptId, "page", "", sessionRevision()],
       (current) => current && {
         ...current,
         pages: current.pages.map((page, index) => index === 0

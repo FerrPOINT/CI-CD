@@ -1,4 +1,5 @@
 import { ApplicationAccessProvider } from "@pdlc/ui/auth";
+import { browserToken } from "@/test/application-access";
 import { setPlatformQueryClient } from "@pdlc/ui/platform";
 import {
   cleanup,
@@ -27,30 +28,8 @@ const config = {
   default_branch: "main",
   repository_id: "repo",
 };
-async function mount(writable = true, role = "admin") {
-  const subject = "123e4567-e89b-12d3-a456-426614174000",
-    now = Date.now();
-  const payload = btoa(
-    JSON.stringify({ sub: subject, exp: Math.floor(now / 1000) + 300 }),
-  )
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
-  const proof = {
-    schema_version: 1,
-    issuer: "https://auth.test",
-    subject,
-    role,
-    applications: ["ci-cd"],
-    revision: 1,
-    enforced: true,
-    observed_at: new Date(now).toISOString(),
-    expires_at: new Date(now + 30000).toISOString(),
-  };
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => Response.json(proof)),
-  );
+async function mount(writable = true, role: "admin" | "user" = "admin") {
+  const token = browserToken({ issuer: "https://auth.test", subject: "repository-operator", role });
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -60,7 +39,7 @@ async function mount(writable = true, role = "admin") {
       <MemoryRouter>
         <ApplicationAccessProvider
           issuer="https://auth.test"
-          token={"header." + payload + ".signature"}
+          token={token}
         >
           <RepositoryConfigurations repositoryId="repo" writable={writable} />
         </ApplicationAccessProvider>
@@ -71,7 +50,6 @@ async function mount(writable = true, role = "admin") {
   else await screen.findByText("Нет доступа");
 }
 beforeEach(() => {
-  vi.stubEnv("VITE_AUTH_APPLICATION_ACCESS_REQUIRED", "true");
   sessionStorage.clear();
   vi.mocked(api).mockImplementation(async (path) => {
     if (path.endsWith("/push-config")) return { configuration_id: "config" };
@@ -89,13 +67,16 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
-it("keeps management forms closed until requested and omits a single-page pager", async () => {
+it("keeps management forms closed until requested and shows the single page", async () => {
   await mount();
   await screen.findByText("Build");
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  expect(
-    screen.queryByRole("button", { name: "Далее" }),
-  ).not.toBeInTheDocument();
+  expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual([
+    expect.stringMatching(/^\/catalog\/repositories\/repo\/delivery-configs\?limit=\d+&offset=0&search=$/),
+  ]);
+  const navigation = screen.getByRole("navigation", { name: "Страницы CI-конфигураций" });
+  expect(navigation).toHaveTextContent("Страница 1 из 1");
+  expect(screen.getByRole("button", { name: "Далее" })).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "Создать конфигурацию" }));
   expect(screen.getByRole("dialog")).toBeInTheDocument();
   expect(screen.getByLabelText("Название")).toBeInTheDocument();

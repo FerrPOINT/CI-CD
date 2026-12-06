@@ -207,6 +207,7 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     let reader_task = tokio::spawn(async move { axum::serve(listener, reader).await.unwrap() });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
+    unsafe { std::env::set_var("CICD_NAMESPACE__PUBLIC_GIT_ORIGIN", &origin) };
     let app = cicd::api::app_with_git_and_auth_secret(
         Some(pool.clone()),
         config,
@@ -247,7 +248,16 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     tokio::fs::write(work.join("proof.txt"), "owned fixture\n")
         .await
         .unwrap();
-    git_ok(&work, &["add", "proof.txt"]).await;
+    let recipe_path = work.join(".forge-ci.yml");
+    let mut recipe = json!({
+        "version": 1,
+        "jobs": {
+            "build": {"commands": ["echo proof"]},
+            "followup": {"needs": ["build"], "commands": ["echo followup"]}
+        }
+    });
+    tokio::fs::write(&recipe_path, recipe.to_string()).await.unwrap();
+    git_ok(&work, &["add", "proof.txt", ".forge-ci.yml"]).await;
     git_ok(&work, &["commit", "-m", "Owned fixture"]).await;
     git_ok(
         &work,
@@ -289,6 +299,10 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     .await;
     sqlx::query("INSERT INTO repository_push_configs(repository_id,configuration_id) VALUES($1,$2) ON CONFLICT(repository_id) DO UPDATE SET configuration_id=excluded.configuration_id")
         .bind(repo.id).bind(project).execute(&pool).await.unwrap();
+    recipe["jobs"]["followup"]["manual"] = json!(true);
+    tokio::fs::write(&recipe_path, recipe.to_string()).await.unwrap();
+    git_ok(&work, &["add", ".forge-ci.yml"]).await;
+    git_ok(&work, &["commit", "-m", "Declare manual follow-up"]).await;
     git_ok(
         &work,
         &["-c", &header, "push", "origin", "HEAD:refs/heads/ci-owner"],
@@ -473,10 +487,12 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
         original, subject,
         "original pipeline ownership remains history"
     );
-    let manual:Uuid=sqlx::query_scalar("SELECT j.id FROM jobs j JOIN stages s ON s.id=j.stage_id WHERE s.pipeline_id=$1 AND j.status='queued' ORDER BY s.position,j.position LIMIT 1").bind(git_pipeline).fetch_one(&pool).await.unwrap();
-    sqlx::query("UPDATE jobs SET manual=true WHERE id=$1")
-        .bind(manual)
-        .execute(&pool)
+    let manual: Uuid = sqlx::query_scalar(
+        "SELECT j.id FROM jobs j JOIN stages s ON s.id=j.stage_id
+         WHERE s.pipeline_id=$1 AND j.manual AND j.status='queued'",
+    )
+        .bind(git_pipeline)
+        .fetch_one(&pool)
         .await
         .unwrap();
     let response = http
@@ -1107,15 +1123,24 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
         tokio::fs::remove_file(&hook).await.unwrap();
     }
     // A separate legitimate review exercises the real deferred application COMMIT fence.
+    let (next_task, next_task_reader, _next_token_file) =
+        pull_fixture::task_reader(&pool, "fixture").await;
+    let next_input = json!({
+        "primary_task": next_task,
+        "title": "Deferred commit clock fixture",
+        "source_branch": "source",
+        "target_branch": "fixture"
+    });
     let response = http
         .post(&collection)
         .bearer_auth(token)
-        .json(&input)
+        .json(&next_input)
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    let status = response.status();
     let next: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{next}");
     let next_action = format!("{collection}/{}/action", next["number"].as_i64().unwrap());
     sqlx::raw_sql(
         "CREATE SEQUENCE qa_commit_seen;
@@ -1265,15 +1290,11 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     // Compose independent owner-app and space policies using the same stored PAT.
     // These are owned fixture projections, never writes to an installed catalog.
     use pdlc_shared::space_access::SpaceRef;
-    let visible = SpaceRef {
-        registry_instance_id: registry,
-        space_id: Uuid::new_v4(),
-    };
-    let hidden = SpaceRef {
-        registry_instance_id: registry,
-        space_id: Uuid::new_v4(),
-    };
-    owner.write().unwrap().spaces = vec![visible.clone()];
+    let (_, registry_instance_id, space_id) = pull_fixture::scope(&pool, "fixture").await;
+    owner.write().unwrap().spaces = vec![SpaceRef {
+        registry_instance_id,
+        space_id,
+    }];
     let hidden_repo = cicd::git_host::create_repository_core(
         &pool,
         &cicd::git_host::GitConfig {
@@ -1285,26 +1306,23 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     )
     .await
     .unwrap();
-    for (repository, space) in [(repo.id, visible), (hidden_repo.id, hidden)] {
-        let group = Uuid::new_v4();
-        sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,'Owned fixture space')")
-            .bind(group)
-            .bind(format!("fixture-{}", group.simple()))
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE repository_catalog SET group_id=$1 WHERE id=$2")
-            .bind(group)
+    pull_fixture::scope(&pool, "hidden").await;
+    let public_path = |repository| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT g.slug || '/' || r.slug FROM repository_catalog r
+                 JOIN git_groups g ON g.id=r.group_id WHERE r.id=$1",
+            )
             .bind(repository)
-            .execute(&pool)
+            .fetch_one(&pool)
             .await
-            .unwrap();
-        let operation = Uuid::new_v4();
-        let command =
-            json!({"schema_version":2,"space":space,"operation_id":operation,"revision":1,"participant_instance_id":instance});
-        sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command) VALUES($1,$2,$3,1,'active',$4,$5)")
-            .bind(registry).bind(space.space_id).bind(group).bind(operation).bind(command).execute(&pool).await.unwrap();
-    }
+            .unwrap()
+        }
+    };
+    let visible_path = public_path(repo.id).await;
+    let hidden_path = public_path(hidden_repo.id).await;
+    let endpoint = format!("{origin}/git/{visible_path}.git/info/refs?service=git-upload-pack");
     sqlx::query("UPDATE forge_space_admission_state SET active=true WHERE singleton")
         .execute(&pool)
         .await
@@ -1313,12 +1331,12 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
         .bind(cicd_app::auth::hash_token(global_token)).execute(&pool).await.unwrap();
     for (path, credential, expected) in [
         (
-            "/git/fixture/info/refs?service=git-upload-pack".to_string(),
+            format!("/git/{visible_path}.git/info/refs?service=git-upload-pack"),
             token,
             StatusCode::OK,
         ),
         (
-            "/git/hidden/info/refs?service=git-upload-pack".to_string(),
+            format!("/git/{hidden_path}.git/info/refs?service=git-upload-pack"),
             global_token,
             StatusCode::FORBIDDEN,
         ),
@@ -1355,6 +1373,11 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     assert_eq!(page["items"][0]["id"], repo.id.to_string());
     git_ok(
         &work,
+        &["remote", "set-url", "origin", &format!("{origin}/git/{visible_path}.git")],
+    )
+    .await;
+    git_ok(
+        &work,
         &[
             "-c",
             &header,
@@ -1367,7 +1390,7 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     let response = http
         .post(&collection)
         .bearer_auth(token)
-        .json(&input)
+        .json(&next_input)
         .send()
         .await
         .unwrap();
@@ -1378,6 +1401,61 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
         StatusCode::OK,
         "API-scoped PAT also retains space write fence: {body}"
     );
+    let second_repo = cicd::git_host::create_repository_core(
+        &pool,
+        &cicd::git_host::GitConfig {
+            root: root.join("repositories"),
+            internal_token: None,
+        },
+        "visible-two",
+        Some("private"),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE repository_catalog SET group_id=(SELECT group_id FROM repository_catalog WHERE id=$1)
+         WHERE id=$2 AND group_id IS NULL",
+    )
+    .bind(repo.id)
+    .bind(second_repo.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (name, repository) in [
+        ("Second visible configuration", Some(second_repo.id)),
+        ("Hidden configuration", Some(hidden_repo.id)),
+        ("Unbound configuration", None),
+    ] {
+        sqlx::query(
+            "INSERT INTO projects(id,name,repository_id,repository_url)
+             VALUES($1,$2,$3,'https://example.test/fixture.git')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(name)
+        .bind(repository)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    owner.write().unwrap().role = "admin".into();
+    for (path, total) in [
+        ("/api/v1/catalog/repositories?managed=true&limit=1&offset=1", 2),
+        ("/api/v1/delivery-configurations?managed=true&limit=1&offset=1", 2),
+        ("/api/v1/delivery-configurations?limit=1", 3),
+    ] {
+        let response = http
+            .get(format!("{origin}{path}"))
+            .bearer_auth(global_token)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let page: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{path}: {page}");
+        assert_eq!(page["total"], total, "{path}: {page}");
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    }
+    owner.write().unwrap().role = "user".into();
     sqlx::query("UPDATE api_tokens SET scopes=ARRAY['git:read','git:write'] WHERE id=$1")
         .bind(token_id)
         .execute(&pool)
@@ -1437,5 +1515,6 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     );
     app_task.abort();
     reader_task.abort();
+    next_task_reader.abort();
     pool.close().await;
 }

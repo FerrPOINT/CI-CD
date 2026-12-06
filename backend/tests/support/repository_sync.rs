@@ -441,7 +441,7 @@ async fn sync_http_defaults_cas_history_and_effective_permissions() {
         running_jobs: None,
         rate_limiter: std::sync::Arc::new(cicd::rate_limit::RateLimiter::default()),
     });
-    let router = cicd::repository_sync::routes()
+    let router = cicd::api::repository_sync_routes::routes()
         .with_state(state.clone())
         .layer(axum::Extension(claims.clone()));
     let path = format!("/api/v1/catalog/repositories/{repository}/sync");
@@ -558,7 +558,7 @@ async fn sync_http_defaults_cas_history_and_effective_permissions() {
         token_scopes: vec!["api:read".into()],
         ..claims
     };
-    let reader = cicd::repository_sync::routes()
+    let reader = cicd::api::repository_sync_routes::routes()
         .with_state(state)
         .layer(axum::Extension(read_claims));
     let response = reader
@@ -935,7 +935,7 @@ async fn incoming_event_ci_uses_exact_sha_and_shared_push_receipt() {
         )
         .await
         .unwrap();
-    let worker = tokio::spawn(cicd::repository_sync::supervisor(pool.clone(), config));
+    let worker = tokio::spawn(cicd::repository_sync_worker::supervisor(pool.clone(), config));
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
         loop {
             if store
@@ -1098,11 +1098,11 @@ async fn live_provider_worker_protection_automatic_and_lost_ack_recovery() {
     )
     .await
     .unwrap();
-    let follower = tokio::spawn(cicd::repository_sync::supervisor(
+    let follower = tokio::spawn(cicd::repository_sync_worker::supervisor(
         pool.clone(),
         config.clone(),
     ));
-    let worker = tokio::spawn(cicd::repository_sync::supervisor(pool.clone(), config));
+    let worker = tokio::spawn(cicd::repository_sync_worker::supervisor(pool.clone(), config));
     let first = store.enqueue(repository, "manual", None).await.unwrap();
     assert_eq!(
         terminal(&store, repository, first.id).await.state,
@@ -1220,7 +1220,7 @@ async fn live_provider_worker_protection_automatic_and_lost_ack_recovery() {
     config.secrets.key = Some([9; 32]);
     config.git_sync.enabled = true;
     config.git_sync.allowed_gitlab_origins = allowed;
-    let worker = tokio::spawn(cicd::repository_sync::supervisor(pool.clone(), config));
+    let worker = tokio::spawn(cicd::repository_sync_worker::supervisor(pool.clone(), config));
     assert_eq!(
         terminal(&store, repository, recovery.id).await.state,
         "success"
@@ -2169,7 +2169,7 @@ async fn sync_server_pages_large_lists_history_and_refs() {
         iat: 0,
         exp: Some(i64::MAX),
     };
-    let router = cicd::repository_sync::routes()
+    let router = cicd::api::repository_sync_routes::routes()
         .with_state(state)
         .layer(axum::Extension(claims));
     async fn page(router: &axum::Router, path: String) -> serde_json::Value {
@@ -2320,7 +2320,7 @@ async fn busy_repository_guards_do_not_starve_other_queued_work() {
     config.git.root = root.clone();
     config.git_sync.enabled = true;
     config.secrets.key = Some([3; 32]);
-    let worker = tokio::spawn(cicd::repository_sync::supervisor(pool.clone(), config));
+    let worker = tokio::spawn(cicd::repository_sync_worker::supervisor(pool.clone(), config));
     let (repository, run) = free.unwrap();
     let progressed = tokio::time::timeout(std::time::Duration::from_secs(8), async {
         loop {

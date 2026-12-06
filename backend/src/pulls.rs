@@ -1,17 +1,24 @@
-use std::{collections::HashMap, path::PathBuf, process::Stdio};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Arc, Mutex},
+};
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path as AxumPath, Query, State},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, PgPool};
+use sqlx::{Arguments, FromRow, PgPool, postgres::PgArguments};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use crate::api::{ApiError, AppState};
+use crate::platform::{ResourcePage, read_resource_page, resource_arguments};
 pub use crate::space_admission::RepositoryWrite;
 use crate::space_admission::require_write;
 
@@ -71,6 +78,12 @@ struct GitListPage<'a> {
     search: Option<&'a str>,
 }
 
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct GitPage<T> {
+    pub items: Vec<T>,
+    pub total: usize,
+}
+
 #[derive(Deserialize, utoipa::IntoParams)]
 pub struct RefsQuery {
     limit: Option<usize>,
@@ -80,18 +93,15 @@ pub struct RefsQuery {
 }
 
 impl RefsQuery {
-    fn page(&self) -> Result<Option<(GitListPage<'_>, Option<&str>)>, ApiError> {
+    fn page(&self) -> Result<(GitListPage<'_>, Option<&str>), ApiError> {
         let search = normalized_search(self.search.as_deref());
         let kind = normalized_search(self.kind.as_deref());
-        if self.limit.is_none() && self.offset.is_none() && search.is_none() && kind.is_none() {
-            return Ok(None);
-        }
         if kind.is_some_and(|value| !matches!(value, "branch" | "tag" | "other")) {
             return Err(ApiError::bad_request(
                 "ref kind must be branch, tag, or other",
             ));
         }
-        Ok(Some((
+        Ok((
             GitListPage {
                 limit: self
                     .limit
@@ -101,7 +111,7 @@ impl RefsQuery {
                 search,
             },
             kind,
-        )))
+        ))
     }
 }
 
@@ -114,47 +124,32 @@ fn normalized_search(value: Option<&str>) -> Option<&str> {
     path = "/api/v1/repos/{repo}/refs",
     tag = "repos",
     params(("repo" = String, Path, description = "Repository name"), ("limit" = Option<usize>, Query), ("offset" = Option<usize>, Query), ("search" = Option<String>, Query), ("kind" = Option<String>, Query)),
-    responses((status = 200, body = [RefInfo]), (status = 404)),
+    responses((status = 200, body = GitPage<RefInfo>), (status = 400), (status = 404)),
 )]
 pub async fn list_refs(
     State(state): State<std::sync::Arc<AppState>>,
     AxumPath(repo): AxumPath<String>,
     Query(params): Query<RefsQuery>,
-) -> Result<Json<Vec<RefInfo>>, ApiError> {
+) -> Result<Json<GitPage<RefInfo>>, ApiError> {
     let path = resolve_repo_path(&state, &repo).await?;
-    if let Some((page, kind)) = params.page()? {
-        return Ok(Json(read_refs_page(&path, page, kind).await?));
-    }
-    let output = tokio::process::Command::new("git")
-        .arg(format!("--git-dir={}", path.display()))
-        .args([
-            "for-each-ref",
-            "--format=%(refname) %(objectname) %(contents:subject)",
-        ])
-        .output()
-        .await
-        .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
-    if !output.status.success() {
-        return Err(ApiError::bad_request("git for-each-ref failed"));
-    }
-    let refs: Vec<RefInfo> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(parse_ref_line)
-        .collect();
-    Ok(Json(refs))
+    let (page, kind) = params.page()?;
+    Ok(Json(read_refs_page(&path, page, kind).await?))
 }
 
 async fn read_refs_page(
     path: &std::path::Path,
     page: GitListPage<'_>,
     kind: Option<&str>,
-) -> Result<Vec<RefInfo>, ApiError> {
+) -> Result<GitPage<RefInfo>, ApiError> {
     let pattern = match kind {
         Some("branch") => Some("refs/heads"),
         Some("tag") => Some("refs/tags"),
         _ => None,
     };
-    let mut arguments = vec!["--format=%(refname) %(objectname) %(contents:subject)"];
+    let mut arguments = vec![
+        "--sort=refname",
+        "--format=%(refname) %(objectname) %(contents:subject)",
+    ];
     if let Some(pattern) = pattern {
         arguments.push(pattern);
     }
@@ -187,12 +182,13 @@ async fn stream_for_each_ref<T, F>(
     arguments: &[&str],
     page: GitListPage<'_>,
     mut parse: F,
-) -> Result<Vec<T>, ApiError>
+) -> Result<GitPage<T>, ApiError>
 where
     F: FnMut(&str) -> Option<(String, T)>,
 {
     let search = page.search.map(str::to_lowercase);
     let mut child = tokio::process::Command::new("git")
+        .kill_on_drop(true)
         .arg(format!("--git-dir={}", path.display()))
         .arg("for-each-ref")
         .args(arguments)
@@ -207,9 +203,8 @@ where
     })?;
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
-    let mut seen = 0;
+    let mut total = 0;
     let mut items = Vec::with_capacity(page.limit);
-    let mut page_is_full = false;
 
     loop {
         line.clear();
@@ -229,30 +224,19 @@ where
         {
             continue;
         }
-        if seen < page.offset {
-            seen += 1;
-            continue;
+        if total >= page.offset && items.len() < page.limit {
+            items.push(item);
         }
-        seen += 1;
-        items.push(item);
-        if items.len() >= page.limit {
-            page_is_full = true;
-            break;
-        }
-    }
-    drop(reader);
-
-    if page_is_full {
-        let _ = child.start_kill();
+        total += 1;
     }
     let status = child
         .wait()
         .await
         .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
-    if !page_is_full && !status.success() {
+    if !status.success() {
         return Err(ApiError::bad_request("git for-each-ref failed"));
     }
-    Ok(items)
+    Ok(GitPage { items, total })
 }
 
 fn classify_ref(raw_ref: &str) -> (&str, &str) {
@@ -270,13 +254,13 @@ fn classify_ref(raw_ref: &str) -> (&str, &str) {
     path = "/api/v1/repos/{repo}/commits",
     tag = "repos",
     params(CommitParams, ("repo" = String, Path, description = "Repository name")),
-    responses((status = 200, body = [CommitInfo]), (status = 400), (status = 404)),
+    responses((status = 200, body = GitPage<CommitInfo>), (status = 400), (status = 404)),
 )]
 pub async fn list_commits(
     State(state): State<std::sync::Arc<AppState>>,
     AxumPath(repo): AxumPath<String>,
     Query(params): Query<CommitParams>,
-) -> Result<Json<Vec<CommitInfo>>, ApiError> {
+) -> Result<Json<GitPage<CommitInfo>>, ApiError> {
     let path = resolve_repo_path(&state, &repo).await?;
     let (limit, offset) = params.page();
     let ref_spec = params.branch.unwrap_or_else(|| "HEAD".into());
@@ -288,17 +272,39 @@ async fn read_commits(
     ref_spec: &str,
     limit: u32,
     offset: u32,
-) -> Result<Vec<CommitInfo>, ApiError> {
+) -> Result<GitPage<CommitInfo>, ApiError> {
+    let source = GitRead::Browsing(path);
+    let commit = resolve_revision(source, &format!("{ref_spec}^{{commit}}"))
+        .await?
+        .ok_or_else(|| ApiError::bad_request("commit not found"))?;
+    let count = source
+        .command()
+        .args(["rev-list", "--count", &commit, "--"])
+        .output()
+        .await
+        .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
+    if !count.status.success() {
+        return Err(ApiError::bad_request("commit history unavailable"));
+    }
+    let total = String::from_utf8_lossy(&count.stdout)
+        .trim()
+        .parse::<usize>()
+        .map_err(|e| ApiError::internal(sqlx::Error::Protocol(format!("invalid commit count: {e}"))))?;
+    let size = total.saturating_sub(offset as usize).min(limit as usize);
+    if size == 0 {
+        return Ok(GitPage { items: Vec::new(), total });
+    }
     let max_count = format!("--max-count={limit}");
     let skip = format!("--skip={offset}");
-    let output = tokio::process::Command::new("git")
-        .arg(format!("--git-dir={}", path.display()))
+    let output = source
+        .command()
         .args([
             "log",
             &max_count,
             &skip,
             "--format=%H%n%an%n%ae%n%s%n%ci",
-            ref_spec,
+            &commit,
+            "--",
         ])
         .output()
         .await
@@ -308,7 +314,7 @@ async fn read_commits(
             String::from_utf8_lossy(&output.stderr).to_string(),
         ));
     }
-    let mut commits = Vec::new();
+    let mut commits = Vec::with_capacity(size);
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let lines: Vec<&str> = stdout.lines().collect();
     for chunk in lines.chunks(5) {
@@ -324,7 +330,12 @@ async fn read_commits(
             date: chunk[4].to_string(),
         });
     }
-    Ok(commits)
+    if commits.len() != size {
+        return Err(ApiError::internal(sqlx::Error::Protocol(
+            "commit history does not match its count".into(),
+        )));
+    }
+    Ok(GitPage { items: commits, total })
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -357,21 +368,111 @@ pub struct CompareParams {
 
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct DiffResult {
-    pub from: String,
-    pub to: String,
+    pub head: String,
     pub merge_base: String,
-    pub files: Vec<DiffFile>,
+    pub total: usize,
+    pub additions: u64,
+    pub deletions: u64,
+    pub has_text: bool,
     pub patch: String,
     pub patch_truncated: bool,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct CompareFilesParams {
+    pub base: String,
+    pub head: String,
+    #[param(minimum = 1, maximum = 200)]
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+}
+
+#[derive(Clone, Serialize, utoipa::ToSchema)]
 pub struct DiffFile {
     pub path: String,
     pub status: String,
     pub additions: u32,
     pub deletions: u32,
     pub binary: bool,
+}
+
+const MAX_CACHED_COMPARISONS: usize = 16;
+const MAX_CACHED_COMPARISON_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(PartialEq, Eq)]
+struct DiffIdentity {
+    repository: PathBuf,
+    base: String,
+    head: String,
+}
+
+struct DiffIndex {
+    files: Arc<[DiffFile]>,
+    bytes: usize,
+}
+
+type DiffEntry = Arc<OnceCell<DiffIndex>>;
+
+#[derive(Default)]
+pub(crate) struct CompareFilesCache {
+    entries: Mutex<VecDeque<(DiffIdentity, DiffEntry)>>,
+}
+
+impl CompareFilesCache {
+    async fn read_or_insert(
+        &self,
+        repository: &Path,
+        base: &str,
+        head: &str,
+        load: impl Future<Output = Result<Vec<DiffFile>, ApiError>> + Send,
+    ) -> Result<Arc<[DiffFile]>, ApiError> {
+        let key = DiffIdentity {
+            repository: repository.to_owned(),
+            base: base.to_owned(),
+            head: head.to_owned(),
+        };
+        let slot = {
+            let mut entries = self.entries.lock().expect("comparison cache lock");
+            let entry = entries.iter().position(|(stored, _)| stored == &key)
+                .and_then(|index| entries.remove(index))
+                .unwrap_or_else(|| (key, Arc::new(OnceCell::new())));
+            let slot = entry.1.clone();
+            entries.push_back(entry);
+            if entries.len() > MAX_CACHED_COMPARISONS {
+                entries.pop_front();
+            }
+            slot
+        };
+        let index = slot.get_or_try_init(|| async {
+            let files = load.await?;
+            let bytes = std::mem::size_of_val(files.as_slice()) + files.iter()
+                .map(|file| file.path.capacity() + file.status.capacity())
+                .sum::<usize>();
+            Ok::<_, ApiError>(DiffIndex { files: Arc::from(files), bytes })
+        }).await?;
+        let mut entries = self.entries.lock().expect("comparison cache lock");
+        if index.bytes > MAX_CACHED_COMPARISON_BYTES {
+            entries.retain(|(_, entry)| !Arc::ptr_eq(entry, &slot));
+        } else {
+            let mut bytes = entries
+                .iter()
+                .filter_map(|(_, entry)| entry.get().map(|index| index.bytes))
+                .sum::<usize>();
+            while bytes > MAX_CACHED_COMPARISON_BYTES {
+                let (position, size) = entries
+                    .iter()
+                    .enumerate()
+                    .find_map(|(position, (_, entry))| {
+                        entry.get().map(|index| (position, index.bytes))
+                    })
+                    .expect("positive comparison cache size");
+                entries.remove(position);
+                bytes -= size;
+            }
+        }
+        Ok(index.files.clone())
+    }
 }
 
 fn parse_diff_files(numstat: &[u8], name_status: &[u8]) -> Result<Vec<DiffFile>, &'static str> {
@@ -433,9 +534,9 @@ async fn read_patch(
     merge_base: &str,
     to: &str,
 ) -> Result<(String, bool), ApiError> {
-    let mut child = tokio::process::Command::new("git")
-        .arg(format!("--git-dir={}", path.display()))
-        .args(["diff", "--no-renames", merge_base, to])
+    let mut child = GitRead::Pinned(path)
+        .command()
+        .args(["diff", "--no-renames", "--no-ext-diff", merge_base, to, "--"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -473,75 +574,104 @@ async fn read_patch(
     params(CompareParams, ("repo" = String, Path, description = "Repository name")),
     responses((status = 200, body = DiffResult), (status = 400), (status = 404)),
 )]
-pub async fn compare_refs(
-    State(state): State<std::sync::Arc<AppState>>,
+pub(crate) async fn compare_refs(
+    State(state): State<Arc<AppState>>,
+    Extension(comparisons): Extension<Arc<CompareFilesCache>>,
     AxumPath(repo): AxumPath<String>,
     Query(params): Query<CompareParams>,
 ) -> Result<Json<DiffResult>, ApiError> {
     let path = resolve_repo_path(&state, &repo).await?;
-    let from = &params.from;
-    let to = &params.to;
-
-    // merge-base
-    let mb_output = tokio::process::Command::new("git")
-        .arg(format!("--git-dir={}", path.display()))
-        .args(["merge-base", from, to])
+    let git = GitRead::Pinned(&path);
+    let from = comparison_commit(git, &params.from).await?;
+    let head = comparison_commit(git, &params.to).await?;
+    let output = git
+        .command()
+        .args(["merge-base", &from, &head])
         .output()
         .await
         .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
-    if !mb_output.status.success() {
-        return Err(ApiError::bad_request(
-            String::from_utf8_lossy(&mb_output.stderr).to_string(),
-        ));
+    if !output.status.success() {
+        return Err(ApiError::bad_request("References have no common ancestor"));
     }
-    let merge_base = String::from_utf8_lossy(&mb_output.stdout)
-        .trim()
-        .to_string();
+    let merge_base = String::from_utf8_lossy(&output.stdout).trim().to_owned();
 
-    // NUL-delimited outputs with rename detection disabled share exact paths.
-    let stat_output = tokio::process::Command::new("git")
-        .arg(format!("--git-dir={}", path.display()))
-        .args(["diff", "--numstat", "--no-renames", "-z", &merge_base, to])
-        .output()
-        .await
-        .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
-    if !stat_output.status.success() {
-        return Err(ApiError::bad_request("git diff --numstat failed"));
-    }
-    let status_output = tokio::process::Command::new("git")
-        .arg(format!("--git-dir={}", path.display()))
-        .args([
-            "diff",
-            "--name-status",
-            "--no-renames",
-            "-z",
-            &merge_base,
-            to,
-        ])
-        .output()
-        .await
-        .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
-    if !status_output.status.success() {
-        return Err(ApiError::bad_request("git diff --name-status failed"));
-    }
-    let files =
-        parse_diff_files(&stat_output.stdout, &status_output.stdout).map_err(|message| {
-            ApiError::internal(sqlx::Error::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                message,
-            )))
-        })?;
-
-    let (patch, patch_truncated) = read_patch(&path, &merge_base, to).await?;
-
+    let (files, (patch, patch_truncated)) = tokio::try_join!(
+        comparisons.read_or_insert(&path, &merge_base, &head, async {
+            read_diff_files(git, &merge_base, &head).await
+        }),
+        read_patch(&path, &merge_base, &head),
+    )?;
     Ok(Json(DiffResult {
-        from: from.clone(),
-        to: to.clone(),
+        head,
         merge_base,
-        files,
+        total: files.len(),
+        additions: files.iter().map(|file| u64::from(file.additions)).sum(),
+        deletions: files.iter().map(|file| u64::from(file.deletions)).sum(),
+        has_text: files.iter().any(|file| !file.binary),
         patch,
         patch_truncated,
     }))
+}
+
+async fn comparison_commit(git: GitRead<'_>, revision: &str) -> Result<String, ApiError> {
+    resolve_revision(git, &format!("{revision}^{{commit}}"))
+        .await?
+        .ok_or_else(|| ApiError::bad_request("Invalid comparison reference"))
+}
+
+async fn read_diff_files(
+    git: GitRead<'_>,
+    base: &str,
+    head: &str,
+) -> Result<Vec<DiffFile>, ApiError> {
+    let read = |format| async move {
+        git.command()
+            .args(["diff", format, "--no-renames", "--no-ext-diff", "-z", base, head, "--"])
+            .output()
+            .await
+            .map_err(|error| ApiError::internal(sqlx::Error::Io(error)))
+    };
+    let (stat, statuses) = tokio::try_join!(read("--numstat"), read("--name-status"))?;
+    if !stat.status.success() || !statuses.status.success() {
+        return Err(ApiError::bad_request("Could not list changed files"));
+    }
+    parse_diff_files(&stat.stdout, &statuses.stdout).map_err(|message| {
+        ApiError::internal(sqlx::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            message,
+        )))
+    })
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos/{repo}/compare/files",
+    tag = "repos",
+    params(CompareFilesParams, ("repo" = String, Path, description = "Repository name")),
+    responses((status = 200, body = GitPage<DiffFile>), (status = 400), (status = 404)),
+)]
+pub(crate) async fn compare_files(
+    State(state): State<Arc<AppState>>,
+    Extension(comparisons): Extension<Arc<CompareFilesCache>>,
+    AxumPath(repo): AxumPath<String>,
+    Query(params): Query<CompareFilesParams>,
+) -> Result<Json<GitPage<DiffFile>>, ApiError> {
+    let path = resolve_repo_path(&state, &repo).await?;
+    let git = GitRead::Pinned(&path);
+    let (base, head) = tokio::try_join!(
+        comparison_commit(git, &params.base),
+        comparison_commit(git, &params.head),
+    )?;
+    if base != params.base || head != params.head {
+        return Err(ApiError::bad_request("Compare files requires full commit IDs"));
+    }
+    let limit = params.limit.unwrap_or(50).clamp(1, MAX_REF_LIMIT);
+    let files = comparisons
+        .read_or_insert(&path, &base, &head, read_diff_files(git, &base, &head))
+        .await?;
+    let total = files.len();
+    let items = files.iter().skip(params.offset.unwrap_or(0)).take(limit).cloned().collect();
+    Ok(Json(GitPage { items, total }))
 }
 
 // ─── pull requests ───
@@ -559,6 +689,8 @@ pub struct PullRequest {
     pub target_branch: String,
     pub status: String,
     pub created_by: String,
+    #[sqlx(default)]
+    pub creator_avatar_subject: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub merged_at: Option<DateTime<Utc>>,
@@ -662,87 +794,43 @@ pub struct CreatePullRequest {
     get,
     path = "/api/v1/repos/{repo}/pulls",
     tag = "pulls",
-    params(("repo" = String, Path, description = "Repository name")),
-    responses((status = 200, body = [PullRequest]), (status = 404)),
-)]
-pub async fn list_pull_requests(
-    State(state): State<std::sync::Arc<AppState>>,
-    AxumPath(repo): AxumPath<String>,
-) -> Result<Json<Vec<PullRequest>>, ApiError> {
-    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let repo = crate::repository_catalog::resolve_hosted(pool, &repo)
-        .await?
-        .storage;
-    Ok(Json(list_for_repository(pool, &repo).await?))
-}
-
-pub(crate) async fn list_for_repository(
-    pool: &PgPool,
-    repo: &str,
-) -> Result<Vec<PullRequest>, ApiError> {
-    let prs = sqlx::query_as::<_, PullRequest>(
-        "SELECT id, repository_id, repository_name, number, title, description, source_branch, target_branch, status, created_by, created_at, updated_at, merged_at, merge_commit_sha, primary_tracker_instance_id, primary_task_id \
-         FROM pull_requests WHERE repository_name = $1 ORDER BY number DESC",
-    )
-    .bind(&repo)
-    .fetch_all(pool)
-    .await
-    .map_err(ApiError::internal)?;
-    Ok(prs)
-}
-
-#[utoipa::path(
-    get,
-    path = "/api/v1/repos/{repo}/pulls/page",
-    tag = "pulls",
     params(PullRequestListParams, ("repo" = String, Path, description = "Repository name")),
-    responses((status = 200, body = PullRequestPage), (status = 400)),
+    responses((status = 200, body = ResourcePage<PullRequest>), (status = 400), (status = 404)),
 )]
-pub async fn list_pull_request_page(
+pub(crate) async fn list_pull_requests(
     State(state): State<std::sync::Arc<AppState>>,
     AxumPath(repo): AxumPath<String>,
     Query(params): Query<PullRequestListParams>,
-) -> Result<Json<PullRequestPage>, ApiError> {
+) -> Result<Json<ResourcePage<PullRequest>>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let repo = crate::repository_catalog::resolve_hosted(pool, &repo)
         .await?
         .storage;
+    page_for_repository(pool, &repo, params).await
+}
+
+pub(crate) async fn page_for_repository(
+    pool: &PgPool,
+    repo: &str,
+    params: PullRequestListParams,
+) -> Result<Json<ResourcePage<PullRequest>>, ApiError> {
     let params = params.normalize()?;
-    let total = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM pull_requests \
+    let filter = "FROM pull_requests \
          WHERE repository_name = $1 \
            AND ($2::text IS NULL OR status = $2) \
-           AND ($3::text IS NULL OR POSITION(LOWER($3::text) IN LOWER(CONCAT_WS(' ', number::text, title, source_branch, target_branch, created_by))) > 0)",
+           AND ($3::text IS NULL OR POSITION(LOWER($3::text) IN LOWER(CONCAT_WS(' ', number::text, title, source_branch, target_branch, created_by))) > 0)";
+    read_resource_page(
+        pool,
+        filter,
+        &format!("SELECT id, repository_id, repository_name, number, title, description, source_branch, target_branch, status, created_by, created_at, updated_at, merged_at, merge_commit_sha, primary_tracker_instance_id, primary_task_id,
+               (SELECT avatar.subject FROM forge_identity_alias('username', created_by) avatar
+                JOIN identity_legacy_issuer issuer ON issuer.issuer=avatar.issuer
+                WHERE NOT avatar.unresolved) AS creator_avatar_subject {filter} ORDER BY number DESC"),
+        resource_arguments!(repo, params.status.as_deref(), params.search.as_deref()),
+        i64::from(params.limit),
+        i64::from(params.offset),
     )
-    .bind(&repo)
-    .bind(params.status.as_deref())
-    .bind(params.search.as_deref())
-    .fetch_one(pool)
     .await
-    .map_err(ApiError::internal)?;
-    let prs = sqlx::query_as::<_, PullRequest>(
-        "SELECT id, repository_id, repository_name, number, title, description, source_branch, target_branch, status, created_by, created_at, updated_at, merged_at, merge_commit_sha, primary_tracker_instance_id, primary_task_id \
-         FROM pull_requests \
-         WHERE repository_name = $1 \
-           AND ($2::text IS NULL OR status = $2) \
-           AND ($3::text IS NULL OR POSITION(LOWER($3::text) IN LOWER(CONCAT_WS(' ', number::text, title, source_branch, target_branch, created_by))) > 0) \
-         ORDER BY number DESC \
-         LIMIT $4 OFFSET $5",
-    )
-    .bind(&repo)
-    .bind(params.status.as_deref())
-    .bind(params.search.as_deref())
-    .bind(i64::from(params.limit))
-    .bind(i64::from(params.offset))
-    .fetch_all(pool)
-    .await
-    .map_err(ApiError::internal)?;
-    Ok(Json(PullRequestPage {
-        items: prs,
-        total,
-        limit: params.limit,
-        offset: params.offset,
-    }))
 }
 
 #[utoipa::path(
@@ -772,7 +860,10 @@ pub(crate) async fn get_for_repository(
     number: i32,
 ) -> Result<PullRequest, ApiError> {
     let pr = sqlx::query_as::<_, PullRequest>(
-        "SELECT id, repository_id, repository_name, number, title, description, source_branch, target_branch, status, created_by, created_at, updated_at, merged_at, merge_commit_sha, primary_tracker_instance_id, primary_task_id \
+        "SELECT id, repository_id, repository_name, number, title, description, source_branch, target_branch, status, created_by, created_at, updated_at, merged_at, merge_commit_sha, primary_tracker_instance_id, primary_task_id,
+                (SELECT avatar.subject FROM forge_identity_alias('username', created_by) avatar
+                 JOIN identity_legacy_issuer issuer ON issuer.issuer=avatar.issuer
+                 WHERE NOT avatar.unresolved) AS creator_avatar_subject \
          FROM pull_requests WHERE repository_name = $1 AND number = $2",
     )
     .bind(&repo)
@@ -797,7 +888,7 @@ pub(crate) async fn create_pull_request(
     AxumPath(repo): AxumPath<String>,
     claims: Option<axum::Extension<cicd_app::auth::AccessClaims>>,
     permit: Option<axum::Extension<RepositoryWrite>>,
-    identity: Option<axum::Extension<crate::api::authz_mw::VerifiedRequestIdentity>>,
+    identity: Option<axum::Extension<crate::request_identity::VerifiedRequestIdentity>>,
     Json(mut input): Json<CreatePullRequest>,
 ) -> Result<Json<PullRequest>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
@@ -825,7 +916,7 @@ pub(crate) async fn create_in_repository(
     state: std::sync::Arc<AppState>,
     claims: Option<cicd_app::auth::AccessClaims>,
     permit: Option<RepositoryWrite>,
-    identity: Option<crate::api::authz_mw::VerifiedRequestIdentity>,
+    identity: Option<crate::request_identity::VerifiedRequestIdentity>,
     mut input: CreatePullRequest,
 ) -> Result<Json<PullRequest>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
@@ -987,7 +1078,7 @@ pub(crate) async fn act_in_repository(
     let authority = extensions.get::<pdlc_auth_core::http_authority::RequestAuthority>();
     let claims = extensions.get::<cicd_app::auth::AccessClaims>();
     let native = extensions
-        .get::<crate::api::authz_mw::VerifiedRequestIdentity>()
+        .get::<crate::request_identity::VerifiedRequestIdentity>()
         .filter(|identity| machine::principal(identity))
         .cloned();
     if (native.is_some() && input.action != "merge")
@@ -1041,7 +1132,7 @@ async fn pr_action_owned(
     number: i32,
     permit: Option<RepositoryWrite>,
     application_clock: Option<crate::git_host::GitDeadline>,
-    native: Option<crate::api::authz_mw::VerifiedRequestIdentity>,
+    native: Option<crate::request_identity::VerifiedRequestIdentity>,
     input: PrAction,
 ) -> Result<Json<PullRequest>, ApiError> {
     use crate::development_workspaces::machine;
@@ -1065,7 +1156,7 @@ async fn pr_action_owned(
         Some(
             cicd_infra::sync_git::MutationGuard::acquire(&state.git.root, repository_id)
                 .await
-                .map_err(crate::repository_sync::api_error)?,
+                .map_err(crate::api::ApiError::from)?,
         )
     } else {
         None
@@ -1275,13 +1366,13 @@ async fn pr_action_owned(
                 &attempt.target_ref,
                 &attempt.merge_oid,
             );
-            crate::delivery_configs::push_decision_for_ref(
+            cicd_infra::delivery_configs::push_decision(
                 pool,
                 repository_id,
                 Some(&key),
                 Some(&attempt.target_ref),
             )
-            .await?;
+            .await.map_err(ApiError::internal)?;
             require_write(write.as_ref())?;
             transaction
                 .commit()
@@ -1353,7 +1444,7 @@ async fn pr_action_owned(
             }
             let updated =
                 complete_merge(pool, &repo, transaction, pr.id, &attempt, write.as_ref()).await?;
-            crate::repository_sync::signal(pool, repository_id).await;
+            crate::git_host::notify_repository_change(pool, repository_id).await;
             Ok(Json(updated))
         }
         "close" => {
@@ -1491,7 +1582,7 @@ async fn recover_merge(
             write,
         )
         .await?;
-        crate::repository_sync::signal(
+        crate::git_host::notify_repository_change(
             state.pool.as_ref().ok_or_else(ApiError::unavailable)?,
             attempt.repository_id,
         )
@@ -1622,7 +1713,7 @@ async fn publish_merge(
         if let Some(guard) = guard {
             guard
                 .inherit(&mut command)
-                .map_err(crate::repository_sync::api_error)?;
+                .map_err(crate::api::ApiError::from)?;
         }
         let mut child = command
             .spawn()
@@ -1664,12 +1755,12 @@ async fn resolve_repo_path(state: &AppState, raw: &str) -> Result<PathBuf, ApiEr
 
 // ---- Code browsing: tree + blob (P0 git-server parity) ----
 
-#[utoipa::path(get, path = "/api/v1/repos/{repo}/tree", tag = "git", params(("repo" = String, Path), ("ref" = Option<String>, Query), ("path" = Option<String>, Query), ("limit" = Option<usize>, Query), ("offset" = Option<usize>, Query), ("search" = Option<String>, Query)), responses((status = 200, body = [TreeEntry]), (status = 404, description = "Repository, ref or object not found")))]
+#[utoipa::path(get, path = "/api/v1/repos/{repo}/tree", tag = "git", params(("repo" = String, Path), ("ref" = Option<String>, Query), ("path" = Option<String>, Query), ("limit" = Option<usize>, Query), ("offset" = Option<usize>, Query), ("search" = Option<String>, Query)), responses((status = 200, body = GitPage<TreeEntry>), (status = 404, description = "Repository, ref or object not found")))]
 pub async fn list_tree(
     State(state): State<std::sync::Arc<AppState>>,
     AxumPath(repo): AxumPath<String>,
     axum::extract::Query(params): axum::extract::Query<TreeQuery>,
-) -> Result<Json<Vec<TreeEntry>>, ApiError> {
+) -> Result<Json<GitPage<TreeEntry>>, ApiError> {
     let path = resolve_repo_path(&state, &repo).await?;
     let git_ref = params
         .git_ref
@@ -1677,81 +1768,41 @@ pub async fn list_tree(
         .filter(|r| !r.is_empty())
         .unwrap_or("HEAD");
     let subpath = params.path.as_deref().unwrap_or("");
-    let spec = if subpath.is_empty() {
-        git_ref.to_string()
-    } else {
-        format!("{git_ref}:{subpath}")
-    };
-    let source = GitRead::Browsing(&path);
-    if let Some(page) = params.page() {
-        return Ok(Json(read_tree_page(source, &spec, subpath, page).await?));
-    }
-    let output = source
-        .command()
-        .args(["ls-tree", "-l", "-z", "--", &spec])
-        .output()
-        .await
-        .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        return Err(ApiError::not_found_named(format!(
-            "tree not found: {}",
-            err.trim()
-        )));
-    }
-    let entries: Vec<TreeEntry> = output
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter_map(|record| parse_tree_entry(record, subpath))
-        .collect();
-    Ok(Json(entries))
+    Ok(Json(
+        read_tree_page(GitRead::Browsing(&path), git_ref, subpath, params.page()).await?,
+    ))
 }
 
 const DEFAULT_TREE_LIMIT: usize = 100;
 const MAX_TREE_LIMIT: usize = 200;
 
-#[derive(Clone, Copy)]
-struct TreePage<'a> {
-    limit: usize,
-    offset: usize,
-    search: Option<&'a str>,
-}
-
 async fn read_tree_page(
     source: GitRead<'_>,
-    spec: &str,
+    git_ref: &str,
     subpath: &str,
-    page: TreePage<'_>,
-) -> Result<Vec<TreeEntry>, ApiError> {
+    page: GitListPage<'_>,
+) -> Result<GitPage<TreeEntry>, ApiError> {
+    let root = resolve_revision(source, &format!("{git_ref}^{{tree}}"))
+        .await?
+        .ok_or_else(|| ApiError::not_found_named("tree not found"))?;
+    let spec = if subpath.is_empty() {
+        root
+    } else {
+        format!("{root}:{subpath}")
+    };
     let search = page.search.map(str::to_lowercase);
-    let mut entries = Vec::with_capacity(page.limit);
-    let mut seen = 0;
-
-    let page_is_full = collect_tree_entries(
-        source,
-        spec,
-        subpath,
-        true,
-        search.as_deref(),
-        page,
-        &mut seen,
-        &mut entries,
-    )
-    .await?;
-    if !page_is_full {
-        collect_tree_entries(
-            source,
-            spec,
-            subpath,
-            false,
-            search.as_deref(),
-            page,
-            &mut seen,
-            &mut entries,
-        )
-        .await?;
+    let page = GitListPage {
+        search: search.as_deref(),
+        ..page
+    };
+    let mut result = GitPage {
+        items: Vec::with_capacity(page.limit),
+        total: 0,
+    };
+    for directories_only in [true, false] {
+        collect_tree_entries(source, &spec, subpath, directories_only, page, &mut result).await?;
     }
-    Ok(entries)
+    Ok(result)
 }
 
 #[derive(Clone, Copy)]
@@ -1774,23 +1825,31 @@ impl GitRead<'_> {
     }
 }
 
+async fn resolve_revision(source: GitRead<'_>, spec: &str) -> Result<Option<String>, ApiError> {
+    let result = source
+        .command()
+        .args(["rev-parse", "--verify", "--end-of-options", spec])
+        .output()
+        .await
+        .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
+    Ok(result
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&result.stdout).trim().to_owned()))
+}
+
 pub(crate) async fn read_committed_tree(
     repository: &std::path::Path,
     commit: &str,
     subpath: &str,
     limit: usize,
     offset: usize,
-) -> Result<Vec<TreeEntry>, ApiError> {
-    let spec = if subpath.is_empty() {
-        commit.to_owned()
-    } else {
-        format!("{commit}:{subpath}")
-    };
+) -> Result<GitPage<TreeEntry>, ApiError> {
     read_tree_page(
         GitRead::Pinned(repository),
-        &spec,
+        commit,
         subpath,
-        TreePage {
+        GitListPage {
             limit,
             offset,
             search: None,
@@ -1799,17 +1858,14 @@ pub(crate) async fn read_committed_tree(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn collect_tree_entries(
     source: GitRead<'_>,
     spec: &str,
     subpath: &str,
     directories_only: bool,
-    search: Option<&str>,
-    page: TreePage<'_>,
-    seen: &mut usize,
-    entries: &mut Vec<TreeEntry>,
-) -> Result<bool, ApiError> {
+    page: GitListPage<'_>,
+    result: &mut GitPage<TreeEntry>,
+) -> Result<(), ApiError> {
     let mut command = source.command();
     command.args(["ls-tree", "-l", "-z"]);
     if directories_only {
@@ -1828,7 +1884,6 @@ async fn collect_tree_entries(
     })?;
     let mut reader = BufReader::new(stdout);
     let mut record = Vec::new();
-    let mut stopped = false;
 
     loop {
         record.clear();
@@ -1845,36 +1900,25 @@ async fn collect_tree_entries(
         let Some(entry) = parse_tree_entry(&record, subpath) else {
             continue;
         };
-        if !directories_only && entry.kind == "tree" {
+        if (entry.kind == "tree") != directories_only {
             continue;
         }
-        if search.is_some_and(|needle| !entry.name.to_lowercase().contains(needle)) {
+        if page.search.is_some_and(|needle| !entry.name.to_lowercase().contains(needle)) {
             continue;
         }
-        if *seen < page.offset {
-            *seen += 1;
-            continue;
+        if result.total >= page.offset && result.items.len() < page.limit {
+            result.items.push(entry);
         }
-        *seen += 1;
-        entries.push(entry);
-        if entries.len() >= page.limit {
-            stopped = true;
-            break;
-        }
-    }
-    drop(reader);
-
-    if stopped {
-        let _ = child.start_kill();
+        result.total += 1;
     }
     let status = child
         .wait()
         .await
         .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
-    if !stopped && !status.success() {
+    if !status.success() {
         return Err(ApiError::not_found_named("tree not found"));
     }
-    Ok(stopped)
+    Ok(())
 }
 
 fn parse_tree_entry(record: &[u8], subpath: &str) -> Option<TreeEntry> {
@@ -1918,23 +1962,15 @@ pub struct TreeQuery {
 }
 
 impl TreeQuery {
-    fn page(&self) -> Option<TreePage<'_>> {
-        let search = self
-            .search
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        if self.limit.is_none() && self.offset.is_none() && search.is_none() {
-            return None;
-        }
-        Some(TreePage {
+    fn page(&self) -> GitListPage<'_> {
+        GitListPage {
             limit: self
                 .limit
                 .unwrap_or(DEFAULT_TREE_LIMIT)
                 .clamp(1, MAX_TREE_LIMIT),
             offset: self.offset.unwrap_or(0),
-            search,
-        })
+            search: normalized_search(self.search.as_deref()),
+        }
     }
 }
 
@@ -2060,63 +2096,38 @@ pub struct TagsQuery {
 }
 
 impl TagsQuery {
-    fn page(&self) -> Option<GitListPage<'_>> {
-        let search = normalized_search(self.search.as_deref());
-        if self.limit.is_none() && self.offset.is_none() && search.is_none() {
-            return None;
-        }
-        Some(GitListPage {
+    fn page(&self) -> GitListPage<'_> {
+        GitListPage {
             limit: self
                 .limit
                 .unwrap_or(DEFAULT_REF_LIMIT)
                 .clamp(1, MAX_REF_LIMIT),
             offset: self.offset.unwrap_or(0),
-            search,
-        })
+            search: normalized_search(self.search.as_deref()),
+        }
     }
 }
 
-#[utoipa::path(get, path = "/api/v1/repos/{repo}/tags", tag = "git", params(("repo" = String, Path), ("limit" = Option<usize>, Query), ("offset" = Option<usize>, Query), ("search" = Option<String>, Query)), responses((status = 200, body = [TagInfo])))]
+#[utoipa::path(get, path = "/api/v1/repos/{repo}/tags", tag = "git", params(("repo" = String, Path), ("limit" = Option<usize>, Query), ("offset" = Option<usize>, Query), ("search" = Option<String>, Query)), responses((status = 200, body = GitPage<TagInfo>), (status = 404)))]
 pub async fn list_tags(
     State(state): State<std::sync::Arc<AppState>>,
     AxumPath(repo): AxumPath<String>,
     Query(params): Query<TagsQuery>,
-) -> Result<Json<Vec<TagInfo>>, ApiError> {
+) -> Result<Json<GitPage<TagInfo>>, ApiError> {
     let path = resolve_repo_path(&state, &repo).await?;
-    if let Some(page) = params.page() {
-        return Ok(Json(read_tags_page(&path, page).await?));
-    }
-    let output = tokio::process::Command::new("git")
-        .arg(format!("--git-dir={}", path.display()))
-        .args([
-            "for-each-ref",
-            "--sort=-creatordate",
-            "--format=%(refname:short) %(objectname) %(contents:subject)",
-            "refs/tags",
-        ])
-        .output()
-        .await
-        .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
-    if !output.status.success() {
-        return Err(ApiError::bad_request("git for-each-ref failed"));
-    }
-    let tags: Vec<TagInfo> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(parse_tag_line)
-        .collect();
-    Ok(Json(tags))
+    Ok(Json(read_tags_page(&path, params.page()).await?))
 }
 
 async fn read_tags_page(
     path: &std::path::Path,
     page: GitListPage<'_>,
-) -> Result<Vec<TagInfo>, ApiError> {
+) -> Result<GitPage<TagInfo>, ApiError> {
     stream_for_each_ref(
         path,
         &[
             "--sort=refname",
             "--sort=-creatordate",
-            "--format=%(refname:short) %(objectname) %(contents:subject)",
+            "--format=%(refname:strip=2) %(objectname) %(contents:subject)",
             "refs/tags",
         ],
         page,
@@ -2144,7 +2155,7 @@ mod merge_fencing_tests;
 mod tests {
     use super::{
         CommitParams, GitListPage, GitRead, MAX_BLOB_LEN, MAX_PATCH_LEN, MAX_REF_LIMIT, MAX_TREE_LIMIT,
-        PullRequestListParams, PullRequestStatusFilter, RefsQuery, TagsQuery, TreePage, TreeQuery,
+        PullRequestListParams, PullRequestStatusFilter, RefsQuery, TagsQuery, TreeQuery,
         classify_ref, parse_diff_files, parse_tree_entry, read_blob, read_commits, read_patch,
         read_refs_page, read_tags_page, read_tree_page, tree_entry_path,
     };
@@ -2174,6 +2185,7 @@ mod tests {
         let original = read_commits(&git_dir, "HEAD^", 1, 0)
             .await
             .unwrap()
+            .items
             .remove(0);
         run_git(directory, &["replace", &original.sha, "HEAD"]).await;
 
@@ -2181,19 +2193,20 @@ mod tests {
         let ordinary = read_commits(&git_dir, &original.sha, 1, 0)
             .await
             .unwrap();
-        assert_eq!(ordinary[0].message, "Replacement");
-        let page = TreePage {
+        assert_eq!(ordinary.items[0].message, "Replacement");
+        let page = GitListPage {
             limit: 2,
             offset: 0,
             search: None,
         };
         let tree = read_tree_page(browse, &original.sha, "", page).await.unwrap();
-        assert!(tree.iter().any(|entry| entry.name == "added.txt"));
+        assert!(tree.items.iter().any(|entry| entry.name == "added.txt"));
+        assert_eq!(tree.total, 2);
         let tree = super::read_committed_tree(&git_dir, &original.sha, "", 2, 0)
             .await
             .unwrap();
-        assert_eq!(tree.len(), 1);
-        assert_eq!(tree[0].name, "file.txt");
+        assert_eq!(tree.total, 1);
+        assert_eq!(tree.items[0].name, "file.txt");
 
         for (source, expected) in [(browse, "replacement"), (GitRead::Pinned(&git_dir), "original")] {
             let blob = super::read_blob_content(source, &original.sha, "file.txt".into())
@@ -2240,13 +2253,17 @@ mod tests {
 
     #[test]
     fn ref_page_parameters_are_optional_bounded_and_validated() {
-        let legacy = RefsQuery {
+        let defaults = RefsQuery {
             limit: None,
             offset: None,
             search: Some("  ".to_string()),
             kind: None,
         };
-        assert!(legacy.page().expect("legacy params").is_none());
+        let (page, kind) = defaults.page().expect("default params");
+        assert_eq!(page.limit, 100);
+        assert_eq!(page.offset, 0);
+        assert_eq!(page.search, None);
+        assert_eq!(kind, None);
 
         let paged = RefsQuery {
             limit: Some(usize::MAX),
@@ -2254,7 +2271,7 @@ mod tests {
             search: Some("  release  ".to_string()),
             kind: Some("branch".to_string()),
         };
-        let (page, kind) = paged.page().expect("valid params").expect("bounded page");
+        let (page, kind) = paged.page().expect("valid params");
         assert_eq!(page.limit, MAX_REF_LIMIT);
         assert_eq!(page.offset, 25);
         assert_eq!(page.search, Some("release"));
@@ -2273,7 +2290,7 @@ mod tests {
             offset: None,
             search: None,
         };
-        assert_eq!(tags.page().expect("tag page").limit, 1);
+        assert_eq!(tags.page().limit, 1);
     }
 
     #[tokio::test]
@@ -2324,13 +2341,14 @@ mod tests {
         .await
         .expect("read branch page");
         assert_eq!(
-            branches
+            branches.items
                 .iter()
                 .map(|reference| reference.name.as_str())
                 .collect::<Vec<_>>(),
             ["feature/ref-0011", "feature/ref-0012", "primary"]
         );
-        assert!(branches.iter().all(|reference| reference.kind == "branch"));
+        assert_eq!(branches.total, 13);
+        assert!(branches.items.iter().all(|reference| reference.kind == "branch"));
 
         let matches = read_refs_page(
             &git_dir,
@@ -2343,7 +2361,18 @@ mod tests {
         )
         .await
         .expect("search branch page");
-        assert_eq!(matches.len(), 3);
+        assert_eq!(matches.items.len(), 3);
+        assert_eq!(matches.total, 3);
+
+        let beyond_search = read_refs_page(
+            &git_dir,
+            GitListPage { limit: 10, offset: 3, search: Some("REF-001") },
+            Some("branch"),
+        )
+        .await
+        .expect("search beyond the last branch");
+        assert!(beyond_search.items.is_empty());
+        assert_eq!(beyond_search.total, matches.total);
 
         let other = read_refs_page(
             &git_dir,
@@ -2356,8 +2385,10 @@ mod tests {
         )
         .await
         .expect("read other refs");
-        assert_eq!(other.len(), 1);
-        assert_eq!(other[0].name, "refs/notes/review");
+        assert_eq!(other.total, 1);
+        assert_eq!(other.items[0].name, "refs/notes/review");
+
+        run_git(&directory, &["update-ref", "refs/heads/v1.0.0002", "HEAD"]).await;
 
         let tags = read_tags_page(
             &git_dir,
@@ -2369,8 +2400,11 @@ mod tests {
         )
         .await
         .expect("read tag page");
-        assert_eq!(tags.len(), 3);
-        assert!(tags.iter().all(|tag| tag.name.starts_with("v1.0.")));
+        assert_eq!(tags.total, 5);
+        assert_eq!(
+            tags.items.iter().map(|tag| tag.name.as_str()).collect::<Vec<_>>(),
+            ["v1.0.0002", "v1.0.0003", "v1.0.0004"]
+        );
 
         let _ = tokio::fs::remove_dir_all(directory).await;
     }
@@ -2390,14 +2424,17 @@ mod tests {
 
     #[test]
     fn tree_page_parameters_are_optional_and_bounded() {
-        let legacy = TreeQuery {
+        let defaults = TreeQuery {
             git_ref: None,
             path: None,
             limit: None,
             offset: None,
             search: Some("  ".to_string()),
         };
-        assert!(legacy.page().is_none());
+        let page = defaults.page();
+        assert_eq!(page.limit, 100);
+        assert_eq!(page.offset, 0);
+        assert_eq!(page.search, None);
 
         let paged = TreeQuery {
             git_ref: None,
@@ -2406,7 +2443,7 @@ mod tests {
             offset: Some(25),
             search: Some("  FILE  ".to_string()),
         };
-        let page = paged.page().expect("bounded page");
+        let page = paged.page();
         assert_eq!(page.limit, MAX_TREE_LIMIT);
         assert_eq!(page.offset, 25);
         assert_eq!(page.search, Some("FILE"));
@@ -2440,11 +2477,21 @@ mod tests {
         run_git(&directory, &["commit", "--quiet", "-m", "Large tree"]).await;
 
         let git_dir = directory.join(".git");
+        let head = super::resolve_revision(GitRead::Browsing(&git_dir), "HEAD")
+            .await
+            .unwrap()
+            .unwrap();
+        run_git(
+            &directory,
+            &["update-index", "--add", "--cacheinfo", &format!("160000,{head},submodule")],
+        )
+        .await;
+        run_git(&directory, &["commit", "--quiet", "-m", "Add gitlink"]).await;
         let page = read_tree_page(
             GitRead::Browsing(&git_dir),
             "HEAD",
             "",
-            TreePage {
+            GitListPage {
                 limit: 5,
                 offset: 10,
                 search: None,
@@ -2453,7 +2500,7 @@ mod tests {
         .await
         .expect("read bounded tree page");
         assert_eq!(
-            page.iter()
+            page.items.iter()
                 .map(|entry| entry.name.as_str())
                 .collect::<Vec<_>>(),
             [
@@ -2464,12 +2511,13 @@ mod tests {
                 "file-0003.txt",
             ]
         );
+        assert_eq!(page.total, 33);
 
         let matches = read_tree_page(
             GitRead::Browsing(&git_dir),
             "HEAD",
             "",
-            TreePage {
+            GitListPage {
                 limit: 20,
                 offset: 0,
                 search: Some("FILE-001"),
@@ -2477,12 +2525,34 @@ mod tests {
         )
         .await
         .expect("search bounded tree page");
-        assert_eq!(matches.len(), 10);
+        assert_eq!(matches.total, 10);
         assert!(
-            matches
+            matches.items
                 .iter()
                 .all(|entry| entry.name.starts_with("file-001"))
         );
+
+        let beyond = read_tree_page(
+            GitRead::Browsing(&git_dir),
+            "HEAD",
+            "dir-0011",
+            GitListPage { limit: 5, offset: 50, search: Some("readme") },
+        )
+        .await
+        .expect("read beyond the last entry in the selected folder");
+        assert!(beyond.items.is_empty());
+        assert_eq!(beyond.total, 1);
+
+        let gitlink = read_tree_page(
+            GitRead::Browsing(&git_dir),
+            "HEAD",
+            "",
+            GitListPage { limit: 5, offset: 0, search: Some("submodule") },
+        )
+        .await
+        .expect("count a gitlink exactly once");
+        assert_eq!(gitlink.total, 1);
+        assert_eq!(gitlink.items[0].kind, "commit");
 
         let _ = tokio::fs::remove_dir_all(directory).await;
     }
@@ -2520,6 +2590,55 @@ mod tests {
     fn rejects_mismatched_git_outputs() {
         assert!(parse_diff_files(b"1\t0\tnew.txt\0", b"A\0other.txt\0").is_err());
         assert!(parse_diff_files(b"1\t0\tnew.txt\0", b"A\0new.txt\0D\0old.txt\0").is_err());
+    }
+
+    #[tokio::test]
+    async fn compare_pages_share_one_diff_for_the_same_repository_and_commit_pair() {
+        use super::{CompareFilesCache, DiffFile};
+        use std::{
+            path::Path,
+            sync::{Arc, atomic::{AtomicUsize, Ordering}},
+        };
+
+        let cache = CompareFilesCache::default();
+        let reads = AtomicUsize::new(0);
+        let load = || async {
+            reads.fetch_add(1, Ordering::Relaxed);
+            tokio::task::yield_now().await;
+            let directory = "subdirectory/".repeat(9);
+            Ok((0..16_000)
+                .map(|index| DiffFile {
+                    path: format!("{directory}{index:05}.txt"),
+                    status: "M".into(),
+                    additions: 1,
+                    deletions: 0,
+                    binary: false,
+                })
+                .collect())
+        };
+        let repo = Path::new("first.git");
+        let (summary, page) = tokio::join!(
+            cache.read_or_insert(repo, "base", "head", load()),
+            cache.read_or_insert(repo, "base", "head", load()),
+        );
+        let next = cache
+            .read_or_insert(repo, "base", "head", load())
+            .await
+            .unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        assert!(Arc::ptr_eq(&summary.unwrap(), &page.unwrap()));
+        assert_eq!(next.len(), 16_000);
+        assert!(next[8_000].path.ends_with("08000.txt"));
+
+        cache
+            .read_or_insert(repo, "base", "other", load())
+            .await
+            .unwrap();
+        cache
+            .read_or_insert(Path::new("second.git"), "base", "head", load())
+            .await
+            .unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed), 3);
     }
     async fn run_git(directory: &std::path::Path, args: &[&str]) {
         let status = tokio::process::Command::new("git")
@@ -2731,9 +2850,16 @@ mod tests {
         let commits = read_commits(&directory.join(".git"), "HEAD", 2, 1)
             .await
             .expect("read second commit page");
-        assert_eq!(commits.len(), 2);
-        assert_eq!(commits[0].message, "Commit 2");
-        assert_eq!(commits[1].message, "Commit 1");
+        assert_eq!(commits.total, 3);
+        assert_eq!(commits.items.len(), 2);
+        assert_eq!(commits.items[0].message, "Commit 2");
+        assert_eq!(commits.items[1].message, "Commit 1");
+
+        let beyond = read_commits(&directory.join(".git"), "HEAD", 2, 30)
+            .await
+            .expect("read beyond the last commit");
+        assert!(beyond.items.is_empty());
+        assert_eq!(beyond.total, 3);
 
         let _ = tokio::fs::remove_dir_all(directory).await;
     }

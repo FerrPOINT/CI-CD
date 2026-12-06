@@ -2,6 +2,7 @@ import js from '@eslint/js'
 import reactHooks from 'eslint-plugin-react-hooks'
 import globals from 'globals'
 import tseslint from 'typescript-eslint'
+import architecture from './eslint.architecture.config.js'
 
 export default tseslint.config(
   {
@@ -40,4 +41,5 @@ export default tseslint.config(
     files: ['scripts/shoot-evidence.mjs'],
     languageOptions: { globals: globals.browser },
   },
+  ...architecture,
 )
