@@ -109,6 +109,20 @@ afterEach(() => {
 });
 
 describe("AppShell navigation", () => {
+  it("keeps the home link neutral when the dashboard is current", () => {
+    renderShell("/repository-syncs?view_spaces=all");
+
+    const home = screen.getByRole("link", { name: "app.name" });
+    const dashboard = screen.getByRole("link", { name: "navigation.dashboard" });
+    expect(home).toHaveAttribute("href", "/?view_spaces=all");
+    expect(dashboard).not.toHaveAttribute("aria-current");
+
+    fireEvent.click(dashboard);
+
+    expect(dashboard).toHaveAttribute("aria-current", "page");
+    expect(home).not.toHaveAttribute("aria-current");
+  });
+
   it("shares the utility disclosure between desktop and mobile", async () => {
     renderShell();
     fireEvent.click(screen.getByRole("button", { name: "Служебное" }));
