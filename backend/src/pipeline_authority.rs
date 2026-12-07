@@ -183,7 +183,7 @@ pub(crate) async fn confirm(
     {
         return Ok(None);
     }
-    let (subject, admin) = store::attempt_owner(connection, pipeline, attempt)
+    let (subject, admin, architecture_repository) = store::attempt_owner(connection, pipeline, attempt)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| {
@@ -191,7 +191,11 @@ pub(crate) async fn confirm(
         })?;
     let owner = crate::product_tokens::current_owner(subject).await?;
     require_owner_access(&owner, admin)?;
-    let clock = GitDeadline::owner(&owner);
+    let mut clock = GitDeadline::owner(&owner);
+    if let Some(repository) = architecture_repository {
+        let proof = crate::space_admission::architecture_owner_read(connection, repository, &owner).await?;
+        clock = clock.intersect(GitDeadline::admission(&proof));
+    }
     clock.require()?;
     Ok(Some(clock))
 }
@@ -230,6 +234,15 @@ pub(crate) async fn authorize_retry(
         return Err(AuthorityError::Conflict(
             "pipeline has no current execution plan",
         ));
+    }
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM architecture_scan_inputs WHERE pipeline_id=$1)",
+    )
+    .bind(pipeline)
+    .fetch_one(&mut **tx)
+    .await?
+    {
+        return Err(AuthorityError::Conflict("start a new architecture scan to retry"));
     }
     // Keep the deployment decision stable until retry publication commits.
     if store::lock_deployment_cancellation(tx, pipeline).await? {

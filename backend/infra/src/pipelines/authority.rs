@@ -44,21 +44,22 @@ pub async fn attempt_owner(
     connection: &mut PgConnection,
     pipeline: Uuid,
     attempt: Uuid,
-) -> Result<Option<(Uuid, bool)>, sqlx::Error> {
-    let row: Option<(Option<Uuid>, bool)> = sqlx::query_as(
+) -> Result<Option<(Uuid, bool, Option<Uuid>)>, sqlx::Error> {
+    let row: Option<(Option<Uuid>, bool, Option<Uuid>)> = sqlx::query_as(
         "SELECT COALESCE(o.owner_subject,CASE WHEN a.attempt_no=1 THEN p.owner_subject END),\
-         COALESCE(o.requires_admin,p.requires_admin,false) \
+         COALESCE(o.requires_admin,p.requires_admin,false), scan.repository_id \
          FROM execution_attempts a \
          JOIN jobs j ON j.id=a.job_id JOIN stages s ON s.id=j.stage_id \
          LEFT JOIN execution_attempt_human_owners o ON o.attempt_id=a.id \
          LEFT JOIN pipeline_human_owners p ON p.pipeline_id=s.pipeline_id \
+         LEFT JOIN architecture_scan_inputs scan ON scan.pipeline_id=s.pipeline_id \
          WHERE s.pipeline_id=$1 AND a.id=$2",
     )
     .bind(pipeline)
     .bind(attempt)
     .fetch_optional(connection)
     .await?;
-    Ok(row.and_then(|(subject, admin)| subject.map(|subject| (subject, admin))))
+    Ok(row.and_then(|(subject, admin, repository)| subject.map(|subject| (subject, admin, repository))))
 }
 
 pub async fn has_plan(connection: &mut PgConnection, pipeline: Uuid) -> Result<bool, sqlx::Error> {

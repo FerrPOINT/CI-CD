@@ -1,0 +1,248 @@
+use std::sync::Arc;
+
+use axum::{
+    Extension, Json,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
+use cicd_app::architecture_reports::{ScanInput, normalize_inputs};
+use cicd_infra::reports::architecture as snapshots;
+use pdlc_auth_core::service_bridge::ConfirmedSpaceRead;
+use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::{
+    api::{ApiError, AppState, pool},
+    execution::pipeline_trigger::{architecture as execution, resolve_commit_sha},
+    git_host::GitDeadline,
+    request_identity::VerifiedRequestIdentity,
+};
+
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ScanRequest {
+    sources: Vec<ArchitectureScanSource>,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+struct ArchitectureScanSource {
+    project_id: Uuid,
+    commit: String,
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+pub(crate) struct SnapshotQuery {
+    scan_id: Option<Uuid>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct Snapshot {
+    receipt: snapshots::SnapshotReceipt,
+    inputs: Vec<ScanInput>,
+    reports: Vec<serde_json::Value>,
+}
+
+fn human(identity: &VerifiedRequestIdentity) -> Result<(), ApiError> {
+    if !matches!(identity.claims.role.as_str(), "admin" | "user")
+        || identity.claims.service_account_name.is_some()
+    {
+        return Err(ApiError::forbidden());
+    }
+    identity.require_scope("ci-cd:read")?;
+    Ok(())
+}
+
+async fn project_repository(db: &PgPool, project: Uuid) -> Result<Uuid, ApiError> {
+    sqlx::query_scalar(
+        "SELECT r.id FROM projects p JOIN repository_catalog r ON r.id=p.repository_id
+         WHERE p.id=$1 AND r.ready AND r.kind='hosted'",
+    )
+    .bind(project)
+    .fetch_optional(db)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(ApiError::forbidden)
+}
+
+async fn repository_read(
+    db: &PgPool,
+    repository: Uuid,
+    identity: &VerifiedRequestIdentity,
+) -> Result<(String, ConfirmedSpaceRead), ApiError> {
+    let storage: String = sqlx::query_scalar(
+        "SELECT storage_name FROM repository_catalog WHERE id=$1 AND ready AND kind='hosted'",
+    )
+    .bind(repository)
+    .fetch_optional(db)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(ApiError::forbidden)?;
+    if let Some(project) = identity.claims.token_project_id {
+        if !cicd_infra::project_access::repository_linked_to_project(db, &storage, project)
+            .await
+            .map_err(ApiError::internal)?
+        {
+            return Err(ApiError::forbidden());
+        }
+    }
+    let proof = crate::space_admission::repository(db, &storage, identity, false).await?;
+    Ok((storage, proof))
+}
+
+async fn snapshot_access(
+    db: &PgPool,
+    anchor: Uuid,
+    identity: &VerifiedRequestIdentity,
+    mut scope: ConfirmedSpaceRead,
+    inputs: &[ScanInput],
+) -> Result<ConfirmedSpaceRead, ApiError> {
+    for input in inputs {
+        if input.repository_id != anchor {
+            let (_, proof) = repository_read(db, input.repository_id, identity).await?;
+            if proof.monotonic_deadline() < scope.monotonic_deadline() {
+                scope = proof;
+            }
+        }
+    }
+    Ok(scope)
+}
+
+#[utoipa::path(post, path="/api/v1/projects/{project_id}/reports/architecture/scans", tag="reports",
+    params(("project_id"=Uuid, Path), ("Idempotency-Key"=Uuid, Header)), request_body=ScanRequest,
+    responses((status=202, body=snapshots::Reservation), (status=400), (status=403), (status=409), (status=503)))]
+pub(crate) async fn start_scan(
+    State(state): State<Arc<AppState>>,
+    Extension(identity): Extension<VerifiedRequestIdentity>,
+    Path(project): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<ScanRequest>,
+) -> Result<(StatusCode, Json<snapshots::Reservation>), ApiError> {
+    human(&identity)?;
+    let origin = crate::pipeline_authority::current()?.ok_or_else(ApiError::forbidden)?;
+    if !state.config.runner.embedded_enabled
+        || state.config.runner.mode == crate::config::RunnerMode::HostShell
+        || !crate::central_auth::application_policy_required()?
+    {
+        return Err(ApiError::service_unavailable(
+            "architecture_runner_unavailable",
+        ));
+    }
+    let key = headers
+        .get("idempotency-key")
+        .and_then(|header| header.to_str().ok())
+        .and_then(|text| Uuid::parse_str(text).ok())
+        .filter(|id| !id.is_nil())
+        .ok_or_else(|| ApiError::bad_request("Expected a UUID Idempotency-Key"))?;
+    let image = std::env::var("CICD_ARCHITECTURE_SCANNER_IMAGE")
+        .map_err(|_| ApiError::service_unavailable("architecture_scanner_image_not_configured"))?;
+    let db = pool(&state)?;
+    let (_, proof) = repository_read(db, project_repository(db, project).await?, &identity).await?;
+    let mut origin = origin.restrict(GitDeadline::admission(&proof));
+    let mut sources = Vec::new();
+    for source in request.sources {
+        let repository_id = project_repository(db, source.project_id).await?;
+        let (storage, proof) = repository_read(db, repository_id, &identity).await?;
+        origin = origin.restrict(GitDeadline::admission(&proof));
+        sources.push((
+            storage,
+            execution::Source {
+                project_id: source.project_id,
+                input: ScanInput {
+                    repository_id,
+                    commit: source.commit,
+                },
+            },
+        ));
+    }
+    normalize_inputs(
+        sources
+            .iter()
+            .map(|(_, source)| source.input.clone())
+            .collect(),
+    )
+    .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    for (storage, source) in &sources {
+        let commit = &source.input.commit;
+        if resolve_commit_sha(Some(storage), commit, &state.git.root)
+            .await
+            .as_deref()
+            != Some(commit.as_str())
+        {
+            return Err(ApiError::conflict("architecture_source_commit_unavailable"));
+        }
+    }
+    let reservation = execution::enqueue(
+        db,
+        project,
+        origin,
+        key,
+        &image,
+        sources.into_iter().map(|(_, source)| source).collect(),
+    )
+    .await?;
+    Ok((StatusCode::ACCEPTED, Json(reservation)))
+}
+
+#[utoipa::path(get, path="/api/v1/projects/{project_id}/reports/architecture", tag="reports",
+    params(("project_id"=Uuid, Path), SnapshotQuery),
+    responses((status=200, body=Option<Snapshot>), (status=403), (status=404)))]
+pub(crate) async fn read_snapshot(
+    State(state): State<Arc<AppState>>,
+    Extension(identity): Extension<VerifiedRequestIdentity>,
+    Path(project): Path<Uuid>,
+    Query(query): Query<SnapshotQuery>,
+) -> Result<Response, ApiError> {
+    human(&identity)?;
+    let db = pool(&state)?;
+    let anchor = project_repository(db, project).await?;
+    let (_, scope) = repository_read(db, anchor, &identity).await?;
+    let Some(selection) = snapshots::select(db, project, query.scan_id)
+        .await
+        .map_err(ApiError::internal)?
+    else {
+        if query.scan_id.is_some() {
+            return Err(ApiError::not_found());
+        }
+        return crate::space_admission::read_response(
+            scope,
+            Json(Option::<Snapshot>::None).into_response(),
+        );
+    };
+    let scope = snapshot_access(db, anchor, &identity, scope, &selection.inputs).await?;
+    let reports = snapshots::snapshot_body(db, project, &selection)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(ApiError::not_found)?;
+    crate::space_admission::read_response(
+        scope,
+        Json(Snapshot {
+            receipt: selection.receipt,
+            inputs: selection.inputs,
+            reports,
+        })
+        .into_response(),
+    )
+}
+
+#[utoipa::path(get, path="/api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}", tag="reports",
+    params(("project_id"=Uuid, Path), ("scan_id"=Uuid, Path)),
+    responses((status=200, body=snapshots::ScanProgress), (status=403), (status=404)))]
+pub(crate) async fn scan_progress(
+    State(state): State<Arc<AppState>>,
+    Extension(identity): Extension<VerifiedRequestIdentity>,
+    Path((project, scan)): Path<(Uuid, Uuid)>,
+) -> Result<Response, ApiError> {
+    human(&identity)?;
+    let db = pool(&state)?;
+    let anchor = project_repository(db, project).await?;
+    let (_, scope) = repository_read(db, anchor, &identity).await?;
+    let (progress, inputs) = snapshots::progress(db, project, scan)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(ApiError::not_found)?;
+    let scope = snapshot_access(db, anchor, &identity, scope, &inputs).await?;
+    crate::space_admission::read_response(scope, Json(progress).into_response())
+}

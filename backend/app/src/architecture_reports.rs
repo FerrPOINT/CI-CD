@@ -5,7 +5,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub const PLAN_SOURCE: &str = "architecture_scan";
+pub const REPORT_NAME: &str = "architecture-snapshot.json";
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct ScanInput {
     pub repository_id: Uuid,
     pub commit: String,

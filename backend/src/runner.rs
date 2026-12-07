@@ -2564,6 +2564,35 @@ async fn prepare_workspace(
     {
         return Ok(workspace);
     }
+    let scanner_input = cicd_infra::reports::architecture::selected_commit(pool, job.pipeline_id)
+        .await
+        .map_err(ApiError::internal)?;
+    if let Some(input) = scanner_input {
+        if config.mode == RunnerMode::HostShell
+            || job.commit_sha.as_deref() != Some(input.commit.as_str())
+            || !job.required_secrets.is_empty()
+            || !crate::execution::kubernetes::digest_image(&job.image)
+        {
+            return Err(ApiError::conflict("invalid_architecture_scan_execution"));
+        }
+        let storage = crate::repository_catalog::local_storage_for_project(pool, job.project_id)
+            .await?
+            .ok_or_else(|| ApiError::conflict("hosted_repository_storage_unavailable"))?;
+        let repository = config.git_root.join(format!("{storage}.git"));
+        let repository = repository
+            .to_str()
+            .filter(|_| repository.is_dir())
+            .ok_or_else(|| ApiError::conflict("hosted_repository_storage_unavailable"))?;
+        let workspace = crate::runner_workspace::OwnedWorkspace::create(
+            &workspace_root(config), lease.attempt_id, lease.id, lease.generation,
+        )
+        .map_err(|_| ApiError::bad_request("Cannot allocate a guarded attempt workspace"))?;
+        workspace
+            .fetch_source_objects(repository, &input.commit)
+            .await
+            .map_err(|_| ApiError::conflict("Architecture input unavailable; attempt workspace retained"))?;
+        return Ok(workspace);
+    }
     let repo_url =
         crate::repository_catalog::checkout_url_for_project(pool, job.project_id).await?;
 
@@ -2746,6 +2775,9 @@ async fn poll_and_dispatch_with_config(
     reconcile_runtime_state_with_config(pool, config, Some(&running)).await?;
     if config.mode == RunnerMode::Kubernetes {
         kubernetes::reconcile_terminal(pool, &running, config).await?;
+    }
+    if let Err(error) = crate::execution::architecture_reports::publish_completed(pool, &config.artifacts).await {
+        tracing::warn!(%error, "Architecture report publication check failed");
     }
 
     if !crate::quiescence::accepting() {

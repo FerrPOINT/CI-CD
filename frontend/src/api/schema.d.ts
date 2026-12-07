@@ -1614,6 +1614,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/reports/architecture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["read_snapshot"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/reports/architecture/scans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["start_scan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["scan_progress"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/reports/summary": {
         parameters: {
             query?: never;
@@ -2759,6 +2807,11 @@ export interface components {
         };
         AppendLog: {
             message: string;
+        };
+        ArchitectureScanSource: {
+            commit: string;
+            /** Format: uuid */
+            project_id: string;
         };
         Artifact: {
             /** Format: uuid */
@@ -4403,6 +4456,11 @@ export interface components {
             /** Format: uuid */
             replay_of_id: string;
         };
+        Reservation: {
+            /** Format: uuid */
+            id: string;
+            replayed: boolean;
+        };
         /** @enum {string} */
         ResourceKind: "tracker_project" | "wiki_space" | "git_group";
         ResourcePage_Artifact: {
@@ -4864,6 +4922,20 @@ export interface components {
             checkout: boolean;
             checkoutUrl?: string | null;
         };
+        ScanInput: {
+            commit: string;
+            /** Format: uuid */
+            repository_id: string;
+        };
+        ScanProgress: {
+            /** Format: uuid */
+            id: string;
+            publication_error?: string | null;
+            state: string;
+        };
+        ScanRequest: {
+            sources: components["schemas"]["ArchitectureScanSource"][];
+        };
         Schedule: {
             /** Format: date-time */
             created_at: string;
@@ -4912,6 +4984,18 @@ export interface components {
             /** Format: uuid */
             id: string;
             name: string;
+        };
+        Snapshot: {
+            inputs: components["schemas"]["ScanInput"][];
+            receipt: components["schemas"]["SnapshotReceipt"];
+            reports: unknown[];
+        };
+        SnapshotReceipt: {
+            content_sha256: string;
+            /** Format: date-time */
+            published_at: string;
+            /** Format: uuid */
+            scan_id: string;
         };
         Source: {
             branch: string;
@@ -9455,6 +9539,126 @@ export interface operations {
                 };
                 content: {
                     "application/json": null | components["schemas"]["WorkspaceOperationReceipt"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    read_snapshot: {
+        parameters: {
+            query?: {
+                scan_id?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": null | components["schemas"]["Snapshot"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    start_scan: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScanRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reservation"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    scan_progress: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scan_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanProgress"];
                 };
             };
             403: {

@@ -90,6 +90,7 @@ const WebhooksPage = lazy(() =>
 const ReportsPage = lazy(() =>
   import("@/pages/reports").then((m) => ({ default: m.ReportsPage })),
 );
+const ArchitecturePage = lazy(() => import("@/pages/reports/architecture"));
 const AuditLogPage = lazy(() =>
   import("@/pages/audit-log").then((m) => ({ default: m.AuditLogPage })),
 );
@@ -268,6 +269,14 @@ export const appRoutes = [
                 element: withSuspense(
                   <ConfigurationContext>
                     <ReportsPage />
+                  </ConfigurationContext>,
+                ),
+              },
+              {
+                path: "/delivery-configs/:projectId/reports/architecture",
+                element: withSuspense(
+                  <ConfigurationContext>
+                    <ArchitecturePage />
                   </ConfigurationContext>,
                 ),
               },

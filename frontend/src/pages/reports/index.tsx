@@ -30,6 +30,11 @@ export function ReportsPage() {
         }
         actions={
           <>
+            <Button asChild variant="link">
+              <Link to={`/delivery-configs/${projectId}/reports/architecture`}>
+                {t("reports.architecture.title")}
+              </Link>
+            </Button>
             {reportQuery.data?.total_pipelines !== 0 && (
               <Button asChild variant="link">
                 <Link to={pipelinesPath}>

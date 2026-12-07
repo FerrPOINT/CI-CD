@@ -4436,6 +4436,107 @@ paths:
           description: ''
         '404':
           description: ''
+  /api/v1/projects/{project_id}/reports/architecture:
+    get:
+      tags:
+      - reports
+      operationId: read_snapshot
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: scan_id
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+          format: uuid
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - type: 'null'
+                - $ref: '#/components/schemas/Snapshot'
+        '403':
+          description: ''
+        '404':
+          description: ''
+  /api/v1/projects/{project_id}/reports/architecture/scans:
+    post:
+      tags:
+      - reports
+      operationId: start_scan
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScanRequest'
+        required: true
+      responses:
+        '202':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Reservation'
+        '400':
+          description: ''
+        '403':
+          description: ''
+        '409':
+          description: ''
+        '503':
+          description: ''
+  /api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}:
+    get:
+      tags:
+      - reports
+      operationId: scan_progress
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: scan_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScanProgress'
+        '403':
+          description: ''
+        '404':
+          description: ''
   /api/v1/projects/{project_id}/reports/summary:
     get:
       tags:
@@ -7738,6 +7839,18 @@ components:
       properties:
         message:
           type: string
+    ArchitectureScanSource:
+      type: object
+      required:
+      - project_id
+      - commit
+      properties:
+        commit:
+          type: string
+        project_id:
+          type: string
+          format: uuid
+      additionalProperties: false
     Artifact:
       type: object
       required:
@@ -11868,6 +11981,17 @@ components:
         replay_of_id:
           type: string
           format: uuid
+    Reservation:
+      type: object
+      required:
+      - id
+      - replayed
+      properties:
+        id:
+          type: string
+          format: uuid
+        replayed:
+          type: boolean
     ResourceKind:
       type: string
       enum:
@@ -12993,6 +13117,42 @@ components:
           type:
           - string
           - 'null'
+    ScanInput:
+      type: object
+      required:
+      - repository_id
+      - commit
+      properties:
+        commit:
+          type: string
+        repository_id:
+          type: string
+          format: uuid
+    ScanProgress:
+      type: object
+      required:
+      - id
+      - state
+      properties:
+        id:
+          type: string
+          format: uuid
+        publication_error:
+          type:
+          - string
+          - 'null'
+        state:
+          type: string
+    ScanRequest:
+      type: object
+      required:
+      - sources
+      properties:
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArchitectureScanSource'
+      additionalProperties: false
     Schedule:
       type: object
       required:
@@ -13110,6 +13270,37 @@ components:
           format: uuid
         name:
           type: string
+    Snapshot:
+      type: object
+      required:
+      - receipt
+      - inputs
+      - reports
+      properties:
+        inputs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScanInput'
+        receipt:
+          $ref: '#/components/schemas/SnapshotReceipt'
+        reports:
+          type: array
+          items: {}
+    SnapshotReceipt:
+      type: object
+      required:
+      - scan_id
+      - content_sha256
+      - published_at
+      properties:
+        content_sha256:
+          type: string
+        published_at:
+          type: string
+          format: date-time
+        scan_id:
+          type: string
+          format: uuid
     Source:
       type: object
       required:

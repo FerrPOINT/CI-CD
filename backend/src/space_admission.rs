@@ -74,8 +74,8 @@ pub(crate) async fn repository(
     Ok(proof)
 }
 
-async fn repository_projection(
-    pool: &PgPool,
+async fn repository_projection<'e>(
+    connection: impl sqlx::PgExecutor<'e>,
     storage: &str,
 ) -> Result<(SpaceRef, i64, String), ApiError> {
     let row: Option<(uuid::Uuid, uuid::Uuid, i64, String)> = sqlx::query_as(
@@ -84,7 +84,7 @@ async fn repository_projection(
          WHERE r.storage_name=$1",
     )
     .bind(storage)
-    .fetch_optional(pool)
+    .fetch_optional(connection)
     .await
     .map_err(ApiError::internal)?;
     let (registry_instance_id, space_id, revision, state) = row.ok_or_else(ApiError::forbidden)?;
@@ -144,7 +144,35 @@ pub(crate) async fn saved_repository(
         return Ok(None);
     }
     let owner = owner.ok_or_else(ApiError::forbidden)?;
-    let (space, revision, state) = repository_projection(pool, storage).await?;
+    let proof = confirmed_saved_repository(repository_projection(pool, storage).await?, owner).await?;
+    Ok(Some(RepositoryWrite::confirmed(
+        proof,
+        storage.to_owned(),
+        actor,
+        min_role,
+    )))
+}
+
+pub(crate) async fn architecture_owner_read(
+    connection: &mut sqlx::PgConnection,
+    repository: uuid::Uuid,
+    owner: &pdlc_auth_core::application_access::VerifiedApplicationAccess,
+) -> Result<ConfirmedSpaceRead, ApiError> {
+    let storage = sqlx::query_scalar::<_, String>(
+        "SELECT storage_name FROM repository_catalog WHERE id=$1 AND ready AND kind='hosted'",
+    )
+    .bind(repository)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(ApiError::forbidden)?;
+    confirmed_saved_repository(repository_projection(connection, &storage).await?, owner).await
+}
+
+async fn confirmed_saved_repository(
+    (space, revision, state): (SpaceRef, i64, String),
+    owner: &pdlc_auth_core::application_access::VerifiedApplicationAccess,
+) -> Result<ConfirmedSpaceRead, ApiError> {
     let proof = client()
         .await?
         .confirm_owner_many_read(
@@ -168,12 +196,7 @@ pub(crate) async fn saved_repository(
         &state,
         true,
     )?;
-    Ok(Some(RepositoryWrite::confirmed(
-        proof,
-        storage.to_owned(),
-        actor,
-        min_role,
-    )))
+    Ok(proof)
 }
 
 /// Private proof used only by catalog reads. Empty selected policy is an empty
@@ -427,6 +450,8 @@ pub(crate) fn repository_read_route(method: &axum::http::Method, route: &str) ->
         && matches!(
             route,
             "/api/v1/projects/{project_id}/development-workspaces"
+                | "/api/v1/projects/{project_id}/reports/architecture"
+                | "/api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}"
                 | "/api/v1/projects/{project_id}/development-workspace-profiles"
                 | "/api/v1/development-workspaces/{workspace_id}"
                 | "/api/v1/development-workspaces/{workspace_id}/operations"

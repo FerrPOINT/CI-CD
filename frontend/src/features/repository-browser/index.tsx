@@ -104,6 +104,7 @@ export function RepositoryBrowserPage({
   const gitRef = searchParams.get("ref") || "HEAD";
   const commitPage = parseOffset(searchParams.get("commitOffset"));
   const filePath = searchParams.get("file") || null;
+  const fileLine = parseOffset(searchParams.get("line"));
   const dirPath =
     searchParams.get("dir") ?? (filePath ? parentPath(filePath) : "");
   const refPage = parseOffset(searchParams.get("refOffset"));
@@ -128,6 +129,7 @@ export function RepositoryBrowserPage({
     options?: { replace?: boolean },
   ) {
     const next = new URLSearchParams(searchParams);
+    if ("file" in changes || "ref" in changes) next.delete("line");
     for (const [key, value] of Object.entries(changes)) {
       const target = embedded && key === "tab" ? "git_tab" : key;
       if (value) next.set(target, value);
@@ -219,6 +221,7 @@ export function RepositoryBrowserPage({
             gitRef={gitRef}
             dirPath={dirPath}
             filePath={filePath}
+            fileLine={fileLine}
             treePage={treePage}
             treeSearch={treeSearch}
             onNavigate={updateParams}
@@ -584,6 +587,7 @@ function CodeBrowser({
   gitRef,
   dirPath,
   filePath,
+  fileLine,
   treePage,
   treeSearch,
   onNavigate,
@@ -592,6 +596,7 @@ function CodeBrowser({
   gitRef: string;
   dirPath: string;
   filePath: string | null;
+  fileLine: number;
   treePage: number;
   treeSearch: string;
   onNavigate: NavigateParams;
@@ -701,6 +706,7 @@ function CodeBrowser({
           repo={repo}
           gitRef={gitRef}
           filePath={filePath}
+          line={fileLine}
           onBack={() => onNavigate({ file: null, dir: parentPath(filePath) })}
         />
       ) : (
@@ -721,11 +727,13 @@ function FilePreview({
   repo,
   gitRef,
   filePath,
+  line,
   onBack,
 }: {
   repo: string;
   gitRef: string;
   filePath: string;
+  line: number;
   onBack: () => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -793,7 +801,7 @@ function FilePreview({
                   className="max-h-[70vh]"
                   wrap={false}
                 >
-                  <code>{blob.content}</code>
+                  <code>{line > 0 ? <HighlightedLine content={blob.content} line={line} /> : blob.content}</code>
                 </CodeBlock>
               </div>
             )
@@ -801,6 +809,23 @@ function FilePreview({
         </QueryState>
       </CardContent>
     </Card>
+  );
+}
+
+function HighlightedLine({ content, line }: { content: string; line: number }) {
+  const lines = content.split("\n");
+  if (line > lines.length) return content;
+  return (
+    <>
+      {line > 1 && lines.slice(0, line - 1).join("\n") + "\n"}
+      <mark
+        className="bg-warning/15 text-text-primary"
+        ref={(element) => element?.scrollIntoView?.({ block: "center" })}
+      >
+        {lines[line - 1]}
+      </mark>
+      {line < lines.length && "\n" + lines.slice(line).join("\n")}
+    </>
   );
 }
 

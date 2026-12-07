@@ -129,7 +129,9 @@ export function ConfigurationContext({
                 key={section}
                 active={
                   location.pathname ===
-                  `/delivery-configs/${projectId}/${section}`
+                    `/delivery-configs/${projectId}/${section}` ||
+                  (section === "reports" &&
+                    location.pathname === `/delivery-configs/${projectId}/reports/architecture`)
                 }
               >
                 <Link

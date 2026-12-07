@@ -122,7 +122,7 @@ async fn concurrent_replay_and_late_completions_preserve_the_latest_success() {
     let newest = reserve(&pool, project, actor, Uuid::new_v4(), vec![second.clone()])
         .await
         .unwrap();
-    assert!(store::latest(&pool, project).await.unwrap().is_none());
+    assert!(store::select(&pool, project, None).await.unwrap().is_none());
     let receipt = store::publish(&pool, project, newest.id, &[artifact(&second, "0.1.0")])
         .await
         .unwrap();
@@ -155,7 +155,7 @@ async fn concurrent_replay_and_late_completions_preserve_the_latest_success() {
         Err(Error::PublicationConflict)
     ));
 
-    let latest = store::latest(&pool, project).await.unwrap().unwrap();
+    let latest = store::select(&pool, project, None).await.unwrap().unwrap();
     assert_eq!(latest.receipt.scan_id, newest.id);
     assert_eq!(latest.inputs, [second]);
     assert_eq!(
@@ -173,5 +173,93 @@ async fn concurrent_replay_and_late_completions_preserve_the_latest_success() {
             .unwrap()
             .is_none()
     );
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn request_and_pipeline_binding_commit_together() {
+    let (pool, project) = fixture().await;
+    let repository_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO repositories(id,name) VALUES($1,$2)")
+        .bind(repository_id)
+        .bind(format!("architecture-{}", repository_id.simple()))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let source_project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,name,repository_url,repository_id) VALUES($1,$2,$3,$4)")
+        .bind(source_project)
+        .bind(format!("Architecture source {source_project}"))
+        .bind(format!("https://example.test/{repository_id}"))
+        .bind(repository_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let input = ScanInput {
+        repository_id,
+        commit: "a".repeat(40),
+    };
+    let actor = Uuid::new_v4();
+    let key = Uuid::new_v4();
+    let mut tx = pool.begin().await.unwrap();
+    let discarded = store::reserve(&mut tx, project, actor, key, vec![input.clone()])
+        .await
+        .unwrap();
+    let wrong = "b".repeat(40);
+    let pipeline = cicd_infra::pipelines::trigger::insert_pipeline(
+        &mut tx,
+        source_project,
+        &wrong,
+        Some(&wrong),
+        &json!({}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        store::bind_pipeline(&mut tx, discarded.id, &input, pipeline.id).await,
+        Err(Error::RequestConflict)
+    ));
+    tx.rollback().await.unwrap();
+    assert!(
+        store::progress(&pool, project, discarded.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store::selected_commit(&pool, pipeline.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let mut tx = pool.begin().await.unwrap();
+    let accepted = store::reserve(&mut tx, project, actor, key, vec![input.clone()])
+        .await
+        .unwrap();
+    let pipeline = cicd_infra::pipelines::trigger::insert_pipeline(
+        &mut tx,
+        source_project,
+        &input.commit,
+        Some(&input.commit),
+        &json!({}),
+    )
+    .await
+    .unwrap();
+    store::bind_pipeline(&mut tx, accepted.id, &input, pipeline.id)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(!accepted.replayed);
+    assert_eq!(
+        store::selected_commit(&pool, pipeline.id).await.unwrap(),
+        Some(input)
+    );
+    let (progress, _) = store::progress(&pool, project, accepted.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(progress.state, "queued");
+    assert!(store::ready_to_publish(&pool).await.unwrap().is_empty());
     pool.close().await;
 }

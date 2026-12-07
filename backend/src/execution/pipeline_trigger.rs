@@ -14,6 +14,7 @@ use std::path::Path as FsPath;
 use uuid::Uuid;
 
 mod recipe;
+pub(crate) mod architecture;
 use recipe::{build_pipeline_plan_snapshot, parse_pipeline_config};
 
 pub(crate) const PIPELINE_TRIGGER_SOURCE_API: &str = "api";
@@ -485,7 +486,7 @@ async fn read_local_forge_ci_config(
 }
 
 /// Resolves a ref to a commit sha in the local bare repo (best-effort).
-async fn resolve_commit_sha(
+pub(crate) async fn resolve_commit_sha(
     storage_name: Option<&str>,
     git_ref: &str,
     git_root: &FsPath,
