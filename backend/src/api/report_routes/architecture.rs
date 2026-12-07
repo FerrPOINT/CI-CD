@@ -75,6 +75,7 @@ async fn repository_read(
     db: &PgPool,
     repository: Uuid,
     identity: &VerifiedRequestIdentity,
+    write: bool,
 ) -> Result<(String, ConfirmedSpaceRead), ApiError> {
     let storage: String = sqlx::query_scalar(
         "SELECT storage_name FROM repository_catalog WHERE id=$1 AND ready AND kind='hosted'",
@@ -92,7 +93,7 @@ async fn repository_read(
             return Err(ApiError::forbidden());
         }
     }
-    let proof = crate::space_admission::repository(db, &storage, identity, false).await?;
+    let proof = crate::space_admission::repository(db, &storage, identity, write).await?;
     Ok((storage, proof))
 }
 
@@ -105,7 +106,7 @@ async fn snapshot_access(
 ) -> Result<ConfirmedSpaceRead, ApiError> {
     for input in inputs {
         if input.repository_id != anchor {
-            let (_, proof) = repository_read(db, input.repository_id, identity).await?;
+            let (_, proof) = repository_read(db, input.repository_id, identity, false).await?;
             if proof.monotonic_deadline() < scope.monotonic_deadline() {
                 scope = proof;
             }
@@ -143,12 +144,13 @@ pub(crate) async fn start_scan(
         .filter(|id| !id.is_nil())
         .ok_or_else(|| ApiError::bad_request("Expected a UUID Idempotency-Key"))?;
     let db = pool(&state)?;
-    let (_, proof) = repository_read(db, project_repository(db, project).await?, &identity).await?;
+    let (_, proof) =
+        repository_read(db, project_repository(db, project).await?, &identity, true).await?;
     let mut origin = origin.restrict(GitDeadline::admission(&proof));
     let mut sources = Vec::new();
     for source in request.sources {
         let repository_id = project_repository(db, source.project_id).await?;
-        let (storage, proof) = repository_read(db, repository_id, &identity).await?;
+        let (storage, proof) = repository_read(db, repository_id, &identity, true).await?;
         origin = origin.restrict(GitDeadline::admission(&proof));
         sources.push((
             storage,
@@ -259,7 +261,7 @@ async fn authorized_snapshot(
     scan: Option<Uuid>,
     identity: &VerifiedRequestIdentity,
 ) -> Result<(Option<snapshots::SnapshotSelection>, ConfirmedSpaceRead), ApiError> {
-    let (_, scope) = repository_read(db, anchor, identity).await?;
+    let (_, scope) = repository_read(db, anchor, identity, false).await?;
     let selection = snapshots::select(db, project, scan)
         .await
         .map_err(ApiError::internal)?;
@@ -282,7 +284,7 @@ pub(crate) async fn scan_progress(
     human(&identity)?;
     let db = pool(&state)?;
     let anchor = project_repository(db, project).await?;
-    let (_, scope) = repository_read(db, anchor, &identity).await?;
+    let (_, scope) = repository_read(db, anchor, &identity, false).await?;
     let (progress, inputs) = snapshots::progress(db, project, scan)
         .await
         .map_err(ApiError::internal)?

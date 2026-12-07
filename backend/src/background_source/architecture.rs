@@ -91,20 +91,12 @@ pub(crate) async fn evidence(
         .map_err(ApiError::internal)?
         .filter(|selection| selection.receipt.content_sha256 == snapshot.content_sha256)
         .ok_or_else(ApiError::forbidden)?;
-    let scope = crate::space_admission::architecture_owner_read(db, anchor, &owner, false).await?;
+    let repositories = std::iter::once(anchor)
+        .chain(selection.inputs.iter().map(|input| input.repository_id))
+        .collect();
+    let scope =
+        crate::space_admission::architecture_owner_read(db, repositories, &owner, false).await?;
     authority.restrict_to(scope.monotonic_deadline());
-    for input in &selection.inputs {
-        if input.repository_id != anchor {
-            let proof = crate::space_admission::architecture_owner_read(
-                db,
-                input.repository_id,
-                &owner,
-                false,
-            )
-            .await?;
-            authority.restrict_to(proof.monotonic_deadline());
-        }
-    }
     let report = if let Some(repository) = query.repository_id {
         let report = snapshots::snapshot_report(db, snapshot.configuration_id, &selection, repository)
             .await

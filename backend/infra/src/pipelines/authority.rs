@@ -47,7 +47,7 @@ pub async fn attempt_owner(
 ) -> Result<Option<(Uuid, bool, Option<Uuid>)>, sqlx::Error> {
     let row: Option<(Option<Uuid>, bool, Option<Uuid>)> = sqlx::query_as(
         "SELECT COALESCE(o.owner_subject,CASE WHEN a.attempt_no=1 THEN p.owner_subject END),\
-         COALESCE(o.requires_admin,p.requires_admin,false), scan.repository_id \
+         COALESCE(o.requires_admin,p.requires_admin,false), scan.scan_id \
          FROM execution_attempts a \
          JOIN jobs j ON j.id=a.job_id JOIN stages s ON s.id=j.stage_id \
          LEFT JOIN execution_attempt_human_owners o ON o.attempt_id=a.id \
@@ -59,7 +59,7 @@ pub async fn attempt_owner(
     .bind(attempt)
     .fetch_optional(connection)
     .await?;
-    Ok(row.and_then(|(subject, admin, repository)| subject.map(|subject| (subject, admin, repository))))
+    Ok(row.and_then(|(subject, admin, scan)| subject.map(|subject| (subject, admin, scan))))
 }
 
 pub async fn has_plan(connection: &mut PgConnection, pipeline: Uuid) -> Result<bool, sqlx::Error> {

@@ -189,21 +189,31 @@ async fn concurrent_replay_and_late_completions_preserve_the_latest_success() {
 async fn request_and_pipeline_binding_commit_together() {
     let (pool, project) = fixture().await;
     let repository_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO repositories(id,name) VALUES($1,$2)")
-        .bind(repository_id)
-        .bind(format!("architecture-{}", repository_id.simple()))
-        .execute(&pool)
-        .await
-        .unwrap();
+    let configuration_repository = Uuid::new_v4();
+    let sibling_repository = Uuid::new_v4();
+    for repository_id in [repository_id, configuration_repository, sibling_repository] {
+        sqlx::query("INSERT INTO repositories(id,name) VALUES($1,$2)")
+            .bind(repository_id)
+            .bind(format!("architecture-{}", repository_id.simple()))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
     let source_project = Uuid::new_v4();
-    sqlx::query("INSERT INTO projects(id,name,repository_url,repository_id) VALUES($1,$2,$3,$4)")
-        .bind(source_project)
-        .bind(format!("Architecture source {source_project}"))
-        .bind(format!("https://example.test/{repository_id}"))
-        .bind(repository_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+    let sibling_project = Uuid::new_v4();
+    for (project, repository) in [
+        (source_project, repository_id),
+        (sibling_project, sibling_repository),
+    ] {
+        sqlx::query("INSERT INTO projects(id,name,repository_url,repository_id) VALUES($1,$2,$3,$4)")
+            .bind(project)
+            .bind(format!("Architecture source {project}"))
+            .bind(format!("https://example.test/{repository}"))
+            .bind(repository)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
     let input = ScanInput {
         repository_id,
         commit: "a".repeat(40),
@@ -243,9 +253,19 @@ async fn request_and_pipeline_binding_commit_together() {
     );
 
     let mut tx = pool.begin().await.unwrap();
-    let accepted = store::reserve(&mut tx, project, actor, key, vec![input.clone()])
-        .await
-        .unwrap();
+    let sibling = ScanInput {
+        repository_id: sibling_repository,
+        commit: "c".repeat(40),
+    };
+    let accepted = store::reserve(
+        &mut tx,
+        project,
+        actor,
+        key,
+        vec![input.clone(), sibling.clone()],
+    )
+    .await
+    .unwrap();
     let pipeline = cicd_infra::pipelines::trigger::insert_pipeline(
         &mut tx,
         source_project,
@@ -258,11 +278,47 @@ async fn request_and_pipeline_binding_commit_together() {
     store::bind_pipeline(&mut tx, accepted.id, &input, pipeline.id)
         .await
         .unwrap();
+    let sibling_pipeline = cicd_infra::pipelines::trigger::insert_pipeline(
+        &mut tx,
+        sibling_project,
+        &sibling.commit,
+        Some(&sibling.commit),
+        &json!({}),
+    )
+    .await
+    .unwrap();
+    store::bind_pipeline(&mut tx, accepted.id, &sibling, sibling_pipeline.id)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     assert!(!accepted.replayed);
     assert_eq!(
         store::selected_commit(&pool, pipeline.id).await.unwrap(),
         Some(input)
+    );
+    assert_eq!(
+        store::execution_repositories(&pool, accepted.id)
+            .await
+            .unwrap(),
+        None
+    );
+    sqlx::query("UPDATE projects SET repository_id=$2 WHERE id=$1")
+        .bind(project)
+        .bind(configuration_repository)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut inputs = [repository_id, sibling_repository];
+    inputs.sort_unstable();
+    assert_eq!(
+        store::execution_repositories(&pool, accepted.id)
+            .await
+            .unwrap(),
+        Some(
+            std::iter::once(configuration_repository)
+                .chain(inputs)
+                .collect()
+        )
     );
     let (progress, _) = store::progress(&pool, project, accepted.id)
         .await
@@ -270,5 +326,52 @@ async fn request_and_pipeline_binding_commit_together() {
         .unwrap();
     assert_eq!(progress.state, "queued");
     assert!(store::ready_to_publish(&pool).await.unwrap().is_empty());
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn artifact_protection_follows_the_immutable_plan() {
+    let (pool, project) = fixture().await;
+    for (source, protected) in [("architecture_scan", true), ("repository", false)] {
+        let mut tx = pool.begin().await.unwrap();
+        let pipeline = cicd_infra::pipelines::trigger::insert_pipeline(
+            &mut tx,
+            project,
+            "main",
+            Some(&"a".repeat(40)),
+            &json!({}),
+        )
+        .await
+        .unwrap();
+        let plan = cicd_app::pipeline_plan::PipelinePlanSnapshot {
+            config_source: source,
+            parser_version: "test",
+            git_ref: "main".into(),
+            resolved_commit_sha: Some("a".repeat(40)),
+            config_sha256: "b".repeat(64),
+            plan_sha256: "c".repeat(64),
+            raw_config: String::new(),
+            plan: json!({"format": "v1-dag", "version": 1}),
+        };
+        cicd_infra::pipelines::trigger::insert_plan(&mut tx, pipeline.id, &plan)
+            .await
+            .unwrap();
+        let stage = Uuid::new_v4();
+        let job = Uuid::new_v4();
+        sqlx::query("INSERT INTO stages(id,pipeline_id,name,position,status) VALUES($1,$2,'test',0,'queued')")
+            .bind(stage)
+            .bind(pipeline.id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO jobs(id,stage_id,name,image,command,position,status) VALUES($1,$2,'test','alpine:3.21','true',0,'queued')")
+            .bind(job)
+            .bind(stage)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(store::owns_job(&pool, job).await.unwrap(), protected);
+    }
     pool.close().await;
 }

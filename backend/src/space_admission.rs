@@ -144,8 +144,8 @@ pub(crate) async fn saved_repository(
         return Ok(None);
     }
     let owner = owner.ok_or_else(ApiError::forbidden)?;
-    let proof =
-        confirmed_saved_repository(repository_projection(pool, storage).await?, owner, true).await?;
+    let projections = [repository_projection(pool, storage).await?];
+    let proof = confirmed_saved_repositories(&projections, owner, true).await?;
     Ok(Some(RepositoryWrite::confirmed(
         proof,
         storage.to_owned(),
@@ -156,36 +156,56 @@ pub(crate) async fn saved_repository(
 
 pub(crate) async fn architecture_owner_read<'e>(
     connection: impl sqlx::PgExecutor<'e>,
-    repository: uuid::Uuid,
+    mut repositories: Vec<uuid::Uuid>,
     owner: &pdlc_auth_core::application_access::VerifiedApplicationAccess,
     write: bool,
 ) -> Result<ConfirmedSpaceRead, ApiError> {
-    let (registry_instance_id, space_id, revision, state) = sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, i64, String)>(
+    repositories.sort_unstable();
+    repositories.dedup();
+    let rows = sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, i64, String)>(
         "SELECT c.registry_instance_id,c.space_id,c.revision,c.state
          FROM repository_catalog r JOIN forge_space_catalog c ON c.group_id=r.group_id
-         WHERE r.id=$1 AND r.ready AND r.kind='hosted'",
+         WHERE r.id=ANY($1) AND r.ready AND r.kind='hosted'",
     )
-    .bind(repository)
-    .fetch_optional(connection)
+    .bind(&repositories)
+    .fetch_all(connection)
     .await
-    .map_err(ApiError::internal)?
-    .ok_or_else(ApiError::forbidden)?;
-    let space = SpaceRef { registry_instance_id, space_id };
-    confirmed_saved_repository((space, revision, state), owner, write).await
+    .map_err(ApiError::internal)?;
+    if rows.is_empty() || rows.len() != repositories.len() {
+        return Err(ApiError::forbidden());
+    }
+    let projections = rows
+        .into_iter()
+        .map(|(registry_instance_id, space_id, revision, state)| {
+            (
+                SpaceRef {
+                    registry_instance_id,
+                    space_id,
+                },
+                revision,
+                state,
+            )
+        })
+        .collect::<Vec<_>>();
+    confirmed_saved_repositories(&projections, owner, write).await
 }
 
-async fn confirmed_saved_repository(
-    (space, revision, state): (SpaceRef, i64, String),
+async fn confirmed_saved_repositories(
+    repositories: &[(SpaceRef, i64, String)],
     owner: &pdlc_auth_core::application_access::VerifiedApplicationAccess,
     write: bool,
 ) -> Result<ConfirmedSpaceRead, ApiError> {
+    let spaces = repositories
+        .iter()
+        .map(|(space, ..)| space.clone())
+        .collect::<Vec<_>>();
     let proof = client()
         .await?
         .confirm_owner_many_read(
             &crate::central_auth::BRIDGE,
             owner,
             "ci-cd",
-            std::slice::from_ref(&space),
+            &spaces,
         )
         .await
         .map_err(ApiError::from)?;
@@ -193,15 +213,17 @@ async fn confirmed_saved_repository(
         issuer: owner.decision.issuer.clone(),
         subject: owner.decision.subject.clone(),
     };
-    validate_repository_proof(
-        &proof,
-        &identity,
-        Some(owner.decision.expires_at.unix_timestamp()),
-        &space,
-        revision,
-        &state,
-        write,
-    )?;
+    for (space, revision, state) in repositories {
+        validate_repository_proof(
+            &proof,
+            &identity,
+            Some(owner.decision.expires_at.unix_timestamp()),
+            space,
+            *revision,
+            state,
+            write,
+        )?;
+    }
     Ok(proof)
 }
 
@@ -458,6 +480,7 @@ pub(crate) fn repository_read_route(method: &axum::http::Method, route: &str) ->
             "/api/v1/projects/{project_id}/development-workspaces"
                 | "/api/v1/projects/{project_id}/reports/architecture"
                 | "/api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}"
+                | "/api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}/repositories/{repository_id}"
                 | "/api/v1/projects/{project_id}/development-workspace-profiles"
                 | "/api/v1/development-workspaces/{workspace_id}"
                 | "/api/v1/development-workspaces/{workspace_id}/operations"

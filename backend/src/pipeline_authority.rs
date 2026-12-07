@@ -183,7 +183,7 @@ pub(crate) async fn confirm(
     {
         return Ok(None);
     }
-    let (subject, admin, architecture_repository) = store::attempt_owner(connection, pipeline, attempt)
+    let (subject, admin, architecture_scan) = store::attempt_owner(connection, pipeline, attempt)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| {
@@ -192,8 +192,15 @@ pub(crate) async fn confirm(
     let owner = crate::product_tokens::current_owner(subject).await?;
     require_owner_access(&owner, admin)?;
     let mut clock = GitDeadline::owner(&owner);
-    if let Some(repository) = architecture_repository {
-        let proof = crate::space_admission::architecture_owner_read(connection, repository, &owner, true).await?;
+    if let Some(scan) = architecture_scan {
+        let repositories =
+            cicd_infra::reports::architecture::execution_repositories(&mut *connection, scan)
+                .await
+                .map_err(ApiError::internal)?
+                .ok_or_else(ApiError::forbidden)?;
+        let proof =
+            crate::space_admission::architecture_owner_read(connection, repositories, &owner, true)
+                .await?;
         clock = clock.intersect(GitDeadline::admission(&proof));
     }
     clock.require()?;
@@ -236,7 +243,8 @@ pub(crate) async fn authorize_retry(
         ));
     }
     if sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM architecture_scan_inputs WHERE pipeline_id=$1)",
+        "SELECT EXISTS(SELECT 1 FROM pipeline_plans
+         WHERE pipeline_id=$1 AND config_source='architecture_scan')",
     )
     .bind(pipeline)
     .fetch_one(&mut **tx)

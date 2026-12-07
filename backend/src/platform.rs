@@ -380,7 +380,8 @@ async fn list_artifacts(
          WHERE job_id = $1
          AND NOT EXISTS (
              SELECT 1 FROM jobs j JOIN stages s ON s.id=j.stage_id
-             JOIN architecture_scan_inputs i ON i.pipeline_id=s.pipeline_id WHERE j.id=$1
+             JOIN pipeline_plans p ON p.pipeline_id=s.pipeline_id
+             WHERE j.id=$1 AND p.config_source='architecture_scan'
          )
          AND (strpos(lower(name), lower($2)) > 0 OR strpos(lower(content_type), lower($2)) > 0)
          AND ($3::text IS NULL OR $3 = CASE WHEN purged_at IS NOT NULL THEN 'purged' WHEN expires_at <= now() THEN 'expired' ELSE 'available' END)";
@@ -647,7 +648,8 @@ async fn download_artifact(
          WHERE id = $1 AND purged_at IS NULL AND expires_at > now()
          AND NOT EXISTS (
              SELECT 1 FROM jobs j JOIN stages s ON s.id=j.stage_id
-             JOIN architecture_scan_inputs i ON i.pipeline_id=s.pipeline_id WHERE j.id=ar.job_id
+             JOIN pipeline_plans p ON p.pipeline_id=s.pipeline_id
+             WHERE j.id=ar.job_id AND p.config_source='architecture_scan'
          )",
     )
     .bind(artifact_id)

@@ -108,6 +108,25 @@ pub async fn bind_pipeline(
     Ok(())
 }
 
+pub async fn execution_repositories<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    scan: Uuid,
+) -> Result<Option<Vec<Uuid>>, sqlx::Error> {
+    let repositories = sqlx::query_as::<_, (Option<Uuid>, Vec<Uuid>)>(
+        "SELECT configuration.repository_id,
+                ARRAY(SELECT input.repository_id FROM architecture_scan_inputs input
+                      WHERE input.scan_id=request.id ORDER BY input.repository_id)
+         FROM architecture_scans request JOIN projects configuration ON configuration.id=request.project_id
+         WHERE request.id=$1",
+    )
+    .bind(scan)
+    .fetch_optional(db)
+    .await?;
+    Ok(repositories.and_then(|(anchor, inputs)| {
+        anchor.map(|anchor| std::iter::once(anchor).chain(inputs).collect())
+    }))
+}
+
 pub async fn selected_commit(
     pool: &PgPool,
     pipeline: Uuid,
@@ -206,7 +225,8 @@ pub async fn publication_failed(
 pub async fn owns_job(pool: &PgPool, job: Uuid) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM jobs j JOIN stages s ON s.id=j.stage_id
-         JOIN architecture_scan_inputs i ON i.pipeline_id=s.pipeline_id WHERE j.id=$1)",
+         JOIN pipeline_plans p ON p.pipeline_id=s.pipeline_id
+         WHERE j.id=$1 AND p.config_source='architecture_scan')",
     )
     .bind(job)
     .fetch_one(pool)
