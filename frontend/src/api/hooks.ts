@@ -1,7 +1,7 @@
 import type { components } from './schema'
 import { transportViewSelection } from '@pdlc/ui/lib'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useOffsetResults } from '@/shared/lib/offset-results'
 import { sessionRevision } from './auth'
 import { api, apiRetry, authenticatedFetch } from './client'
@@ -541,7 +541,7 @@ export function useNotifications(projectId: string | undefined) {
 export function useNotificationEvents(
   projectId: string | undefined, anchor: number, onOffsetChange: (offset: number, replace?: boolean) => void,
 ) {
-  useProjectDeliveryChanges(projectId)
+  const requestReady = useProjectDeliveryChanges(projectId)
   return useOffsetResults({
     key: PLATFORM_KEYS.notificationEvents(projectId ?? ''),
     anchor,
@@ -552,6 +552,7 @@ export function useNotificationEvents(
       return api<ResourcePage<NotificationEvent>>(`/projects/${encodeURIComponent(projectId!)}/notification-events?${params}`, { signal })
     },
     enabled: Boolean(projectId),
+    requestReady,
     retainOnRefreshFailure: true,
     onOffsetChange,
   })
@@ -559,12 +560,23 @@ export function useNotificationEvents(
 
 export function useProjectDeliveryChanges(projectId: string | undefined) {
   const qc = useQueryClient()
+  const streamEnabled = browserNotificationStreamEnabled()
+  const [readableProject, setReadableProject] = useState<string>()
   useEffect(() => {
-    if (!projectId || !browserNotificationStreamEnabled()) return
+    if (!projectId || !streamEnabled) return
     const streamProjectId = projectId
     const controller = new AbortController()
     let stopped = false
     let retryTimer: number | undefined
+    let reading = false
+    function allowInitialRead() {
+      if (reading) return false
+      reading = true
+      setReadableProject(streamProjectId)
+      return true
+    }
+    // Keep history usable when a proxy or the stream is unavailable.
+    const initialReadTimer = window.setTimeout(allowInitialRead, 2000)
     const refresh = () => {
       void qc.invalidateQueries({ queryKey: PLATFORM_KEYS.notificationEvents(streamProjectId) })
       void qc.invalidateQueries({ queryKey: ['outbox-deliveries', streamProjectId] })
@@ -582,11 +594,14 @@ export function useProjectDeliveryChanges(projectId: string | undefined) {
             await response.body?.cancel()
             return
           }
-          if (response.status === 401 || response.status === 403) return
+          window.clearTimeout(initialReadTimer)
+          if (response.status === 401 || response.status === 403) {
+            allowInitialRead()
+            return
+          }
           if (!response.ok || !response.body) throw new Error('notification stream unavailable')
-          // Read once after subscribing to cover changes before the first connection
-          // or during a disconnect. Subsequent reads follow committed changes.
-          refresh()
+          // Start the first snapshot after subscribing. Reconnects reconcile missed changes.
+          if (!allowInitialRead()) refresh()
           const reader = response.body.getReader()
           const decoder = new TextDecoder()
           let buffer = ''
@@ -608,6 +623,8 @@ export function useProjectDeliveryChanges(projectId: string | undefined) {
           }
         } catch {
           if (stopped || controller.signal.aborted) return
+          window.clearTimeout(initialReadTimer)
+          allowInitialRead()
         }
         if (!stopped) {
           await new Promise<void>((resolve) => {
@@ -621,10 +638,12 @@ export function useProjectDeliveryChanges(projectId: string | undefined) {
     return () => {
       stopped = true
       controller.abort()
+      window.clearTimeout(initialReadTimer)
       if (retryTimer) window.clearTimeout(retryTimer)
     }
-  }, [projectId, qc])
+  }, [projectId, qc, streamEnabled])
 
+  return !streamEnabled || readableProject === projectId
 }
 
 export function useSaveNotifications(projectId: string | undefined) {

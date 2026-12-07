@@ -2787,13 +2787,9 @@ pub(crate) async fn list_notification_events(
 pub(crate) async fn notification_stream(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
-) -> Result<
-    axum::response::Sse<
-        impl futures_util::Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>,
-    >,
-    ApiError,
-> {
+) -> Result<impl IntoResponse, ApiError> {
     use axum::response::sse::{Event, KeepAlive};
+    use futures_util::StreamExt;
     use tokio::sync::broadcast::error::RecvError;
 
     pool(&state)?;
@@ -2810,8 +2806,12 @@ pub(crate) async fn notification_stream(
             }
         }
     });
-    Ok(axum::response::Sse::new(stream)
-        .keep_alive(KeepAlive::new().interval(StdDuration::from_secs(20))))
+    let connected = futures_util::stream::once(async { Ok(Event::default().comment("connected")) });
+    Ok((
+        [("x-accel-buffering", "no")],
+        axum::response::Sse::new(connected.chain(stream))
+            .keep_alive(KeepAlive::new().interval(StdDuration::from_secs(20))),
+    ))
 }
 
 const NOTIFICATION_EVENT_SELECT: &str = "SELECT id, event_id, subscription_id, \
