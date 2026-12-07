@@ -4,6 +4,7 @@
 //! the single source of coarse role truth; project-scoped resources are further
 //! checked against `project_memberships` by the API middleware.
 
+pub mod architecture_reports;
 pub mod auth;
 pub mod native_owner;
 pub mod pipeline_plan;

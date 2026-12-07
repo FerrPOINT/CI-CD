@@ -367,6 +367,15 @@ Protected branch lookup при PR merge вычисляет `COALESCE(BOOL_OR(...
 | duration_ms | INTEGER NULL | Время из JUnit `time` (секунды → миллисекунды) |
 
 
+## Снимки архитектуры
+
+Миграция 0128 создаёт `architecture_scans`, `architecture_scan_inputs` и
+`architecture_snapshots`. Запросы хранят порядок создания и ключ повтора в
+границах проекта и пользователя. Входы фиксируют UUID репозиториев и Git SHA.
+Опубликованный снимок содержит отчёты всех выбранных репозиториев, хеш и время
+публикации. Поиск текущего снимка выбирает последний успешно опубликованный
+запрос по порядку создания. [Решение о хранении](adr/0051-project-architecture-snapshots.md).
+
 ## Durable merge attempts
 
 Миграция `0102_pull_request_merge_attempts.sql` добавляет
