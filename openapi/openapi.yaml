@@ -403,6 +403,43 @@ paths:
                 $ref: '#/components/schemas/TokenPair'
         '401':
           description: ''
+  /api/v1/background/runs/{run}/architecture:
+    get:
+      tags:
+      - background
+      operationId: background_architecture_evidence
+      parameters:
+      - name: run
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: repository_id
+        in: query
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+          format: uuid
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArchitectureEvidence'
+        '401':
+          description: ''
+        '403':
+          description: ''
+        '404':
+          description: ''
+        '503':
+          description: ''
+      security:
+      - bearer_auth: []
   /api/v1/background/runs/{run}/repositories/{repository}/blob:
     get:
       tags:
@@ -7873,6 +7910,23 @@ components:
       properties:
         message:
           type: string
+    ArchitectureEvidence:
+      type: object
+      required:
+      - run_id
+      - receipt
+      - inputs
+      properties:
+        inputs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScanInput'
+        receipt:
+          $ref: '#/components/schemas/SnapshotReceipt'
+        report: {}
+        run_id:
+          type: string
+          format: uuid
     ArchitectureScanSource:
       type: object
       required:

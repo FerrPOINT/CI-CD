@@ -193,7 +193,7 @@ pub(crate) async fn confirm(
     require_owner_access(&owner, admin)?;
     let mut clock = GitDeadline::owner(&owner);
     if let Some(repository) = architecture_repository {
-        let proof = crate::space_admission::architecture_owner_read(connection, repository, &owner).await?;
+        let proof = crate::space_admission::architecture_owner_read(connection, repository, &owner, true).await?;
         clock = clock.intersect(GitDeadline::admission(&proof));
     }
     clock.require()?;

@@ -144,7 +144,8 @@ pub(crate) async fn saved_repository(
         return Ok(None);
     }
     let owner = owner.ok_or_else(ApiError::forbidden)?;
-    let proof = confirmed_saved_repository(repository_projection(pool, storage).await?, owner).await?;
+    let proof =
+        confirmed_saved_repository(repository_projection(pool, storage).await?, owner, true).await?;
     Ok(Some(RepositoryWrite::confirmed(
         proof,
         storage.to_owned(),
@@ -153,25 +154,30 @@ pub(crate) async fn saved_repository(
     )))
 }
 
-pub(crate) async fn architecture_owner_read(
-    connection: &mut sqlx::PgConnection,
+pub(crate) async fn architecture_owner_read<'e>(
+    connection: impl sqlx::PgExecutor<'e>,
     repository: uuid::Uuid,
     owner: &pdlc_auth_core::application_access::VerifiedApplicationAccess,
+    write: bool,
 ) -> Result<ConfirmedSpaceRead, ApiError> {
-    let storage = sqlx::query_scalar::<_, String>(
-        "SELECT storage_name FROM repository_catalog WHERE id=$1 AND ready AND kind='hosted'",
+    let (registry_instance_id, space_id, revision, state) = sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, i64, String)>(
+        "SELECT c.registry_instance_id,c.space_id,c.revision,c.state
+         FROM repository_catalog r JOIN forge_space_catalog c ON c.group_id=r.group_id
+         WHERE r.id=$1 AND r.ready AND r.kind='hosted'",
     )
     .bind(repository)
-    .fetch_optional(&mut *connection)
+    .fetch_optional(connection)
     .await
     .map_err(ApiError::internal)?
     .ok_or_else(ApiError::forbidden)?;
-    confirmed_saved_repository(repository_projection(connection, &storage).await?, owner).await
+    let space = SpaceRef { registry_instance_id, space_id };
+    confirmed_saved_repository((space, revision, state), owner, write).await
 }
 
 async fn confirmed_saved_repository(
     (space, revision, state): (SpaceRef, i64, String),
     owner: &pdlc_auth_core::application_access::VerifiedApplicationAccess,
+    write: bool,
 ) -> Result<ConfirmedSpaceRead, ApiError> {
     let proof = client()
         .await?
@@ -194,7 +200,7 @@ async fn confirmed_saved_repository(
         &space,
         revision,
         &state,
-        true,
+        write,
     )?;
     Ok(proof)
 }

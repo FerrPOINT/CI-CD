@@ -260,6 +260,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/background/runs/{run}/architecture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["background_architecture_evidence"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/background/runs/{run}/repositories/{repository}/blob": {
         parameters: {
             query?: never;
@@ -2823,6 +2839,13 @@ export interface components {
         };
         AppendLog: {
             message: string;
+        };
+        ArchitectureEvidence: {
+            inputs: components["schemas"]["ScanInput"][];
+            receipt: components["schemas"]["SnapshotReceipt"];
+            report?: unknown;
+            /** Format: uuid */
+            run_id: string;
         };
         ArchitectureScanSource: {
             commit: string;
@@ -6134,6 +6157,53 @@ export interface operations {
                 };
             };
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    background_architecture_evidence: {
+        parameters: {
+            query?: {
+                repository_id?: string | null;
+            };
+            header?: never;
+            path: {
+                run: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchitectureEvidence"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

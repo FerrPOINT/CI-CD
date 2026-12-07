@@ -2484,6 +2484,16 @@ Tree/blob readers используют реальные объекты закр�
 изменяемые `refs/replace`; replacement refs не меняют содержимое под тем же SHA.
 Эти права не дают записи в Git, создания Tracker-задач или доступа к чужому проекту.
 
+Для пояснения архитектуры `GET /api/v1/background/runs/{run}/architecture`
+читает квитанцию и входы снимка, закреплённого в запуске Fleet. Параметр
+`repository_id` запрашивает структурированный отчёт одного входа. Forge
+проверяет хеш снимка и актуальный допуск владельца ко всем его репозиториям.
+Для этого запуска доступны результаты сканера. Чтение дерева и содержимого
+Git-файлов через этот запуск закрыто.
+
+CLI читает обзор через `background --run-id <UUID> architecture` и отчёт
+репозитория через `architecture --repository <UUID>`.
+
 Сервер использует `CICD_BACKGROUND__FLEET_URL` и отдельный
 `CICD_BACKGROUND__FLEET_READER_TOKEN` серверного субъекта Auth
 (`subject_kind=service`).

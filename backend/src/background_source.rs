@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use uuid::Uuid;
 
+pub(crate) mod architecture;
+
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(
@@ -25,6 +27,10 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(
             "/api/v1/background/runs/{run}/repositories/{repository}/blob",
             get(blob),
+        )
+        .route(
+            "/api/v1/background/runs/{run}/architecture",
+            get(architecture::evidence),
         )
 }
 
@@ -51,7 +57,10 @@ struct Grant {
 #[derive(Deserialize)]
 struct Context {
     machine_subject: Uuid,
+    owner_subject: Uuid,
+    owner_issuer: String,
     repositories: Vec<Grant>,
+    architecture_snapshot: Option<architecture::SnapshotReference>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -197,13 +206,7 @@ async fn credential(
     }
     Ok(credential)
 }
-fn grant<'a>(
-    admission: &'a Admission,
-    run: Uuid,
-    subject: &str,
-    repository: Uuid,
-    branch: &str,
-) -> Result<&'a Grant, ApiError> {
+fn require_active_run(admission: &Admission, run: Uuid, subject: &str) -> Result<(), ApiError> {
     if admission.run_id != run
         || admission.context.machine_subject.to_string() != subject
         || admission.project_id.is_nil()
@@ -216,6 +219,21 @@ fn grant<'a>(
             .bytes()
             .all(|byte| byte.is_ascii_hexdigit())
         || !matches!(admission.state.as_str(), "queued" | "running")
+    {
+        return Err(ApiError::forbidden());
+    }
+    Ok(())
+}
+
+fn grant<'a>(
+    admission: &'a Admission,
+    run: Uuid,
+    subject: &str,
+    repository: Uuid,
+    branch: &str,
+) -> Result<&'a Grant, ApiError> {
+    require_active_run(admission, run, subject)?;
+    if admission.context.architecture_snapshot.is_some()
         || !crate::registered_source::full_branch(branch)
     {
         return Err(ApiError::forbidden());
@@ -505,8 +523,40 @@ mod tests {
     fn fixture() -> Admission {
         serde_json::from_value(json!({"run_id":Uuid::new_v4(),"project_id":Uuid::new_v4(),"process_id":Uuid::new_v4(),
             "session_id":Uuid::new_v4(),"agent_id":Uuid::new_v4(),"state":"running","workflow_revision":"a".repeat(64),
-            "context":{"machine_subject":Uuid::new_v4(),"repositories":[{"repository":Uuid::new_v4(),"forge_instance_id":Uuid::new_v4(),
+            "context":{"machine_subject":Uuid::new_v4(),"owner_subject":Uuid::new_v4(),"owner_issuer":"https://auth.example.test",
+                "repositories":[{"repository":Uuid::new_v4(),"forge_instance_id":Uuid::new_v4(),
                 "branch":"refs/heads/fixture","namespace":{"registry_instance_id":Uuid::new_v4(),"namespace_id":Uuid::new_v4()}}]},"sources":[]})).unwrap()
+    }
+
+    #[test]
+    fn snapshot_runs_are_bound_to_their_own_machine_and_cannot_read_raw_git() {
+        let mut admission = fixture();
+        let agent = admission.context.machine_subject.to_string();
+        let repository = admission.context.repositories[0].repository;
+        assert!(architecture::reference(&admission, admission.run_id, &agent).is_err());
+        admission.context.architecture_snapshot = Some(architecture::SnapshotReference {
+            configuration_id: Uuid::new_v4(),
+            scan_id: Uuid::new_v4(),
+            content_sha256: "b".repeat(64),
+        });
+        assert!(architecture::reference(&admission, admission.run_id, &agent).is_ok());
+        assert!(architecture::reference(&admission, Uuid::new_v4(), &agent).is_err());
+        assert!(
+            architecture::reference(&admission, admission.run_id, &Uuid::new_v4().to_string())
+                .is_err()
+        );
+        assert!(
+            grant(
+                &admission,
+                admission.run_id,
+                &agent,
+                repository,
+                "refs/heads/fixture"
+            )
+            .is_err()
+        );
+        admission.state = "completed".into();
+        assert!(architecture::reference(&admission, admission.run_id, &agent).is_err());
     }
 
     #[test]

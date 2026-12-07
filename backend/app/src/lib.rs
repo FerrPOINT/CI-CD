@@ -604,6 +604,7 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
         GET,
         "/api/v1/background/runs/{run}/repositories/{repository}/blob",
     ),
+    system(GET, "/api/v1/background/runs/{run}/architecture"),
     system(
         POST,
         "/api/v1/projects/{project_id}/pipelines/{pipeline_id}/credential-renewals",

@@ -74,6 +74,7 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
     paths(
         crate::background_source::tree,
         crate::background_source::blob,
+        crate::background_source::architecture::evidence,
         crate::development_workspaces::list,
         crate::development_workspaces::profiles,
         crate::development_workspaces::registration_projects,

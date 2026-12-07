@@ -26,6 +26,11 @@ pub enum Command {
         #[arg(long)]
         path: String,
     },
+    /// Read the architecture snapshot bound to the run.
+    Architecture {
+        #[arg(long)]
+        repository: Option<Uuid>,
+    },
 }
 
 pub async fn execute(api: &ApiClient, run: Uuid, command: Command) -> anyhow::Result<Value> {
@@ -50,6 +55,27 @@ pub async fn execute(api: &ApiClient, run: Uuid, command: Command) -> anyhow::Re
             branch,
             path,
         } => (repository, branch, path, "blob", None, None),
+        Command::Architecture { repository } => {
+            if repository.is_some_and(|id| id.is_nil()) {
+                anyhow::bail!("repository UUID required");
+            }
+            let request = api.get_query(
+                &format!("/background/runs/{run}/architecture"),
+                &[("repository_id", repository.map(|id| id.to_string()))],
+            )?;
+            let result = api.json(request).await?;
+            let report = &result["report"];
+            let same_repository = match repository {
+                Some(id) => {
+                    report["input"]["repository_id"].as_str() == Some(id.to_string().as_str())
+                }
+                None => report.is_null(),
+            };
+            if result["run_id"].as_str() != Some(run.to_string().as_str()) || !same_repository {
+                anyhow::bail!("background architecture response identity changed");
+            }
+            return Ok(result);
+        }
     };
     if repository.is_nil() {
         anyhow::bail!("repository UUID required");
@@ -79,7 +105,7 @@ pub async fn execute(api: &ApiClient, run: Uuid, command: Command) -> anyhow::Re
 mod tests {
     use clap::Parser;
     #[test]
-    fn background_surface_has_only_source_reads() {
+    fn background_surface_remains_read_only() {
         let run = uuid::Uuid::new_v4().to_string();
         let repository = uuid::Uuid::new_v4().to_string();
         assert!(
@@ -95,6 +121,22 @@ mod tests {
                 "refs/heads/main"
             ])
             .is_ok()
+        );
+        assert!(
+            crate::Cli::try_parse_from(["cicd", "background", "--run-id", &run, "architecture"])
+                .is_ok()
+        );
+        assert!(
+            crate::Cli::try_parse_from([
+                "cicd",
+                "background",
+                "--run-id",
+                &run,
+                "architecture",
+                "--snapshot",
+                &run
+            ])
+            .is_err()
         );
         for command in ["push", "checkout", "pipeline", "merge", "write", "create"] {
             assert!(

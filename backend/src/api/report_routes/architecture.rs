@@ -54,7 +54,7 @@ fn human(identity: &VerifiedRequestIdentity) -> Result<(), ApiError> {
     Ok(())
 }
 
-async fn project_repository(db: &PgPool, project: Uuid) -> Result<Uuid, ApiError> {
+pub(crate) async fn project_repository(db: &PgPool, project: Uuid) -> Result<Uuid, ApiError> {
     sqlx::query_scalar(
         "SELECT r.id FROM projects p JOIN repository_catalog r ON r.id=p.repository_id
          WHERE p.id=$1 AND r.ready AND r.kind='hosted'",
