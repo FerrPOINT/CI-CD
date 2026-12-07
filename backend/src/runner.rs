@@ -2055,14 +2055,20 @@ async fn run_job_inner(
         return Ok(ExecutionOutcome::Held);
     }
     if let Some(remote) = &mut remote_job {
-        if let Err(error) = remote.copy_back(&workspace).await {
-            final_status = "failed";
-            error_tail = Some(format!("runner: remote artifact transfer failed: {error}"));
-        }
-        if let Err(error) = remote
-            .return_artifacts(&job_artifacts, &pipeline_artifacts)
-            .await
-        {
+        let transfer = if job.architecture_scan {
+            if exit_status.success() {
+                remote.copy_architecture_report(&workspace).await
+            } else {
+                Ok(())
+            }
+        } else {
+            let checkout = remote.copy_back(&workspace).await;
+            remote
+                .return_artifacts(&job_artifacts, &pipeline_artifacts)
+                .await
+                .and(checkout)
+        };
+        if let Err(error) = transfer {
             final_status = "failed";
             error_tail = Some(format!("runner: remote artifact transfer failed: {error}"));
         }
