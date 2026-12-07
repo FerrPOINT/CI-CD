@@ -2806,7 +2806,9 @@ pub(crate) async fn notification_stream(
             }
         }
     });
-    let connected = futures_util::stream::once(async { Ok(Event::default().comment("connected")) });
+    let connected = futures_util::stream::once(async {
+        Ok::<_, std::convert::Infallible>(Event::default().comment("connected"))
+    });
     Ok((
         [("x-accel-buffering", "no")],
         axum::response::Sse::new(connected.chain(stream))
