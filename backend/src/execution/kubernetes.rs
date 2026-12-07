@@ -536,17 +536,7 @@ impl Execution {
         if let Some(body) = body {
             request = request.json(body);
         }
-        let mut response = request.send().await?;
-        let status = response.status();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            ensure!(
-                bytes.len() + chunk.len() <= MAX_RESPONSE,
-                "API response exceeds bound"
-            );
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok((status, bytes))
+        api_response(request).await
     }
     async fn get(&self, path: &str) -> anyhow::Result<Option<Value>> {
         let (status, bytes) = self.request(Method::GET, path, None).await?;
@@ -745,36 +735,14 @@ impl Execution {
         Ok(())
     }
     async fn config_map_admission(&self, name: &str) -> anyhow::Result<Admission> {
-        ensure!(dns(name), "invalid admission ConfigMap name");
-        let path = format!(
-            "/api/v1/namespaces/{}/configmaps/{name}",
-            self.config.namespace
-        );
-        let value = self
-            .get(&path)
-            .await?
-            .context("admission ConfigMap unavailable")?;
-        ensure!(
-            value["apiVersion"] == "v1"
-                && value["kind"] == "ConfigMap"
-                && value["metadata"]["name"] == name
-                && value["metadata"]["namespace"] == self.config.namespace,
-            "admission ConfigMap identity mismatch"
-        );
-        let bytes = value["data"]["admission.json"]
-            .as_str()
-            .context("admission ConfigMap data missing")?
-            .as_bytes();
-        ensure!(bytes.len() <= 8192, "admission exceeds bound");
-        let grant: Admission = serde_json::from_slice(bytes)?;
-        validate_admission(
+        read_config_map_admission(
             &self.config,
-            &grant,
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_secs(),
-        )?;
-        Ok(grant)
+            name,
+            &self.client,
+            &self.server,
+            self.token_path.as_deref(),
+        )
+        .await
     }
     // The existing immutable intent inode serializes the two irreversible
     // outcomes: a submitted request, or a closed-before-submission receipt.
@@ -2259,6 +2227,74 @@ fn admission(config: &Config) -> anyhow::Result<Admission> {
     )?;
     Ok(admission)
 }
+/// Check the same grant as CREATE before a scan reserves a job from the queue.
+pub(crate) async fn admit_architecture_dispatch() -> anyhow::Result<()> {
+    let config = Config::from_env()?;
+    let name = std::env::var("CICD_KUBERNETES_ADMISSION_CONFIG_MAP")?;
+    let (client, server, token_path) = transport(&config)?;
+    read_config_map_admission(&config, &name, &client, &server, token_path.as_deref()).await?;
+    Ok(())
+}
+
+async fn read_config_map_admission(
+    config: &Config,
+    name: &str,
+    client: &Client,
+    server: &str,
+    token_path: Option<&Path>,
+) -> anyhow::Result<Admission> {
+    ensure!(dns(name), "invalid admission ConfigMap name");
+    let mut request = client
+        .get(format!(
+            "{server}/api/v1/namespaces/{}/configmaps/{name}",
+            config.namespace
+        ))
+        .timeout(Duration::from_secs(5));
+    if let Some(path) = token_path {
+        request = request.bearer_auth(fs::read_to_string(path)?.trim());
+    }
+    let (status, bytes) = api_response(request).await?;
+    ensure!(
+        status.is_success(),
+        "Kubernetes admission read failed ({status})"
+    );
+    let value: Value = serde_json::from_slice(&bytes)?;
+    ensure!(
+        value["apiVersion"] == "v1"
+            && value["kind"] == "ConfigMap"
+            && value["metadata"]["name"] == name
+            && value["metadata"]["namespace"] == config.namespace,
+        "admission ConfigMap identity mismatch"
+    );
+    let grant = value["data"]["admission.json"]
+        .as_str()
+        .context("admission ConfigMap data missing")?;
+    ensure!(grant.len() <= 8192, "admission exceeds bound");
+    let grant: Admission = serde_json::from_str(grant)?;
+    validate_admission(
+        config,
+        &grant,
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs(),
+    )?;
+    Ok(grant)
+}
+
+async fn api_response(request: reqwest::RequestBuilder) -> anyhow::Result<(StatusCode, Vec<u8>)> {
+    let mut response = request.send().await?;
+    let status = response.status();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(
+            bytes.len() + chunk.len() <= MAX_RESPONSE,
+            "API response exceeds bound"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok((status, bytes))
+}
+
 fn validate_admission(config: &Config, a: &Admission, now: u64) -> anyhow::Result<()> {
     ensure!(
         a.schema_version == 1

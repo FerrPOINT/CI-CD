@@ -2833,10 +2833,15 @@ async fn poll_and_dispatch_with_config(
     if !config.architecture_scans_only {
         reconcile_runtime_state_with_config(pool, config, Some(&running)).await?;
     }
-    if config.mode == RunnerMode::Kubernetes {
-        kubernetes::reconcile_terminal(pool, &running, config).await?;
-    }
+    let has_native_custody = if config.mode == RunnerMode::Kubernetes {
+        kubernetes::reconcile_terminal(pool, &running, config).await?
+    } else {
+        false
+    };
     if !crate::quiescence::accepting() {
+        return Ok(());
+    }
+    if config.architecture_scans_only && (has_native_custody || !running.lock().await.is_empty()) {
         return Ok(());
     }
     let enqueued = crate::store::enqueue_missing_ready_jobs(pool).await?;
@@ -2877,11 +2882,20 @@ async fn poll_and_dispatch_with_config(
                AND y.status = 'failed' AND NOT y.allow_failure \
            ) \
          ORDER BY q.priority DESC, q.not_before, q.queued_at, p.created_at, s.position, j.position, q.id \
-         LIMIT 16",
+         LIMIT $2",
     )
     .bind(config.architecture_scan_filter())
+    .bind(if config.architecture_scans_only { 1_i64 } else { 16_i64 })
     .fetch_all(pool)
     .await?;
+
+    if config.architecture_scans_only
+        && !candidates.is_empty()
+        && let Err(error) = crate::execution::kubernetes::admit_architecture_dispatch().await
+    {
+        tracing::debug!(%error, "architecture scans waiting for Kubernetes admission");
+        return Ok(());
+    }
 
     for candidate in candidates {
         let pool2 = pool.clone();
