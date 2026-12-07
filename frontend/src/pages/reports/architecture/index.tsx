@@ -2,8 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import { useParams, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import {
-  Disclosure, EmptyState, NamespaceLink as Link, Notice, PageHeader, TextLink,
+  Disclosure, EmptyState, NamespaceLink as Link, Notice, PageHeader, TextLink, usePlatformServices,
 } from "@pdlc/ui/ui";
+import { useApplicationAccess } from "@pdlc/ui/auth";
+import { transportViewSelection, useViewSearch } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
 import { sessionRevision } from "@/api/auth";
 import type { components } from "@/api/schema";
@@ -16,6 +18,12 @@ type ScanProgress = components["schemas"]["ScanProgress"];
 
 export default function ArchitecturePage() {
   const { t, i18n } = useTranslation();
+  const { services } = usePlatformServices();
+  const applicationAccess = useApplicationAccess();
+  const view = useViewSearch();
+  const fleetBase = applicationAccess?.permits(["fleet-control"], false)
+    ? services.find(({ key }) => key === "fleet-control")?.ui_url
+    : undefined;
   const { projectId } = useParams();
   const [params, setParams] = useSearchParams();
   const scan = params.get("scan");
@@ -98,6 +106,18 @@ export default function ArchitecturePage() {
                 dateStyle: "medium", timeStyle: "short",
               }).format(new Date(overview.receipt.published_at))}
             </p>
+            {fleetBase && (
+              <TextLink href={transportViewSelection(
+                `${fleetBase.replace(/\/+$/, "")}/background?${new URLSearchParams({
+                  configuration_id: projectId,
+                  scan_id: overview.receipt.scan_id,
+                  content_sha256: overview.receipt.content_sha256,
+                })}`,
+                view,
+              )}>
+                {label("explain")}
+              </TextLink>
+            )}
             <SnapshotExplorer key={overview.receipt.scan_id} projectId={projectId} overview={overview} />
           </section>
         ) : <EmptyState message={label("noSnapshot")} />}

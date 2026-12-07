@@ -586,6 +586,7 @@
       "noSnapshot": "No saved snapshots yet",
       "snapshot": "Architecture snapshot",
       "latest": "Latest snapshot",
+      "explain": "Explain results",
       "repository": "Repository",
       "chooseRepository": "Choose a repository",
       "configuration": "Run configuration",
