@@ -195,7 +195,10 @@ Workflow, итоговый комментарий и typed result Tracker. По 
 Задача ручной сессии проверяется существующим registered namespace reader
 Tracker (`CICD_NAMESPACE__TRACKER_*`). Ключ разрешается в scoped catalog, затем
 UUID/project/namespace/state перечитываются через namespace task context.
-Отдельный SDLC execution или его credential для этого не требуются. Весь lookup
+Отдельный SDLC execution или его credential для этого не требуются.
+Фоновый обработчик регистрации и сверки подтверждает роль Maintainer для проекта
+самого окружения и повторно проверяет её под транзакционной блокировкой.
+Весь lookup
 ограничен тремя секундами и 10000 metadata entries; известный UUID читается прямо.
 
 Для машинной сессии профиль с `requiredDeveloperChecks` закрепляется в
