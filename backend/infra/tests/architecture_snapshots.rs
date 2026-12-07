@@ -332,22 +332,23 @@ async fn request_and_pipeline_binding_commit_together() {
 #[tokio::test]
 async fn artifact_protection_follows_the_immutable_plan() {
     let (pool, project) = fixture().await;
+    let commit = "a".repeat(40);
     for (source, protected) in [("architecture_scan", true), ("repository", false)] {
         let mut tx = pool.begin().await.unwrap();
         let pipeline = cicd_infra::pipelines::trigger::insert_pipeline(
             &mut tx,
             project,
             "main",
-            Some(&"a".repeat(40)),
+            Some(&commit),
             &json!({}),
         )
         .await
         .unwrap();
         let plan = cicd_app::pipeline_plan::PipelinePlanSnapshot {
             config_source: source,
-            parser_version: "test",
+            parser_version: "forge-dsl/1.0.0",
             git_ref: "main".into(),
-            resolved_commit_sha: Some("a".repeat(40)),
+            resolved_commit_sha: Some(commit.clone()),
             config_sha256: "b".repeat(64),
             plan_sha256: "c".repeat(64),
             raw_config: String::new(),
