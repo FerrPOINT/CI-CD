@@ -1712,12 +1712,21 @@ async fn run_job_inner(
             shared_sources,
             &workspace_subdir,
         );
-        let mut cmd = remote_job
-            .as_mut()
-            .expect("Docker preparation required")
-            .job_command(&args, &envs)
-            .await
-            .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
+        let remote = remote_job.as_mut().expect("Docker preparation required");
+        let mut cmd = match remote.job_command(&args, &envs).await {
+            Ok(command) => command,
+            Err(error) => {
+                if let Err(stop_error) = remote.stop_execution().await {
+                    tracing::warn!(
+                        %job_id,
+                        %stop_error,
+                        "Docker preparation failure left unresolved execution custody"
+                    );
+                    return Ok(ExecutionOutcome::Held);
+                }
+                return Err(ApiError::internal(sqlx::Error::Io(error)));
+            }
+        };
         cmd.current_dir(&workspace)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
