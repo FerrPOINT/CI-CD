@@ -1,5 +1,7 @@
 //! PostgreSQL projections for project summaries and JUnit outcomes.
 
+pub mod architecture;
+
 use chrono::{DateTime, Utc};
 use cicd_app::test_reports::JunitSuite;
 use serde::Serialize;

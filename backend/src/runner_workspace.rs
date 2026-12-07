@@ -402,6 +402,47 @@ impl OwnedWorkspace {
             .await
     }
 
+    /// Fetch only the object for a trusted scanner. No repository files enter the workspace.
+    pub async fn fetch_source_objects(&self, repository: &str, commit_sha: &str) -> anyhow::Result<()> {
+        self.verify_owner()?;
+        ensure!(
+            matches!(commit_sha.len(), 40 | 64)
+                && commit_sha.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+            "source snapshot requires a full commit SHA"
+        );
+        self.fetch_pinned(repository, commit_sha, &[]).await?;
+        let mut object = self.git(&self.checkout);
+        object.args(["cat-file", "-t", commit_sha]);
+        ensure!(
+            String::from_utf8_lossy(&run_git(object, "source snapshot object verification failed").await?)
+                .trim() == "commit",
+            "source snapshot object is not a commit"
+        );
+        self.verify_owner()?;
+        Ok(())
+    }
+
+    async fn fetch_pinned(
+        &self,
+        repository: &str,
+        pin: &str,
+        headers: &[String],
+    ) -> anyhow::Result<()> {
+        fs::create_dir(&self.checkout)?;
+        let mut init = self.git(&self.checkout);
+        let format = if pin.len() == 64 { "sha256" } else { "sha1" };
+        init.args(["init", "--quiet"]).arg(format!("--object-format={format}"));
+        run_git(init, "source snapshot init failed").await?;
+        let mut remote = self.git(&self.checkout);
+        remote.args(["remote", "add", "--", "origin", repository]);
+        run_git(remote, "source snapshot remote failed").await?;
+        let mut fetch = self.git(&self.checkout);
+        self.hosted_checkout_config(&mut fetch, repository, headers);
+        fetch.args(["fetch", "--quiet", "--depth=1", "--no-tags", "origin", pin]);
+        run_git(fetch, "source snapshot fetch failed; workspace retained for reconciliation").await?;
+        Ok(())
+    }
+
     pub async fn checkout_hosted(
         &self,
         repository: &str,
@@ -431,21 +472,7 @@ impl OwnedWorkspace {
         }
         if snapshot {
             let pin = commit_sha.context("source snapshot requires an exact commit")?;
-            fs::create_dir(&self.checkout)?;
-            let mut init = self.git(&self.checkout);
-            init.args(["init", "--quiet"]);
-            run_git(init, "source snapshot init failed").await?;
-            let mut remote = self.git(&self.checkout);
-            remote.args(["remote", "add", "--", "origin", repository]);
-            run_git(remote, "source snapshot remote failed").await?;
-            let mut fetch = self.git(&self.checkout);
-            self.hosted_checkout_config(&mut fetch, repository, headers);
-            fetch.args(["fetch", "--quiet", "--depth=1", "--no-tags", "origin", pin]);
-            run_git(
-                fetch,
-                "source snapshot fetch failed; workspace retained for reconciliation",
-            )
-            .await?;
+            self.fetch_pinned(repository, pin, headers).await?;
         } else {
             let mut clone = self.git(&self.directory);
             self.hosted_checkout_config(&mut clone, repository, headers);
@@ -774,6 +801,20 @@ mod tests {
         assert_eq!(String::from_utf8(count.stdout).unwrap().trim(), "1");
         acknowledge_fixture(&snapshot);
         snapshot.cleanup_after_ack().await.unwrap();
+        let scan = workspace(&root);
+        scan.fetch_source_objects(repository.to_str().unwrap(), &pin)
+            .await
+            .unwrap();
+        assert!(!scan.checkout().join("tracked.txt").exists());
+        let old_blob = std::process::Command::new("git")
+            .args(["show", &format!("{pin}:tracked.txt")])
+            .current_dir(scan.checkout())
+            .output()
+            .unwrap();
+        assert!(old_blob.status.success());
+        assert_eq!(old_blob.stdout, b"first");
+        acknowledge_fixture(&scan);
+        scan.cleanup_after_ack().await.unwrap();
         let invalid = workspace(&root);
         assert!(
             invalid

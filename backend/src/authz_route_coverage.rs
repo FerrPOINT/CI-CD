@@ -48,6 +48,11 @@ fn namespace_owner_and_reader_routes_never_grant_human_roles() {
         ),
         (
             "GET",
+            "/api/v1/background/runs/{run}/architecture",
+            RouteAccess::System,
+        ),
+        (
+            "GET",
             "/api/v2/spaces/018f3c59-38f6-7c2a-bc55-081eb78cbf17/018f3c59-38f6-7c2a-bc55-081eb78cbf18/task-evidence/018f3c59-38f6-7c2a-bc55-081eb78cbf17/018f3c59-38f6-7c2a-bc55-081eb78cbf18",
             RouteAccess::NamespaceReader,
         ),

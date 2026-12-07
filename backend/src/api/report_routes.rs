@@ -1,5 +1,7 @@
 //! HTTP entry points for project summaries and job test reports.
 
+pub(crate) mod architecture;
+
 use std::sync::Arc;
 
 use axum::{

@@ -1,3 +1,4 @@
+pub(crate) mod architecture_reports;
 pub(crate) mod delivery_config;
 pub mod helm;
 pub(crate) mod job_control;

@@ -107,7 +107,7 @@ describe('PipelinesPage', () => {
     await waitFor(() => expect(mocks.listPipelines.mock.lastCall?.slice(0, 3)).toEqual(['project-2', 20, 0]))
   })
 
-  it('opens a newly triggered pipeline instead of leaving the user in the list', () => {
+  it('opens a newly triggered pipeline instead of leaving the user in the list', async () => {
     mocks.listPipelines.mockResolvedValue({ items: [], total: 0 })
     mocks.trigger.mockImplementation(
       (_gitRef: string, callbacks: { onSuccess: (value: unknown) => void }) =>
@@ -115,7 +115,9 @@ describe('PipelinesPage', () => {
     )
     setup()
 
-    fireEvent.click(screen.getByRole('button', { name: 'pipelines.run' }))
+    const run = screen.getByRole('button', { name: 'pipelines.run' })
+    await waitFor(() => expect(run).toBeEnabled())
+    fireEvent.click(run)
     const form = screen.getByRole('form', { name: 'pipelines.run' })
     expect(within(form).getByLabelText('pipelines.gitRef')).toHaveValue('main')
     fireEvent.change(within(form).getByLabelText('pipelines.gitRef'), {

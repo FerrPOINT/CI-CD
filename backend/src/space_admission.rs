@@ -74,8 +74,8 @@ pub(crate) async fn repository(
     Ok(proof)
 }
 
-async fn repository_projection(
-    pool: &PgPool,
+async fn repository_projection<'e>(
+    connection: impl sqlx::PgExecutor<'e>,
     storage: &str,
 ) -> Result<(SpaceRef, i64, String), ApiError> {
     let row: Option<(uuid::Uuid, uuid::Uuid, i64, String)> = sqlx::query_as(
@@ -84,7 +84,7 @@ async fn repository_projection(
          WHERE r.storage_name=$1",
     )
     .bind(storage)
-    .fetch_optional(pool)
+    .fetch_optional(connection)
     .await
     .map_err(ApiError::internal)?;
     let (registry_instance_id, space_id, revision, state) = row.ok_or_else(ApiError::forbidden)?;
@@ -144,14 +144,68 @@ pub(crate) async fn saved_repository(
         return Ok(None);
     }
     let owner = owner.ok_or_else(ApiError::forbidden)?;
-    let (space, revision, state) = repository_projection(pool, storage).await?;
+    let projections = [repository_projection(pool, storage).await?];
+    let proof = confirmed_saved_repositories(&projections, owner, true).await?;
+    Ok(Some(RepositoryWrite::confirmed(
+        proof,
+        storage.to_owned(),
+        actor,
+        min_role,
+    )))
+}
+
+pub(crate) async fn architecture_owner_read<'e>(
+    connection: impl sqlx::PgExecutor<'e>,
+    mut repositories: Vec<uuid::Uuid>,
+    owner: &pdlc_auth_core::application_access::VerifiedApplicationAccess,
+    write: bool,
+) -> Result<ConfirmedSpaceRead, ApiError> {
+    repositories.sort_unstable();
+    repositories.dedup();
+    let rows = sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, i64, String)>(
+        "SELECT c.registry_instance_id,c.space_id,c.revision,c.state
+         FROM repository_catalog r JOIN forge_space_catalog c ON c.group_id=r.group_id
+         WHERE r.id=ANY($1) AND r.ready AND r.kind='hosted'",
+    )
+    .bind(&repositories)
+    .fetch_all(connection)
+    .await
+    .map_err(ApiError::internal)?;
+    if rows.is_empty() || rows.len() != repositories.len() {
+        return Err(ApiError::forbidden());
+    }
+    let projections = rows
+        .into_iter()
+        .map(|(registry_instance_id, space_id, revision, state)| {
+            (
+                SpaceRef {
+                    registry_instance_id,
+                    space_id,
+                },
+                revision,
+                state,
+            )
+        })
+        .collect::<Vec<_>>();
+    confirmed_saved_repositories(&projections, owner, write).await
+}
+
+async fn confirmed_saved_repositories(
+    repositories: &[(SpaceRef, i64, String)],
+    owner: &pdlc_auth_core::application_access::VerifiedApplicationAccess,
+    write: bool,
+) -> Result<ConfirmedSpaceRead, ApiError> {
+    let spaces = repositories
+        .iter()
+        .map(|(space, ..)| space.clone())
+        .collect::<Vec<_>>();
     let proof = client()
         .await?
         .confirm_owner_many_read(
             &crate::central_auth::BRIDGE,
             owner,
             "ci-cd",
-            std::slice::from_ref(&space),
+            &spaces,
         )
         .await
         .map_err(ApiError::from)?;
@@ -159,21 +213,18 @@ pub(crate) async fn saved_repository(
         issuer: owner.decision.issuer.clone(),
         subject: owner.decision.subject.clone(),
     };
-    validate_repository_proof(
-        &proof,
-        &identity,
-        Some(owner.decision.expires_at.unix_timestamp()),
-        &space,
-        revision,
-        &state,
-        true,
-    )?;
-    Ok(Some(RepositoryWrite::confirmed(
-        proof,
-        storage.to_owned(),
-        actor,
-        min_role,
-    )))
+    for (space, revision, state) in repositories {
+        validate_repository_proof(
+            &proof,
+            &identity,
+            Some(owner.decision.expires_at.unix_timestamp()),
+            space,
+            *revision,
+            state,
+            write,
+        )?;
+    }
+    Ok(proof)
 }
 
 /// Private proof used only by catalog reads. Empty selected policy is an empty
@@ -427,6 +478,9 @@ pub(crate) fn repository_read_route(method: &axum::http::Method, route: &str) ->
         && matches!(
             route,
             "/api/v1/projects/{project_id}/development-workspaces"
+                | "/api/v1/projects/{project_id}/reports/architecture"
+                | "/api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}"
+                | "/api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}/repositories/{repository_id}"
                 | "/api/v1/projects/{project_id}/development-workspace-profiles"
                 | "/api/v1/development-workspaces/{workspace_id}"
                 | "/api/v1/development-workspaces/{workspace_id}/operations"

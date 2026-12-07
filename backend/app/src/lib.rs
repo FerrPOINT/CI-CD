@@ -4,6 +4,7 @@
 //! the single source of coarse role truth; project-scoped resources are further
 //! checked against `project_memberships` by the API middleware.
 
+pub mod architecture_reports;
 pub mod auth;
 pub mod native_owner;
 pub mod pipeline_plan;
@@ -603,6 +604,7 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
         GET,
         "/api/v1/background/runs/{run}/repositories/{repository}/blob",
     ),
+    system(GET, "/api/v1/background/runs/{run}/architecture"),
     system(
         POST,
         "/api/v1/projects/{project_id}/pipelines/{pipeline_id}/credential-renewals",
@@ -1048,6 +1050,36 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     work(
         GET,
         "/api/v1/projects/{project_id}/reports/summary",
+        Action::Read,
+        Role::Viewer,
+    ),
+    work(
+        GET,
+        "/api/v1/projects/{project_id}/reports/architecture",
+        Action::Read,
+        Role::Viewer,
+    ),
+    work(
+        GET,
+        "/api/v1/projects/{project_id}/reports/architecture/configurations",
+        Action::Read,
+        Role::Viewer,
+    ),
+    work(
+        POST,
+        "/api/v1/projects/{project_id}/reports/architecture/scans",
+        Action::Write,
+        Role::Developer,
+    ),
+    work(
+        GET,
+        "/api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}",
+        Action::Read,
+        Role::Viewer,
+    ),
+    work(
+        GET,
+        "/api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}/repositories/{repository_id}",
         Action::Read,
         Role::Viewer,
     ),
