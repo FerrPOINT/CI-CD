@@ -210,6 +210,10 @@ pub fn routes() -> Router<Arc<AppState>> {
             get(crate::api::report_routes::architecture::read_snapshot),
         )
         .route(
+            "/api/v1/projects/{project_id}/reports/architecture/configurations",
+            get(crate::api::report_routes::architecture::configuration_choices),
+        )
+        .route(
             "/api/v1/projects/{project_id}/reports/architecture/scans",
             post(crate::api::report_routes::architecture::start_scan),
         )

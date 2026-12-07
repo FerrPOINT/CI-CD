@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { useParams, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import {
@@ -26,6 +27,7 @@ export default function ArchitecturePage() {
     : undefined;
   const { projectId } = useParams();
   const [params, setParams] = useSearchParams();
+  const [scanFormOpened, setScanFormOpened] = useState(false);
   const scan = params.get("scan");
   const revision = sessionRevision();
   const path = `/projects/${projectId}/reports/architecture`;
@@ -66,20 +68,19 @@ export default function ArchitecturePage() {
                 <Link to={{ search: latest.toString() }}>{label("latest")}</Link>
               </TextLink>
             )}
-            <TextLink asChild>
-              <Link to={`/delivery-configs/${projectId}/reports`}>{t("reports.title")}</Link>
-            </TextLink>
           </>
         }
       />
-      <Disclosure summary={label("configureScan")}>
-        <ScanForm projectId={projectId} onAccepted={(id) => {
+      <Disclosure summary={label("configureScan")} onToggle={(event) => {
+        if (event.currentTarget.open) setScanFormOpened(true);
+      }}>
+        {scanFormOpened && <ScanForm key={projectId} projectId={projectId} onAccepted={(id) => {
           setParams((current) => {
             const next = new URLSearchParams(current);
             next.set("scan", id);
             return next;
           });
-        }} />
+        }} />}
       </Disclosure>
       {scan && (
         <QueryState

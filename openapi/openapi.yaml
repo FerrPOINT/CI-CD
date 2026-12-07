@@ -4514,6 +4514,54 @@ paths:
           description: ''
         '404':
           description: ''
+  /api/v1/projects/{project_id}/reports/architecture/configurations:
+    get:
+      tags:
+      - reports
+      operationId: configuration_choices
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: repository_id
+        in: query
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          maximum: 101
+          minimum: 1
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigurationChoices'
+        '403':
+          description: ''
   /api/v1/projects/{project_id}/reports/architecture/scans:
     post:
       tags:
@@ -8457,6 +8505,30 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/DeliveryConfig'
+        total:
+          type: integer
+          format: int64
+    ConfigurationChoice:
+      type: object
+      required:
+      - id
+      - name
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+    ConfigurationChoices:
+      type: object
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConfigurationChoice'
         total:
           type: integer
           format: int64

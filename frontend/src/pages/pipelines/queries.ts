@@ -1,9 +1,17 @@
 import { transportViewSelection } from "@pdlc/ui/lib";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import { api } from "@/api/client";
 import { invalidateExecutionViews, pipelineListKey } from "@/api/execution-cache";
-import type { Pipeline, PipelineDetail, ResourcePage } from "@/api/types";
+import type { Pipeline, PipelineDetail, Project, ResourcePage } from "@/api/types";
+
+export function usePipelineProject(projectId: string | undefined) {
+  return useQuery({
+    queryKey: ["pipeline-project", projectId],
+    enabled: Boolean(projectId),
+    queryFn: ({ signal }) => api<Project>(`/projects/${encodeURIComponent(projectId!)}`, { signal }),
+  });
+}
 
 export function projectPipelinesKey(projectId: string | undefined) {
   return [...pipelineListKey, projectId ?? ""] as const;

@@ -5,10 +5,8 @@ import { transportViewSelection, useSessionCommand, useViewSearch } from "@pdlc/
 import { Button, Input, Notice, SearchableSelect, Select } from "@pdlc/ui/ui";
 import { useAuth } from "@/shared/auth/auth-provider";
 import { ApiError, api } from "@/api/client";
-import { listConfigurations, useConfiguration } from "@/api/delivery-configurations";
 import { useRepositoryRefs } from "@/api/hooks";
 import type { components } from "@/api/schema";
-import { useNamespaceRef } from "@/widgets/namespace-context";
 
 type Repository = components["schemas"]["CatalogRepository"];
 type ScanSource = { project_id: string; commit: string };
@@ -24,8 +22,6 @@ export function ScanForm({ projectId, onAccepted }: {
 }) {
   const { t } = useTranslation();
   const { session } = useAuth();
-  const { ref } = useNamespaceRef();
-  const configuration = useConfiguration(projectId, ref);
   const journal = useSessionCommand<Command>(`forge:architecture:${session?.subject}:${projectId}`);
   const [sources, setSources] = useState<Source[]>([]);
   const [draft, setDraft] = useState<Repository>();
@@ -116,7 +112,7 @@ export function ScanForm({ projectId, onAccepted }: {
             <SourceFields
               key={draft.id}
               repository={draft}
-              defaultConfiguration={configuration.data?.repository_id === draft.id ? projectId : ""}
+              projectId={projectId}
               onAdd={(source) => {
                 setSources((current) => [...current, source]);
                 setDraft(undefined);
@@ -146,22 +142,31 @@ export function ScanForm({ projectId, onAccepted }: {
   );
 }
 
-function SourceFields({ repository, defaultConfiguration, onAdd }: {
+function SourceFields({ repository, projectId, onAdd }: {
   repository: Repository;
-  defaultConfiguration: string;
+  projectId: string;
   onAdd: (source: Source) => void;
 }) {
   const { t } = useTranslation();
-  const [configuration, setConfiguration] = useState(defaultConfiguration);
+  const [configuration, setConfiguration] = useState("");
   const [commit, setCommit] = useState("");
   const [offset, setOffset] = useState(0);
   const [search, setSearch] = useState("");
   const inputId = useId();
-  const view = useViewSearch();
   const choices = useQuery({
-    queryKey: ["architecture-configurations", repository.id, view, offset, search],
-    queryFn: ({ signal }) => listConfigurations(repository.id, pageSize, offset, search, view, signal),
-    enabled: !defaultConfiguration,
+    queryKey: ["architecture-configurations", projectId, repository.id, offset, search],
+    queryFn: ({ signal }) => {
+      const query = new URLSearchParams({
+        repository_id: repository.id,
+        limit: String(pageSize),
+        offset: String(offset),
+        q: search,
+      });
+      return api<components["schemas"]["ConfigurationChoices"]>(
+        `/projects/${projectId}/reports/architecture/configurations?${query}`,
+        { signal },
+      );
+    },
     retry: false,
   });
   const branches = useRepositoryRefs(repository.public_name, { limit: 50, kind: "branch" });
@@ -169,26 +174,24 @@ function SourceFields({ repository, defaultConfiguration, onAdd }: {
 
   return (
     <div className="space-y-2 border-l border-border pl-3">
-      {!defaultConfiguration && (
-        <SearchableSelect
-          label={label("configuration")}
-          placeholder={label("configuration")}
-          value={configuration}
-          allowEmpty={false}
-          disabled={choices.isError}
-          options={(choices.data?.items ?? []).map(({ id, name }) => ({ value: id, label: name }))}
-          search={search}
-          onSearch={(value) => {
-            setSearch(value);
-            setOffset(0);
-          }}
-          total={choices.data?.total ?? 0}
-          offset={offset}
-          pageSize={pageSize}
-          onPage={setOffset}
-          onChange={setConfiguration}
-        />
-      )}
+      <SearchableSelect
+        label={label("configuration")}
+        placeholder={label("configuration")}
+        value={configuration}
+        allowEmpty={false}
+        disabled={choices.isError}
+        options={(choices.data?.items ?? []).map(({ id, name }) => ({ value: id, label: name }))}
+        search={search}
+        onSearch={(value) => {
+          setSearch(value);
+          setOffset(0);
+        }}
+        total={choices.data?.total ?? 0}
+        offset={offset}
+        pageSize={pageSize}
+        onPage={setOffset}
+        onChange={setConfiguration}
+      />
       {choices.isError && <p role="alert">{label("loadFailed")}</p>}
       <Select
         aria-label={label("branch")}

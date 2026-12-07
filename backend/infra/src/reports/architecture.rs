@@ -34,6 +34,54 @@ pub struct SnapshotReceipt {
     pub published_at: DateTime<Utc>,
 }
 
+#[derive(FromRow, Serialize, utoipa::ToSchema)]
+pub struct ConfigurationChoice {
+    pub id: Uuid,
+    pub name: String,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct ConfigurationChoices {
+    pub items: Vec<ConfigurationChoice>,
+    pub total: i64,
+}
+
+pub async fn configuration_choices(
+    pool: &PgPool,
+    repository: Uuid,
+    bound_project: Option<Uuid>,
+    search: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<ConfigurationChoices, sqlx::Error> {
+    let mut tx = crate::read_snapshot(pool).await?;
+    let total = sqlx::query_scalar(
+        "SELECT count(*) FROM projects
+         WHERE repository_id=$1 AND ($2::uuid IS NULL OR id=$2)
+           AND strpos(lower(name), lower($3)) > 0",
+    )
+    .bind(repository)
+    .bind(bound_project)
+    .bind(search)
+    .fetch_one(&mut *tx)
+    .await?;
+    let items = sqlx::query_as(
+        "SELECT id, name FROM projects
+         WHERE repository_id=$1 AND ($2::uuid IS NULL OR id=$2)
+           AND strpos(lower(name), lower($3)) > 0
+         ORDER BY lower(name), id LIMIT $4 OFFSET $5",
+    )
+    .bind(repository)
+    .bind(bound_project)
+    .bind(search)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(ConfigurationChoices { items, total })
+}
+
 pub struct SnapshotSelection {
     pub receipt: SnapshotReceipt,
     pub inputs: Vec<ScanInput>,

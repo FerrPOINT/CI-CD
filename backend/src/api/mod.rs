@@ -202,6 +202,7 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::platform::list_notification_events, crate::platform::notification_stream,
         crate::api::report_routes::project_report, crate::api::audit_routes::list_audit_log,
         crate::api::report_routes::architecture::read_snapshot,
+        crate::api::report_routes::architecture::configuration_choices,
         crate::api::report_routes::architecture::read_repository_report,
         crate::api::report_routes::architecture::start_scan,
         crate::api::report_routes::architecture::scan_progress,

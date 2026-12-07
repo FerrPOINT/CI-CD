@@ -36,7 +36,7 @@ export function ConfigurationContext({
   const canAdmin = useApplicationAccess()?.permits([], true) === true;
   const projectId = configurationId ?? routeId;
   const { ref, malformed } = useNamespaceRef();
-  const config = useConfiguration(projectId, ref);
+  const config = useConfiguration(canAdmin ? projectId : undefined, ref);
   const repository = useQuery({
     queryKey: [
       "catalog-repository",
@@ -62,12 +62,12 @@ export function ConfigurationContext({
     return <ErrorState message="Конфигурация принадлежит другому проекту." />;
   if (config.isError || repository.isError)
     return <ErrorState message="Конфигурация недоступна." />;
-  if (config.isPending || (config.data.repository_id && repository.isPending))
+  if (canAdmin && (config.isPending || (config.data.repository_id && repository.isPending)))
     return <LoadingState message="Загружаем конфигурацию…" />;
   const space = project.data ? workspaceLocation(project.data) : null;
   return (
     <div className="space-y-4">
-      <nav
+      {config.data && <nav
         aria-label="Контекст CI-конфигурации"
         className="flex flex-wrap items-center gap-2 text-sm"
       >
@@ -107,7 +107,7 @@ export function ConfigurationContext({
           </TextLink>
         )}
         <span>CI: {config.data.name}</span>
-      </nav>
+      </nav>}
       {showSettings && (
         <SectionNavigation aria-label="Разделы CI-конфигурации">
           {[
@@ -138,7 +138,7 @@ export function ConfigurationContext({
                   key={section}
                   to={withNamespaceLocation(
                     `/delivery-configs/${projectId}/${section}`,
-                    namespace,
+                    namespace ?? ref,
                   )}
                 >
                   {label}

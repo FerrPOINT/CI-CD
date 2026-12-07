@@ -7,7 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use cicd_app::architecture_reports::{ScanInput, normalize_inputs};
-use cicd_infra::reports::architecture as snapshots;
+use cicd_infra::reports::architecture::{self as snapshots, ConfigurationChoices};
 use pdlc_auth_core::service_bridge::ConfirmedSpaceRead;
 use pdlc_shared::space_access::ProjectRef;
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
-    api::{ApiError, AppState, pool},
+    api::{ApiError, AppState, dto::ResourceListParams, pool},
     execution::pipeline_trigger::{architecture as execution, resolve_commit_sha},
     git_host::GitDeadline,
     request_identity::VerifiedRequestIdentity,
@@ -32,6 +32,11 @@ pub(crate) struct ScanRequest {
 struct ArchitectureScanSource {
     project_id: Uuid,
     commit: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ConfigurationQuery {
+    repository_id: Uuid,
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -113,6 +118,42 @@ async fn snapshot_access(
         }
     }
     Ok(scope)
+}
+
+#[utoipa::path(get, path="/api/v1/projects/{project_id}/reports/architecture/configurations", tag="reports",
+    params(("project_id"=Uuid, Path), ("repository_id"=Uuid, Query),
+        ("limit"=Option<i64>, Query, minimum=1, maximum=101),
+        ("offset"=Option<i64>, Query, minimum=0), ("q"=Option<String>, Query, max_length=200)),
+    responses((status=200, body=ConfigurationChoices), (status=403)))]
+pub(crate) async fn configuration_choices(
+    State(state): State<Arc<AppState>>,
+    Extension(identity): Extension<VerifiedRequestIdentity>,
+    Path(project): Path<Uuid>,
+    Query(query): Query<ConfigurationQuery>,
+    Query(page): Query<ResourceListParams>,
+) -> Result<Response, ApiError> {
+    let (limit, offset, search) = page.bounds()?;
+    human(&identity)?;
+    let db = pool(&state)?;
+    let anchor = project_repository(db, project).await?;
+    let (_, mut scope) = repository_read(db, anchor, &identity, false).await?;
+    if query.repository_id != anchor {
+        let (_, proof) = repository_read(db, query.repository_id, &identity, false).await?;
+        if proof.monotonic_deadline() < scope.monotonic_deadline() {
+            scope = proof;
+        }
+    }
+    let page = snapshots::configuration_choices(
+        db,
+        query.repository_id,
+        identity.claims.token_project_id,
+        search,
+        limit,
+        offset,
+    )
+    .await
+    .map_err(ApiError::internal)?;
+    crate::space_admission::read_response(scope, Json(page).into_response())
 }
 
 #[utoipa::path(post, path="/api/v1/projects/{project_id}/reports/architecture/scans", tag="reports",

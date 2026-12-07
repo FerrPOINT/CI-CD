@@ -1646,6 +1646,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/reports/architecture/configurations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["configuration_choices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/reports/architecture/scans": {
         parameters: {
             query?: never;
@@ -3054,6 +3070,16 @@ export interface components {
         };
         ConfigPage: {
             items: components["schemas"]["DeliveryConfig"][];
+            /** Format: int64 */
+            total: number;
+        };
+        ConfigurationChoice: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+        };
+        ConfigurationChoices: {
+            items: components["schemas"]["ConfigurationChoice"][];
             /** Format: int64 */
             total: number;
         };
@@ -9671,6 +9697,38 @@ export interface operations {
                 content?: never;
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    configuration_choices: {
+        parameters: {
+            query: {
+                repository_id: string;
+                limit?: number;
+                offset?: number;
+                q?: string;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigurationChoices"];
+                };
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -1825,8 +1825,12 @@ GET списков раннеров, секретов, артефактов, о�
 | GET | `/projects/{project_id}/reports/summary` | Агрегаты: total/successful/failed, success_rate, avg_duration |
 | POST | `/projects/{project_id}/reports/architecture/scans` | Поставить ручное сканирование в очередь |
 | GET | `/projects/{project_id}/reports/architecture` | Получить дату и входы последнего успешного снимка или снимка по `scan_id` |
+| GET | `/projects/{project_id}/reports/architecture/configurations` | Получить идентификаторы и названия конфигураций выбранного `repository_id` |
 | GET | `/projects/{project_id}/reports/architecture/scans/{scan_id}` | Прочитать ход ручного сканирования |
 | GET | `/projects/{project_id}/reports/architecture/scans/{scan_id}/repositories/{repository_id}` | Прочитать отчёт одного входного репозитория в сохранённом снимке |
+
+Список конфигураций поддерживает `limit`, `offset` и поиск по названию через
+`q`. Forge проверяет доступ к проекту отчёта и выбранному репозиторию.
 
 Тело ручного запроса содержит `sources` c парами `project_id` конфигурации
 репозитория и полным `commit`. Заголовок `Idempotency-Key` содержит UUID.
