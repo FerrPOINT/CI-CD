@@ -1070,6 +1070,12 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
         Action::Read,
         Role::Viewer,
     ),
+    work(
+        GET,
+        "/api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}/repositories/{repository_id}",
+        Action::Read,
+        Role::Viewer,
+    ),
     work(GET, "/api/v1/repositories", Action::Read, Role::Viewer),
     administration(POST, "/api/v1/repositories", Action::Write, Role::Developer),
     administration(

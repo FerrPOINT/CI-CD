@@ -157,18 +157,27 @@ async fn concurrent_replay_and_late_completions_preserve_the_latest_success() {
 
     let latest = store::select(&pool, project, None).await.unwrap().unwrap();
     assert_eq!(latest.receipt.scan_id, newest.id);
-    assert_eq!(latest.inputs, [second]);
+    assert_eq!(latest.inputs, [second.clone()]);
+    let older = store::select(&pool, project, Some(a.id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        store::snapshot_body(&pool, project, &latest)
+        store::snapshot_report(&pool, project, &older, first.repository_id)
             .await
             .unwrap()
+            .unwrap()["input"],
+        serde_json::to_value(&first).unwrap()
+    );
+    assert!(
+        store::snapshot_report(&pool, project, &latest, first.repository_id)
+            .await
             .unwrap()
-            .len(),
-        1
+            .is_none()
     );
     let other_project = Uuid::new_v4();
     assert!(
-        store::snapshot_body(&pool, other_project, &latest)
+        store::snapshot_report(&pool, other_project, &latest, second.repository_id)
             .await
             .unwrap()
             .is_none()

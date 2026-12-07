@@ -1,14 +1,15 @@
-import { useMemo, useState } from "react";
-import { useQueries } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { withNamespaceLocation } from "@pdlc/ui/lib";
 import {
-  Badge, Disclosure, NamespaceLink as Link, Notice, Select, TextLink,
+  Badge, Button, Disclosure, NamespaceLink as Link, Select, TextLink,
 } from "@pdlc/ui/ui";
-import { api } from "@/api/client";
+import { ApiError, api } from "@/api/client";
 import { sessionRevision } from "@/api/auth";
 import type { components } from "@/api/schema";
-import { groupFiles, sourceName, type ScanReport, type SourceFile } from "./report";
+import { QueryState } from "@/shared/ui/query-state";
+import { groupFiles, reportVersion, sourceName, type ScanReport, type SourceFile } from "./report";
 
 type CatalogRepository = components["schemas"]["CatalogRepository"];
 
@@ -21,43 +22,67 @@ function sourcePath(repository: CatalogRepository, commit: string, file: string,
   );
 }
 
-export function SnapshotExplorer({ reports }: { reports: ScanReport[] }) {
+export function SnapshotExplorer({ projectId, overview }: {
+  projectId: string;
+  overview: components["schemas"]["Snapshot"];
+}) {
   const { t } = useTranslation();
-  const [selected, setSelected] = useState(reports[0]?.input.repository_id ?? "");
+  const [selected, setSelected] = useState("");
   const revision = sessionRevision();
+  const cache = useQueryClient();
+  const scan = overview.receipt.scan_id;
   const repositories = useQueries({
-    queries: reports.map(({ input }) => ({
-      queryKey: ["architecture-repository", revision, input.repository_id],
+    queries: overview.inputs.map(({ repository_id }) => ({
+      queryKey: ["architecture-repository", revision, repository_id],
       queryFn: ({ signal }: { signal: AbortSignal }) =>
-        api<CatalogRepository>(`/catalog/repositories/${input.repository_id}`, { signal }),
+        api<CatalogRepository>(`/catalog/repositories/${repository_id}`, { signal }),
       retry: false,
     })),
   });
-  const position = reports.findIndex(({ input }) => input.repository_id === selected);
-  const report = reports[position];
-  if (reports.length === 0 || !report) return null;
-  const repository = repositories[position];
+  const repository = repositories[overview.inputs.findIndex(({ repository_id }) => repository_id === selected)];
+  const report = useQuery({
+    queryKey: ["architecture-report", revision, projectId, scan, selected],
+    queryFn: async ({ signal }) => reportVersion(await api<unknown>(
+      `/projects/${projectId}/reports/architecture/scans/${scan}/repositories/${selected}`,
+      { signal },
+    )),
+    enabled: Boolean(repository?.data) && !repository?.isError,
+    retry: false,
+    gcTime: 0,
+  });
+  useEffect(() => {
+    if (report.error instanceof ApiError && report.error.status === 403) {
+      void cache.invalidateQueries({ queryKey: ["architecture-snapshot", revision, projectId] });
+    }
+  }, [report.error, cache, revision, projectId]);
 
   return (
     <div className="space-y-4">
-      {reports.length > 1 && (
-        <Select
-          aria-label={t("reports.architecture.repository")}
-          className="max-w-sm"
-          value={selected}
-          onValueChange={setSelected}
-          options={reports.map(({ input }, index) => ({
-            value: input.repository_id,
-            label: repositories[index].data?.public_name ?? input.repository_id,
-          }))}
-        />
-      )}
-      {repository.isError ? (
-        <Notice tone="danger" appearance="inline" role="alert">
-          {t("reports.architecture.loadFailed")}
-        </Notice>
-      ) : repository.data && (
-        <RepositoryReport key={selected} report={report} repository={repository.data} />
+      <ul className="space-y-1">
+        {overview.inputs.map(({ repository_id, commit }, index) => (
+          <li key={repository_id} className="flex flex-wrap items-center gap-2 text-sm">
+            <Button type="button" variant="link" aria-pressed={selected === repository_id}
+              onClick={() => setSelected(repository_id)}>
+              {repositories[index].data?.public_name ?? repository_id}
+            </Button>
+            <code className="break-all">{commit}</code>
+          </li>
+        ))}
+      </ul>
+      {repository && (
+        <QueryState
+          data={!repository.error && !report.error && repository.data && report.data
+            ? { repository: repository.data, report: report.data } : undefined}
+          isLoading={repository.isLoading || report.isLoading}
+          error={repository.error ?? report.error}
+          errorMessage={t("reports.architecture.loadFailed")}
+          onRetry={() => {
+            if (repository.isError) void repository.refetch();
+            else void report.refetch();
+          }}
+        >
+          {(entry) => <RepositoryReport key={selected} {...entry} />}
+        </QueryState>
       )}
     </div>
   );

@@ -369,20 +369,24 @@ pub async fn select(
     Ok(selection)
 }
 
-pub async fn snapshot_body(
+pub async fn snapshot_report(
     pool: &PgPool,
     project: Uuid,
     selection: &SnapshotSelection,
-) -> Result<Option<Vec<Value>>, sqlx::Error> {
-    let reports = sqlx::query_scalar::<_, Json<Vec<Value>>>(
-        "SELECT s.reports
+    repository: Uuid,
+) -> Result<Option<Value>, sqlx::Error> {
+    let report = sqlx::query_scalar::<_, Json<Value>>(
+        "SELECT report.value
          FROM architecture_scans r JOIN architecture_snapshots s ON s.scan_id=r.id
-         WHERE r.project_id=$1 AND s.scan_id=$2 AND s.content_sha256=$3",
+         CROSS JOIN LATERAL jsonb_array_elements(s.reports) AS report(value)
+         WHERE r.project_id=$1 AND s.scan_id=$2 AND s.content_sha256=$3
+           AND report.value #>> '{input,repository_id}' = $4::uuid::text",
     )
     .bind(project)
     .bind(selection.receipt.scan_id)
     .bind(&selection.receipt.content_sha256)
+    .bind(repository)
     .fetch_optional(pool)
     .await?;
-    Ok(reports.map(|Json(body)| body))
+    Ok(report.map(|Json(body)| body))
 }

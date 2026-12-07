@@ -1824,8 +1824,9 @@ GET списков раннеров, секретов, артефактов, о�
 |---|---|---|
 | GET | `/projects/{project_id}/reports/summary` | Агрегаты: total/successful/failed, success_rate, avg_duration |
 | POST | `/projects/{project_id}/reports/architecture/scans` | Поставить ручное сканирование в очередь |
-| GET | `/projects/{project_id}/reports/architecture` | Прочитать последний успешный снимок или снимок по `scan_id` |
+| GET | `/projects/{project_id}/reports/architecture` | Получить дату и входы последнего успешного снимка или снимка по `scan_id` |
 | GET | `/projects/{project_id}/reports/architecture/scans/{scan_id}` | Прочитать ход ручного сканирования |
+| GET | `/projects/{project_id}/reports/architecture/scans/{scan_id}/repositories/{repository_id}` | Прочитать отчёт одного входного репозитория в сохранённом снимке |
 
 Тело ручного запроса содержит `sources` c парами `project_id` конфигурации
 репозитория и полным `commit`. Заголовок `Idempotency-Key` содержит UUID.
@@ -1834,8 +1835,9 @@ GET списков раннеров, секретов, артефактов, о�
 штатное задание для каждого входа. Приложение использует заданный оператором
 `CICD_ARCHITECTURE_SCANNER_IMAGE` по digest.
 
-GET возвращает квитанцию, входы и отчёты после новой проверки прав на все
-репозитории. Пустой текущий снимок возвращается как JSON `null`.
+Обзор возвращает квитанцию и входы. Пустой текущий снимок возвращается как
+JSON `null`. При выборе репозитория Forge возвращает его отчёт. Оба запроса
+проверяют актуальный доступ ко всем входным репозиториям снимка.
 Артефакты сканера читаются через снимок. Новый запрос создаётся только
 через POST.
 Статусы запроса: `queued`, `running`, `publishing`, `published`, `failed`.

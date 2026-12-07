@@ -217,6 +217,10 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}",
             get(crate::api::report_routes::architecture::scan_progress),
         )
+        .route(
+            "/api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}/repositories/{repository_id}",
+            get(crate::api::report_routes::architecture::read_repository_report),
+        )
         .route("/api/v1/audit-log", get(crate::api::audit_routes::list_audit_log))
         .route("/api/v1/audit-log/page", get(crate::api::audit_routes::list_audit_log_page))
         .route("/api/v1/users", get(list_users).post(create_user))

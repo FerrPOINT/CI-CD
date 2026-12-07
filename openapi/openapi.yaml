@@ -4537,6 +4537,40 @@ paths:
           description: ''
         '404':
           description: ''
+  /api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}/repositories/{repository_id}:
+    get:
+      tags:
+      - reports
+      operationId: read_repository_report
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: scan_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: repository_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema: {}
+        '403':
+          description: ''
+        '404':
+          description: ''
   /api/v1/projects/{project_id}/reports/summary:
     get:
       tags:
@@ -13275,7 +13309,6 @@ components:
       required:
       - receipt
       - inputs
-      - reports
       properties:
         inputs:
           type: array
@@ -13283,9 +13316,6 @@ components:
             $ref: '#/components/schemas/ScanInput'
         receipt:
           $ref: '#/components/schemas/SnapshotReceipt'
-        reports:
-          type: array
-          items: {}
     SnapshotReceipt:
       type: object
       required:

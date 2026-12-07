@@ -42,7 +42,6 @@ pub(crate) struct SnapshotQuery {
 pub(crate) struct Snapshot {
     receipt: snapshots::SnapshotReceipt,
     inputs: Vec<ScanInput>,
-    reports: Vec<serde_json::Value>,
 }
 
 fn human(identity: &VerifiedRequestIdentity) -> Result<(), ApiError> {
@@ -197,34 +196,50 @@ pub(crate) async fn read_snapshot(
 ) -> Result<Response, ApiError> {
     human(&identity)?;
     let db = pool(&state)?;
-    let anchor = project_repository(db, project).await?;
-    let (_, scope) = repository_read(db, anchor, &identity).await?;
-    let Some(selection) = snapshots::select(db, project, query.scan_id)
-        .await
-        .map_err(ApiError::internal)?
-    else {
-        if query.scan_id.is_some() {
-            return Err(ApiError::not_found());
-        }
-        return crate::space_admission::read_response(
-            scope,
-            Json(Option::<Snapshot>::None).into_response(),
-        );
-    };
-    let scope = snapshot_access(db, anchor, &identity, scope, &selection.inputs).await?;
-    let reports = snapshots::snapshot_body(db, project, &selection)
+    let (selection, scope) = authorized_snapshot(db, project, query.scan_id, &identity).await?;
+    let overview = selection.map(|selection| Snapshot {
+        receipt: selection.receipt,
+        inputs: selection.inputs,
+    });
+    crate::space_admission::read_response(scope, Json(overview).into_response())
+}
+
+#[utoipa::path(get, path="/api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}/repositories/{repository_id}", tag="reports",
+    params(("project_id"=Uuid, Path), ("scan_id"=Uuid, Path), ("repository_id"=Uuid, Path)),
+    responses((status=200, body=serde_json::Value), (status=403), (status=404)))]
+pub(crate) async fn read_repository_report(
+    State(state): State<Arc<AppState>>,
+    Extension(identity): Extension<VerifiedRequestIdentity>,
+    Path((project, scan, repository)): Path<(Uuid, Uuid, Uuid)>,
+) -> Result<Response, ApiError> {
+    human(&identity)?;
+    let db = pool(&state)?;
+    let (selection, scope) = authorized_snapshot(db, project, Some(scan), &identity).await?;
+    let selection = selection.ok_or_else(ApiError::not_found)?;
+    let report = snapshots::snapshot_report(db, project, &selection, repository)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(ApiError::not_found)?;
-    crate::space_admission::read_response(
-        scope,
-        Json(Snapshot {
-            receipt: selection.receipt,
-            inputs: selection.inputs,
-            reports,
-        })
-        .into_response(),
-    )
+    crate::space_admission::read_response(scope, Json(report).into_response())
+}
+
+async fn authorized_snapshot(
+    db: &PgPool,
+    project: Uuid,
+    scan: Option<Uuid>,
+    identity: &VerifiedRequestIdentity,
+) -> Result<(Option<snapshots::SnapshotSelection>, ConfirmedSpaceRead), ApiError> {
+    let anchor = project_repository(db, project).await?;
+    let (_, scope) = repository_read(db, anchor, identity).await?;
+    let selection = snapshots::select(db, project, scan)
+        .await
+        .map_err(ApiError::internal)?;
+    let scope = match &selection {
+        Some(snapshot) => snapshot_access(db, anchor, identity, scope, &snapshot.inputs).await?,
+        None if scan.is_some() => return Err(ApiError::not_found()),
+        None => scope,
+    };
+    Ok((selection, scope))
 }
 
 #[utoipa::path(get, path="/api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}", tag="reports",

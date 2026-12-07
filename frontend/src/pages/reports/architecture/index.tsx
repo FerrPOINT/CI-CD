@@ -8,7 +8,6 @@ import { api } from "@/api/client";
 import { sessionRevision } from "@/api/auth";
 import type { components } from "@/api/schema";
 import { QueryState } from "@/shared/ui/query-state";
-import { reportVersion } from "./report";
 import { ScanForm } from "./scan-form";
 import { SnapshotExplorer } from "./snapshot";
 
@@ -39,10 +38,9 @@ export default function ArchitecturePage() {
   const publishedScan = progress.data?.state === "published" ? scan : null;
   const snapshot = useQuery({
     queryKey: ["architecture-snapshot", revision, projectId, publishedScan],
-    queryFn: async ({ signal }) => {
+    queryFn: ({ signal }) => {
       const query = publishedScan ? `?${new URLSearchParams({ scan_id: publishedScan })}` : "";
-      const value = await api<Snapshot | null>(path + query, { signal });
-      return { snapshot: value, reports: value?.reports.map(reportVersion) ?? [] };
+      return api<Snapshot | null>(path + query, { signal }).then((overview) => ({ overview }));
     },
     enabled: Boolean(projectId),
     retry: false,
@@ -93,14 +91,14 @@ export default function ArchitecturePage() {
         isLoading={snapshot.isLoading} error={snapshot.error}
         errorMessage={label("loadFailed")} onRetry={() => void snapshot.refetch()}
       >
-        {(result) => result.snapshot ? (
+        {({ overview }) => overview ? (
           <section aria-label={label("snapshot")} className="space-y-3">
             <p className="text-sm text-text-secondary">
               {label("snapshot")} · {new Intl.DateTimeFormat(i18n.language, {
                 dateStyle: "medium", timeStyle: "short",
-              }).format(new Date(result.snapshot.receipt.published_at))}
+              }).format(new Date(overview.receipt.published_at))}
             </p>
-            <SnapshotExplorer key={result.snapshot.receipt.scan_id} reports={result.reports} />
+            <SnapshotExplorer key={overview.receipt.scan_id} projectId={projectId} overview={overview} />
           </section>
         ) : <EmptyState message={label("noSnapshot")} />}
       </QueryState>
