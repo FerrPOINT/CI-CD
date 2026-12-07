@@ -24,6 +24,7 @@ export function useOffsetResults<
   fitViewport = false,
   load,
   enabled = true,
+  requestReady = true,
   refetchInterval,
   rowLimit = 100,
   isActive,
@@ -37,6 +38,7 @@ export function useOffsetResults<
   fitViewport?: boolean;
   load: (limit: number, offset: number, signal: AbortSignal, cursor?: string) => Promise<Page>;
   enabled?: boolean;
+  requestReady?: boolean;
   refetchInterval?: number;
   rowLimit?: number;
   isActive?: (row: Page["items"][number]) => boolean;
@@ -60,7 +62,7 @@ export function useOffsetResults<
     number | string
   >({
     queryKey: [...scope, mobile ? 0 : offset, mobile ? 0 : size],
-    enabled: ready && enabled,
+    enabled: ready && enabled && requestReady,
     retry: false,
     ...(!mobile && {
       placeholderData: (previous, previousQuery) =>

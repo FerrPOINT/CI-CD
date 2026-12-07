@@ -25,8 +25,8 @@ const projectId = '22222222-2222-4222-8222-222222222222'
 const originalUserAgent = window.navigator.userAgent
 
 function NotificationEventsProbe() {
-  useNotificationEvents(projectId, 0, () => {})
-  return null
+  const { ref } = useNotificationEvents(projectId, 0, () => {})
+  return <div ref={ref} />
 }
 
 function RepositoryRefsProbe() {
@@ -75,6 +75,7 @@ describe('notification event stream', () => {
       `/projects/${projectId}/notifications/stream`,
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     ))
+    await waitFor(() => expect(clientMocks.api).toHaveBeenCalledTimes(1))
   })
 
   it('refreshes current project delivery data once for committed changes in the same batch', async () => {
@@ -84,16 +85,20 @@ describe('notification event stream', () => {
     const body = new ReadableStream<Uint8Array>({
       start(value) { controller = value },
     })
-    clientMocks.authenticatedFetch.mockResolvedValue(new Response(body))
+    let connect!: (response: Response) => void
+    clientMocks.authenticatedFetch.mockReturnValue(new Promise<Response>((resolve) => { connect = resolve }))
     const view = render(
       <QueryClientProvider client={queryClient}>
         <NotificationEventsProbe />
       </QueryClientProvider>,
     )
-    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({
-      queryKey: ['notification-events', projectId],
-    }))
-    invalidate.mockClear()
+    await waitFor(() => expect(clientMocks.authenticatedFetch).toHaveBeenCalledTimes(1))
+    const snapshotReads = () => clientMocks.api.mock.calls.filter(([path]) =>
+      path.startsWith(`/projects/${projectId}/notification-events?`))
+    expect(snapshotReads()).toHaveLength(0)
+    await act(async () => connect(new Response(body)))
+    await waitFor(() => expect(snapshotReads()).toHaveLength(1))
+    expect(invalidate).not.toHaveBeenCalled()
     const encoder = new TextEncoder()
     await act(async () => controller.enqueue(encoder.encode(': keepalive\n\n')))
     expect(invalidate).not.toHaveBeenCalled()
@@ -101,8 +106,33 @@ describe('notification event stream', () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['notification-events', projectId] })
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['outbox-deliveries', projectId] })
     expect(invalidate).toHaveBeenCalledTimes(3)
+    await waitFor(() => expect(snapshotReads()).toHaveLength(2))
     view.unmount()
     controller.close()
+  })
+
+  it('loads history when the stream stalls and reconciles once it connects', async () => {
+    vi.useFakeTimers()
+    let view: ReturnType<typeof render> | undefined
+    try {
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      let connect!: (response: Response) => void
+      clientMocks.authenticatedFetch.mockReturnValue(new Promise<Response>((resolve) => { connect = resolve }))
+      view = render(
+        <QueryClientProvider client={queryClient}>
+          <NotificationEventsProbe />
+        </QueryClientProvider>,
+      )
+
+      expect(clientMocks.api).not.toHaveBeenCalled()
+      await act(async () => vi.advanceTimersByTimeAsync(2000))
+      expect(clientMocks.api).toHaveBeenCalledTimes(1)
+      await act(async () => connect(new Response(': connected\n\n')))
+      expect(clientMocks.api).toHaveBeenCalledTimes(2)
+    } finally {
+      view?.unmount()
+      vi.useRealTimers()
+    }
   })
 })
 describe('repository ref queries', () => {

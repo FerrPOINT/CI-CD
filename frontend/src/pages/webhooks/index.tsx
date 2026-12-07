@@ -330,10 +330,10 @@ export function WebhooksPage() {
           </section>
         </TabsContent>
         <TabsContent value="deliveries" className="mt-4">
-          <DeliveryHistorySection />
+          <DeliveryHistorySection key={projectId} />
         </TabsContent>
         <TabsContent value="notifications" className="mt-4">
-          <NotificationHistorySection />
+          <NotificationHistorySection key={projectId} />
         </TabsContent>
         <TabsContent value="notification-channels" className="mt-4">
           <NotificationChannelsSection />
@@ -383,7 +383,7 @@ function WebhookStatusBadge({ enabled }: { enabled: boolean }) {
 function DeliveryHistorySection() {
   const { t } = useTranslation();
   const { projectId } = useParams();
-  useProjectDeliveryChanges(projectId);
+  const requestReady = useProjectDeliveryChanges(projectId);
   const [searchParams, setSearchParams] = useSearchParams();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const rawOffset = Number(searchParams.get("offset"));
@@ -412,6 +412,7 @@ function DeliveryHistorySection() {
     key: ["outbox-deliveries", projectId, status, channel],
     anchor,
     enabled: !!projectId,
+    requestReady,
     rowHeight: 78,
     rowLimit: 200,
     retainOnRefreshFailure: true,
