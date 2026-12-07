@@ -154,6 +154,10 @@ impl FleetReader {
             source: source.clone(),
             content_read: content.is_some_and(|text| !text.is_empty()),
         };
+        self.record_read(run, &read).await
+    }
+
+    async fn record_read(&self, run: Uuid, read: &impl Serialize) -> Result<(), ApiError> {
         let url = self
             .root
             .join(&format!("internal/background/v1/runs/{run}/sources"))
@@ -162,7 +166,7 @@ impl FleetReader {
             .client
             .post(url)
             .bearer_auth(&self.token)
-            .json(&read)
+            .json(read)
             .send()
             .await
             .map_err(|_| unavailable())?;

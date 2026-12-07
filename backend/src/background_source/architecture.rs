@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::{Admission, ApiError, AppState, FleetReader, credential, require_active_run};
 
 /// Read from the server-owned launch only. The agent cannot select another snapshot.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SnapshotReference {
     pub(super) configuration_id: Uuid,
@@ -75,7 +75,8 @@ pub(crate) async fn evidence(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let actor = credential(&headers, &authority).await?;
-    let admission = FleetReader::shared().await?.admission(run).await?;
+    let reader = FleetReader::shared().await?;
+    let admission = reader.admission(run).await?;
     let snapshot = reference(&admission, run, &actor.context.user_id)?;
     let owner = crate::product_tokens::current_owner(admission.context.owner_subject).await?;
     if owner.decision.issuer != admission.context.owner_issuer {
@@ -105,12 +106,19 @@ pub(crate) async fn evidence(
         }
     }
     let report = if let Some(repository) = query.repository_id {
-        Some(
-            snapshots::snapshot_report(db, snapshot.configuration_id, &selection, repository)
-                .await
-                .map_err(ApiError::internal)?
-                .ok_or_else(ApiError::not_found)?,
-        )
+        let report = snapshots::snapshot_report(db, snapshot.configuration_id, &selection, repository)
+            .await
+            .map_err(ApiError::internal)?
+            .ok_or_else(ApiError::not_found)?;
+        if authority.original_deadline().is_none_or(|deadline| std::time::Instant::now() >= deadline) {
+            return Err(ApiError::forbidden());
+        }
+        reader.record_read(run, &serde_json::json!({
+            "architecture_snapshot": snapshot,
+            "repository_id": repository,
+            "input_count": selection.inputs.len(),
+        })).await?;
+        Some(report)
     } else {
         None
     };

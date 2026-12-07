@@ -4493,6 +4493,14 @@ paths:
           - string
           - 'null'
           format: uuid
+      - name: tracker_project
+        in: query
+        description: Canonical Tracker instance and project, separated by `/`.
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       responses:
         '200':
           description: ''
@@ -13370,6 +13378,10 @@ components:
             $ref: '#/components/schemas/ScanInput'
         receipt:
           $ref: '#/components/schemas/SnapshotReceipt'
+        tracker_project:
+          oneOf:
+          - type: 'null'
+          - $ref: '#/components/schemas/ProjectRef'
     SnapshotReceipt:
       type: object
       required:

@@ -5027,6 +5027,7 @@ export interface components {
         Snapshot: {
             inputs: components["schemas"]["ScanInput"][];
             receipt: components["schemas"]["SnapshotReceipt"];
+            tracker_project?: null | components["schemas"]["ProjectRef"];
         };
         SnapshotReceipt: {
             content_sha256: string;
@@ -9644,6 +9645,8 @@ export interface operations {
         parameters: {
             query?: {
                 scan_id?: string | null;
+                /** @description Canonical Tracker instance and project, separated by `/`. */
+                tracker_project?: string | null;
             };
             header?: never;
             path: {

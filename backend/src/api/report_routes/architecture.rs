@@ -9,6 +9,7 @@ use axum::{
 use cicd_app::architecture_reports::{ScanInput, normalize_inputs};
 use cicd_infra::reports::architecture as snapshots;
 use pdlc_auth_core::service_bridge::ConfirmedSpaceRead;
+use pdlc_shared::space_access::ProjectRef;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -36,12 +37,16 @@ struct ArchitectureScanSource {
 #[derive(Deserialize, utoipa::IntoParams)]
 pub(crate) struct SnapshotQuery {
     scan_id: Option<Uuid>,
+    /// Canonical Tracker instance and project, separated by `/`.
+    tracker_project: Option<String>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
 pub(crate) struct Snapshot {
     receipt: snapshots::SnapshotReceipt,
     inputs: Vec<ScanInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tracker_project: Option<ProjectRef>,
 }
 
 fn human(identity: &VerifiedRequestIdentity) -> Result<(), ApiError> {
@@ -196,12 +201,35 @@ pub(crate) async fn read_snapshot(
 ) -> Result<Response, ApiError> {
     human(&identity)?;
     let db = pool(&state)?;
-    let (selection, scope) = authorized_snapshot(db, project, query.scan_id, &identity).await?;
+    let anchor = project_repository(db, project).await?;
+    let (selection, scope) = authorized_snapshot(db, project, anchor, query.scan_id, &identity).await?;
+    let (tracker_project, catalog) = if let Some(requested) = query.tracker_project {
+        if query.scan_id.is_none() {
+            return Err(ApiError::bad_request("Expected an exact scan_id for the Tracker project"));
+        }
+        let view = crate::workspace_spaces::parse_view_selection(None, Some(requested))?;
+        let Some([tracker_project]) = view.projects.as_deref() else {
+            return Err(ApiError::bad_request("Expected one Tracker project"));
+        };
+        let tracker_project = tracker_project.clone();
+        let catalog = crate::space_admission::view_catalog(db, &identity, view, Some(vec![anchor])).await?;
+        if !catalog.view_bindings().1.is_some_and(|repositories| repositories.contains(&anchor)) {
+            return Err(ApiError::forbidden());
+        }
+        (Some(tracker_project), Some(catalog))
+    } else {
+        (None, None)
+    };
     let overview = selection.map(|selection| Snapshot {
         receipt: selection.receipt,
         inputs: selection.inputs,
+        tracker_project,
     });
-    crate::space_admission::read_response(scope, Json(overview).into_response())
+    let response = crate::space_admission::read_response(scope, Json(overview).into_response())?;
+    match catalog {
+        Some(catalog) => catalog.response(response),
+        None => Ok(response),
+    }
 }
 
 #[utoipa::path(get, path="/api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}/repositories/{repository_id}", tag="reports",
@@ -214,7 +242,8 @@ pub(crate) async fn read_repository_report(
 ) -> Result<Response, ApiError> {
     human(&identity)?;
     let db = pool(&state)?;
-    let (selection, scope) = authorized_snapshot(db, project, Some(scan), &identity).await?;
+    let anchor = project_repository(db, project).await?;
+    let (selection, scope) = authorized_snapshot(db, project, anchor, Some(scan), &identity).await?;
     let selection = selection.ok_or_else(ApiError::not_found)?;
     let report = snapshots::snapshot_report(db, project, &selection, repository)
         .await
@@ -226,10 +255,10 @@ pub(crate) async fn read_repository_report(
 async fn authorized_snapshot(
     db: &PgPool,
     project: Uuid,
+    anchor: Uuid,
     scan: Option<Uuid>,
     identity: &VerifiedRequestIdentity,
 ) -> Result<(Option<snapshots::SnapshotSelection>, ConfirmedSpaceRead), ApiError> {
-    let anchor = project_repository(db, project).await?;
     let (_, scope) = repository_read(db, anchor, identity).await?;
     let selection = snapshots::select(db, project, scan)
         .await
