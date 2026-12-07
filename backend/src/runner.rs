@@ -76,6 +76,7 @@ pub(crate) enum EmbeddedDispatch<'a> {
 pub struct RuntimeRunnerConfig {
     pub mode: RunnerMode,
     pub embedded_enabled: bool,
+    pub architecture_scans_only: bool,
     pub queue_timeout_seconds: Option<i64>,
     pub keep_workspace: bool,
     pub git_root: PathBuf,
@@ -92,6 +93,7 @@ impl RuntimeRunnerConfig {
         Self {
             mode: config.runner.mode,
             embedded_enabled: config.runner.embedded_enabled,
+            architecture_scans_only: false,
             queue_timeout_seconds: config.runner.queue_timeout_seconds,
             keep_workspace: config.runner.keep_workspace,
             git_root: config.git.root.clone(),
@@ -101,6 +103,17 @@ impl RuntimeRunnerConfig {
             artifacts: config.artifacts.clone(),
             secrets: config.secrets.clone(),
             sdlc_workspace: config.sdlc_workspace.clone(),
+        }
+    }
+
+    // Docker can execute both plan sources. Kubernetes isolates scans in a separate runner.
+    fn architecture_scan_filter(&self) -> Option<bool> {
+        if self.architecture_scans_only {
+            Some(true)
+        } else if self.mode == RunnerMode::Docker {
+            None
+        } else {
+            Some(false)
         }
     }
 }
@@ -258,6 +271,7 @@ async fn claim_embedded_job_lease(
     job_id: Uuid,
     admitted_attempt: Option<Uuid>,
     owner_clock: Option<crate::git_host::GitDeadline>,
+    architecture_scan_filter: Option<bool>,
 ) -> Result<Option<EmbeddedJobLease>, ApiError> {
     crate::store::enqueue_missing_ready_jobs(pool)
         .await
@@ -287,6 +301,7 @@ async fn claim_embedded_job_lease(
             JOIN projects pr ON pr.id = p.project_id
             WHERE j.id = $1
               AND ($3::uuid IS NULL OR q.attempt_id=$3)
+              AND ($4::boolean IS NULL OR (pp.config_source = 'architecture_scan') = $4)
               AND q.state = 'queued'
               AND q.not_before <= now()
               AND cardinality(q.required_tags) = 0
@@ -375,6 +390,7 @@ async fn claim_embedded_job_lease(
     .bind(job_id)
     .bind(Uuid::new_v4())
     .bind(admitted_attempt)
+    .bind(architecture_scan_filter)
     .fetch_optional(&mut *tx)
     .await;
     let row = match row {
@@ -1003,6 +1019,8 @@ pub async fn reconcile_queue_timeouts_with_config(
                    AND (p.variables IS NULL OR p.variables IN ('null'::jsonb, '{}'::jsonb) OR \
                         r.capabilities->'pipelineVariables' = 'true'::jsonb) \
                    AND q.required_tags <@ r.tags \
+                   AND NOT EXISTS (SELECT 1 FROM pipeline_plans pp \
+                     WHERE pp.pipeline_id=p.id AND pp.config_source='architecture_scan') \
                    AND (j.command <> 'forge:image-publish' OR \
                         r.capabilities->'jobKinds' @> '[\"image-publish-v1\"]'::jsonb AND r.capabilities->'executorKinds' @> '[\"kubernetes\"]'::jsonb) \
                    AND (j.command <> 'forge:helm-deploy' OR ( \
@@ -1392,7 +1410,9 @@ async fn run_job_inner(
     let job = sqlx::query_as::<_, JobRow>(
         "SELECT j.id, j.stage_id, j.name, j.image, j.command, j.required_secrets, j.artifact_paths, j.status, \
                 s.pipeline_id, p.project_id, s.name AS stage_name, \
-                p.git_ref, p.commit_sha, pr.name AS project_name \
+                p.git_ref, p.commit_sha, pr.name AS project_name, \
+                EXISTS (SELECT 1 FROM pipeline_plans pp \
+                    WHERE pp.pipeline_id=p.id AND pp.config_source='architecture_scan') AS architecture_scan \
          FROM jobs j JOIN stages s ON s.id = j.stage_id \
          JOIN pipelines p ON p.id = s.pipeline_id \
          JOIN projects pr ON pr.id = p.project_id \
@@ -1404,8 +1424,12 @@ async fn run_job_inner(
     .map_err(ApiError::internal)?
     .ok_or_else(ApiError::not_found)?;
 
-    if job.status != "queued" && job.status != "running" {
-        return Ok(ExecutionOutcome::Finished); // terminal already
+    if config
+        .architecture_scan_filter()
+        .is_some_and(|required| required != job.architecture_scan)
+        || !matches!(job.status.as_str(), "queued" | "running")
+    {
+        return Ok(ExecutionOutcome::Finished);
     }
 
     let (admitted_attempt, owner_clock) = if crate::central_auth::application_policy_required()? {
@@ -1423,8 +1447,14 @@ async fn run_job_inner(
         (None, None)
     };
     let lease = if job.status == "queued" {
-        let Some(lease) =
-            claim_embedded_job_lease(&pool, job_id, admitted_attempt, owner_clock).await?
+        let Some(lease) = claim_embedded_job_lease(
+            &pool,
+            job_id,
+            admitted_attempt,
+            owner_clock,
+            config.architecture_scan_filter(),
+        )
+        .await?
         else {
             return Ok(ExecutionOutcome::Finished);
         };
@@ -1633,10 +1663,12 @@ async fn run_job_inner(
         None
     };
     if let Some(remote) = &mut remote_job {
-        remote
-            .stage_artifacts(&pipeline_artifacts)
-            .await
-            .map_err(|error| ApiError::internal(sqlx::Error::Io(error)))?;
+        if !job.architecture_scan {
+            remote
+                .stage_artifacts(&pipeline_artifacts)
+                .await
+                .map_err(|error| ApiError::internal(sqlx::Error::Io(error)))?;
+        }
         for (key, value) in &mut envs {
             if key == "CICD_ARTIFACTS_DIR" {
                 *value = "/workspace/artifacts".into();
@@ -1662,13 +1694,22 @@ async fn run_job_inner(
             .and_then(|parent| parent.file_name())
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_else(|| format!("forge-runner-{job_id}"));
+        let network = if job.architecture_scan {
+            "none"
+        } else {
+            &config.docker_network
+        };
+        let shared_sources = config
+            .shared_sources_volume
+            .as_deref()
+            .filter(|_| !job.architecture_scan);
         let args = docker_run_args(
             &format!("forge-job-{job_id}"),
             &job.image,
             &command_shell,
             &config.workspace_volume,
-            &config.docker_network,
-            config.shared_sources_volume.as_deref(),
+            network,
+            shared_sources,
             &workspace_subdir,
         );
         let mut cmd = remote_job
@@ -2524,6 +2565,7 @@ struct JobRow {
     commit_sha: Option<String>,
     #[allow(dead_code)]
     project_name: String,
+    architecture_scan: bool,
 }
 
 /// Creates a fresh lease-owned checkout and verifies a supplied commit pin.
@@ -2550,24 +2592,11 @@ async fn prepare_workspace(
     lease: &EmbeddedJobLease,
     config: &RuntimeRunnerConfig,
 ) -> Result<crate::runner_workspace::OwnedWorkspace, ApiError> {
-    if let Some(workspace) = task_attempt::prepare(
-        pool,
-        job.pipeline_id,
-        job.id,
-        lease.id,
-        lease.attempt_id,
-        lease.generation,
-        config,
-        &workspace_root(config),
-    )
-    .await?
-    {
-        return Ok(workspace);
-    }
-    let scanner_input = cicd_infra::reports::architecture::selected_commit(pool, job.pipeline_id)
-        .await
-        .map_err(ApiError::internal)?;
-    if let Some(input) = scanner_input {
+    if job.architecture_scan {
+        let input = cicd_infra::reports::architecture::selected_commit(pool, job.pipeline_id)
+            .await
+            .map_err(ApiError::internal)?
+            .ok_or_else(|| ApiError::conflict("invalid_architecture_scan_execution"))?;
         if config.mode == RunnerMode::HostShell
             || job.commit_sha.as_deref() != Some(input.commit.as_str())
             || !job.required_secrets.is_empty()
@@ -2591,6 +2620,20 @@ async fn prepare_workspace(
             .fetch_source_objects(repository, &input.commit)
             .await
             .map_err(|_| ApiError::conflict("Architecture input unavailable; attempt workspace retained"))?;
+        return Ok(workspace);
+    }
+    if let Some(workspace) = task_attempt::prepare(
+        pool,
+        job.pipeline_id,
+        job.id,
+        lease.id,
+        lease.attempt_id,
+        lease.generation,
+        config,
+        &workspace_root(config),
+    )
+    .await?
+    {
         return Ok(workspace);
     }
     let repo_url =
@@ -2772,14 +2815,12 @@ async fn poll_and_dispatch_with_config(
     let Ok(_effect) = crate::quiescence::enter(false) else {
         return Ok(());
     };
-    reconcile_runtime_state_with_config(pool, config, Some(&running)).await?;
+    if !config.architecture_scans_only {
+        reconcile_runtime_state_with_config(pool, config, Some(&running)).await?;
+    }
     if config.mode == RunnerMode::Kubernetes {
         kubernetes::reconcile_terminal(pool, &running, config).await?;
     }
-    if let Err(error) = crate::execution::architecture_reports::publish_completed(pool, &config.artifacts).await {
-        tracing::warn!(%error, "Architecture report publication check failed");
-    }
-
     if !crate::quiescence::accepting() {
         return Ok(());
     }
@@ -2795,7 +2836,9 @@ async fn poll_and_dispatch_with_config(
          JOIN execution_attempts a ON a.id = q.attempt_id \
          JOIN stages s ON s.id = j.stage_id \
          JOIN pipelines p ON p.id = s.pipeline_id \
+         JOIN pipeline_plans pp ON pp.pipeline_id = p.id \
          WHERE q.state = 'queued' \
+           AND ($1::boolean IS NULL OR (pp.config_source = 'architecture_scan') = $1) \
            AND q.not_before <= now() \
            AND cardinality(q.required_tags) = 0
                AND j.command NOT IN ('forge:image-publish','forge:helm-deploy') \
@@ -2821,6 +2864,7 @@ async fn poll_and_dispatch_with_config(
          ORDER BY q.priority DESC, q.not_before, q.queued_at, p.created_at, s.position, j.position, q.id \
          LIMIT 16",
     )
+    .bind(config.architecture_scan_filter())
     .fetch_all(pool)
     .await?;
 
@@ -2887,6 +2931,11 @@ async fn reconcile_runtime_state_with_config(
         reconcile_host_cancellations(pool, config, running).await?;
     }
     crate::platform::reconcile_deployment_results(pool, running).await?;
+    if let Err(error) =
+        crate::execution::architecture_reports::publish_completed(pool, &config.artifacts).await
+    {
+        tracing::warn!(%error, "Architecture report publication check failed");
+    }
     Ok(())
 }
 

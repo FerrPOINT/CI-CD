@@ -149,8 +149,10 @@ async fn run_inner(
     if !retained {
         std::fs::create_dir_all(workspace.checkout().join("artifacts"))
             .map_err(|_| ApiError::conflict("Artifact directory unavailable"))?;
-        copy_artifact_tree(&pipeline, &workspace.checkout().join("pipeline-artifacts"))
-            .map_err(|_| ApiError::conflict("Pipeline artifact staging unavailable"))?;
+        if !job.architecture_scan {
+            copy_artifact_tree(&pipeline, &workspace.checkout().join("pipeline-artifacts"))
+                .map_err(|_| ApiError::conflict("Pipeline artifact staging unavailable"))?;
+        }
     }
     let registry = format!(
         "{}/attempt-{}:g{}",

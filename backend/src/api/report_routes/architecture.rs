@@ -126,22 +126,22 @@ pub(crate) async fn start_scan(
 ) -> Result<(StatusCode, Json<snapshots::Reservation>), ApiError> {
     human(&identity)?;
     let origin = crate::pipeline_authority::current()?.ok_or_else(ApiError::forbidden)?;
-    if !state.config.runner.embedded_enabled
-        || state.config.runner.mode == crate::config::RunnerMode::HostShell
-        || !crate::central_auth::application_policy_required()?
-    {
+    if !crate::central_auth::application_policy_required()? {
         return Err(ApiError::service_unavailable(
             "architecture_runner_unavailable",
         ));
     }
+    let image = state
+        .config
+        .runner
+        .architecture_scanner_image()
+        .ok_or_else(|| ApiError::service_unavailable("architecture_runner_unavailable"))?;
     let key = headers
         .get("idempotency-key")
         .and_then(|header| header.to_str().ok())
         .and_then(|text| Uuid::parse_str(text).ok())
         .filter(|id| !id.is_nil())
         .ok_or_else(|| ApiError::bad_request("Expected a UUID Idempotency-Key"))?;
-    let image = std::env::var("CICD_ARCHITECTURE_SCANNER_IMAGE")
-        .map_err(|_| ApiError::service_unavailable("architecture_scanner_image_not_configured"))?;
     let db = pool(&state)?;
     let (_, proof) = repository_read(db, project_repository(db, project).await?, &identity).await?;
     let mut origin = origin.restrict(GitDeadline::admission(&proof));
@@ -183,7 +183,7 @@ pub(crate) async fn start_scan(
         project,
         origin,
         key,
-        &image,
+        image,
         sources.into_iter().map(|(_, source)| source).collect(),
     )
     .await?;

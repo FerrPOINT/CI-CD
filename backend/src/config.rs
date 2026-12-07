@@ -21,20 +21,26 @@ pub fn parse_roles(raw: &str) -> Result<Vec<&'static str>, ConfigError> {
     if raw.trim().is_empty() {
         return Ok(Vec::new());
     }
-    let invalid = || ConfigError::invalid("CICD_ROLES", "expected api, worker or runner roles");
+    let invalid = || {
+        ConfigError::invalid(
+            "CICD_ROLES",
+            "expected api, worker or runner roles, or architecture-runner on its own",
+        )
+    };
     let mut roles = Vec::new();
     for part in raw.split(',').map(str::trim).filter(|p| !p.is_empty()) {
         let role = match part.to_ascii_lowercase().as_str() {
             "api" => "api",
             "worker" => "worker",
             "runner" => "runner",
+            "architecture-runner" => "architecture-runner",
             _ => return Err(invalid()),
         };
         if !roles.contains(&role) {
             roles.push(role);
         }
     }
-    if roles.is_empty() {
+    if roles.is_empty() || (roles.len() != 1 && roles.contains(&"architecture-runner")) {
         return Err(invalid());
     }
     Ok(roles)
@@ -57,11 +63,15 @@ mod role_tests {
             parse_roles("worker, WORKER ,runner").unwrap(),
             vec!["worker", "runner"]
         );
+        assert_eq!(
+            parse_roles("architecture-runner").unwrap(),
+            vec!["architecture-runner"]
+        );
     }
 
     #[test]
     fn invalid_roles_are_rejected() {
-        for value in ["queen", "api,queen", ", ,"] {
+        for value in ["queen", "api,queen", ", ,", "api,architecture-runner"] {
             assert_eq!(parse_roles(value).unwrap_err().variable, "CICD_ROLES");
         }
     }
@@ -401,6 +411,7 @@ pub struct ArtifactsConfig {
 pub struct RunnerConfig {
     pub mode: RunnerMode,
     pub embedded_enabled: bool,
+    pub architecture_scanner_image: Option<String>,
     pub queue_timeout_seconds: Option<i64>,
     pub keep_workspace: bool,
     /// Docker volume that backs embedded-runner workspaces; job containers
@@ -420,6 +431,32 @@ pub enum RunnerMode {
     Docker,
     HostShell,
     Kubernetes,
+}
+
+impl RunnerConfig {
+    pub fn architecture_scanner_image(&self) -> Option<&str> {
+        match self.mode {
+            RunnerMode::Kubernetes if !self.embedded_enabled => {
+                self.architecture_scanner_image.as_deref()
+            }
+            RunnerMode::Docker if self.embedded_enabled => self.architecture_scanner_image.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn validate_architecture_runner(&self) -> Result<(), ConfigError> {
+        let valid = self.mode == RunnerMode::Kubernetes
+            && !self.embedded_enabled
+            && self.architecture_scanner_image().is_some()
+            && matches!(crate::central_auth::application_policy_required(), Ok(true));
+        if !valid {
+            return Err(ConfigError::invalid(
+                "CICD_ROLES",
+                "architecture-runner requires Kubernetes, a pinned scanner image, enforced application access and disabled general embedded execution",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -480,6 +517,16 @@ impl RuntimeConfig {
             internal_token: git_internal_token_from_env(get("CICD_GIT_INTERNAL_TOKEN"))?,
         };
         let artifacts = artifacts_config_from_source(&mut get)?;
+        let architecture_scanner_image = optional_trimmed(get("CICD_ARCHITECTURE_SCANNER_IMAGE"));
+        if architecture_scanner_image
+            .as_deref()
+            .is_some_and(|image| !crate::execution::kubernetes::digest_image(image))
+        {
+            return Err(ConfigError::invalid(
+                "CICD_ARCHITECTURE_SCANNER_IMAGE",
+                "expected an image pinned by digest",
+            ));
+        }
         let runner = RunnerConfig {
             mode: runner_mode_from_env(get("CICD_RUNNER_MODE"))?,
             embedded_enabled: bool_from_env(
@@ -487,6 +534,7 @@ impl RuntimeConfig {
                 get("CICD_EMBEDDED_RUNNER_ENABLED"),
                 true,
             )?,
+            architecture_scanner_image,
             queue_timeout_seconds: runner_queue_timeout_seconds_from_env(get(
                 "CICD_RUNNER_QUEUE_TIMEOUT_SECONDS",
             ))?,
@@ -618,6 +666,7 @@ impl RuntimeConfig {
             runner: RunnerConfig {
                 mode: RunnerMode::Docker,
                 embedded_enabled: true,
+                architecture_scanner_image: None,
                 queue_timeout_seconds: Some(DEFAULT_RUNNER_QUEUE_TIMEOUT_SECONDS),
                 keep_workspace: false,
                 workspace_volume: "forge_runner_workspaces".to_string(),
@@ -984,6 +1033,39 @@ mod tests {
         );
         assert!(config.runner.embedded_enabled);
         assert!(!config.runner.keep_workspace);
+    }
+
+    #[test]
+    fn architecture_scanner_requires_an_immutable_image_and_a_supported_executor() {
+        let image = format!("registry.example/architecture-scanner@sha256:{}", "a".repeat(64));
+        for (mode, embedded, available) in [
+            ("docker", "true", true),
+            ("docker", "false", false),
+            ("host", "true", false),
+            ("kubernetes", "true", false),
+            ("kubernetes", "false", true),
+        ] {
+            let config = RuntimeConfig::from_env_source(
+                |name| match name {
+                    "CICD_RUNNER_MODE" => Some(mode.into()),
+                    "CICD_EMBEDDED_RUNNER_ENABLED" => Some(embedded.into()),
+                    "CICD_ARCHITECTURE_SCANNER_IMAGE" => Some(image.clone()),
+                    _ => None,
+                },
+                false,
+            )
+            .unwrap();
+            assert_eq!(
+                config.runner.architecture_scanner_image(),
+                available.then_some(image.as_str())
+            );
+        }
+        let error = RuntimeConfig::from_env_source(
+            |name| (name == "CICD_ARCHITECTURE_SCANNER_IMAGE").then(|| "scanner:latest".into()),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(error.variable, "CICD_ARCHITECTURE_SCANNER_IMAGE");
     }
 
     #[test]
