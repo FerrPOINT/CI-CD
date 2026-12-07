@@ -577,7 +577,15 @@ pub(crate) async fn poll_runner_work(
             return Ok(StatusCode::NO_CONTENT.into_response());
         }
         let notified = crate::dispatch_signal::runner_work_notifier().notified();
-        match claim_next_work(db, &state.config.artifacts, &runner, &runner_tags).await? {
+        match claim_next_work(
+            db,
+            &state.config.artifacts,
+            &runner,
+            &runner_tags,
+            state.config.runner.external_project_id,
+        )
+        .await?
+        {
             Some(offer) => return Ok(Json(offer).into_response()),
             None if input.wait_seconds == 0 => {
                 return Ok(StatusCode::NO_CONTENT.into_response());
@@ -1276,6 +1284,7 @@ async fn claim_next_work(
     artifacts: &crate::config::ArtifactsConfig,
     runner: &AuthenticatedRunner,
     runner_tags: &[String],
+    project_id: Option<Uuid>,
 ) -> Result<Option<RunnerLeaseOffer>, ApiError> {
     crate::store::enqueue_missing_ready_jobs(db)
         .await
@@ -1308,6 +1317,7 @@ async fn claim_next_work(
              LEFT JOIN repository_catalog rc ON rc.id=pr.repository_id \
              LEFT JOIN git_groups gg ON gg.id=rc.group_id \
              WHERE q.state = 'queued' AND NOT EXISTS (SELECT 1 FROM task_pipeline_intents ti WHERE ti.pipeline_id=p.id) \
+                AND ($13::uuid IS NULL OR p.project_id=$13::uuid) \
                 AND j.command <> 'forge:image-build' \
                 AND ($12::boolean OR p.variables IS NULL OR p.variables IN ('null'::jsonb, '{}'::jsonb)) \
                 AND (j.command <> 'forge:image-publish' OR $9::boolean) \
@@ -1415,6 +1425,7 @@ async fn claim_next_work(
     .bind(runner_supports_job(&runner.capabilities, "helm-deploy-v1") && selected_executor(&runner.capabilities)==Some("kubernetes"))
     .bind(runner_helm_targets(&runner.capabilities))
     .bind(runner.capabilities.get("pipelineVariables").and_then(serde_json::Value::as_bool) == Some(true))
+    .bind(project_id)
         .fetch_optional(&mut *tx)
         .await;
         let row = match row {
