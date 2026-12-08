@@ -12,6 +12,7 @@ type RustEdge = {
   from: string;
   to?: string | null;
   name?: string;
+  segments?: string[];
   line: number;
   status: string;
 };

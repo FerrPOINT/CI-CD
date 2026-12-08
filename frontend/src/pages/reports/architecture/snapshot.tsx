@@ -165,10 +165,13 @@ function SourceEvidence({ file, repository, report }: {
   const commit = report.input.commit;
   const react = report.react_rules.results.find((result) => result.path === path);
   const imports = report.typescript.files.find((item) => item.path === path)?.imports ?? [];
-  const rust = report.rust_rules.results.flatMap((rule) => {
-    const edge = report.rust_edges[rule.edge];
-    return edge?.from === path ? [{ rule, edge }] : [];
-  });
+  const rust = report.rust_edges.flatMap((edge, index) => edge.from === path ? [{ edge, index }] : []);
+  const rulesByEdge = new Map<number, ScanReport["rust_rules"]["results"]>();
+  for (const rule of report.rust_rules.results) {
+    const rules = rulesByEdge.get(rule.edge);
+    if (rules) rules.push(rule);
+    else rulesByEdge.set(rule.edge, [rule]);
+  }
   const status = (state: string) => t(`reports.architecture.status.${state}`, { defaultValue: state });
 
   return (
@@ -194,14 +197,19 @@ function SourceEvidence({ file, repository, report }: {
         </p>
       ))}
       <ul className="space-y-1">
-        {path && rust.map(({ edge, rule }) => (
-          <li key={`${rule.edge}:${rule.rule}`}>
+        {path && rust.map(({ edge, index }) => (
+          <li key={index}>
             <TextLink asChild>
               <Link to={sourcePath(repository, commit, path, edge.line)}>
-                → {edge.to ?? edge.name ?? path} · L{edge.line}
+                → {edge.to ?? edge.name ?? edge.segments?.join("::") ?? t("reports.architecture.import")} · L{edge.line}
               </Link>
-            </TextLink>{" "}· {rule.rule} · {status(rule.status)}
-            {rule.reason && ` · ${status(rule.reason)}`}
+            </TextLink>{" "}· {status(edge.status)}
+            {rulesByEdge.get(index)?.map((rule) => (
+              <span key={rule.rule}>
+                {` · ${rule.rule} · ${status(rule.status)}`}
+                {rule.reason && ` · ${status(rule.reason)}`}
+              </span>
+            ))}
           </li>
         ))}
         {path && imports.map((item, index) => (
