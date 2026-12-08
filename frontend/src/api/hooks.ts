@@ -541,8 +541,8 @@ export function useNotifications(projectId: string | undefined) {
 export function useNotificationEvents(
   projectId: string | undefined, anchor: number, onOffsetChange: (offset: number, replace?: boolean) => void,
 ) {
-  const requestReady = useProjectDeliveryChanges(projectId)
-  return useOffsetResults({
+  const { requestReady, forbidden } = useProjectDeliveryChanges(projectId)
+  const results = useOffsetResults({
     key: PLATFORM_KEYS.notificationEvents(projectId ?? ''),
     anchor,
     rowHeight: 78,
@@ -556,12 +556,16 @@ export function useNotificationEvents(
     retainOnRefreshFailure: true,
     onOffsetChange,
   })
+  return { ...results, forbidden }
 }
 
 export function useProjectDeliveryChanges(projectId: string | undefined) {
   const qc = useQueryClient()
   const streamEnabled = browserNotificationStreamEnabled()
-  const [readableProject, setReadableProject] = useState<string>()
+  const [access, setAccess] = useState<{
+    projectId: string
+    status: 'ready' | 'forbidden'
+  }>()
   useEffect(() => {
     if (!projectId || !streamEnabled) return
     const streamProjectId = projectId
@@ -572,7 +576,7 @@ export function useProjectDeliveryChanges(projectId: string | undefined) {
     function allowInitialRead() {
       if (reading) return false
       reading = true
-      setReadableProject(streamProjectId)
+      setAccess({ projectId: streamProjectId, status: 'ready' })
       return true
     }
     // Keep history usable when a proxy or the stream is unavailable.
@@ -595,7 +599,11 @@ export function useProjectDeliveryChanges(projectId: string | undefined) {
             return
           }
           window.clearTimeout(initialReadTimer)
-          if (response.status === 401 || response.status === 403) {
+          if (response.status === 403) {
+            setAccess({ projectId: streamProjectId, status: 'forbidden' })
+            return
+          }
+          if (response.status === 401) {
             allowInitialRead()
             return
           }
@@ -643,7 +651,11 @@ export function useProjectDeliveryChanges(projectId: string | undefined) {
     }
   }, [projectId, qc, streamEnabled])
 
-  return !streamEnabled || readableProject === projectId
+  const status = access?.projectId === projectId ? access?.status : undefined
+  return {
+    requestReady: !streamEnabled || status === 'ready',
+    forbidden: streamEnabled && status === 'forbidden',
+  }
 }
 
 export function useSaveNotifications(projectId: string | undefined) {
