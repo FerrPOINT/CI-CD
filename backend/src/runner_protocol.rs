@@ -1321,7 +1321,10 @@ async fn claim_next_work(
                 AND pp.config_source <> 'architecture_scan' \
                 AND j.command <> 'forge:image-build' \
                 AND ($12::boolean OR p.variables IS NULL OR p.variables IN ('null'::jsonb, '{}'::jsonb)) \
-                AND (j.command <> 'forge:image-publish' OR $9::boolean) \
+                AND (j.command <> 'forge:image-publish' OR ($9::text IS NOT NULL AND EXISTS ( \
+                  SELECT 1 FROM jsonb_array_elements(COALESCE(pp.plan->'jobs','[]'::jsonb)) granted \
+                  WHERE granted->>'key'=j.name \
+                    AND starts_with(granted->'image_publish'->>'repository', $9::text || '/')))) \
                 AND (j.command <> 'forge:helm-deploy' OR ($10::boolean AND EXISTS( \
                   SELECT 1 FROM jsonb_array_elements(COALESCE(pp.plan->'jobs','[]'::jsonb)) granted \
                   WHERE granted->>'key'=j.name \
@@ -1422,7 +1425,7 @@ async fn claim_next_work(
     .bind(ACK_DEADLINE_SECONDS)
     .bind(PROTOCOL_VERSION)
     .bind(runner_tags)
-    .bind(runner_supports_job(&runner.capabilities, "image-publish-v1") && selected_executor(&runner.capabilities)==Some("kubernetes"))
+    .bind(runner_publish_registry(&runner.capabilities))
     .bind(runner_supports_job(&runner.capabilities, "helm-deploy-v1") && selected_executor(&runner.capabilities)==Some("kubernetes"))
     .bind(runner_helm_targets(&runner.capabilities))
     .bind(runner.capabilities.get("pipelineVariables").and_then(serde_json::Value::as_bool) == Some(true))
@@ -1940,6 +1943,16 @@ fn validate_capabilities(value: &serde_json::Value) -> Result<(), ApiError> {
         ));
     }
 
+    if object.get("imagePublishRegistryPrefix").is_some_and(|value| {
+        !value
+            .as_str()
+            .is_some_and(cicd_domain::published_image::valid_registry_prefix)
+    }) {
+        return Err(ApiError::bad_request(
+            "capabilities.imagePublishRegistryPrefix must be a canonical registry prefix",
+        ));
+    }
+
     if let Some(targets) = object.get("helmTargets") {
         let array = targets
             .as_array()
@@ -1989,6 +2002,18 @@ fn selected_executor(capabilities: &serde_json::Value) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+fn runner_publish_registry(capabilities: &serde_json::Value) -> Option<&str> {
+    if !runner_supports_job(capabilities, "image-publish-v1")
+        || selected_executor(capabilities) != Some("kubernetes")
+    {
+        return None;
+    }
+    capabilities
+        .get("imagePublishRegistryPrefix")
+        .and_then(serde_json::Value::as_str)
+        .filter(|prefix| cicd_domain::published_image::valid_registry_prefix(prefix))
 }
 
 fn runner_helm_targets(capabilities: &serde_json::Value) -> Vec<String> {

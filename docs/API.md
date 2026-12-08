@@ -2100,6 +2100,8 @@ object блокирует попытку без fallback на ref. Completion HT
 attempt directory. Wire API не меняется, новый SDLC receipt endpoint не добавлен.
 Границы source среза описаны в [SDLC delivery](SDLC_DELIVERY_V1.md).
 
+Для `image-publish-v1` runner передаёт `capabilities.imagePublishRegistryPrefix` из конфигурации host build. Выдача и сверка времени ожидания сопоставляют репозиторий неизменяемого плана с этим префиксом по границе сегмента. Worker перед сборкой сверяет допуск точного репозитория.
+
 Ограничения MVP: long-poll wakeup уже работает как process-local fast path + PostgreSQL `LISTEN/NOTIFY` для нескольких API-процессов, но это не broker/fairness policy; idempotent chunked log upload, pool/protected-tag policy, advanced capability matching, Kubernetes isolation, full secret rotation/redaction policy и production runner-zone boundary остаются target. Durable `job_queue`, bounded long-poll, ack-timeout requeue, basic tag + current `shell` executor matching, lease-scoped secret delivery, resumable artifact sessions (begin/chunk/complete/abort), active runner heartbeat, project dispatch cap и stale-runner offline reconciliation уже есть как базовый dispatch ledger/execution boundary; Docker job execution ограничен seccomp/resource-class policy. Целевая production runner policy описана в `docs/RUNNER_ARCHITECTURE.md` и `docs/contracts/RUNNER_PROTOCOL.md`.
 
 ### Secrets и artifacts

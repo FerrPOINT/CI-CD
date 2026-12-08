@@ -2023,9 +2023,15 @@ async fn runner_capabilities() -> serde_json::Value {
     } else {
         None
     };
-    let publication = config.as_ref().is_some_and(|c| c.host_build.is_some())
-        && Path::new("/run/forge-build-host/connection.json").is_file()
-        && cicd::execution::publication::available().await;
+    let publish_registry_prefix = match config.as_ref().and_then(|c| c.host_build.as_ref()) {
+        Some(host)
+            if Path::new("/run/forge-build-host/connection.json").is_file()
+                && cicd::execution::publication::available().await =>
+        {
+            Some(host.registry_prefix.as_str())
+        }
+        _ => None,
+    };
     let target_root = std::env::var("CICD_HELM_TARGET_ROOT")
         .unwrap_or_else(|_| "/run/forge-deploy-targets".into());
     let targets: Vec<String> = config
@@ -2044,17 +2050,21 @@ async fn runner_capabilities() -> serde_json::Value {
         })
         .unwrap_or_default();
     let mut kinds = Vec::new();
-    if publication {
+    if publish_registry_prefix.is_some() {
         kinds.push("image-publish-v1");
     }
     if !targets.is_empty() {
         kinds.push("helm-deploy-v1");
     }
-    json!({
+    let mut capabilities = json!({
         "jobKinds":kinds,"helmTargets":targets,"pipelineVariables":true,
         "executorKinds":[if kubernetes_mode(){"kubernetes"}else{"shell"}],
         "os":std::env::consts::OS,"arch":std::env::consts::ARCH
-    })
+    });
+    if let Some(prefix) = publish_registry_prefix {
+        capabilities["imagePublishRegistryPrefix"] = json!(prefix);
+    }
+    capabilities
 }
 
 fn truncate_diagnostic(value: &str) -> String {
