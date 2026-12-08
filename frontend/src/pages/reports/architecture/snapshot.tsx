@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { withNamespaceLocation } from "@pdlc/ui/lib";
@@ -9,6 +9,7 @@ import { ApiError, api } from "@/api/client";
 import { sessionRevision } from "@/api/auth";
 import type { components } from "@/api/schema";
 import { QueryState } from "@/shared/ui/query-state";
+import { ConfigurationRepositoryContext } from "@/widgets/configuration-context";
 import { groupFiles, reportVersion, sourceName, type ScanReport, type SourceFile } from "./report";
 
 type CatalogRepository = components["schemas"]["CatalogRepository"];
@@ -31,22 +32,27 @@ export function SnapshotExplorer({ projectId, overview }: {
   const revision = sessionRevision();
   const cache = useQueryClient();
   const scan = overview.receipt.scan_id;
-  const repositories = useQueries({
-    queries: overview.inputs.map(({ repository_id }) => ({
+  const configuredRepository = useContext(ConfigurationRepositoryContext);
+  const otherInputs = overview.inputs.filter(({ repository_id }) => repository_id !== configuredRepository?.id);
+  const repositoryQueries = useQueries({
+    queries: otherInputs.map(({ repository_id }) => ({
       queryKey: ["architecture-repository", revision, repository_id],
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         api<CatalogRepository>(`/catalog/repositories/${repository_id}`, { signal }),
       retry: false,
     })),
   });
-  const repository = repositories[overview.inputs.findIndex(({ repository_id }) => repository_id === selected)];
+  const repositories = new Map(otherInputs.map(({ repository_id }, index) => [repository_id, repositoryQueries[index]]));
+  const repository = repositories.get(selected);
+  const selectedRepository = overview.inputs.some(({ repository_id }) => repository_id === selected)
+    && configuredRepository?.id === selected ? configuredRepository : repository?.data;
   const report = useQuery({
     queryKey: ["architecture-report", revision, projectId, scan, selected],
     queryFn: async ({ signal }) => reportVersion(await api<unknown>(
       `/projects/${projectId}/reports/architecture/scans/${scan}/repositories/${selected}`,
       { signal },
     )),
-    enabled: Boolean(repository?.data) && !repository?.isError,
+    enabled: Boolean(selectedRepository) && !repository?.isError,
     retry: false,
     gcTime: 0,
   });
@@ -59,25 +65,26 @@ export function SnapshotExplorer({ projectId, overview }: {
   return (
     <div className="space-y-4">
       <ul className="space-y-1">
-        {overview.inputs.map(({ repository_id, commit }, index) => (
+        {overview.inputs.map(({ repository_id, commit }) => (
           <li key={repository_id} className="flex flex-wrap items-center gap-2 text-sm">
             <Button type="button" variant="link" aria-pressed={selected === repository_id}
               onClick={() => setSelected(repository_id)}>
-              {repositories[index].data?.public_name ?? repository_id}
+              {(configuredRepository?.id === repository_id ? configuredRepository : repositories.get(repository_id)?.data)
+                ?.public_name ?? repository_id}
             </Button>
             <code className="break-all">{commit}</code>
           </li>
         ))}
       </ul>
-      {repository && (
+      {(selectedRepository || repository) && (
         <QueryState
-          data={!repository.error && !report.error && repository.data && report.data
-            ? { repository: repository.data, report: report.data } : undefined}
-          isLoading={repository.isLoading || report.isLoading}
-          error={repository.error ?? report.error}
+          data={!repository?.error && !report.error && selectedRepository && report.data
+            ? { repository: selectedRepository, report: report.data } : undefined}
+          isLoading={repository?.isLoading || report.isLoading}
+          error={repository?.error ?? report.error}
           errorMessage={t("reports.architecture.loadFailed")}
           onRetry={() => {
-            if (repository.isError) void repository.refetch();
+            if (repository?.isError) void repository.refetch();
             else void report.refetch();
           }}
         >
