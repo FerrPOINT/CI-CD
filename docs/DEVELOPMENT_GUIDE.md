@@ -190,6 +190,12 @@ CICD_EMBEDDED_RUNNER_ENABLED=false docker compose --profile external-runner up -
 
 Current `forge-runner` регистрируется или использует `CICD_RUNNER_CREDENTIAL`, heartbeat-ит capacity/tags/capabilities, получает compatible `LeaseOffer` через durable `job_queue` claim с `required_tags ⊆ runner.tags`, current `shell` executor compatibility и bounded `waitSeconds` long-poll wakeup через process-local signal + PostgreSQL `LISTEN/NOTIFY`, клонирует `workspace.checkoutUrl`, после ack получает only declared `attempt.secrets`, держит active-lease heartbeat во время выполнения, выполняет команды shell с secret env, загружает only declared `attempt.artifacts` files, отправляет stdout/stderr в attempt-owned `job_logs` с masking, poll-ит cancel control signal и отправляет terminal result. Когда embedded runner выключен, backend всё равно запускает maintenance loop для ack-timeout requeue, expiry/missing lease и stale-runner offline reconciliation. Idempotent chunked logs, Kubernetes isolation, pool/protected-tag policy and advanced capability matching remain target; resumable artifact sessions, per-project dispatch cap and Docker seccomp/resource classes are current.
 
+После обрыва `work:poll` до получения задания постоянный раннер ждёт остаток
+интервала опроса, минимум одну секунду, и снова проходит допуск и heartbeat.
+Forge повторно выдаёт неподтверждённое задание после `ackDeadline`. Ошибка
+HTTP, полный некорректный ответ и сбой опроса в `--once` завершают вызов
+с ошибкой. Операции с полученным lease работают по обычному протоколу.
+
 ## Карта workspace и пакетов
 
 ### Scoped workspace checks, source slice 2026-10-03

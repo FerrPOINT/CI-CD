@@ -297,6 +297,15 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
             }
+            Err(error) if !cli.once && is_poll_transport_error(&error) => {
+                drop(_effect);
+                let delay = empty_poll_sleep_duration(&cli, poll_started.elapsed())
+                    .unwrap_or_default()
+                    .max(Duration::from_secs(1));
+                eprintln!("work poll interrupted, retrying in {delay:?}: {error:#}");
+                tokio::time::sleep(delay).await;
+                continue;
+            }
             Err(error) => return Err(error),
         };
         drop(_effect);
@@ -627,6 +636,13 @@ async fn poll_work(
         return Ok(None);
     }
     Ok(Some(response_json(response).await?))
+}
+
+fn is_poll_transport_error(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<reqwest::Error>().is_some_and(|error| {
+        // reqwest reports an interrupted body read as a decode error. Parse JSON separately.
+        error.is_request() || error.is_body() || error.is_decode()
+    })
 }
 
 fn runner_poll_wait_seconds(cli: &Cli) -> u64 {
@@ -1969,10 +1985,12 @@ async fn response_json<T: for<'de> Deserialize<'de>>(
     response: reqwest::Response,
 ) -> anyhow::Result<T> {
     let status = response.status();
-    let body = response.text().await?;
+    let body = response.text().await;
     if !status.is_success() {
+        let body = body.unwrap_or_else(|error| error.to_string());
         bail!("API returned {status}: {body}");
     }
+    let body = body?;
     serde_json::from_str(&body).with_context(|| format!("decode response body: {body}"))
 }
 
