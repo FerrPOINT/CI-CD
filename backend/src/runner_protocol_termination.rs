@@ -65,15 +65,15 @@ pub(super) async fn complete(
     } else if input.exit_code.is_some()
         || input.deployment_observation.is_some()
         || !execution
-            .not_admitted()
-            .map_err(|_| ApiError::conflict("Non-admission custody invalid"))?
+            .not_submitted()
+            .map_err(|_| ApiError::conflict("Non-submission custody invalid"))?
         || !execution
             .close_not_submitted()
             .await
-            .map_err(|_| ApiError::conflict("Non-admission readback unavailable"))?
+            .map_err(|_| ApiError::conflict("Non-submission readback unavailable"))?
     {
         return Err(ApiError::conflict(
-            "Original non-admission evidence required",
+            "Original non-submission evidence required",
         ));
     }
     let terminal_status = terminal_status_for_outcome(&input.outcome)?;

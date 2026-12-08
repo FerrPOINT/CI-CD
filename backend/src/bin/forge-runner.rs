@@ -3655,16 +3655,23 @@ async fn recover_kubernetes(
         bail!("retained lease identity mismatch")
     }
     let no_pod = execution.close_not_submitted().await?;
-    if no_pod && !execution.not_admitted()? {
-        if let Ok(receipt) = unsubmitted_owner_readback(client, base, credential, record).await {
-            let directory = root.join(".kubernetes-control").join(format!(
-                "forge-{}-g{}",
-                record.attempt_id.simple(),
-                record.generation
-            ));
-            return finish_unsubmitted_workspace(workspace, &directory, &receipt, keep_workspace)
-                .await;
-        }
+    let closed_owner = if no_pod {
+        unsubmitted_owner_readback(client, base, credential, record)
+            .await
+            .ok()
+    } else {
+        None
+    };
+    if let Some(receipt) = closed_owner
+        .as_ref()
+        .filter(|receipt| receipt.terminal_acknowledged)
+    {
+        let directory = root.join(".kubernetes-control").join(format!(
+            "forge-{}-g{}",
+            record.attempt_id.simple(),
+            record.generation
+        ));
+        return finish_unsubmitted_workspace(workspace, &directory, receipt, keep_workspace).await;
     }
     let (token, artifacts, secrets) = execution.external_recovery()?;
     let offer = LeaseOffer {
@@ -3698,7 +3705,10 @@ async fn recover_kubernetes(
     let workspace = cicd::runner_workspace::OwnedWorkspace::reopen(root, &record.workspace_id)?;
     workspace.verify_identity(record.attempt_id, record.lease_id, record.generation)?;
     if no_pod {
-        let outcome = match record.terminal_status.as_deref() {
+        let observed_outcome = closed_owner
+            .as_ref()
+            .and_then(|receipt| receipt.terminal_status.as_deref());
+        let outcome = match observed_outcome.or(record.terminal_status.as_deref()) {
             None | Some("failed") => "failed",
             Some("canceled") => "canceled",
             _ => anyhow::bail!("unsubmitted work cannot claim success"),

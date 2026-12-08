@@ -708,6 +708,12 @@ receipt. POST completion остаётся прежней мутацией; unkno
 а не повторной отправкой. Client требует exact version/lease/attempt/generation/
 outcome и terminal lease status; bounded body, без redirect/automatic retry.
 
+После истечения lease подготовленная Kubernetes-попытка может подтвердить
+неуспех без Pod UID. Forge проверяет исходный attempt, generation и владельца,
+запечатанную квитанцию об отсутствии отправки либо об отказе admission и повторно
+читает Kubernetes. Истечение lease без такой сверки не освобождает задание для
+retry. Runner сохраняет custody до получения authenticated completion receipt.
+
 ```bash
 curl -fsS -H "Authorization: Bearer $CICD_RUNNER_CREDENTIAL" \
   "$CICD_API_URL/api/v1/runner/leases/$LEASE_ID/receipt"
