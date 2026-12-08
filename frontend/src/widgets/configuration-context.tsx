@@ -1,5 +1,5 @@
 import { useApplicationAccess } from "@pdlc/ui/auth";
-import { Fragment, type ReactNode } from "react";
+import { createContext, type ReactNode } from "react";
 import { useParams, useLocation } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -22,6 +22,11 @@ import {
 } from "@/api/workspaces";
 import { useNamespaceRef } from "./namespace-context";
 import type { components } from "@/api/schema";
+
+export const ConfigurationRepositoryContext = createContext<
+  components["schemas"]["CatalogRepository"] | undefined
+>(undefined);
+
 export function ConfigurationContext({
   children,
   configurationId,
@@ -147,7 +152,9 @@ export function ConfigurationContext({
             ))}
         </SectionNavigation>
       )}
-      <Fragment key={projectId}>{children}</Fragment>
+      <ConfigurationRepositoryContext.Provider key={projectId} value={repository.data}>
+        {children}
+      </ConfigurationRepositoryContext.Provider>
     </div>
   );
 }

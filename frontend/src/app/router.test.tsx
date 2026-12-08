@@ -30,6 +30,7 @@ vi.mock("@pdlc/ui/ui", async (importOriginal) => ({
 
 let humanRole: "user" | "admin" = "admin";
 let humanApplications = ["ci-cd"];
+let architectureSnapshot = false;
 const projectId = "22222222-2222-4222-8222-222222222222";
 const pipelineId = "11111111-1111-4111-8111-111111111111";
 const stageId = "33333333-3333-4333-8333-333333333333";
@@ -143,6 +144,7 @@ afterEach(() => {
   cleanup();
   humanRole = "admin";
   humanApplications = ["ci-cd"];
+  architectureSnapshot = false;
   clearSession();
   window.localStorage.clear();
   vi.unstubAllGlobals();
@@ -209,6 +211,19 @@ describe("app router smoke", () => {
       expect.stringContaining("/catalog/repositories?"),
       expect.anything(),
     );
+  });
+
+  it.each(["admin", "user"] as const)("reads the repository once and honors report denial as %s", async (role) => {
+    humanRole = role;
+    architectureSnapshot = true;
+    renderRoute(`/delivery-configs/${projectId}/reports/architecture`);
+
+    fireEvent.click(await screen.findByRole("button", { name: repoName }));
+    expect(await screen.findByRole("button", { name: "Войти через SSO" })).toBeVisible();
+    expect(currentSession()).toBeNull();
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) =>
+      String(url).endsWith(`/catalog/repositories/${repositoryId}`),
+    )).toHaveLength(1);
   });
 
 
@@ -330,7 +345,10 @@ function mockFetch(
   if (method !== "GET") return json({});
 
   if (path.startsWith("/delivery-configurations/"))
-    return json({ ...project, repository_id: null });
+    return json({ ...project, repository_id: architectureSnapshot ? repositoryId : null });
+  if (architectureSnapshot && path === `/catalog/repositories/${repositoryId}`) {
+    return json({ id: repositoryId, public_name: repoName, namespace: null });
+  }
   if (path === "/workspace-spaces")
     return json({
       items: [
@@ -727,7 +745,13 @@ function mockFetch(
     });
   }
   if (path === `/projects/${projectId}/reports/architecture`) {
-    return json(null);
+    return json(architectureSnapshot ? {
+      receipt: { scan_id: attemptId, published_at: now, content_sha256: "b".repeat(64) },
+      inputs: [{ repository_id: repositoryId, commit: pipeline.commit_sha }],
+    } : null);
+  }
+  if (architectureSnapshot && path === `/projects/${projectId}/reports/architecture/scans/${attemptId}/repositories/${repositoryId}`) {
+    return Promise.resolve(new Response(null, { status: 403 }));
   }
   if (path === "/audit-log/page") {
     return json({
