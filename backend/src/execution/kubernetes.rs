@@ -113,11 +113,7 @@ impl HostBuild {
             "Invalid host build identity"
         );
         ensure!(
-            cicd_domain::published_image::immutable_registry_ref(&format!(
-                "{}/probe@sha256:{}",
-                self.registry_prefix,
-                "a".repeat(64)
-            )),
+            cicd_domain::published_image::valid_registry_prefix(&self.registry_prefix),
             "Invalid host build registry prefix"
         );
         Ok(())

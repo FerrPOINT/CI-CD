@@ -46,6 +46,10 @@ impl PublishedImage {
     }
 }
 
+pub fn valid_registry_prefix(prefix: &str) -> bool {
+    immutable_registry_ref(&format!("{prefix}/probe@sha256:{}", "a".repeat(64)))
+}
+
 pub fn immutable_registry_ref(value: &str) -> bool {
     let Some((repository, digest)) = value.split_once('@') else {
         return false;

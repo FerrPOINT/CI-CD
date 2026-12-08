@@ -260,18 +260,24 @@ async fn typed_publication_claims_frozen_workspace_and_repository_plans_only() {
             "tags":["linux"],"capabilities":{"executorKinds":["kubernetes"],"jobKinds":["image-publish-v1"]}})).await;
     assert_eq!(status, StatusCode::CREATED, "{registered}");
     let credential = registered["credential"].as_str().unwrap();
-    let (status, _) = http(&app,"POST","/api/v1/runner/heartbeat",Some(credential),
-        json!({"protocolVersion":1,"status":"online","capacity":{"totalSlots":1,"busySlots":0},
-            "capabilities":{"executorKinds":["kubernetes"],"jobKinds":["image-publish-v1"]},"activeLeaseIds":[]})).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    let heartbeat = |prefix: Option<&str>| {
+        let mut capabilities = json!({"executorKinds": ["kubernetes"], "jobKinds": ["image-publish-v1"]});
+        if let Some(prefix) = prefix {
+            capabilities["imagePublishRegistryPrefix"] = json!(prefix);
+        }
+        json!({"protocolVersion": 1, "status": "online", "capacity": {"totalSlots": 1, "busySlots": 0},
+            "capabilities": capabilities, "activeLeaseIds": []})
+    };
+    let poll = json!({"protocolVersion": 1, "capacity": {"freeSlots": 1}, "tags": ["linux"], "waitSeconds": 0});
     let commit = "a".repeat(40);
     let raw_config = "published owner recipe";
     let config_hash = format!("{:x}", Sha256::digest(raw_config.as_bytes()));
-    for (stored_source, plan_source, allowed) in [
-        ("repository", "repository", true),
-        ("development_workspace", "development_workspace", true),
-        ("repository", "development_workspace", false),
-        ("development_workspace", "repository", false),
+    for (stored_source, plan_source, allowed, registry_matches) in [
+        ("repository", "repository", true, true),
+        ("development_workspace", "development_workspace", true, true),
+        ("repository", "development_workspace", false, true),
+        ("development_workspace", "repository", false, true),
+        ("development_workspace", "development_workspace", false, false),
     ] {
         let pipeline = Uuid::new_v4();
         let stage = Uuid::new_v4();
@@ -298,16 +304,31 @@ async fn typed_publication_claims_frozen_workspace_and_repository_plans_only() {
             .bind(attempt).bind(job).execute(&f.pool).await.unwrap();
         sqlx::query("INSERT INTO job_queue(id,job_id,attempt_id,pipeline_id,stage_id,state,priority,required_tags) VALUES($1,$2,$3,$4,$5,'queued',100,ARRAY['linux'])")
             .bind(Uuid::new_v4()).bind(job).bind(attempt).bind(pipeline).bind(stage).execute(&f.pool).await.unwrap();
-        let (status, offer) = http(&app,"POST","/api/v1/runner/work:poll",Some(credential),
-            json!({"protocolVersion":1,"capacity":{"freeSlots":1},"tags":["linux"],"waitSeconds":0})).await;
+        for prefix in [None, Some("registry.example.test/other"), Some("registry.example.test/tea")] {
+            assert_eq!(http(&app, "POST", "/api/v1/runner/heartbeat", Some(credential), heartbeat(prefix)).await.0,
+                StatusCode::NO_CONTENT);
+            assert_eq!(http(&app, "POST", "/api/v1/runner/work:poll", Some(credential), poll.clone()).await.0,
+                StatusCode::NO_CONTENT, "registry prefix {prefix:?}");
+        }
+        if registry_matches {
+            assert_eq!(http(&app, "POST", "/api/v1/runner/heartbeat", Some(credential),
+                heartbeat(Some("registry.example.test/team"))).await.0, StatusCode::NO_CONTENT);
+        }
+        sqlx::query("UPDATE job_queue SET queued_at=now()-interval '100 seconds' WHERE job_id=$1")
+            .bind(job).execute(&f.pool).await.unwrap();
+        assert_eq!(cicd::runner::reconcile_queue_timeouts_with_config(&f.pool, Some(20), false).await.unwrap(),
+            u64::from(!registry_matches));
+        let (status, offer) = http(&app, "POST", "/api/v1/runner/work:poll", Some(credential), poll.clone()).await;
         assert_eq!(
             status,
-            if allowed {
+            if !registry_matches {
+                StatusCode::NO_CONTENT
+            } else if allowed {
                 StatusCode::OK
             } else {
                 StatusCode::CONFLICT
             },
-            "stored={stored_source}, plan={plan_source}: {offer}"
+            "stored={stored_source}, plan={plan_source}, registry_matches={registry_matches}: {offer}"
         );
         let leases: i64 = sqlx::query_scalar("SELECT count(*) FROM job_leases WHERE attempt_id=$1")
             .bind(attempt)

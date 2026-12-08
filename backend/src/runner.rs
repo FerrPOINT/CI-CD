@@ -1021,8 +1021,14 @@ pub async fn reconcile_queue_timeouts_with_config(
                    AND q.required_tags <@ r.tags \
                    AND NOT EXISTS (SELECT 1 FROM pipeline_plans pp \
                      WHERE pp.pipeline_id=p.id AND pp.config_source='architecture_scan') \
-                   AND (j.command <> 'forge:image-publish' OR \
-                        r.capabilities->'jobKinds' @> '[\"image-publish-v1\"]'::jsonb AND r.capabilities->'executorKinds' @> '[\"kubernetes\"]'::jsonb) \
+                   AND (j.command <> 'forge:image-publish' OR ( \
+                        r.capabilities->'jobKinds' @> '[\"image-publish-v1\"]'::jsonb AND \
+                        r.capabilities->'executorKinds' @> '[\"kubernetes\"]'::jsonb AND \
+                        jsonb_typeof(r.capabilities->'imagePublishRegistryPrefix') = 'string' AND \
+                        EXISTS(SELECT 1 FROM pipeline_plans pp, jsonb_array_elements(pp.plan->'jobs') entry \
+                            WHERE pp.pipeline_id=p.id AND entry->>'key'=j.name AND \
+                            starts_with(entry->'image_publish'->>'repository', \
+                                        (r.capabilities->>'imagePublishRegistryPrefix') || '/')))) \
                    AND (j.command <> 'forge:helm-deploy' OR ( \
                         r.capabilities->'jobKinds' @> '[\"helm-deploy-v1\"]'::jsonb AND \
                         r.capabilities->'executorKinds' @> '[\"kubernetes\"]'::jsonb AND \
