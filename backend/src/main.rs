@@ -18,9 +18,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let roles = parse_roles(&raw_roles)?;
     tracing::info!(?roles, "role selection");
     let has_role = |role: &str| roles.contains(&role);
+    let architecture_runner = has_role("architecture-runner");
     // Wire the storage-layer enqueue hook to the in-process dispatch signal
     // (the storage crate itself is transport-agnostic; ADR-0012).
     let config = RuntimeConfig::from_env()?;
+    if architecture_runner {
+        config.runner.validate_architecture_runner()?;
+    }
     let workspace = if matches!(
         config.runner.mode,
         cicd::config::RunnerMode::Docker | cicd::config::RunnerMode::Kubernetes
@@ -79,7 +83,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let running = runner::RunningJobs::default();
-    let runner_runtime = runner::RuntimeRunnerConfig::from_config(&config);
+    let mut runner_runtime = runner::RuntimeRunnerConfig::from_config(&config);
+    if architecture_runner {
+        runner_runtime.architecture_scans_only = true;
+        drop(startup);
+        tokio::select! {
+            () = runner::supervisor_loop_with_config(pool, running, runner_runtime) => {}
+            result = cicd::quiescence::wait_for_exit() => result?,
+        }
+        return Ok(());
+    }
     if config.runner.embedded_enabled && (roles.is_empty() || has_role("runner")) {
         // Embedded runner: executes queued jobs stage by stage.
         let supervisor_pool = pool.clone();

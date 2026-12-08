@@ -36,6 +36,7 @@ fn fixture() -> (JobRow, ImageBuildPlan, ImageBuildSpec) {
         git_ref: "main".into(),
         commit_sha: Some("a".repeat(40)),
         project_name: "synthetic-image-build".into(),
+        architecture_scan: false,
     };
     let raw = "version: 1\njobs:\n  candidate:\n    stage: package\n    image_build:\n      context: '.'\n      dockerfile: deploy/Dockerfile\n      target: runtime\n      descriptor_artifact: delivery/candidate.json\n      readable_schema_versions: [1, 2]\n".to_owned();
     let mut snapshot = ImageBuildPlan {

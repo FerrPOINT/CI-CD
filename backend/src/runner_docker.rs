@@ -1781,6 +1781,18 @@ impl RemoteJob {
             .await?;
         Ok(())
     }
+    pub(crate) async fn copy_architecture_report(&self, workspace: &Path) -> io::Result<()> {
+        let name = cicd_app::architecture_reports::REPORT_NAME;
+        self.client
+            .run(&[
+                "cp",
+                &format!("{}:/workspace/workspace/{name}", self.helper),
+                &workspace.join(name).to_string_lossy(),
+            ])
+            .await?;
+        Ok(())
+    }
+
     pub(crate) async fn stage_artifacts(&self, directory: &Path) -> io::Result<()> {
         self.client
             .run(&[

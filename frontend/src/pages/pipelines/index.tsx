@@ -1,7 +1,6 @@
+import { useApplicationAccess } from "@pdlc/ui/auth";
 import { useViewSearch } from "@pdlc/ui/lib";
 import { ContentSection } from "@pdlc/ui/ui";
-import { useConfiguration } from "@/api/delivery-configurations";
-import { useNamespaceRef } from "@/widgets/namespace-context";
 import { FormEvent, useState, type ComponentProps } from "react";
 import {
   Badge,
@@ -23,7 +22,7 @@ import { useParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, Clock, Play } from "lucide-react";
 
-import { listPipelines, projectPipelinesKey, useTriggerPipeline } from "./queries";
+import { listPipelines, projectPipelinesKey, usePipelineProject, useTriggerPipeline } from "./queries";
 import { useOffsetResults } from "@/shared/lib/offset-results";
 import { QueryState } from "@/shared/ui/query-state";
 
@@ -39,9 +38,8 @@ export function PipelinesPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { projectId } = useParams<{ projectId: string }>();
-  const { ref } = useNamespaceRef();
-  const configQuery = useConfiguration(projectId, ref);
-  const project = configQuery.data;
+  const canAdmin = useApplicationAccess()?.permits([], true) === true;
+  const { data: project } = usePipelineProject(projectId);
   const view = useViewSearch();
   const [paging, setPaging] = useState({ projectId, view, offset: 0 });
   const anchor =
@@ -67,7 +65,8 @@ export function PipelinesPage() {
   const [gitRef, setGitRef] = useState("");
 
   function openForm() {
-    setGitRef(project?.default_branch ?? "main");
+    if (!project) return;
+    setGitRef(project.default_branch);
     setShowForm(true);
   }
 
@@ -87,7 +86,7 @@ export function PipelinesPage() {
   return (
     <div className="space-y-5">
       <>
-        <nav
+        {canAdmin && <nav
           aria-label={t("pipelines.title")}
           className="flex min-w-0 items-center gap-2 text-sm text-text-muted"
         >
@@ -98,7 +97,7 @@ export function PipelinesPage() {
           </TextLink>
           <ChevronRight className="h-4 w-4 shrink-0" aria-hidden />
           <span className="truncate">{project?.name ?? projectId}</span>
-        </nav>
+        </nav>}
         <PageHeader
           title={t("pipelines.title")}
           actions={
@@ -110,7 +109,7 @@ export function PipelinesPage() {
                 aria-expanded={showForm}
                 aria-controls="pipeline-trigger-form"
                 onClick={openForm}
-                disabled={trigger.isPending}
+                disabled={!project || trigger.isPending}
               >
                 <Play className="h-4 w-4" aria-hidden />
                 {t("pipelines.run")}

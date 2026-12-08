@@ -194,6 +194,23 @@ describe("app router smoke", () => {
     await expectText(marker);
   });
 
+  it("opens architecture reports for an ordinary Forge user without reading admin settings", async () => {
+    humanRole = "user";
+    renderRoute(`/delivery-configs/${projectId}/pipelines`);
+    fireEvent.click(await screen.findByRole("link", { name: "Отчёты" }));
+    const architecture = await screen.findByRole("link", { name: "reports.architecture.title" });
+    fireEvent.click(architecture);
+    expect(await screen.findByText("reports.architecture.noSnapshot")).toBeVisible();
+    expect(fetch).not.toHaveBeenCalledWith(
+      expect.stringContaining("/delivery-configurations/"),
+      expect.anything(),
+    );
+    expect(fetch).not.toHaveBeenCalledWith(
+      expect.stringContaining("/catalog/repositories?"),
+      expect.anything(),
+    );
+  });
+
 
   it("rejects direct management navigation for a current ordinary Forge user", async () => {
     humanRole = "user";
@@ -368,6 +385,7 @@ function mockFetch(
     });
   if (path === "/projects") return json([project]);
   if (path === `/projects/${projectId}/pipelines`) return json({ items: [pipeline], total: 1 });
+  if (path === `/projects/${projectId}`) return json(project);
   if (path === `/pipelines/${pipelineId}`) {
     return json({
       pipeline,
@@ -707,6 +725,9 @@ function mockFetch(
       success_rate: 0.75,
       average_duration_seconds: 90,
     });
+  }
+  if (path === `/projects/${projectId}/reports/architecture`) {
+    return json(null);
   }
   if (path === "/audit-log/page") {
     return json({

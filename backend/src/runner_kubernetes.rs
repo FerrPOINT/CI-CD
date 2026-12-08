@@ -149,8 +149,10 @@ async fn run_inner(
     if !retained {
         std::fs::create_dir_all(workspace.checkout().join("artifacts"))
             .map_err(|_| ApiError::conflict("Artifact directory unavailable"))?;
-        copy_artifact_tree(&pipeline, &workspace.checkout().join("pipeline-artifacts"))
-            .map_err(|_| ApiError::conflict("Pipeline artifact staging unavailable"))?;
+        if !job.architecture_scan {
+            copy_artifact_tree(&pipeline, &workspace.checkout().join("pipeline-artifacts"))
+                .map_err(|_| ApiError::conflict("Pipeline artifact staging unavailable"))?;
+        }
     }
     let registry = format!(
         "{}/attempt-{}:g{}",
@@ -333,6 +335,17 @@ async fn run_inner(
     };
     let mut terminal = match initial {
         Ok(value) => value,
+        Err(_)
+            if job.architecture_scan
+                && execution
+                    .close_not_submitted()
+                    .await
+                    .is_ok_and(|closed| closed) =>
+        {
+            let error = ApiError::conflict("Kubernetes did not admit the scanner Pod");
+            finish_job_after_runner_error(pool, job.id, &error).await;
+            return finish_terminated(pool, job, lease, workspace, &execution, config).await;
+        }
         Err(_) => return Ok(ExecutionOutcome::Held),
     };
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout);
@@ -718,7 +731,7 @@ pub(super) async fn reconcile_terminal(
     pool: &PgPool,
     running: &RunningJobs,
     config: &RuntimeRunnerConfig,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     let scopes = crate::execution::kubernetes::inventory(&workspace_root(config))
         .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
     static CURSOR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -763,7 +776,9 @@ pub(super) async fn reconcile_terminal(
             generation: scope.generation,
         };
         let ack = terminal_acknowledged(pool, scope.job_id, &lease).await?;
-        let stopped = if job_status == "canceled"
+        let terminal_without_submit =
+            job_status == "canceled" || (config.architecture_scans_only && job_status == "failed");
+        let stopped = if terminal_without_submit
             && execution
                 .close_not_submitted()
                 .await
@@ -861,7 +876,7 @@ pub(super) async fn reconcile_terminal(
             _ => {}
         }
     }
-    Ok(())
+    Ok(!scopes.is_empty())
 }
 fn create_artifact_directory(path: &Path) -> anyhow::Result<()> {
     let mut current = PathBuf::new();

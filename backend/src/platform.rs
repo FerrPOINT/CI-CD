@@ -205,6 +205,26 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/api/v1/projects/{project_id}/reports/summary",
             get(crate::api::report_routes::project_report),
         )
+        .route(
+            "/api/v1/projects/{project_id}/reports/architecture",
+            get(crate::api::report_routes::architecture::read_snapshot),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/reports/architecture/configurations",
+            get(crate::api::report_routes::architecture::configuration_choices),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/reports/architecture/scans",
+            post(crate::api::report_routes::architecture::start_scan),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}",
+            get(crate::api::report_routes::architecture::scan_progress),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}/repositories/{repository_id}",
+            get(crate::api::report_routes::architecture::read_repository_report),
+        )
         .route("/api/v1/audit-log", get(crate::api::audit_routes::list_audit_log))
         .route("/api/v1/audit-log/page", get(crate::api::audit_routes::list_audit_log_page))
         .route("/api/v1/users", get(list_users).post(create_user))
@@ -362,6 +382,11 @@ async fn list_artifacts(
     }
     let filter = "FROM artifacts
          WHERE job_id = $1
+         AND NOT EXISTS (
+             SELECT 1 FROM jobs j JOIN stages s ON s.id=j.stage_id
+             JOIN pipeline_plans p ON p.pipeline_id=s.pipeline_id
+             WHERE j.id=$1 AND p.config_source='architecture_scan'
+         )
          AND (strpos(lower(name), lower($2)) > 0 OR strpos(lower(content_type), lower($2)) > 0)
          AND ($3::text IS NULL OR $3 = CASE WHEN purged_at IS NOT NULL THEN 'purged' WHEN expires_at <= now() THEN 'expired' ELSE 'available' END)";
     read_resource_page(
@@ -380,6 +405,12 @@ async fn upload_artifact(
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<Artifact> {
+    if cicd_infra::reports::architecture::owns_job(pool(&state)?, job_id)
+        .await
+        .map_err(ApiError::internal)?
+    {
+        return Err(ApiError::forbidden());
+    }
     let name = headers
         .get("x-artifact-name")
         .and_then(|v| v.to_str().ok())
@@ -617,7 +648,13 @@ async fn download_artifact(
     Path(artifact_id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
     let row: (String, String, String, Option<String>) = sqlx::query_as(
-        "SELECT storage_path, name, content_type, sha256 FROM artifacts WHERE id = $1 AND purged_at IS NULL AND expires_at > now()",
+        "SELECT storage_path, name, content_type, sha256 FROM artifacts ar
+         WHERE id = $1 AND purged_at IS NULL AND expires_at > now()
+         AND NOT EXISTS (
+             SELECT 1 FROM jobs j JOIN stages s ON s.id=j.stage_id
+             JOIN pipeline_plans p ON p.pipeline_id=s.pipeline_id
+             WHERE j.id=ar.job_id AND p.config_source='architecture_scan'
+         )",
     )
     .bind(artifact_id)
     .fetch_optional(pool(&state)?)
@@ -3345,7 +3382,7 @@ fn percent_encode_utf8(value: &str) -> String {
         })
         .collect()
 }
-fn sha256_bytes(bytes: &[u8]) -> String {
+pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 fn sha256(value: &str) -> String {
