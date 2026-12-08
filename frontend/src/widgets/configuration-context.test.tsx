@@ -5,7 +5,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { acceptSso, clearSession } from '@/api/auth'
 import { SecretsPage } from '@/pages/secrets'
 import { SchedulesPage } from '@/pages/schedules'
+import { applicationAccessFixture } from '@/test/application-access'
 import { ConfigurationContext } from './configuration-context'
+
+vi.mock('@pdlc/ui/auth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@pdlc/ui/auth')>()),
+  useApplicationAccess: () => applicationAccessFixture({ role: 'admin', applications: ['ci-cd'] }),
+}))
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
