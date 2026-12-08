@@ -48,6 +48,8 @@ import {
 import { RotateCcw, Webhook, Plus, Trash2, X } from "lucide-react";
 
 import { QueryState } from "@/shared/ui/query-state";
+import { ForbiddenState } from "@/shared/ui/forbidden-state";
+import { ApiError } from "@/api/client";
 import type {
   NotificationConfig,
   NotificationEvent,
@@ -383,7 +385,7 @@ function WebhookStatusBadge({ enabled }: { enabled: boolean }) {
 function DeliveryHistorySection() {
   const { t } = useTranslation();
   const { projectId } = useParams();
-  const requestReady = useProjectDeliveryChanges(projectId);
+  const { requestReady, forbidden } = useProjectDeliveryChanges(projectId);
   const [searchParams, setSearchParams] = useSearchParams();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const rawOffset = Number(searchParams.get("offset"));
@@ -423,12 +425,16 @@ function DeliveryHistorySection() {
     }, signal),
     onOffsetChange: changeOffset,
   });
-  const detail = useOutboxDelivery(selectedId);
+  const accessDenied = forbidden ||
+    (deliveries.error instanceof ApiError && deliveries.error.status === 403);
+  const detail = useOutboxDelivery(accessDenied ? null : selectedId);
   const requeue = useRequeueOutboxDelivery();
   const selectedDelivery = detail.data?.delivery;
   const hasFilters = status !== "all" || channel !== "all";
 
   useEffect(() => setSelectedId(null), [anchor, status, channel, projectId]);
+
+  if (accessDenied) return <ForbiddenState />;
 
   function changeFilter(key: "status" | "channel", value: string) {
     setSearchParams(
@@ -1025,6 +1031,8 @@ function NotificationHistorySection() {
     }, { replace });
   }, [setParams]);
   const { ref: eventsRef, minHeight: eventsHeight, ...eventsQuery } = useNotificationEvents(projectId, anchor, changeOffset);
+
+  if (eventsQuery.forbidden) return <ForbiddenState />;
 
   return (
       <div ref={eventsRef} className="flex flex-col gap-3" style={{ height: eventsHeight }}>

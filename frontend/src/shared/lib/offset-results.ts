@@ -96,7 +96,7 @@ export function useOffsetResults<
     (query.error.kind === "network" || query.error.status >= 500);
   const loadMoreError = query.isFetchNextPageError && transient;
   const refreshError = retainOnRefreshFailure && query.isRefetchError && transient && !loadMoreError;
-  const pending = enabled && (query.isPending || (!mobile && !query.data && query.isFetching));
+  const pending = enabled && (!requestReady || query.isPending || (!mobile && !query.data && query.isFetching));
   const unavailable = query.isError && !loadMoreError && !refreshError;
   const pages =
     !enabled || unavailable || pending ? [] : (query.data?.pages ?? []);

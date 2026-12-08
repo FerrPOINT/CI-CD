@@ -58,6 +58,7 @@ function renderWebhooksPage(requests: string[], options: {
   failDeleteOnce?: boolean
   writes?: string[]
   notificationGetError?: boolean
+  notificationStream?: () => Response
   deliveryCount?: number
   webhookCount?: number
   notificationCount?: number
@@ -74,6 +75,9 @@ function renderWebhooksPage(requests: string[], options: {
     const url = typeof input === 'string' ? input : input.toString()
     requests.push(`${init?.method ?? 'GET'} ${url}`)
     const parsed = new URL(url, 'https://cicd.test')
+    if (parsed.pathname === `/api/v1/projects/${projectId}/notifications/stream` && options.notificationStream) {
+      return Promise.resolve(options.notificationStream())
+    }
     if (parsed.pathname === `/api/v1/projects/${projectId}/webhooks` && !init?.method) {
       webhookReads++
       if (options.failWebhookLoadOnce && webhookReads === 1) return failure()
@@ -227,6 +231,7 @@ function json(value: unknown): Promise<Response> {
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -396,14 +401,51 @@ describe('WebhooksPage', () => {
     expect(screen.getAllByText('pipeline.failed.1')).toHaveLength(2)
   })
 
-  it('hides delivery rows when a refresh denies access', async () => {
+  it('hides delivery rows and details when a refresh denies access', async () => {
     const client = renderWebhooksPage([], { initialView: 'deliveries', deliveryRefreshError: 403 })
 
     await screen.findAllByText('pipeline.failed.1')
+    fireEvent.click(screen.getAllByRole('button', { name: 'deliveries.openDetails' })[0])
+    await screen.findAllByText('unsupported notification channel: email')
     await act(() => client.invalidateQueries({ queryKey: ['outbox-deliveries', projectId] }))
 
     expect(await screen.findByText('errors.forbidden.title')).toBeInTheDocument()
     expect(screen.queryByText('pipeline.failed.1')).not.toBeInTheDocument()
+    expect(screen.queryByText('unsupported notification channel: email')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { view: 'deliveries', row: 'pipeline.failed.1', endpoint: '/outbox-deliveries?' },
+    { view: 'notifications', row: 'Pipeline failed', endpoint: '/notification-events?' },
+  ] as const)('hides $view when the stream reconnect denies access', async ({ view, row, endpoint }) => {
+    vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0')
+    const requests: string[] = []
+    let deliveryStream!: ReadableStreamDefaultController<Uint8Array>
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) { deliveryStream = controller },
+    })
+    const notificationStream = vi.fn(() => new Response(null, { status: 403 }))
+      .mockReturnValueOnce(new Response(stream))
+    renderWebhooksPage(requests, { initialView: view, notificationStream })
+    await screen.findAllByText(row)
+    const detailMessage = 'unsupported notification channel: email'
+    if (view === 'deliveries') {
+      fireEvent.click(screen.getAllByRole('button', { name: 'deliveries.openDetails' })[0])
+      await screen.findAllByText(detailMessage)
+    }
+
+    vi.useFakeTimers()
+    try {
+      await act(async () => deliveryStream.close())
+      await act(async () => vi.advanceTimersByTimeAsync(5000))
+      expect(notificationStream).toHaveBeenCalledTimes(2)
+      expect(screen.getByText('errors.forbidden.title')).toBeInTheDocument()
+      expect(screen.queryAllByText(row)).toHaveLength(0)
+      expect(screen.queryAllByText(detailMessage)).toHaveLength(0)
+      expect(requests.filter(request => request.includes(endpoint))).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('saves the complete channel editor independently of notification history', async () => {
