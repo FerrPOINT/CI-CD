@@ -257,7 +257,7 @@ async fn execute(
     };
     pipeline_authority::with_origin(origin,async {
         let mut tx=crate::repository_catalog::catalog_write_lease(state,workspace.repository_id).await?;
-        if let Some(permit)=&permit {permit.lock(&mut tx).await?;}
+        if let Some(permit)=&permit {permit.lock_project(&mut tx, workspace.project_id).await?;}
         if let Some(origin)=origin {origin.bind(&mut tx).await?;}
         if let Some(proof)=&machine {proof.clock.bind_commit_clock(&mut tx).await?;}
         sqlx::query("SELECT id FROM development_workspaces WHERE id=$1 FOR UPDATE").bind(workspace.id).fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
