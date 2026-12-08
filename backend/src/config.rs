@@ -2,6 +2,7 @@ use std::{env, fmt, path::PathBuf};
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use thiserror::Error;
+use uuid::Uuid;
 
 pub const DEFAULT_BIND: &str = "0.0.0.0:22801";
 pub const DEFAULT_GIT_ROOT: &str = "/var/lib/forge/git";
@@ -424,6 +425,8 @@ pub struct RunnerConfig {
     /// Optional Docker volume exposed read-only at /runner-sources in jobs.
     pub shared_sources_volume: Option<String>,
     pub registration_token: Option<String>,
+    /// Limit external runner claims to this Forge configuration project.
+    pub external_project_id: Option<Uuid>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -552,6 +555,19 @@ impl RuntimeConfig {
             ),
             shared_sources_volume: optional_trimmed(get("CICD_RUNNER_SHARED_SOURCES_VOLUME")),
             registration_token: optional_secret_value(get("CICD_RUNNER_REGISTRATION_TOKEN")),
+            external_project_id: get("CICD_EXTERNAL_RUNNER_PROJECT_ID")
+                .map(|value| {
+                    Uuid::parse_str(value.trim())
+                        .ok()
+                        .filter(|id| !id.is_nil())
+                        .ok_or_else(|| {
+                            ConfigError::invalid(
+                                "CICD_EXTERNAL_RUNNER_PROJECT_ID",
+                                "expected a nonempty Forge project UUID",
+                            )
+                        })
+                })
+                .transpose()?,
         };
         let auth = AuthConfig {
             secret: optional_secret_value(get("CICD_AUTH_SECRET")),
@@ -673,6 +689,7 @@ impl RuntimeConfig {
                 docker_network: DEFAULT_RUNNER_DOCKER_NETWORK.to_string(),
                 shared_sources_volume: None,
                 registration_token: None,
+                external_project_id: None,
             },
             auth: AuthConfig { secret: None },
             secrets: SecretsConfig { key: None },
@@ -1033,6 +1050,25 @@ mod tests {
         );
         assert!(config.runner.embedded_enabled);
         assert!(!config.runner.keep_workspace);
+        assert!(config.runner.external_project_id.is_none());
+    }
+
+    #[test]
+    fn external_runner_project_scope_requires_a_real_project_id() {
+        let project_id = Uuid::from_u128(42);
+        let read = |value: &str| {
+            RuntimeConfig::from_env_source(
+                |name| (name == "CICD_EXTERNAL_RUNNER_PROJECT_ID").then(|| value.to_owned()),
+                false,
+            )
+        };
+        assert_eq!(
+            read(&project_id.to_string()).unwrap().runner.external_project_id,
+            Some(project_id)
+        );
+        for value in ["", "not-a-project", "00000000-0000-0000-0000-000000000000"] {
+            assert_eq!(read(value).unwrap_err().variable, "CICD_EXTERNAL_RUNNER_PROJECT_ID");
+        }
     }
 
     #[test]

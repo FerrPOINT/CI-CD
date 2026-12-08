@@ -51,6 +51,11 @@
 
 Успешный `201` возвращает `{protocolVersion, runnerId, credential, credentialExpiresAt, heartbeatIntervalSeconds, pollWaitMaxSeconds}`. `credential` показывается ровно один раз. Current MVP сверяет `registrationToken` с `CICD_RUNNER_REGISTRATION_TOKEN`, нормализует optional `tags`, принимает optional object `capabilities`, валидирует optional `capabilities.executorKinds` и хранит credential hash + hint; одноразовые/scoped registration tokens, protected tags и registration-token audit остаются target.
 
+В установке с `CICD_EXTERNAL_RUNNER_PROJECT_ID` Forge выдаёт внешнему runner
+только задания указанного проекта конфигурации Forge. Ограничение участвует
+в атомарном выборе задания до выдачи lease и действует поверх tags и
+проверок возможностей runner.
+
 `pollWaitMaxSeconds` равен `30`: runner может запросить long-poll wait от `0` до `30` секунд, а `0` сохраняет immediate-poll совместимость.
 
 `POST /api/v1/runner/heartbeat` принимает:

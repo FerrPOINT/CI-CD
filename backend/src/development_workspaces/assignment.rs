@@ -115,7 +115,7 @@ impl WorkspaceAssignment {
             || source["task_id"] != task.to_string()
             || source["root_task_id"] != task.to_string()
             || source["project_id"] != project.to_string()
-            || source["tracker_instance_id"] != tracker.to_string()
+            || source["tracker_instance_id"].as_str().is_none_or(str::is_empty)
             || source["repository_id"] != repository.to_string()
             || source["development_workspace_id"] != workspace.to_string()
             || source_space.registry_instance_id != space.registry_instance_id
@@ -257,9 +257,11 @@ mod tests {
         );
         let repository = Uuid::new_v4();
         let workspace = Uuid::new_v4();
-        let initial = context(
+        let lifecycle_tracker = Uuid::new_v4();
+        let mut initial = context(
             &space, tracker, project, task, actor, repository, workspace,
         );
+        initial["execution"]["source_binding"]["tracker_instance_id"] = json!(lifecycle_tracker);
         let read = |v: &Value| {
             WorkspaceAssignment::read(
                 v,
@@ -275,6 +277,7 @@ mod tests {
             .map(|(assignment, _)| assignment)
         };
         let saved = read(&initial).unwrap();
+        assert_eq!(saved.source["tracker_instance_id"], json!(lifecycle_tracker));
         saved.require_same(&saved).unwrap();
         let mut completed = initial.clone();
         completed["execution"]["status"] = json!("Completed");
@@ -382,6 +385,7 @@ mod tests {
                 json!(Uuid::new_v4()),
             ),
             ("/execution/source_binding/task_id", json!(Uuid::new_v4())),
+            ("/execution/source_binding/tracker_instance_id", Value::Null),
             ("/execution/source_binding/namespace/namespace_id", json!(Uuid::new_v4())),
             ("/execution/source_binding/requirement_revision", json!(4)),
             ("/execution/source_binding/base_ref", json!("main")),
@@ -404,6 +408,7 @@ mod tests {
             "/execution/assignment/agent_id",
             "/execution/assignment/version",
             "/execution/requirement_revision",
+            "/execution/source_binding/tracker_instance_id",
         ] {
             let mut changed = initial.clone();
             *changed.pointer_mut(pointer).unwrap() = if pointer.ends_with("version") {

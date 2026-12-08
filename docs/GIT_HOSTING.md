@@ -412,7 +412,7 @@ Tracker. Строгий child grant и прежние exact OID/ref/lease/custod
 сохраняются. Исходные сроки пересекаются до IO и custom hook/ref preparation;
 callback не обновляет окно операции. Независимая space policy дополнительно
 ограничивает точное пространство. Подробности и native fixture:
-[HUMAN_APPLICATION_ACCESS](HUMAN_APPLICATION_ACCESS.md#task-git-child-и-текущий-владелец).
+[HUMAN_APPLICATION_ACCESS](HUMAN_APPLICATION_ACCESS.md#git-и-текущий-владелец).
 
 Подключения имеют отдельные UUID, credentials, настройки и историю. В списке можно
 повторно выбрать уже настроенный hosted-репозиторий. Запуски одного репозитория
