@@ -449,7 +449,11 @@ pub(super) async fn exercise_publication(app:&Router,pool:&PgPool,workspace:Uuid
     assert_eq!(detail["plan"]["plan"]["jobs"][0]["image_publish"],publication["jobs"]["publish"]["image_publish"]);
     assert_eq!(detail["plan"]["plan"]["jobs"].as_array().unwrap().len(),1);
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM pipeline_human_owners WHERE pipeline_id=$1").bind(pipeline).fetch_one(pool).await.unwrap(),0);
-    let capabilities=json!({"executorKinds":["kubernetes"],"jobKinds":["image-publish-v1"],"pipelineVariables":true});
+    let publication_repository = publication["jobs"]["publish"]["image_publish"]["repository"]
+        .as_str().unwrap();
+    let (publish_registry_prefix, _) = publication_repository.rsplit_once('/').unwrap();
+    let capabilities=json!({"executorKinds":["kubernetes"],"jobKinds":["image-publish-v1"],
+        "imagePublishRegistryPrefix":publish_registry_prefix,"pipelineVariables":true});
     let (status,registered)=http(app,"POST","/api/v1/runner/register",None,json!({"protocolVersion":1,"registrationToken":"workspace-runner-fixture","name":"publication-check","capabilities":capabilities})).await;
     assert_eq!(status,StatusCode::CREATED,"{registered}");
     let runner=registered["credential"].as_str().unwrap();

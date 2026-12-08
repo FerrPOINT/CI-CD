@@ -264,6 +264,11 @@ acceptance этим не доказаны. Подробности — [API](../A
 ## Optional typed clients
 
 Capabilities jobKinds advertises image-publish-v1 and helm-deploy-v1.
+Capabilities imagePublishRegistryPrefix carries the operator-configured host
+build registry prefix for image-publish-v1. The scheduler uses the frozen job
+repository and matches the prefix at a slash boundary for both polling and
+queue timeout reconciliation. Publication is eligible only with a matching
+prefix. The host worker still checks the exact repository grant before building.
 Capabilities helmTargets lists canonical environment UUIDs with actual
 operator-mounted grants. Claim and queue-timeout reconciliation use the same
 restrictions. Old shell/Docker runners remain valid for existing jobs.
