@@ -15,6 +15,9 @@
 
 ## [Unreleased]
 
+- Forge выдаёт публикацию образа исполнителю с подходящим префиксом реестра.
+  Тот же допуск учитывается при проверке тайм-аута очереди.
+
 - Developer candidate Git использует только текущий development workspace и постоянную identity. Удалены прежние child/context callbacks и CLI prepare-checkout / prepare-candidate / push-candidate; действующие проверки назначения и точного кандидата сохранены.
 
 - Git Smart HTTP больше не принимает общий `CICD_GIT_TOKEN` и `x-git-token`
