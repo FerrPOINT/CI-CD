@@ -34,21 +34,21 @@ pub(super) async fn publish(pool: &PgPool, root: &std::path::Path, id: Uuid, req
     )
     .unwrap();
     let pipeline = json!({"version":1,"jobs":{"unit":{"image":format!("fixture/tools@sha256:{}","a".repeat(64)),"commands":["test -f README.md"]}}});
-    let delivery=json!({"version":1,"jobs":{"deploy":{"helm_deploy":{"environment_id":workspace.environment_id,
+    let delivery_environment = Uuid::new_v4();
+    let target = json!({"schema":"forge/kubernetes-environment/v1","cluster":"fixture","namespace":"product","release":"product","chart":"chart","health_url":"https://product.example.test/health"});
+    sqlx::query("INSERT INTO environments(id,project_id,name,kubernetes_target) VALUES($1,$2,$3,$4)")
+        .bind(delivery_environment).bind(workspace.project_id).bind(delivery_environment.to_string())
+        .bind(&target).execute(pool).await.unwrap();
+    let delivery=json!({"version":1,"jobs":{"deploy":{"helm_deploy":{"environment_id":delivery_environment,
         "images":{"image":{"job":"publish","artifact":"out/image.json"}},"receipt_artifact":"out/release.json"}}}});
     let publication = json!({"version":1,"jobs":{"publish":{"image_publish":{
         "context":".","dockerfile":"Dockerfile","repository":"registry.example.test/team/application",
         "descriptor_artifact":"out/build.json","published_artifact":"out/image.json"}}}});
-    std::fs::write(
-        directory.join("recipes.json"),
-        serde_json::to_vec(
-            &json!({"profileHash":profile_hash,"recipes":{"prepare":pipeline,"unit":pipeline,"release":delivery,"publish":publication,"base-release":{"version":1,"base_resource_rollout":base_target()}}}),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    sqlx::query("UPDATE development_workspaces SET profile=$2,profile_hash=$3,catalog_hash=$4,environment_hash=$5 WHERE id=$1")
-        .bind(id).bind(profile).bind(profile_hash).bind(store::request_hash(&public).unwrap()).bind(environment_hash).execute(pool).await.unwrap();
+    let recipes=json!({"profileHash":profile_hash,"recipes":{"prepare":pipeline,"unit":pipeline,"release":delivery,"publish":publication,"base-release":{"version":1,"base_resource_rollout":base_target()}}});
+    std::fs::write(directory.join("recipes.json"),serde_json::to_vec(&recipes).unwrap()).unwrap();
+    sqlx::query("UPDATE development_workspaces SET profile=$2,profile_hash=$3,catalog_hash=$4,environment_hash=$5,recipes_hash=$6 WHERE id=$1")
+        .bind(id).bind(profile).bind(profile_hash).bind(store::request_hash(&public).unwrap()).bind(environment_hash)
+        .bind(store::request_hash(&recipes).unwrap()).execute(pool).await.unwrap();
     // Previously registered physical ownership is fixture input; adoption itself
     // exercises real public HTTP/SQL and performs no Kubernetes effect.
     let runtime=json!({"id":workspace.target_id,"adapter":"kubernetes","namespace":"fixture",
@@ -143,6 +143,14 @@ pub(super) async fn exercise(
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{result}");
+        let image: String = sqlx::query_scalar(
+            "SELECT j.image FROM jobs j JOIN stages s ON s.id=j.stage_id WHERE s.pipeline_id=$1",
+        )
+        .bind(pipeline)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(image, format!("fixture/tools@sha256:{}", "a".repeat(64)));
         let (status, offer) = http(
             app,
             "POST",
@@ -253,6 +261,77 @@ pub(super) async fn exercise(
     );
 }
 
+pub(super) async fn register_and_adopt_neighbor_recipe(
+    app: &Router,
+    pool: &PgPool,
+    catalog: &std::path::Path,
+    workspace: Uuid,
+) -> (Uuid, String) {
+    let original = store::workspace(pool, workspace).await.unwrap();
+    let source = catalog.join("targets").join(original.catalog_target_id.to_string());
+    let neighbor = Uuid::new_v4();
+    let target = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    let environment = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,name,repository_url,repository_id) VALUES($1,$2,'https://fixture.invalid/source.git',$3)")
+        .bind(project).bind(project.to_string()).bind(original.repository_id).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO environments(id,project_id,name,purpose) VALUES($1,$2,$3,'workspace_target')")
+        .bind(environment).bind(project).bind(environment.to_string()).execute(pool).await.unwrap();
+    let environment_record = json!({"adapter":"compose","environmentId":environment,"projectId":project,"url":null});
+
+    let mut public: Value = serde_json::from_slice(&std::fs::read(source.join("public.json")).unwrap()).unwrap();
+    public["configuration_id"] = json!(project);
+    public["environment_id"] = json!(environment);
+    public["environment_hash"] = json!(store::request_hash(&environment_record).unwrap());
+    public["id"] = json!(target);
+    public["profile_id"] = json!(Uuid::new_v4());
+    let runtime = json!({"id":target,"adapter":"kubernetes","namespace":"neighbor-fixture",
+        "namespaceUid":Uuid::new_v4(),"kubectl":["kubectl"],"services":[],"storage":[],"secrets":[],"inventory":{"images":[]}});
+    let directory = catalog.join("targets").join(target.to_string());
+    std::fs::create_dir(&directory).unwrap();
+    for (name, value) in [("public.json", &public), ("runtime.json", &runtime)] {
+        std::fs::write(directory.join(name), serde_json::to_vec(value).unwrap()).unwrap();
+    }
+    let recipe_path = directory.join("recipes.json");
+    let mut recipes: Value = serde_json::from_slice(&std::fs::read(source.join("recipes.json")).unwrap()).unwrap();
+    recipes["recipes"]["unit"]["jobs"]["unit"]["image"] = json!(format!("fixture/tools@sha256:{}", "b".repeat(64)));
+    std::fs::write(&recipe_path, serde_json::to_vec(&recipes).unwrap()).unwrap();
+    let initial_hash = store::request_hash(&recipes).unwrap();
+    assert_ne!(original.recipes_hash.as_deref(), Some(initial_hash.as_str()));
+
+    let operation = Uuid::new_v4();
+    let request = json!({"id":neighbor,"operation_id":operation,"catalog_target_id":target,"name":"Neighbor fixture","create":false,
+        "tracker_project":{"tracker_instance_id":original.tracker_instance_id,"project_id":original.tracker_project_id}});
+    let path = format!("/api/v1/projects/{project}/development-workspaces");
+    let response = http(app, "POST", &path, Some(PROJECT_OWNER), request.clone()).await;
+    assert_eq!(response.0, StatusCode::OK, "{response:?}");
+    assert_eq!(response.1["id"], operation.to_string());
+    assert_eq!(store::workspace(pool, neighbor).await.unwrap().recipes_hash.as_deref(), Some(initial_hash.as_str()));
+
+    recipes["recipes"]["unit"]["jobs"]["unit"]["image"] = json!(format!("fixture/tools@sha256:{}", "c".repeat(64)));
+    std::fs::write(&recipe_path, serde_json::to_vec(&recipes).unwrap()).unwrap();
+    assert_eq!(http(app, "POST", &path, Some(PROJECT_OWNER), request).await, response);
+    assert_eq!(store::workspace(pool, neighbor).await.unwrap().recipes_hash.as_deref(), Some(initial_hash.as_str()));
+
+    // The test supplies the native observation before starting the workspace worker.
+    let observation = json!({"state":"succeeded","operationId":operation,"result":{"observation":{"runtime":"stopped"}}});
+    sqlx::query("UPDATE development_workspace_operations SET state='succeeded', result=$2, finished_at=clock_timestamp() WHERE id=$1")
+        .bind(operation).bind(&observation).execute(pool).await.unwrap();
+    sqlx::query("UPDATE development_workspaces SET runtime='stopped', observed_at=clock_timestamp(), observation=$2 WHERE id=$1")
+        .bind(neighbor).bind(&observation).execute(pool).await.unwrap();
+    let version = store::workspace(pool, neighbor).await.unwrap().version;
+    let (status, accepted) = http(app, "POST", &format!("/api/v1/development-workspaces/{neighbor}/operations"), Some(PROJECT_OWNER),
+        json!({"operation_id":Uuid::new_v4(),"expected_version":version,"command":{"action":"adopt_profile","catalog_target_id":target}})).await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    let current_hash = store::request_hash(&recipes).unwrap();
+    assert_eq!(accepted["result"]["recipesHash"], current_hash);
+    let current = store::workspace(pool, workspace).await.unwrap();
+    assert_eq!(current.recipes_hash, original.recipes_hash);
+    assert_eq!(current.catalog_target_id, original.catalog_target_id);
+    assert_eq!(current.version, original.version);
+    (neighbor, current_hash)
+}
+
 // This protocol fixture creates/claims a real typed publication pipeline, then
 // reports a deliberate failed runner outcome. It never invents a built image.
 pub(super) async fn exercise_publication(app:&Router,pool:&PgPool,workspace:Uuid,data:&Value,catalog:&std::path::Path) {
@@ -307,6 +386,16 @@ pub(super) async fn exercise_publication(app:&Router,pool:&PgPool,workspace:Uuid
     let recipes_path=catalog.join("targets").join(current.catalog_target_id.to_string()).join("recipes.json");
     let original=std::fs::read(&recipes_path).unwrap();
     let recipes:Value=serde_json::from_slice(&original).unwrap();
+    let mut replaced_image = recipes.clone();
+    replaced_image["recipes"]["unit"]["jobs"]["unit"]["image"] =
+        json!(format!("fixture/tools@sha256:{}", "b".repeat(64)));
+    std::fs::write(&recipes_path, serde_json::to_vec(&replaced_image).unwrap()).unwrap();
+    let replaced = request(command.clone());
+    let replaced_id = replaced["operation_id"].as_str().unwrap().parse().unwrap();
+    let (status, body) = http(app, "POST", &path, Some(TOKEN), replaced).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["message"], "workspace_published_recipes_changed");
+    assert!(matches!(store::operation(pool, workspace, replaced_id).await, Err(store::Error::NotFound)));
     let publication=recipes["recipes"]["publish"].clone();
     for jobs in [
         json!({"publish":publication["jobs"]["publish"],"shell":{"commands":["false"]}}),
@@ -402,16 +491,14 @@ pub(super) async fn exercise_devops(app:&Router,pool:&PgPool,workspace:Uuid,data
     let endpoint=format!("{}/fixture",data["origin"].as_str().unwrap());
     let client=reqwest::Client::new();
     let current=store::workspace(pool,workspace).await.unwrap();
-    let target=json!({"schema":"forge/kubernetes-environment/v1","cluster":"fixture","namespace":"product","release":"product","chart":"chart","health_url":"https://product.example.test/health"});
     assert_eq!(current.profile["services"],json!([]));
     assert_eq!(current.runtime,"stopped");
-    let environment=Uuid::new_v4();
-    sqlx::query("INSERT INTO environments(id,project_id,name,kubernetes_target) VALUES($1,$2,$3,$4)")
-        .bind(environment).bind(current.project_id).bind(environment.to_string()).bind(&target).execute(pool).await.unwrap();
     let recipes_path=catalog.join("targets").join(current.catalog_target_id.to_string()).join("recipes.json");
     let mut recipes:Value=serde_json::from_slice(&std::fs::read(&recipes_path).unwrap()).unwrap();
-    recipes["recipes"]["release"]["jobs"]["deploy"]["helm_deploy"]["environment_id"]=json!(environment);
-    std::fs::write(&recipes_path,serde_json::to_vec(&recipes).unwrap()).unwrap();
+    let environment=recipes["recipes"]["release"]["jobs"]["deploy"]["helm_deploy"]["environment_id"]
+        .as_str().unwrap().parse::<Uuid>().unwrap();
+    let target: Value = sqlx::query_scalar("SELECT kubernetes_target FROM environments WHERE id=$1")
+        .bind(environment).fetch_one(pool).await.unwrap();
     let (status,principal)=http(app,"GET","/api/v1/auth/principal",Some(DEVOPS_TOKEN),json!(null)).await;
     assert_eq!(status,StatusCode::OK,"{principal}");
     let developer_actor:Uuid=sqlx::query_scalar("SELECT id FROM users WHERE central_sub=$1").bind(data["subject"].as_str().unwrap()).fetch_one(pool).await.unwrap();
@@ -452,16 +539,15 @@ pub(super) async fn exercise_devops(app:&Router,pool:&PgPool,workspace:Uuid,data
     assert_eq!(status,StatusCode::CONFLICT,"{blocked}");
     assert_eq!(blocked["error"]["message"],"workspace_environment_target_drift");
     sqlx::query("UPDATE environments SET url=NULL WHERE id=$1").bind(current.environment_id).execute(pool).await.unwrap();
-    let foreign_project=Uuid::new_v4();let foreign_environment=Uuid::new_v4();
+    let foreign_project=Uuid::new_v4();
     sqlx::query("INSERT INTO projects(id,name,repository_url) VALUES($1,'Foreign target','https://fixture.invalid/foreign.git')")
         .bind(foreign_project).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO environments(id,project_id,name,kubernetes_target) VALUES($1,$2,'Foreign target',$3)")
-        .bind(foreign_environment).bind(foreign_project).bind(&target).execute(pool).await.unwrap();
-    recipes["recipes"]["release"]["jobs"]["deploy"]["helm_deploy"]["environment_id"]=json!(foreign_environment);
-    std::fs::write(&recipes_path,serde_json::to_vec(&recipes).unwrap()).unwrap();
+    // An accepted recipe cannot deploy into a target whose owner changes.
+    sqlx::query("UPDATE environments SET project_id=$2 WHERE id=$1")
+        .bind(environment).bind(foreign_project).execute(pool).await.unwrap();
     assert_eq!(http(app,"POST",&path,Some(DEVOPS_TOKEN),json!({"operation_id":Uuid::new_v4(),"expected_version":version,"command":release})).await.0,StatusCode::NOT_FOUND);
-    recipes["recipes"]["release"]["jobs"]["deploy"]["helm_deploy"]["environment_id"]=json!(environment);
-    std::fs::write(&recipes_path,serde_json::to_vec(&recipes).unwrap()).unwrap();
+    sqlx::query("UPDATE environments SET project_id=$2 WHERE id=$1")
+        .bind(environment).bind(current.project_id).execute(pool).await.unwrap();
     for command in [json!({"action":"check","recipe":"unit","source_commit":commit}),
         json!({"action":"check","recipe":"release","source_commit":commit}),
         json!({"action":"prepare","sources":[],"local":{"machine_id":Uuid::new_v4(),"profile_hash":current.profile_hash,"repositories":[],"tools":[]}})] {
@@ -510,7 +596,7 @@ pub(super) async fn exercise_devops(app:&Router,pool:&PgPool,workspace:Uuid,data
     assert_eq!(unchanged.environment_hash,current.environment_hash);
     assert_eq!(unchanged.runtime,"stopped");
     // Original-key replay retains the accepted selection after recipe changes.
-    recipes["recipes"]["release"]["jobs"]["deploy"]["helm_deploy"]["environment_id"]=json!(foreign_environment);
+    recipes["recipes"]["release"]["jobs"]["deploy"]["helm_deploy"]["environment_id"]=json!(Uuid::new_v4());
     std::fs::write(&recipes_path,serde_json::to_vec(&recipes).unwrap()).unwrap();
     let (status,replayed)=http(app,"POST",&path,Some(DEVOPS_TOKEN),json!({"operation_id":operation,"expected_version":version,"command":release})).await;
     assert_eq!(status,StatusCode::OK,"{replayed}");
@@ -700,6 +786,9 @@ pub(super) async fn exercise_profile_adoption(app:&Router,pool:&PgPool,workspace
     assert_eq!(status,StatusCode::OK,"{accepted}");assert_eq!(accepted["state"],"succeeded");
     assert_eq!(http(app,"POST",&path,Some(PROJECT_OWNER),body).await.1,accepted);
     let after=store::workspace(pool,workspace).await.unwrap();
+    let recipes_hash = store::request_hash(&recipes).unwrap();
+    assert_eq!(after.recipes_hash.as_deref(), Some(recipes_hash.as_str()));
+    assert_eq!(accepted["result"]["recipesHash"], recipes_hash);
     assert_eq!((after.id,after.environment_id,after.repository_id,after.target_id,after.tracker_instance_id,after.tracker_project_id),
         (before.id,before.environment_id,before.repository_id,before.target_id,before.tracker_instance_id,before.tracker_project_id));
     assert_eq!(after.catalog_target_id,next);assert_eq!(after.preparation,"unprepared");assert_eq!(after.local_preparation,json!({}));

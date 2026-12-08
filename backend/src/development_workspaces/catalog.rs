@@ -74,6 +74,30 @@ pub(crate) fn target_path(root: &Path, id: Uuid, file: &str) -> PathBuf {
     root.join("targets").join(id.to_string()).join(file)
 }
 
+fn read_recipes(root: &Path, id: Uuid, profile_hash: &str) -> Result<Value, ApiError> {
+    let recipes = read_json(root, &target_path(root, id, "recipes.json"))?;
+    if recipes["profileHash"] != profile_hash || !recipes["recipes"].is_object() {
+        return Err(ApiError::conflict("workspace_recipe_profile_mismatch"));
+    }
+    Ok(recipes)
+}
+
+pub(super) fn accepted_recipes_hash(state: &AppState, choice: &TargetChoice) -> Result<String, ApiError> {
+    let recipes = read_recipes(root(state)?, choice.id, &choice.profile_hash)?;
+    if choice.profile.get("requiredDeveloperChecks").is_some() {
+        validate_developer_checks(&choice.profile, &choice.profile_hash, &recipes)?;
+    }
+    cicd_infra::development_workspace::request_hash(&recipes).map_err(super::error)
+}
+
+fn require_accepted_recipes(recipes: &Value, expected: Option<&str>) -> Result<(), ApiError> {
+    let expected = expected.ok_or_else(|| ApiError::conflict("workspace_recipes_adoption_required"))?;
+    if cicd_infra::development_workspace::request_hash(recipes).map_err(super::error)? != expected {
+        return Err(ApiError::conflict("workspace_published_recipes_changed"));
+    }
+    Ok(())
+}
+
 pub(crate) fn target(state: &AppState, id: Uuid) -> Result<TargetChoice, ApiError> {
     let root = root(state)?;
     let choice: TargetChoice =
@@ -92,10 +116,6 @@ pub(crate) fn target(state: &AppState, id: Uuid) -> Result<TargetChoice, ApiErro
         return Err(ApiError::service_unavailable(
             "workspace_profile_identity_mismatch",
         ));
-    }
-    if choice.profile.get("requiredDeveloperChecks").is_some() {
-        let recipes = read_json(root, &target_path(root, id, "recipes.json"))?;
-        validate_developer_checks(&choice.profile, &choice.profile_hash, &recipes)?;
     }
     let keys: std::collections::BTreeSet<_> = choice.profile["repositories"]
         .as_array()
@@ -323,6 +343,7 @@ pub(crate) fn choices(
         if choice.repository_id == repository
             && choice.configuration_id.is_none_or(|id| id == configuration)
         {
+            accepted_recipes_hash(state, &choice)?;
             choices.push(choice);
         }
     }
@@ -356,10 +377,11 @@ pub(crate) fn operation_plan(
         let current_runtime = read_json(root, &runtime_path(root, workspace.target_id, workspace.catalog_target_id))?;
         let selected_runtime = read_json(root, &runtime_path(root, workspace.target_id, choice.id))?;
         validate_adoption(workspace, &previous, &choice, &current_runtime, &selected_runtime)?;
+        let recipes_hash = accepted_recipes_hash(state, &choice)?;
         return Ok(serde_json::json!({"profileAdoption":{"previous":previous,"target":choice,
             "runtimeHash":cicd_infra::development_workspace::request_hash(&current_runtime).map_err(super::error)?},
             "catalogHash":cicd_infra::development_workspace::request_hash(&serde_json::to_value(&choice).map_err(|_|ApiError::conflict("workspace_profile_invalid"))?).map_err(super::error)?,
-            "profileHash":choice.profile_hash}));
+            "profileHash":choice.profile_hash,"recipesHash":recipes_hash}));
     }
     let choice = target(state, workspace.catalog_target_id)?;
     let value = serde_json::to_value(&choice)
@@ -397,13 +419,8 @@ pub(crate) fn operation_plan(
         );
         return Ok(plan);
     }
-    let recipes = read_json(
-        root,
-        &target_path(root, workspace.catalog_target_id, "recipes.json"),
-    )?;
-    if recipes["profileHash"] != workspace.profile_hash {
-        return Err(ApiError::conflict("workspace_recipe_profile_mismatch"));
-    }
+    let recipes = read_recipes(root, workspace.catalog_target_id, &workspace.profile_hash)?;
+    require_accepted_recipes(&recipes, workspace.recipes_hash.as_deref())?;
     let recipe = match action {
         WorkspaceAction::Prepare { .. } => "prepare",
         WorkspaceAction::Build { .. } => "build",
@@ -692,8 +709,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        SourceRepository, TargetChoice, checkout_sources, delivery_environment, runtime_path,
-        valid_clone_url, validate_adoption, validate_developer_checks, validate_recipe,
+        SourceRepository, TargetChoice, checkout_sources, delivery_environment,
+        require_accepted_recipes, runtime_path, valid_clone_url, validate_adoption,
+        validate_developer_checks, validate_recipe,
     };
     use serde_json::{json, Value};
     use std::path::Path;
@@ -898,6 +916,25 @@ mod tests {
         pipeline["jobs"]["unit"]["commands"] = json!(["python check.py unit"]);
         pipeline["jobs"]["unit"]["image"] = json!("tools:latest");
         assert!(validate_recipe(&profile, "unit", &pipeline).is_err());
+    }
+
+    #[test]
+    fn only_the_accepted_workspace_recipe_manifest_can_dispatch() {
+        let first = json!({"profileHash":"profile","recipes":{"unit":{"version":1,"jobs":{"unit":{
+            "image":format!("fixture/tools@sha256:{}", "a".repeat(64)),
+            "commands":["git diff --check"]
+        }}}}});
+        let mut second = first.clone();
+        second["recipes"]["unit"]["jobs"]["unit"]["image"] =
+            json!(format!("fixture/tools@sha256:{}", "b".repeat(64)));
+        let hash = cicd_infra::development_workspace::request_hash;
+        let first_hash = hash(&first).unwrap();
+        let second_hash = hash(&second).unwrap();
+        assert!(require_accepted_recipes(&first, Some(&first_hash)).is_ok());
+        assert!(require_accepted_recipes(&second, Some(&second_hash)).is_ok());
+        assert!(require_accepted_recipes(&second, Some(&first_hash)).is_err());
+        assert!(require_accepted_recipes(&first, Some(&second_hash)).is_err());
+        assert!(require_accepted_recipes(&first, None).is_err());
     }
 
     #[test]

@@ -157,6 +157,8 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
                 value if value==format!("Bearer {REVIEWER_TOKEN}")=>(owner.reviewer_subject,"service_account","reviewer@fixture.invalid",false),
                 value if value==format!("Bearer {PROJECT_OWNER}")=>(owner.project_owner,"admin","owner@fixture.invalid",false),
                 value if value==format!("Bearer {OTHER_HUMAN}")=>(owner.other_human,"user","human@fixture.invalid",false),
+                value if value.starts_with("Bearer forge_sat_") =>
+                    return (StatusCode::UNAUTHORIZED, Json(json!({}))),
                 _=>panic!("unexpected fixture bearer"),
             };
             if owner.revoked {return (StatusCode::UNAUTHORIZED,Json(json!({})));}
@@ -635,6 +637,8 @@ async fn child(data: serde_json::Value) {
     .unwrap();
     assert!(plan["developerAuthority"]["sealed"].is_string());
     assert!(!plan.to_string().contains(TOKEN));
+    let (neighbor, neighbor_recipes) =
+        checks::register_and_adopt_neighbor_recipe(&app, &pool, catalog.path(), workspace).await;
     let worker = tokio::spawn(cicd::development_workspaces::worker::supervisor(
         pool.clone(),
         config.clone(),
@@ -986,6 +990,10 @@ async fn child(data: serde_json::Value) {
         .error_for_status()
         .unwrap();
     checks::exercise_profile_adoption(&app,&pool,workspace,&data,catalog.path(),begin,binding).await;
+    assert_eq!(
+        store::workspace(&pool, neighbor).await.unwrap().recipes_hash.as_deref(),
+        Some(neighbor_recipes.as_str())
+    );
     checks::exercise_devops(&app,&pool,workspace,&data,catalog.path(),artifacts.path(),begin).await;
     exercise_automatic_memberships(&app, &pool, &data, &pull).await;
     let (status, task_catalog) = http(&app, "GET", &task_pulls, Some(REVIEWER_TOKEN), json!(null)).await;
