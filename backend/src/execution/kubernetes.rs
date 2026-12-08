@@ -1335,7 +1335,7 @@ impl Execution {
         Ok(self.config.job_service_account.clone())
     }
     pub fn termination_proof(&self) -> anyhow::Result<Value> {
-        let pod_uid = if self.not_admitted()? {
+        let pod_uid = if self.not_submitted()? {
             None
         } else {
             Some(self.terminal_record()?.pod_uid)
@@ -2881,12 +2881,18 @@ mod lifecycle_tests {
     #[tokio::test]
     async fn not_submitted_is_bound_to_intent_and_cannot_race_submission_owner() {
         let (execution, _state, task) = fixture().await;
+        assert!(execution.termination_proof().is_err());
         let lock = execution.submission_lock().unwrap();
         assert!(execution.close_not_submitted().await.is_err());
         drop(lock);
         execution.close_not_submitted().await.unwrap();
+        let proof = execution.termination_proof().unwrap();
+        assert!(proof["podUid"].is_null());
+        assert_eq!(proof["namespaceUid"], execution.config.namespace_uid);
+        assert_eq!(proof["workspaceClaimUid"], execution.config.workspace_claim_uid);
         fs::write(execution.directory.join("not-submitted.json"), b"{}").unwrap();
         assert!(execution.not_submitted().is_err());
+        assert!(execution.termination_proof().is_err());
         assert!(execution.acknowledge().await.is_err());
         task.abort();
         fs::remove_dir_all(&execution.directory).unwrap();
