@@ -1,6 +1,80 @@
 use std::process::Command;
 
 #[tokio::test]
+async fn continuous_runner_retries_an_interrupted_poll_before_lease_ack() {
+    use axum::{
+        Router,
+        body::{Body, Bytes},
+        http::{Response, StatusCode},
+        routing::post,
+    };
+    use futures_util::{StreamExt, stream};
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let polls = Arc::new(AtomicUsize::new(0));
+    let requests = polls.clone();
+    let app = Router::new()
+        .route(
+            "/api/v1/runner/heartbeat",
+            post(|| async { StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/api/v1/runner/work:poll",
+            post(move || async move {
+                if requests.fetch_add(1, Ordering::SeqCst) != 0 {
+                    return Response::builder()
+                        .status(StatusCode::FORBIDDEN)
+                        .body(Body::empty())
+                        .unwrap();
+                }
+                let fragment = stream::iter([Ok(Bytes::from_static(b"{\"leaseId\":"))]);
+                let interrupted = stream::once(async {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    Err(std::io::Error::other("interrupted response"))
+                });
+                Response::new(Body::from_stream(fragment.chain(interrupted)))
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let root = tempfile::tempdir().unwrap();
+    let started = tokio::time::Instant::now();
+    let output = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_forge-runner"))
+            .args([
+                "--api-url",
+                &origin,
+                "--poll-interval-seconds",
+                "0",
+                "--work-dir",
+            ])
+            .arg(root.path())
+            .env("CICD_RUNNER_CREDENTIAL", "synthetic-runner-credential")
+            .env_remove("CICD_QUIESCENCE_DIR")
+            .env_remove("CICD_RUNNER_ONCE")
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await;
+    server.abort();
+    let _ = server.await;
+    let output = output.unwrap().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("403 Forbidden"), "{stderr}");
+    assert_eq!(polls.load(Ordering::SeqCst), 2);
+    assert!(started.elapsed() >= Duration::from_secs(1));
+}
+
+#[tokio::test]
 async fn auto_registration_credential_is_used_without_being_written_to_process_logs() {
     use axum::{
         Json, Router,
