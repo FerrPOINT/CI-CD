@@ -226,6 +226,40 @@ describe("app router smoke", () => {
     )).toHaveLength(1);
   });
 
+  it.each(["published", "queued", "failed", "missing"] as const)(
+    "reads only the selected snapshot for a %s scan",
+    async (state) => {
+      humanRole = "user";
+      architectureSnapshot = true;
+      let respondToStatus!: (response: Response) => void;
+      const progress = new Promise<Response>((resolve) => { respondToStatus = resolve; });
+      const overview = `/projects/${projectId}/reports/architecture`;
+      const status = `${overview}/scans/${attemptId}`;
+      renderRoute(`/delivery-configs/${projectId}/reports/architecture?scan=${attemptId}`, (url, init) =>
+        String(url).endsWith(status) ? progress : mockFetch(url, init),
+      );
+      const request = vi.mocked(fetch);
+
+      const snapshotRequests = () => request.mock.calls
+        .map(([url]) => String(url)).filter((url) => url.endsWith(overview) || url.includes(`${overview}?`));
+      await waitFor(() => expect(request).toHaveBeenCalledWith(expect.stringContaining(status), expect.anything()));
+      expect(snapshotRequests()).toEqual([]);
+
+      respondToStatus(state === "missing" ? new Response(null, { status: 404 }) : await json({ state }));
+      if (state === "published") {
+        expect(await screen.findByRole("button", { name: repoName })).toBeVisible();
+        expect(snapshotRequests()).toEqual([expect.stringContaining(`${overview}?scan_id=${attemptId}`)]);
+      } else {
+        const label = state === "missing" ? "reports.architecture.loadFailed" : `reports.architecture.progress.${state}`;
+        expect(await screen.findByText(label)).toBeVisible();
+        expect(snapshotRequests()).toEqual([]);
+        fireEvent.click(screen.getByRole("link", { name: "reports.architecture.latest" }));
+        expect(await screen.findByRole("button", { name: repoName })).toBeVisible();
+        expect(snapshotRequests()).toEqual([expect.stringMatching(new RegExp(`${overview}$`))]);
+      }
+    },
+  );
+
 
   it("rejects direct management navigation for a current ordinary Forge user", async () => {
     humanRole = "user";
@@ -260,7 +294,7 @@ describe("app router smoke", () => {
   );
 });
 
-function renderRoute(entry: string) {
+function renderRoute(entry: string, fetcher = mockFetch) {
   installLocalStorage();
   if (entry === "/login") clearSession();
   else {
@@ -272,7 +306,7 @@ function renderRoute(entry: string) {
       userId,
     );
   }
-  vi.stubGlobal("fetch", vi.fn(mockFetch));
+  vi.stubGlobal("fetch", vi.fn(fetcher));
 
   const client = new QueryClient({
     defaultOptions: {

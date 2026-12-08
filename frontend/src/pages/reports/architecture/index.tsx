@@ -28,7 +28,7 @@ export default function ArchitecturePage() {
   const { projectId } = useParams();
   const [params, setParams] = useSearchParams();
   const [scanFormOpened, setScanFormOpened] = useState(false);
-  const scan = params.get("scan");
+  const scan = params.get("scan") || null;
   const revision = sessionRevision();
   const path = `/projects/${projectId}/reports/architecture`;
   const latest = new URLSearchParams(params);
@@ -45,14 +45,14 @@ export default function ArchitecturePage() {
     retry: false,
     gcTime: 0,
   });
-  const publishedScan = progress.data?.state === "published" ? scan : null;
+  const showSnapshot = !scan || progress.data?.state === "published";
   const snapshot = useQuery({
-    queryKey: ["architecture-snapshot", revision, projectId, publishedScan],
+    queryKey: ["architecture-snapshot", revision, projectId, scan],
     queryFn: ({ signal }) => {
-      const query = publishedScan ? `?${new URLSearchParams({ scan_id: publishedScan })}` : "";
+      const query = scan ? `?${new URLSearchParams({ scan_id: scan })}` : "";
       return api<Snapshot | null>(path + query, { signal }).then((overview) => ({ overview }));
     },
-    enabled: Boolean(projectId),
+    enabled: Boolean(projectId) && showSnapshot,
     retry: false,
     gcTime: 0,
   });
@@ -95,7 +95,7 @@ export default function ArchitecturePage() {
           )}
         </QueryState>
       )}
-      <QueryState
+      {showSnapshot && <QueryState
         data={snapshot.error ? undefined : snapshot.data}
         isLoading={snapshot.isLoading} error={snapshot.error}
         errorMessage={label("loadFailed")} onRetry={() => void snapshot.refetch()}
@@ -122,7 +122,7 @@ export default function ArchitecturePage() {
             <SnapshotExplorer key={overview.receipt.scan_id} projectId={projectId} overview={overview} />
           </section>
         ) : <EmptyState message={label("noSnapshot")} />}
-      </QueryState>
+      </QueryState>}
     </div>
   );
 }
