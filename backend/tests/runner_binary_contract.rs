@@ -75,6 +75,92 @@ async fn continuous_runner_retries_an_interrupted_poll_before_lease_ack() {
 }
 
 #[tokio::test]
+async fn continuous_runner_retries_idle_heartbeat_before_polling() {
+    use axum::{Router, http::StatusCode, routing::post};
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let heartbeats = Arc::new(AtomicUsize::new(0));
+    let polls = Arc::new(AtomicUsize::new(0));
+    let accepted_heartbeats = heartbeats.clone();
+    let heartbeats_before_poll = heartbeats.clone();
+    let accepted_polls = polls.clone();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut request = BufReader::new(stream);
+        let mut request_line = String::new();
+        request.read_line(&mut request_line).await.unwrap();
+        assert_eq!(
+            request_line.trim_end(),
+            "POST /api/v1/runner/heartbeat HTTP/1.1"
+        );
+        let interrupted_at = tokio::time::Instant::now();
+        drop(request);
+
+        let app = Router::new()
+            .route(
+                "/api/v1/runner/heartbeat",
+                post(move || async move {
+                    assert!(interrupted_at.elapsed() >= Duration::from_secs(1));
+                    accepted_heartbeats.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::NO_CONTENT
+                }),
+            )
+            .route(
+                "/api/v1/runner/work:poll",
+                post(move || async move {
+                    assert_eq!(heartbeats_before_poll.load(Ordering::SeqCst), 1);
+                    accepted_polls.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::FORBIDDEN
+                }),
+            );
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let root = tempfile::tempdir().unwrap();
+    let output = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_forge-runner"))
+            .args([
+                "--api-url",
+                &origin,
+                "--poll-interval-seconds",
+                "0",
+                "--work-dir",
+            ])
+            .arg(root.path())
+            .env("CICD_RUNNER_CREDENTIAL", "synthetic-runner-credential")
+            .env_remove("CICD_QUIESCENCE_DIR")
+            .env_remove("CICD_RUNNER_ONCE")
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await;
+    server.abort();
+    let _ = server.await;
+    let output = output.unwrap().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("403 Forbidden"), "{stderr}");
+    assert_eq!(
+        stderr
+            .matches("idle heartbeat interrupted, retrying")
+            .count(),
+        1
+    );
+    assert_eq!(heartbeats.load(Ordering::SeqCst), 1);
+    assert_eq!(polls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn auto_registration_credential_is_used_without_being_written_to_process_logs() {
     use axum::{
         Json, Router,
