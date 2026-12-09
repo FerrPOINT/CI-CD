@@ -288,7 +288,22 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             tokio::time::sleep(Duration::from_secs(1)).await;
             continue;
         };
-        heartbeat(&client, &base, &credential, &cli, 0, &[]).await?;
+        match heartbeat(&client, &base, &credential, &cli, 0, &[]).await {
+            Ok(()) => {}
+            Err(error)
+                if !cli.once
+                    && error
+                        .downcast_ref::<reqwest::Error>()
+                        .is_some_and(reqwest::Error::is_request) =>
+            {
+                drop(_effect);
+                let delay = Duration::from_secs(cli.poll_interval_seconds.max(1));
+                eprintln!("idle heartbeat interrupted, retrying in {delay:?}: {error:#}");
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
         let poll_started = tokio::time::Instant::now();
         let offer = match poll_work(&client, &base, &credential, &cli).await {
             Ok(offer) => offer,
