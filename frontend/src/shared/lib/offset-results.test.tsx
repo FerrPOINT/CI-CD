@@ -149,6 +149,43 @@ it("continues the same mobile audit view when events are written before every sc
   await waitFor(() => expect(result.current.items[0]).toEqual(rows[0]));
 });
 
+it("keeps mobile search rows during replacement without loading more of the old search", async () => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  type Page = { items: { id: string }[]; hasNext: boolean; total: number };
+  let resolveSearch: (page: Page) => void = () => {};
+  const load = vi.fn<(search: string, offset: number) => Promise<Page>>()
+    .mockResolvedValueOnce({ items: [{ id: "first" }], hasNext: true, total: 2 })
+    .mockResolvedValueOnce({ items: [{ id: "second" }], hasNext: false, total: 2 })
+    .mockImplementationOnce(() => new Promise(resolve => { resolveSearch = resolve; }));
+  const client = new QueryClient();
+  const { result, rerender } = renderHook(({ search }) => useOffsetResults({
+    key: ["catalog"],
+    search,
+    anchor: 0,
+    rowHeight: 72,
+    load: (_limit, offset) => load(search, offset),
+    onOffsetChange: vi.fn(),
+  }), {
+    initialProps: { search: "" },
+    wrapper: ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  act(() => result.current.ref(document.createElement("div")));
+  await waitFor(() => expect(result.current.items).toEqual([{ id: "first" }]));
+  act(() => result.current.navigation.loadMore());
+  await waitFor(() => expect(result.current.items).toEqual([{ id: "first" }, { id: "second" }]));
+  rerender({ search: "match" });
+  expect(result.current.items).toEqual([{ id: "first" }, { id: "second" }]);
+  expect(result.current.navigation.pending).toBe(true);
+  act(() => result.current.navigation.loadMore());
+  expect(load.mock.calls).toEqual([["", 0], ["", 1], ["match", 0]]);
+  act(() => resolveSearch({ items: [{ id: "match" }], hasNext: false, total: 1 }));
+  await waitFor(() => expect(result.current.items).toEqual([{ id: "match" }]));
+});
+
 it("keeps loaded records and waits for an explicit retry after a failed mobile page", async () => {
   vi.stubGlobal("matchMedia", () => ({
     matches: true,

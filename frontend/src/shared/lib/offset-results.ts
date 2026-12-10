@@ -1,5 +1,6 @@
 import {
   useInfiniteQuery,
+  useQueryClient,
   hashKey,
   type InfiniteData,
   type QueryKey,
@@ -19,6 +20,7 @@ export function useOffsetResults<
   Page extends OffsetPage<{ id: string | number }>,
 >({
   key,
+  search,
   anchor,
   rowHeight,
   fitViewport = false,
@@ -33,6 +35,7 @@ export function useOffsetResults<
   onOffsetChange,
 }: {
   key: QueryKey;
+  search?: string;
   anchor: number;
   rowHeight: number;
   fitViewport?: boolean;
@@ -46,6 +49,7 @@ export function useOffsetResults<
   selectNextCursor?: (page: Page) => string | null;
   onOffsetChange: (offset: number, replace?: boolean) => void;
 }) {
+  const queryClient = useQueryClient();
   const revision = sessionRevision();
   const { ref, size, height, ready, mobile } = usePageCapacity(
     rowHeight,
@@ -53,7 +57,9 @@ export function useOffsetResults<
     fitViewport ? { measureRows: true, measurementKey: JSON.stringify(key) } : { serverPage: true },
   );
   const offset = alignPageOffset(anchor, size);
-  const scope = [...key, revision, mobile];
+  const authority = [...key, revision];
+  const scope = [...authority, mobile];
+  const request = search === undefined ? scope : [...scope, search];
   const query = useInfiniteQuery<
     Page,
     Error,
@@ -61,12 +67,20 @@ export function useOffsetResults<
     QueryKey,
     number | string
   >({
-    queryKey: [...scope, mobile ? 0 : offset, mobile ? 0 : size],
+    queryKey: [...request, mobile ? 0 : offset, mobile ? 0 : size],
     enabled: ready && enabled && requestReady,
     retry: false,
-    ...(!mobile && {
-      placeholderData: (previous, previousQuery) =>
-        previousQuery && hashKey(previousQuery.queryKey.slice(0, -2)) === hashKey(scope) ? previous : undefined,
+    ...((!mobile || search !== undefined) && {
+      placeholderData: (previous, previousQuery) => {
+        if (!previousQuery) return undefined;
+        const previousScope = previousQuery.queryKey.slice(0, search === undefined ? -2 : -3);
+        if (hashKey(previousScope) !== hashKey(scope)) return undefined;
+        if (search !== undefined && (
+          previousQuery.state.status !== "success" ||
+          queryClient.getQueryState(previousQuery.queryKey) !== previousQuery.state
+        )) return undefined;
+        return previous;
+      },
     }),
     ...(mobile && selectNextCursor && {
       refetchOnWindowFocus: false,
@@ -79,9 +93,20 @@ export function useOffsetResults<
             : false
       : refetchInterval,
     initialPageParam: mobile ? 0 : offset,
-    queryFn: ({ pageParam, signal }) => typeof pageParam === "string"
-      ? load(size, 0, signal, pageParam)
-      : load(size, pageParam, signal),
+    queryFn: async ({ pageParam, signal }) => {
+      try {
+        return await (typeof pageParam === "string"
+          ? load(size, 0, signal, pageParam)
+          : load(size, pageParam, signal));
+      } catch (error) {
+        if (search !== undefined && !signal.aborted && error instanceof ApiError &&
+          (error.status === 401 || error.status === 403)) {
+          // A denied search also invalidates the previously visible catalog pages.
+          queryClient.removeQueries({ queryKey: authority, type: "inactive" });
+        }
+        throw error;
+      }
+    },
     getNextPageParam: (page, _pages, at) => {
       if (mobile && selectNextCursor) return selectNextCursor(page) ?? undefined;
       const { items, total, hasNext } = page;
@@ -136,7 +161,9 @@ export function useOffsetResults<
         : { pageCount, numbered: true }),
       // Pagination stays interactive while the already visible page refreshes.
       pending: pending || query.isPlaceholderData || query.isFetchingNextPage,
-      loadMore: () => void query.fetchNextPage(),
+      loadMore: () => {
+        if (!pending && !query.isPlaceholderData) void query.fetchNextPage();
+      },
       loadMoreError,
       onPageChange: (page: number) => onOffsetChange((page - 1) * size),
     },
