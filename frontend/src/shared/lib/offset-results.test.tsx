@@ -76,9 +76,57 @@ it.each([true, false])("keeps the previous desktop page inside the filter scope 
   await waitFor(() => expect(result.current.items).toEqual([{ id: "filtered" }]));
 });
 
-it("continues the same mobile audit view when events are written before every scroll", async () => {
+it("keeps an offset page when the viewport switches between desktop and mobile", async () => {
+  let mobile = false;
   vi.stubGlobal("matchMedia", () => ({
-    matches: true,
+    get matches() { return mobile; },
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  const rows = Array.from({ length: 21 }, (_, id) => ({ id }));
+  const load = vi.fn(async (limit: number, offset: number) => ({
+    items: rows.slice(offset, offset + limit), total: rows.length,
+  }));
+  const client = new QueryClient();
+  const { result } = renderHook(() => useOffsetResults({
+    key: ["repository-catalog"],
+    search: "",
+    anchor: 0,
+    rowHeight: 72,
+    load,
+    onOffsetChange: vi.fn(),
+  }), {
+    wrapper: ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  const resize = async (narrow: boolean) => {
+    mobile = narrow;
+    act(() => window.dispatchEvent(new Event("resize")));
+    await waitFor(() => expect(result.current.navigation.mobile).toBe(narrow));
+  };
+
+  act(() => result.current.ref(document.createElement("div")));
+  await waitFor(() => expect(result.current.items).toEqual(rows.slice(0, 20)));
+  await resize(true);
+  expect(result.current.items).toEqual(rows.slice(0, 20));
+  expect(load.mock.calls).toEqual([[20, 0, expect.any(AbortSignal)]]);
+
+  act(() => result.current.navigation.loadMore());
+  await waitFor(() => expect(result.current.items).toEqual(rows));
+  expect(result.current.navigation).toMatchObject({ mobile: true, hasNext: false });
+  expect(load.mock.calls).toEqual([[20, 0, expect.any(AbortSignal)], [20, 20, expect.any(AbortSignal)]]);
+
+  await resize(false);
+  expect(result.current.items).toEqual(rows.slice(0, 20));
+  expect(result.current.navigation).toMatchObject({ numbered: true, pageCount: 2 });
+  await resize(true);
+  expect(result.current.items).toEqual(rows);
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+it("continues the same mobile audit view when events are written before every scroll", async () => {
+  let mobile = true;
+  vi.stubGlobal("matchMedia", () => ({
+    get matches() { return mobile; },
     addEventListener: vi.fn(),
     removeEventListener: vi.fn(),
   }));
@@ -147,6 +195,13 @@ it("continues the same mobile audit view when events are written before every sc
 
   act(() => result.current.retry());
   await waitFor(() => expect(result.current.items[0]).toEqual(rows[0]));
+
+  const readsBeforeResize = load.mock.calls.length;
+  mobile = false;
+  act(() => window.dispatchEvent(new Event("resize")));
+  await waitFor(() => expect(result.current.navigation.mobile).toBe(false));
+  await waitFor(() => expect(result.current.items).toEqual(rows.slice(0, size)));
+  expect(load.mock.calls.slice(readsBeforeResize)).toEqual([[size, 0, expect.any(AbortSignal)]]);
 });
 
 it("keeps mobile search rows during replacement without loading more of the old search", async () => {

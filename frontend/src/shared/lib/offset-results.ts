@@ -57,8 +57,10 @@ export function useOffsetResults<
     fitViewport ? { measureRows: true, measurementKey: JSON.stringify(key) } : { serverPage: true },
   );
   const offset = alignPageOffset(anchor, size);
+  const firstOffset = mobile ? 0 : offset;
+  const nextCursor = mobile ? selectNextCursor : undefined;
   const authority = [...key, revision];
-  const scope = [...authority, mobile];
+  const scope = [...authority, Boolean(nextCursor)];
   const request = search === undefined ? scope : [...scope, search];
   const query = useInfiniteQuery<
     Page,
@@ -67,7 +69,7 @@ export function useOffsetResults<
     QueryKey,
     number | string
   >({
-    queryKey: [...request, mobile ? 0 : offset, mobile ? 0 : size],
+    queryKey: [...request, size, firstOffset],
     enabled: ready && enabled && requestReady,
     retry: false,
     ...((!mobile || search !== undefined) && {
@@ -82,7 +84,7 @@ export function useOffsetResults<
         return previous;
       },
     }),
-    ...(mobile && selectNextCursor && {
+    ...(nextCursor && {
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
     }),
@@ -92,7 +94,7 @@ export function useOffsetResults<
             ? 3000
             : false
       : refetchInterval,
-    initialPageParam: mobile ? 0 : offset,
+    initialPageParam: firstOffset,
     queryFn: async ({ pageParam, signal }) => {
       try {
         return await (typeof pageParam === "string"
@@ -108,7 +110,7 @@ export function useOffsetResults<
       }
     },
     getNextPageParam: (page, _pages, at) => {
-      if (mobile && selectNextCursor) return selectNextCursor(page) ?? undefined;
+      if (nextCursor) return nextCursor(page) ?? undefined;
       const { items, total, hasNext } = page;
       return typeof at === "number" && items.length > 0 &&
         (hasNext ?? (total !== undefined && at + items.length < total))
@@ -135,9 +137,10 @@ export function useOffsetResults<
       onOffsetChange(Math.max(0, total - 1), true);
     }
   }, [lastOffset, mobile, offset, onOffsetChange, query.isPlaceholderData, total]);
+  const visiblePages = mobile ? pages : pages.slice(0, 1);
   const items: Page["items"] = Array.from(
     new Map(
-      pages.flatMap((page) => page.items).map((item) => [item.id, item]),
+      visiblePages.flatMap((page) => page.items).map((item) => [item.id, item]),
     ).values(),
   ) as Page["items"];
   return {
