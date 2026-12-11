@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
-import { act, render, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const clientMocks = vi.hoisted(() => ({
@@ -25,8 +25,8 @@ const projectId = '22222222-2222-4222-8222-222222222222'
 const originalUserAgent = window.navigator.userAgent
 
 function NotificationEventsProbe() {
-  const { ref } = useNotificationEvents(projectId, 0, () => {})
-  return <div ref={ref} />
+  const { ref, items } = useNotificationEvents(projectId, 0, () => {})
+  return <div ref={ref}>{items.map(({ id, message }) => <p key={id}>{message}</p>)}</div>
 }
 
 function RepositoryRefsProbe() {
@@ -132,6 +132,45 @@ describe('notification event stream', () => {
     } finally {
       view?.unmount()
       vi.useRealTimers()
+    }
+  })
+
+  it('finishes the active snapshot and reads later delivery changes together', async () => {
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({ start(controller) { stream = controller } })
+    clientMocks.authenticatedFetch.mockResolvedValue(new Response(body))
+    const page = (message: string) => ({ items: [{ id: 'delivery', message }], total: 1 })
+    let completeSnapshot!: (value: ReturnType<typeof page>) => void
+    clientMocks.api
+      .mockResolvedValueOnce(page('Queued'))
+      .mockImplementationOnce(() => new Promise(resolve => { completeSnapshot = resolve }))
+      .mockResolvedValue(page('Delivered'))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const view = render(
+      <QueryClientProvider client={client}>
+        <NotificationEventsProbe />
+      </QueryClientProvider>,
+    )
+    const frame = new TextEncoder().encode('event: notification\ndata: {}\n\n')
+    try {
+      await screen.findByText('Queued')
+      await act(async () => stream.enqueue(frame))
+      await waitFor(() => expect(clientMocks.api).toHaveBeenCalledTimes(2))
+      const activeRead = clientMocks.api.mock.calls[1][1].signal as AbortSignal
+
+      await act(async () => stream.enqueue(frame))
+      await act(async () => stream.enqueue(frame))
+      expect(clientMocks.api).toHaveBeenCalledTimes(2)
+      expect(activeRead.aborted).toBe(false)
+      expect(screen.getByText('Queued')).toBeInTheDocument()
+
+      await act(async () => completeSnapshot(page('Processing')))
+      await screen.findByText('Delivered')
+      expect(clientMocks.api).toHaveBeenCalledTimes(3)
+    } finally {
+      view.unmount()
+      stream.close()
+      client.clear()
     }
   })
 })
