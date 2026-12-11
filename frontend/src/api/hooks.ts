@@ -573,6 +573,8 @@ export function useProjectDeliveryChanges(projectId: string | undefined) {
     let stopped = false
     let retryTimer: number | undefined
     let reading = false
+    let refreshRunning = false
+    let refreshPending = false
     function allowInitialRead() {
       if (reading) return false
       reading = true
@@ -581,10 +583,23 @@ export function useProjectDeliveryChanges(projectId: string | undefined) {
     }
     // Keep history usable when a proxy or the stream is unavailable.
     const initialReadTimer = window.setTimeout(allowInitialRead, 2000)
-    const refresh = () => {
-      void qc.invalidateQueries({ queryKey: PLATFORM_KEYS.notificationEvents(streamProjectId) })
-      void qc.invalidateQueries({ queryKey: ['outbox-deliveries', streamProjectId] })
-      void qc.invalidateQueries({ queryKey: ['outbox-delivery'] })
+    async function refresh() {
+      refreshPending = true
+      if (refreshRunning) return
+      refreshRunning = true
+      try {
+        // A later signal may describe a change made after the active snapshot started.
+        while (refreshPending && !stopped) {
+          refreshPending = false
+          await Promise.all([
+            qc.invalidateQueries({ queryKey: PLATFORM_KEYS.notificationEvents(streamProjectId) }),
+            qc.invalidateQueries({ queryKey: ['outbox-deliveries', streamProjectId] }),
+            qc.invalidateQueries({ queryKey: ['outbox-delivery'] }),
+          ])
+        }
+      } finally {
+        refreshRunning = false
+      }
     }
 
     async function connect() {
@@ -600,16 +615,18 @@ export function useProjectDeliveryChanges(projectId: string | undefined) {
           }
           window.clearTimeout(initialReadTimer)
           if (response.status === 403) {
+            stopped = true
             setAccess({ projectId: streamProjectId, status: 'forbidden' })
             return
           }
           if (response.status === 401) {
+            stopped = true
             allowInitialRead()
             return
           }
           if (!response.ok || !response.body) throw new Error('notification stream unavailable')
           // Start the first snapshot after subscribing. Reconnects reconcile missed changes.
-          if (!allowInitialRead()) refresh()
+          if (!allowInitialRead()) void refresh()
           const reader = response.body.getReader()
           const decoder = new TextDecoder()
           let buffer = ''
@@ -627,7 +644,7 @@ export function useProjectDeliveryChanges(projectId: string | undefined) {
               }
               frameEnd = buffer.indexOf('\n\n')
             }
-            if (changed) refresh()
+            if (changed) void refresh()
           }
         } catch {
           if (stopped || controller.signal.aborted) return
