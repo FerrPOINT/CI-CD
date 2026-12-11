@@ -335,14 +335,18 @@ it("does not show previously loaded sync pages after access is revoked", async (
   }
 });
 
-it("retires an active mobile first page when a continuation loses access", async () => {
+it("keeps a mobile continuation's access error until the user retries", async () => {
   vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   type Page = { items: { id: string }[]; total: number; hasNext: boolean };
   const key = ["repository-syncs", "project=private"];
   const client = new QueryClient();
+  const publicKey = ["repository-syncs", "project=public"];
+  const publicPage = { items: [{ id: "public" }], total: 1, hasNext: false };
+  client.setQueryData(publicKey, publicPage);
+  let denyContinuation: (error: Error) => void = () => {};
   const load = vi.fn<(limit: number, offset: number) => Promise<Page>>()
     .mockResolvedValueOnce({ items: [{ id: "private-first" }], total: 42, hasNext: true })
-    .mockRejectedValueOnce(new ApiError({ kind: "api", status: 403, message: "Forbidden" }))
+    .mockImplementationOnce(() => new Promise((_resolve, reject) => { denyContinuation = reject; }))
     .mockImplementation(() => new Promise(() => {}));
   const { result, unmount } = renderHook(() => useOffsetResults({
     key,
@@ -358,9 +362,20 @@ it("retires an active mobile first page when a continuation loses access", async
     await waitFor(() => expect(result.current.items).toEqual([{ id: "private-first" }]));
     expect(result.current.navigation).toMatchObject({ mobile: true, hasNext: true });
     act(() => result.current.navigation.loadMore());
-    await waitFor(() => expect(load).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    await act(async () => denyContinuation(new ApiError({ kind: "api", status: 403, message: "Forbidden" })));
+    await waitFor(() => expect(result.current.error).toMatchObject({ status: 403 }));
     expect(result.current.items).toEqual([]);
+    expect(result.current.navigation).toMatchObject({ mobile: true, hasNext: false });
+    expect(load.mock.calls.map(([, offset]) => offset)).toEqual([0, 1]);
     expect(client.getQueriesData({ queryKey: key }).every(([, data]) => data === undefined)).toBe(true);
+    expect(client.getQueryData(publicKey)).toEqual(publicPage);
+
+    load.mockResolvedValueOnce({ items: [{ id: "private-after-restore" }], total: 1, hasNext: false });
+    act(() => result.current.retry());
+    await waitFor(() => expect(result.current.items).toEqual([{ id: "private-after-restore" }]));
+    expect(result.current.error).toBeNull();
+    expect(load.mock.calls.map(([, offset]) => offset)).toEqual([0, 1, 0]);
   } finally {
     unmount();
     client.clear();

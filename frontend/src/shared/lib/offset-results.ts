@@ -88,10 +88,13 @@ export function useOffsetResults<
         return { page, position, key: pageKey(position) };
       } catch (error) {
         if (!signal.aborted && error instanceof ApiError && (error.status === 401 || error.status === 403)) {
-          const denied = queryClient.getQueryCache().find({ queryKey });
-          // Keep the failed query for its error state, but retire its data and the other pages.
-          denied?.setState({ data: undefined, dataUpdatedAt: 0 });
-          queryClient.removeQueries({ queryKey: authority, predicate: query => query !== denied });
+          const deniedHash = hashKey(queryKey);
+          const cache = queryClient.getQueryCache();
+          void queryClient.cancelQueries({ queryKey: authority, predicate: query => query.queryHash !== deniedHash });
+          // The first page must retain the denial after its continuations disappear.
+          for (const query of cache.findAll({ queryKey: authority })) {
+            query.setState({ data: undefined, dataUpdatedAt: 0, error, status: "error" });
+          }
         }
         throw error;
       }
