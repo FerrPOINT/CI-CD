@@ -287,3 +287,82 @@ it("keeps loaded records and waits for an explicit retry after a failed mobile p
   expect(load.mock.calls.map(([, offset]) => offset)).toEqual([0, 1, 1]);
   expect(result.current.navigation).toMatchObject({ mobile: true, hasNext: false });
 });
+
+it("does not show previously loaded sync pages after access is revoked", async () => {
+  type Page = { items: { id: string }[]; total: number };
+  const key = ["repository-syncs", "project=private"];
+  const client = new QueryClient();
+  const allowed = { items: [{ id: "another-project" }], total: 1 };
+  client.setQueryData(["repository-syncs", "project=public"], allowed);
+  let rejectRefresh: (error: Error) => void = () => {};
+  const load = vi.fn<(limit: number, offset: number) => Promise<Page>>()
+    .mockResolvedValueOnce({ items: [{ id: "private-first" }], total: 42 })
+    .mockResolvedValueOnce({ items: [{ id: "private-second" }], total: 42 })
+    .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectRefresh = reject; }))
+    .mockImplementation(() => new Promise(() => {}));
+  const { result, rerender, unmount } = renderHook(({ anchor }) => useOffsetResults({
+    key,
+    anchor,
+    rowHeight: 72,
+    load,
+    onOffsetChange: vi.fn(),
+    retainOnRefreshFailure: true,
+  }), {
+    initialProps: { anchor: 0 },
+    wrapper: ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  try {
+    act(() => result.current.ref(document.createElement("div")));
+    await waitFor(() => expect(result.current.items).toEqual([{ id: "private-first" }]));
+    const size = result.current.size;
+    rerender({ anchor: size });
+    await waitFor(() => expect(result.current.items).toEqual([{ id: "private-second" }]));
+    act(() => { void client.invalidateQueries({ queryKey: key }); });
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(3));
+    await act(async () => rejectRefresh(new ApiError({ kind: "api", status: 403, message: "Forbidden" })));
+    await waitFor(() => expect(result.current.unavailable).toBe(true));
+    expect(result.current.items).toEqual([]);
+    rerender({ anchor: 0 });
+    expect(result.current.items).toEqual([]);
+    expect(client.getQueryData(["repository-syncs", "project=public"])).toEqual(allowed);
+    load.mockRejectedValueOnce(new ApiError({ kind: "api", status: 503, message: "Unavailable" }));
+    rerender({ anchor: size });
+    await waitFor(() => expect(result.current.error).toMatchObject({ status: 503 }));
+    expect(result.current.items).toEqual([]);
+  } finally {
+    unmount();
+    client.clear();
+  }
+});
+
+it("retires an active mobile first page when a continuation loses access", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  type Page = { items: { id: string }[]; total: number; hasNext: boolean };
+  const key = ["repository-syncs", "project=private"];
+  const client = new QueryClient();
+  const load = vi.fn<(limit: number, offset: number) => Promise<Page>>()
+    .mockResolvedValueOnce({ items: [{ id: "private-first" }], total: 42, hasNext: true })
+    .mockRejectedValueOnce(new ApiError({ kind: "api", status: 403, message: "Forbidden" }))
+    .mockImplementation(() => new Promise(() => {}));
+  const { result, unmount } = renderHook(() => useOffsetResults({
+    key,
+    anchor: 0,
+    rowHeight: 72,
+    load,
+    onOffsetChange: vi.fn(),
+  }), {
+    wrapper: ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  try {
+    act(() => result.current.ref(document.createElement("div")));
+    await waitFor(() => expect(result.current.items).toEqual([{ id: "private-first" }]));
+    expect(result.current.navigation).toMatchObject({ mobile: true, hasNext: true });
+    act(() => result.current.navigation.loadMore());
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(3));
+    expect(result.current.items).toEqual([]);
+    expect(client.getQueriesData({ queryKey: key }).every(([, data]) => data === undefined)).toBe(true);
+  } finally {
+    unmount();
+    client.clear();
+  }
+});

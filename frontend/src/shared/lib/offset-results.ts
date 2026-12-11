@@ -80,17 +80,18 @@ export function useOffsetResults<
     refetchInterval: isActive
       ? current => current.state.data?.page.items.some(isActive) ? 3000 : false
       : refetchInterval,
-    queryFn: async ({ signal }): Promise<LoadedPage<Page>> => {
+    queryFn: async ({ queryKey, signal }): Promise<LoadedPage<Page>> => {
       try {
         const page = await (typeof position === "string"
           ? load(size, 0, signal, position)
           : load(size, position, signal));
         return { page, position, key: pageKey(position) };
       } catch (error) {
-        if (search !== undefined && !signal.aborted && error instanceof ApiError &&
-          (error.status === 401 || error.status === 403)) {
-          // A denied search also invalidates the previously visible catalog pages.
-          queryClient.removeQueries({ queryKey: authority, type: "inactive" });
+        if (!signal.aborted && error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+          const denied = queryClient.getQueryCache().find({ queryKey });
+          // Keep the failed query for its error state, but retire its data and the other pages.
+          denied?.setState({ data: undefined, dataUpdatedAt: 0 });
+          queryClient.removeQueries({ queryKey: authority, predicate: query => query !== denied });
         }
         throw error;
       }
@@ -103,10 +104,8 @@ export function useOffsetResults<
         if (!previousQuery) return undefined;
         const previousScope = previousQuery.queryKey.slice(0, search === undefined ? -2 : -3);
         if (hashKey(previousScope) !== hashKey(scope)) return undefined;
-        if (search !== undefined && (
-          previousQuery.state.status !== "success" ||
-          queryClient.getQueryState(previousQuery.queryKey) !== previousQuery.state
-        )) return undefined;
+        if (queryClient.getQueryState(previousQuery.queryKey) !== previousQuery.state) return undefined;
+        if (search !== undefined && previousQuery.state.status !== "success") return undefined;
         return previous;
       },
     }),
