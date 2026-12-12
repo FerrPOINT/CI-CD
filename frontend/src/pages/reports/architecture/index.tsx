@@ -45,7 +45,7 @@ export default function ArchitecturePage() {
     retry: false,
     gcTime: 0,
   });
-  const showSnapshot = !scan || progress.data?.state === "published";
+  const showSnapshot = !scan || (progress.isSuccess && progress.data.state === "published");
   const snapshot = useQuery({
     queryKey: ["architecture-snapshot", revision, projectId, scan],
     queryFn: ({ signal }) => {
