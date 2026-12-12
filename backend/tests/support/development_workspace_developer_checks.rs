@@ -415,7 +415,10 @@ pub(super) async fn exercise_publication(app:&Router,pool:&PgPool,workspace:Uuid
     let primary = stale_sources.as_array_mut().unwrap().iter_mut()
         .find(|source| source["repository_id"] == current.repository_id.to_string()).unwrap();
     primary["commit"]=json!(base);
-    sqlx::query("UPDATE development_workspaces SET sources=$2 WHERE id=$1").bind(workspace).bind(stale_sources).execute(pool).await.unwrap();
+    sqlx::query("UPDATE development_workspaces SET sources=$2 WHERE id=$1")
+        .bind(workspace).bind(&stale_sources).execute(pool).await.unwrap();
+    sqlx::query("UPDATE development_workspace_sessions SET sources=$2 WHERE id=$1")
+        .bind(session.id).bind(&stale_sources).execute(pool).await.unwrap();
     let stale=Uuid::new_v4();
     let mut stale_command=command.clone(); stale_command["source_commit"]=json!(base);
     assert_eq!(http(app,"POST",&path,Some(TOKEN),json!({"operation_id":stale,"expected_version":version,"command":stale_command})).await.0,StatusCode::OK);
@@ -428,7 +431,6 @@ pub(super) async fn exercise_publication(app:&Router,pool:&PgPool,workspace:Uuid
         assert_ne!(row.state,"unknown","{:?}",row.result);
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     }}).await.unwrap();
-    sqlx::query("UPDATE development_workspaces SET sources=$2 WHERE id=$1").bind(workspace).bind(&current.sources).execute(pool).await.unwrap();
     let version=store::workspace(pool,workspace).await.unwrap().version;
     let operation=Uuid::new_v4();
     let body=json!({"operation_id":operation,"expected_version":version,"command":command});
@@ -445,6 +447,8 @@ pub(super) async fn exercise_publication(app:&Router,pool:&PgPool,workspace:Uuid
     assert_eq!(status,StatusCode::OK,"{detail}");
     assert_eq!(detail["pipeline"]["project_id"],current.project_id.to_string());
     assert_eq!(detail["plan"]["resolved_commit_sha"],commit);
+    assert_eq!(store::workspace(pool,workspace).await.unwrap().sources,stale_sources);
+    assert_eq!(store::session(pool,workspace).await.unwrap().unwrap().sources,stale_sources);
     assert_eq!(detail["plan"]["config_source"],"development_workspace");
     assert_eq!(detail["plan"]["plan"]["jobs"][0]["image_publish"],publication["jobs"]["publish"]["image_publish"]);
     assert_eq!(detail["plan"]["plan"]["jobs"].as_array().unwrap().len(),1);
@@ -486,6 +490,10 @@ pub(super) async fn exercise_publication(app:&Router,pool:&PgPool,workspace:Uuid
     }}).await.unwrap();
     assert_eq!(http(app,"POST",&path,Some(TOKEN),body).await.1["id"],operation.to_string());
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM pipelines WHERE variables->>'development_workspace_operation_id'=$1").bind(operation.to_string()).fetch_one(pool).await.unwrap(),1);
+    sqlx::query("UPDATE development_workspaces SET sources=$2 WHERE id=$1")
+        .bind(workspace).bind(&current.sources).execute(pool).await.unwrap();
+    sqlx::query("UPDATE development_workspace_sessions SET sources=$2 WHERE id=$1")
+        .bind(session.id).bind(&current.sources).execute(pool).await.unwrap();
     eprintln!("FORGE_DEVELOPER_PUBLICATION_CHECK=verified");
 }
 
