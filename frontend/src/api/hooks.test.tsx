@@ -103,8 +103,8 @@ describe('notification event stream', () => {
     await act(async () => controller.enqueue(encoder.encode(': keepalive\n\n')))
     expect(invalidate).not.toHaveBeenCalled()
     await act(async () => controller.enqueue(encoder.encode('event: notification\ndata: {}\n\nevent: notification\ndata: {}\n\n')))
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['notification-events', projectId] })
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['outbox-deliveries', projectId] })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['notification-events', projectId] }, { cancelRefetch: false })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['outbox-deliveries', projectId] }, { cancelRefetch: false })
     expect(invalidate).toHaveBeenCalledTimes(3)
     await waitFor(() => expect(snapshotReads()).toHaveLength(2))
     view.unmount()
@@ -132,6 +132,40 @@ describe('notification event stream', () => {
     } finally {
       view?.unmount()
       vi.useRealTimers()
+    }
+  })
+
+  it('reads a change that arrives during the first snapshot', async () => {
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({ start(controller) { stream = controller } })
+    clientMocks.authenticatedFetch.mockResolvedValue(new Response(body))
+    const page = (message: string) => ({ items: [{ id: 'delivery', message }], total: 1 })
+    let completeSnapshot!: (value: ReturnType<typeof page>) => void
+    clientMocks.api
+      .mockImplementationOnce(() => new Promise<ReturnType<typeof page>>((resolve) => { completeSnapshot = resolve }))
+      .mockResolvedValue(page('Delivered'))
+    const client = new QueryClient()
+    const view = render(
+      <QueryClientProvider client={client}>
+        <NotificationEventsProbe />
+      </QueryClientProvider>,
+    )
+    try {
+      await waitFor(() => expect(clientMocks.api).toHaveBeenCalledTimes(1))
+      const activeRead = clientMocks.api.mock.calls[0][1].signal as AbortSignal
+      const frame = new TextEncoder().encode('event: notification\ndata: {}\n\n')
+      await act(async () => stream.enqueue(frame))
+      expect(clientMocks.api).toHaveBeenCalledTimes(1)
+      expect(activeRead.aborted).toBe(false)
+
+      await act(async () => completeSnapshot(page('Queued')))
+
+      expect(await screen.findByText('Delivered')).toBeVisible()
+      expect(clientMocks.api).toHaveBeenCalledTimes(2)
+    } finally {
+      view.unmount()
+      stream.close()
+      client.clear()
     }
   })
 

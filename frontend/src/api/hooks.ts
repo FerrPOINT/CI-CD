@@ -1,6 +1,6 @@
 import type { components } from './schema'
 import { transportViewSelection } from '@pdlc/ui/lib'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useOffsetResults } from '@/shared/lib/offset-results'
 import { sessionRevision } from './auth'
@@ -575,6 +575,11 @@ export function useProjectDeliveryChanges(projectId: string | undefined) {
     let reading = false
     let refreshRunning = false
     let refreshPending = false
+    const deliveryKeys: QueryKey[] = [
+      PLATFORM_KEYS.notificationEvents(streamProjectId),
+      ['outbox-deliveries', streamProjectId],
+      ['outbox-delivery'],
+    ]
     function allowInitialRead() {
       if (reading) return false
       reading = true
@@ -590,12 +595,14 @@ export function useProjectDeliveryChanges(projectId: string | undefined) {
       try {
         // A later signal may describe a change made after the active snapshot started.
         while (refreshPending && !stopped) {
+          const reads = deliveryKeys.flatMap(queryKey =>
+            qc.getQueryCache().findAll({ queryKey, type: 'active', fetchStatus: 'fetching' })
+              .map(query => query.promise),
+          )
+          await Promise.allSettled(reads)
+          if (stopped) break
           refreshPending = false
-          await Promise.all([
-            qc.invalidateQueries({ queryKey: PLATFORM_KEYS.notificationEvents(streamProjectId) }),
-            qc.invalidateQueries({ queryKey: ['outbox-deliveries', streamProjectId] }),
-            qc.invalidateQueries({ queryKey: ['outbox-delivery'] }),
-          ])
+          await Promise.all(deliveryKeys.map(queryKey => qc.invalidateQueries({ queryKey }, { cancelRefetch: false })))
         }
       } finally {
         refreshRunning = false
