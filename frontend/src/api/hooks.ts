@@ -268,7 +268,7 @@ const PLATFORM_KEYS = {
   deploymentApprovals: (deploymentId: string) => ['deployment-approvals', deploymentId] as const,
   schedules: (projectId: string) => ['schedules', projectId] as const,
   webhooks: (projectId: string) => ['webhooks', projectId] as const,
-  outboxDelivery: (deliveryId: string) => ['outbox-delivery', deliveryId] as const,
+  outboxDelivery: (projectId: string) => ['outbox-delivery', projectId] as const,
   notifications: (projectId: string) => ['notifications', projectId] as const,
   notificationEvents: (projectId: string) => ['notification-events', projectId] as const,
   users: ['users'] as const,
@@ -511,21 +511,21 @@ export function listOutboxDeliveries(projectId: string, filters: { status?: stri
   return api<ResourcePage<OutboxDelivery>>(`/projects/${encodeURIComponent(projectId)}/outbox-deliveries?${params}`, { signal })
 }
 
-export function useOutboxDelivery(deliveryId: string | null | undefined) {
+export function useOutboxDelivery(projectId: string | undefined, deliveryId: string | null) {
   return useQuery({
-    queryKey: PLATFORM_KEYS.outboxDelivery(deliveryId ?? ''),
-    queryFn: () => api<OutboxDeliveryDetail>(`/outbox-deliveries/${deliveryId}`),
-    enabled: Boolean(deliveryId),
+    queryKey: [...PLATFORM_KEYS.outboxDelivery(projectId ?? ''), deliveryId, sessionRevision()],
+    queryFn: ({ signal }) => api<OutboxDeliveryDetail>(`/outbox-deliveries/${deliveryId}`, { signal }),
+    enabled: Boolean(projectId && deliveryId),
   })
 }
 
-export function useRequeueOutboxDelivery() {
+export function useRequeueOutboxDelivery(projectId: string | undefined) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (id: string) => api<RequeuedOutboxDelivery>(`/outbox-deliveries/${id}/requeue`, { method: 'POST' }),
     onSuccess: (_result, id) => {
-      void qc.invalidateQueries({ queryKey: ['outbox-deliveries'] })
-      void qc.invalidateQueries({ queryKey: PLATFORM_KEYS.outboxDelivery(id) })
+      void qc.invalidateQueries({ queryKey: ['outbox-deliveries', projectId] })
+      void qc.invalidateQueries({ queryKey: [...PLATFORM_KEYS.outboxDelivery(projectId ?? ''), id] })
     },
   })
 }
@@ -578,7 +578,7 @@ export function useProjectDeliveryChanges(projectId: string | undefined) {
     const deliveryKeys: QueryKey[] = [
       PLATFORM_KEYS.notificationEvents(streamProjectId),
       ['outbox-deliveries', streamProjectId],
-      ['outbox-delivery'],
+      PLATFORM_KEYS.outboxDelivery(streamProjectId),
     ]
     function allowInitialRead() {
       if (reading) return false
@@ -623,6 +623,7 @@ export function useProjectDeliveryChanges(projectId: string | undefined) {
           window.clearTimeout(initialReadTimer)
           if (response.status === 403) {
             stopped = true
+            for (const queryKey of deliveryKeys) qc.removeQueries({ queryKey })
             setAccess({ projectId: streamProjectId, status: 'forbidden' })
             return
           }

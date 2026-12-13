@@ -25,7 +25,8 @@ const projectId = '22222222-2222-4222-8222-222222222222'
 const originalUserAgent = window.navigator.userAgent
 
 function NotificationEventsProbe() {
-  const { ref, items } = useNotificationEvents(projectId, 0, () => {})
+  const { ref, items, forbidden } = useNotificationEvents(projectId, 0, () => {})
+  if (forbidden) return <p>Access denied</p>
   return <div ref={ref}>{items.map(({ id, message }) => <p key={id}>{message}</p>)}</div>
 }
 
@@ -105,6 +106,7 @@ describe('notification event stream', () => {
     await act(async () => controller.enqueue(encoder.encode('event: notification\ndata: {}\n\nevent: notification\ndata: {}\n\n')))
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['notification-events', projectId] }, { cancelRefetch: false })
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['outbox-deliveries', projectId] }, { cancelRefetch: false })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['outbox-delivery', projectId] }, { cancelRefetch: false })
     expect(invalidate).toHaveBeenCalledTimes(3)
     await waitFor(() => expect(snapshotReads()).toHaveLength(2))
     view.unmount()
@@ -166,6 +168,46 @@ describe('notification event stream', () => {
       view.unmount()
       stream.close()
       client.clear()
+    }
+  })
+
+  it('discards the denied project snapshots when the notification stream reconnects', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const deliveryKey = ['outbox-deliveries', projectId, 'all', 'all']
+    const detailKey = ['outbox-delivery', projectId, 'delivery', 0]
+    const otherDetailKey = ['outbox-delivery', 'other-project', 'another-delivery', 0]
+    const fixtureData = { id: 'delivery', message: 'Saved delivery' }
+    client.setQueryData(deliveryKey, fixtureData)
+    client.setQueryData(detailKey, fixtureData)
+    client.setQueryData(otherDetailKey, { id: 'another-delivery' })
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({ start(controller) { stream = controller } })
+    clientMocks.authenticatedFetch
+      .mockResolvedValueOnce(new Response(body))
+      .mockResolvedValueOnce(new Response('forbidden', { status: 403 }))
+    clientMocks.api.mockResolvedValue({ items: [fixtureData], total: 1 })
+    const view = render(
+      <QueryClientProvider client={client}>
+        <NotificationEventsProbe />
+      </QueryClientProvider>,
+    )
+    try {
+      expect(await screen.findByText('Saved delivery')).toBeVisible()
+      vi.useFakeTimers()
+      await act(async () => stream.close())
+      await act(async () => vi.advanceTimersByTimeAsync(5000))
+      vi.useRealTimers()
+
+      expect(await screen.findByText('Access denied')).toBeVisible()
+      expect(screen.queryByText('Saved delivery')).not.toBeInTheDocument()
+      expect(client.getQueriesData({ queryKey: ['notification-events', projectId] }).every(([, data]) => data === undefined)).toBe(true)
+      expect(client.getQueryData(deliveryKey)).toBeUndefined()
+      expect(client.getQueryData(detailKey)).toBeUndefined()
+      expect(client.getQueryData(otherDetailKey)).toEqual({ id: 'another-delivery' })
+    } finally {
+      view.unmount()
+      client.clear()
+      vi.useRealTimers()
     }
   })
 

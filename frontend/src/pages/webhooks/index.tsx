@@ -427,8 +427,8 @@ function DeliveryHistorySection() {
   });
   const accessDenied = forbidden ||
     (deliveries.error instanceof ApiError && deliveries.error.status === 403);
-  const detail = useOutboxDelivery(accessDenied ? null : selectedId);
-  const requeue = useRequeueOutboxDelivery();
+  const detail = useOutboxDelivery(projectId, accessDenied ? null : selectedId);
+  const requeue = useRequeueOutboxDelivery(projectId);
   const selectedDelivery = detail.data?.delivery;
   const hasFilters = status !== "all" || channel !== "all";
 
