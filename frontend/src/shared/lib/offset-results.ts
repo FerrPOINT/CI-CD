@@ -31,7 +31,6 @@ export function useOffsetResults<
   search,
   anchor,
   rowHeight,
-  fitViewport = false,
   load,
   enabled = true,
   requestReady = true,
@@ -46,7 +45,6 @@ export function useOffsetResults<
   search?: string;
   anchor: number;
   rowHeight: number;
-  fitViewport?: boolean;
   load: (limit: number, offset: number, signal: AbortSignal, cursor?: string) => Promise<Page>;
   enabled?: boolean;
   requestReady?: boolean;
@@ -60,11 +58,7 @@ export function useOffsetResults<
   const queryClient = useQueryClient();
   const [continuation, setContinuation] = useState<{ list: string; position: PagePosition }>();
   const revision = sessionRevision();
-  const { ref, size, height, ready, mobile } = usePageCapacity(
-    rowHeight,
-    rowLimit,
-    fitViewport ? { measureRows: true, measurementKey: JSON.stringify(key) } : { serverPage: true },
-  );
+  const { ref, size, height, ready, mobile } = usePageCapacity(rowHeight, rowLimit, { serverPage: true });
   const offset = alignPageOffset(anchor, size);
   const firstOffset = mobile ? 0 : offset;
   const nextCursor = mobile ? selectNextCursor : undefined;

@@ -377,7 +377,7 @@ export function useDeleteEnvironment() {
 export function useDeployments(environmentId: string, options: ResourceListOptions) {
   return usePlatformResults<Deployment>(
     PLATFORM_KEYS.deployments(environmentId), `/environments/${environmentId}/deployments`,
-    { ...options, fitViewport: true }, 92,
+    options, 92,
   );
 }
 

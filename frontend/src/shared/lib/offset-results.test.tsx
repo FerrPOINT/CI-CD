@@ -23,7 +23,6 @@ it("keeps the pagination controls usable during a background refresh", async () 
   const { result } = renderHook(() => useOffsetResults({
     key: ["background-refresh"],
     anchor: 0,
-    fitViewport: true,
     rowHeight: 65,
     load,
     onOffsetChange: vi.fn(),
@@ -40,7 +39,7 @@ it("keeps the pagination controls usable during a background refresh", async () 
   await waitFor(() => expect(result.current.items).toEqual(updated.items));
 });
 
-it.each([true, false])("keeps the previous desktop page inside the filter scope (fitViewport %s)", async (fitViewport) => {
+it("keeps the previous desktop page inside the filter scope", async () => {
   vi.stubGlobal("innerHeight", 420);
   type Page = { items: { id: string }[]; total: number };
   let resolvePage: (page: Page) => void = () => {};
@@ -52,7 +51,6 @@ it.each([true, false])("keeps the previous desktop page inside the filter scope 
   const changeOffset = vi.fn();
   const { result, rerender } = renderHook(({ anchor, filter }) => useOffsetResults({
     key: ["view", filter],
-    fitViewport,
     anchor,
     rowHeight: 65,
     load,
@@ -107,6 +105,14 @@ it("keeps an offset page when the viewport switches between desktop and mobile",
   act(() => result.current.ref(document.createElement("div")));
   await waitFor(() => expect(result.current.items).toEqual(rows.slice(0, 20)));
   await resize(true);
+  expect(result.current.items).toEqual(rows.slice(0, 20));
+  expect(load.mock.calls).toEqual([[20, 0, expect.any(AbortSignal)]]);
+
+  vi.stubGlobal("innerHeight", 560);
+  await act(async () => {
+    window.dispatchEvent(new Event("resize"));
+    await new Promise(requestAnimationFrame);
+  });
   expect(result.current.items).toEqual(rows.slice(0, 20));
   expect(load.mock.calls).toEqual([[20, 0, expect.any(AbortSignal)]]);
 

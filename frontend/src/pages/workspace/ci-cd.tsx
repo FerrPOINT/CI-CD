@@ -91,7 +91,6 @@ function StandList({ namespace, view, repository, project, writable }: {
     key: [...standListKey, space, view, repository],
     anchor: Number.isSafeInteger(offset) ? Math.max(0, offset) : 0,
     rowHeight: 52,
-    fitViewport: true,
     load: (limit, at, signal) => {
       const filters = new URLSearchParams({ limit: String(limit), offset: String(at) });
       if (repository) filters.set("repository_id", repository);

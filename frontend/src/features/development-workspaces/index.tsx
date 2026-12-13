@@ -88,7 +88,6 @@ export function DevelopmentWorkspacesPage({ namespace: ref, projectView }: {
     key: listKey,
     anchor: Number.isSafeInteger(offset) ? Math.max(0, offset) : 0,
     rowHeight: 66,
-    fitViewport: true,
     enabled: selection.ok && !selected,
     load: (limit, at, signal) => service.list(ref, view, repository, limit, at, signal),
     refetchInterval: 10000,
