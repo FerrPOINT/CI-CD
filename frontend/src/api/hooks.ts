@@ -1,6 +1,6 @@
 import type { components } from './schema'
 import { transportViewSelection } from '@pdlc/ui/lib'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useOffsetResults } from '@/shared/lib/offset-results'
 import { sessionRevision } from './auth'
@@ -268,7 +268,7 @@ const PLATFORM_KEYS = {
   deploymentApprovals: (deploymentId: string) => ['deployment-approvals', deploymentId] as const,
   schedules: (projectId: string) => ['schedules', projectId] as const,
   webhooks: (projectId: string) => ['webhooks', projectId] as const,
-  outboxDelivery: (deliveryId: string) => ['outbox-delivery', deliveryId] as const,
+  outboxDelivery: (projectId: string) => ['outbox-delivery', projectId] as const,
   notifications: (projectId: string) => ['notifications', projectId] as const,
   notificationEvents: (projectId: string) => ['notification-events', projectId] as const,
   users: ['users'] as const,
@@ -511,21 +511,21 @@ export function listOutboxDeliveries(projectId: string, filters: { status?: stri
   return api<ResourcePage<OutboxDelivery>>(`/projects/${encodeURIComponent(projectId)}/outbox-deliveries?${params}`, { signal })
 }
 
-export function useOutboxDelivery(deliveryId: string | null | undefined) {
+export function useOutboxDelivery(projectId: string | undefined, deliveryId: string | null) {
   return useQuery({
-    queryKey: PLATFORM_KEYS.outboxDelivery(deliveryId ?? ''),
-    queryFn: () => api<OutboxDeliveryDetail>(`/outbox-deliveries/${deliveryId}`),
-    enabled: Boolean(deliveryId),
+    queryKey: [...PLATFORM_KEYS.outboxDelivery(projectId ?? ''), deliveryId, sessionRevision()],
+    queryFn: ({ signal }) => api<OutboxDeliveryDetail>(`/outbox-deliveries/${deliveryId}`, { signal }),
+    enabled: Boolean(projectId && deliveryId),
   })
 }
 
-export function useRequeueOutboxDelivery() {
+export function useRequeueOutboxDelivery(projectId: string | undefined) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (id: string) => api<RequeuedOutboxDelivery>(`/outbox-deliveries/${id}/requeue`, { method: 'POST' }),
     onSuccess: (_result, id) => {
-      void qc.invalidateQueries({ queryKey: ['outbox-deliveries'] })
-      void qc.invalidateQueries({ queryKey: PLATFORM_KEYS.outboxDelivery(id) })
+      void qc.invalidateQueries({ queryKey: ['outbox-deliveries', projectId] })
+      void qc.invalidateQueries({ queryKey: [...PLATFORM_KEYS.outboxDelivery(projectId ?? ''), id] })
     },
   })
 }
@@ -573,6 +573,13 @@ export function useProjectDeliveryChanges(projectId: string | undefined) {
     let stopped = false
     let retryTimer: number | undefined
     let reading = false
+    let refreshRunning = false
+    let refreshPending = false
+    const deliveryKeys: QueryKey[] = [
+      PLATFORM_KEYS.notificationEvents(streamProjectId),
+      ['outbox-deliveries', streamProjectId],
+      PLATFORM_KEYS.outboxDelivery(streamProjectId),
+    ]
     function allowInitialRead() {
       if (reading) return false
       reading = true
@@ -581,10 +588,25 @@ export function useProjectDeliveryChanges(projectId: string | undefined) {
     }
     // Keep history usable when a proxy or the stream is unavailable.
     const initialReadTimer = window.setTimeout(allowInitialRead, 2000)
-    const refresh = () => {
-      void qc.invalidateQueries({ queryKey: PLATFORM_KEYS.notificationEvents(streamProjectId) })
-      void qc.invalidateQueries({ queryKey: ['outbox-deliveries', streamProjectId] })
-      void qc.invalidateQueries({ queryKey: ['outbox-delivery'] })
+    async function refresh() {
+      refreshPending = true
+      if (refreshRunning) return
+      refreshRunning = true
+      try {
+        // A later signal may describe a change made after the active snapshot started.
+        while (refreshPending && !stopped) {
+          const reads = deliveryKeys.flatMap(queryKey =>
+            qc.getQueryCache().findAll({ queryKey, type: 'active', fetchStatus: 'fetching' })
+              .map(query => query.promise),
+          )
+          await Promise.allSettled(reads)
+          if (stopped) break
+          refreshPending = false
+          await Promise.all(deliveryKeys.map(queryKey => qc.invalidateQueries({ queryKey }, { cancelRefetch: false })))
+        }
+      } finally {
+        refreshRunning = false
+      }
     }
 
     async function connect() {
@@ -600,16 +622,19 @@ export function useProjectDeliveryChanges(projectId: string | undefined) {
           }
           window.clearTimeout(initialReadTimer)
           if (response.status === 403) {
+            stopped = true
+            for (const queryKey of deliveryKeys) qc.removeQueries({ queryKey })
             setAccess({ projectId: streamProjectId, status: 'forbidden' })
             return
           }
           if (response.status === 401) {
+            stopped = true
             allowInitialRead()
             return
           }
           if (!response.ok || !response.body) throw new Error('notification stream unavailable')
           // Start the first snapshot after subscribing. Reconnects reconcile missed changes.
-          if (!allowInitialRead()) refresh()
+          if (!allowInitialRead()) void refresh()
           const reader = response.body.getReader()
           const decoder = new TextDecoder()
           let buffer = ''
@@ -627,7 +652,7 @@ export function useProjectDeliveryChanges(projectId: string | undefined) {
               }
               frameEnd = buffer.indexOf('\n\n')
             }
-            if (changed) refresh()
+            if (changed) void refresh()
           }
         } catch {
           if (stopped || controller.signal.aborted) return
