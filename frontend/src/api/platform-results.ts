@@ -8,7 +8,6 @@ export type ResourceListOptions = {
   anchor: number;
   onOffsetChange: (offset: number) => void;
   parameters?: Record<string, string>;
-  fitViewport?: boolean;
 };
 
 export function usePlatformResults<T extends { id: string }>(
@@ -19,13 +18,12 @@ export function usePlatformResults<T extends { id: string }>(
   enabled = true,
   refetchInterval?: number,
 ) {
-  const { search, status, anchor, onOffsetChange, parameters, fitViewport } = options;
+  const { search, status, anchor, onOffsetChange, parameters } = options;
   const q = search.trim();
   return useOffsetResults({
     key: [...key, q, status, parameters],
     anchor,
     rowHeight,
-    fitViewport,
     enabled,
     onOffsetChange,
     refetchInterval,
