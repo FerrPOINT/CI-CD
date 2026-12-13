@@ -33,6 +33,11 @@ configured Developer в Ready требует `execution.workspace_preparation_au
 и точного commit из registered source. Forge URL/DTO не меняются; Auth/child
 expiry и собственные runner leases сохраняют прежние проверки.
 
+В configured Check Forge сверяет `source_commit` с HEAD назначенной ветки.
+Точный HEAD должен происходить от commit, подтверждённого подготовкой workspace.
+Проверка и публикация используют один SHA кандидата. Для вручную запущенного
+Check действует SHA подготовленного исходника.
+
 Configured DevOps использует существующий registered-workspace Check:
 `command:{action:"check",recipe,source_commit,source_pipeline_id}`. Своя machine
 session допускается в Ready/Deployment; delivery effect — только InProgress с

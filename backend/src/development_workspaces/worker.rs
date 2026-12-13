@@ -402,13 +402,19 @@ async fn execute(
                 return launch_pipeline(state,work,&workspace,sources.iter().find(|source|source.repository_id==workspace.repository_id).map(|source|source.commit.as_str()).ok_or_else(||ApiError::conflict("workspace_primary_source_missing"))?).await;
             }
             WorkspaceAction::Check{source_commit,..}|WorkspaceAction::Build{source_commit} => {
-                if workspace.preparation!="prepared" || !workspace.sources.as_array().is_some_and(|sources|sources.iter().any(|source|source["repository_id"]==workspace.repository_id.to_string() && source["commit"]==*source_commit)) {return Err(ApiError::conflict("workspace_selected_source_not_prepared"));}
-                let publication = workspace.profile["checks"].as_array().is_some_and(|checks|
-                    checks.iter().any(|check| check["key"] == work.request["recipe"]
-                        && check["executor"] == "forge-build"));
-                if let Some(proof) = machine.as_ref().filter(|proof| !proof.assignment.is_developer() || publication) {
+                let repository = workspace.repository_id.to_string();
+                let prepared = workspace.sources.as_array()
+                    .filter(|_| workspace.preparation == "prepared")
+                    .and_then(|sources| sources.iter().find(|source| source["repository_id"] == repository))
+                    .and_then(|source| source["commit"].as_str())
+                    .ok_or_else(|| ApiError::conflict("workspace_selected_source_not_prepared"))?;
+                if let Some(proof) = machine.as_ref() {
                     let candidate = proof.assignment.source["candidate_ref"].as_str().ok_or_else(ApiError::forbidden)?;
-                    confirm_commit(&state.git.root,&storage,source_commit,Some(candidate)).await?;
+                    super::machine::confirm_candidate_commit(
+                        &state.git.root, &storage, prepared, candidate, source_commit,
+                    ).await?;
+                } else if source_commit.as_str() != prepared {
+                    return Err(ApiError::conflict("workspace_selected_source_not_prepared"));
                 }
                 tx.commit().await.map_err(ApiError::internal)?;
                 return launch_pipeline(state,work,&workspace,source_commit).await;

@@ -116,13 +116,17 @@ pub(crate) async fn prepare(
             ));
         }
         if plan["config_source"] == "development_workspace" {
+            let assigned_candidate = source_delivery.as_ref()
+                .is_some_and(|(_, _, saved)| saved.get("developerAuthority").is_some());
             let prepared: bool = sqlx::query_scalar(
                 "SELECT preparation='prepared' AND sources @> jsonb_build_array(
-                   jsonb_build_object('repository_id',repository_id::text,'commit',$2::text))
+                   jsonb_build_object('repository_id',repository_id::text)
+                     || CASE WHEN $3 THEN '{}'::jsonb ELSE jsonb_build_object('commit',$2::text) END)
                  FROM development_workspaces WHERE id=$1",
             )
             .bind(workspace)
             .bind(commit)
+            .bind(assigned_candidate)
             .fetch_one(&mut **tx)
             .await
             .map_err(ApiError::internal)?;

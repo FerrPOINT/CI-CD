@@ -799,7 +799,7 @@ pub(super) async fn require_preparation_checkout(
         .bind(workspace.repository_id).fetch_one(&mut *connection).await.map_err(ApiError::internal)?;
     let candidate = assignment.source["candidate_ref"].as_str().ok_or_else(ApiError::forbidden)?;
     if let Some(previous) = preparation.commit.as_deref() {
-        return confirm_checkpoint(root, &repository, previous, candidate, &source.commit).await;
+        return confirm_candidate_commit(root, &repository, previous, candidate, &source.commit).await;
     }
     let base = assignment.source["base_ref"].as_str().ok_or_else(ApiError::forbidden)?;
     if branch_contains(root, &repository, &source.commit, base).await? {
@@ -809,10 +809,15 @@ pub(super) async fn require_preparation_checkout(
     super::worker::confirm_commit(root, &repository, &source.commit, Some(candidate)).await
 }
 
-async fn confirm_checkpoint(root: &std::path::Path, repository: &str, expected: &str,
-    candidate: &str, commit: &str) -> Result<(), ApiError> {
+pub(super) async fn confirm_candidate_commit(
+    root: &std::path::Path,
+    repository: &str,
+    ancestor: &str,
+    candidate: &str,
+    commit: &str,
+) -> Result<(), ApiError> {
     super::worker::confirm_commit(root, repository, commit, Some(candidate)).await?;
-    if !branch_contains(root, repository, expected, commit).await? {
+    if !branch_contains(root, repository, ancestor, commit).await? {
         return Err(ApiError::forbidden());
     }
     Ok(())
@@ -1037,13 +1042,13 @@ mod tests {
         let next=run(&["commit-tree",&tree,"-p",&checkpoint,"-m","next"]);
         let foreign=run(&["commit-tree",&tree,"-m","foreign"]);
         let branch="refs/heads/sdlc/task";run(&["update-ref",branch,&checkpoint]);
-        confirm_checkpoint(root,"checkpoint",&base,branch,&checkpoint).await.unwrap();
-        assert!(confirm_checkpoint(root,"checkpoint",&base,branch,&next).await.is_err());
+        confirm_candidate_commit(root,"checkpoint",&base,branch,&checkpoint).await.unwrap();
+        assert!(confirm_candidate_commit(root,"checkpoint",&base,branch,&next).await.is_err());
         run(&["update-ref",branch,&foreign]);
-        assert!(confirm_checkpoint(root,"checkpoint",&base,branch,&foreign).await.is_err());
+        assert!(confirm_candidate_commit(root,"checkpoint",&base,branch,&foreign).await.is_err());
         run(&["update-ref",branch,&next]);
-        confirm_checkpoint(root,"checkpoint",&checkpoint,branch,&next).await.unwrap();
-        assert!(confirm_checkpoint(root,"checkpoint",&foreign,branch,&next).await.is_err());
+        confirm_candidate_commit(root,"checkpoint",&checkpoint,branch,&next).await.unwrap();
+        assert!(confirm_candidate_commit(root,"checkpoint",&foreign,branch,&next).await.is_err());
     }
 
     #[tokio::test]
