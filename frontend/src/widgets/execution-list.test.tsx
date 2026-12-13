@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -77,6 +78,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+  vi.unstubAllGlobals();
 });
 
 it("shows a real task link and an unlinked commit in the project pipeline table", async () => {
@@ -101,6 +103,39 @@ it("shows a real task link and an unlinked commit in the project pipeline table"
   expect(new URL(link.getAttribute("href")!).pathname).toBe(`/issues/${task.task_id}`);
   expect(within(table).getByLabelText("Задача не привязана")).toBeVisible();
   expect(within(table).getByRole("link", { name: "Витрина" })).toHaveAttribute("href", expect.stringContaining("/pipelines/run"));
+});
+
+
+it("keeps the first pipeline page and its rows when the viewport height changes", async () => {
+  vi.stubGlobal("innerHeight", 900);
+  vi.mocked(api).mockResolvedValue({
+    items: [{
+      namespace,
+      id: "run", repository_id: "repo", repository_name: "demo/store",
+      configuration_id: "ci", configuration_name: "Build",
+      git_ref: "main", status: "success", created_at: "2026-12-04T12:15:00Z",
+    }],
+    total: 25,
+  });
+  const reads = () => vi.mocked(api).mock.calls
+    .filter(([path]) => path.includes("/pipelines?"))
+    .map(([path]) => {
+      const params = new URL(path, "http://localhost").searchParams;
+      return [params.get("limit"), params.get("offset")];
+    });
+
+  mount();
+  await screen.findByRole("link", { name: "Build" });
+  const initialReads = reads();
+
+  await act(async () => {
+    vi.stubGlobal("innerHeight", 610);
+    window.dispatchEvent(new Event("resize"));
+    await new Promise<void>(resolve => requestAnimationFrame(() => { requestAnimationFrame(() => resolve()); }));
+  });
+  expect(reads()).toEqual(initialReads);
+  expect(initialReads).toEqual([["20", "0"]]);
+  expect(screen.getByRole("link", { name: "Build" })).toBeVisible();
 });
 
 it("applies the draft once and browser Back restores the whole filter state", async () => {

@@ -31,7 +31,6 @@ export function useOffsetResults<
   search,
   anchor,
   rowHeight,
-  fitViewport = false,
   load,
   enabled = true,
   requestReady = true,
@@ -46,7 +45,6 @@ export function useOffsetResults<
   search?: string;
   anchor: number;
   rowHeight: number;
-  fitViewport?: boolean;
   load: (limit: number, offset: number, signal: AbortSignal, cursor?: string) => Promise<Page>;
   enabled?: boolean;
   requestReady?: boolean;
@@ -63,7 +61,7 @@ export function useOffsetResults<
   const { ref, size, height, ready, mobile } = usePageCapacity(
     rowHeight,
     rowLimit,
-    fitViewport ? { measureRows: true, measurementKey: JSON.stringify(key) } : { serverPage: true },
+    { serverPage: true },
   );
   const offset = alignPageOffset(anchor, size);
   const firstOffset = mobile ? 0 : offset;
@@ -166,7 +164,7 @@ export function useOffsetResults<
   const { pageCount, lastOffset } = total === undefined ? {} : countedPageBounds(total, size);
   useEffect(() => {
     if (!mobile && !first.isPlaceholderData && total !== undefined && lastOffset !== undefined && offset > lastOffset) {
-      // Keep the last record visible when the measured page size changes.
+      // Keep the last record visible after the result set shrinks.
       onOffsetChange(Math.max(0, total - 1), true);
     }
   }, [lastOffset, mobile, offset, onOffsetChange, first.isPlaceholderData, total]);

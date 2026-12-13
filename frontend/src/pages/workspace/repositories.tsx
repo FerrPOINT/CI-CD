@@ -90,7 +90,6 @@ export function WorkspaceRepositories({
     ],
     anchor: offset,
     rowHeight: 84,
-    fitViewport: true,
     onOffsetChange: setOffset,
     load: (limit, offset, signal) =>
       api<components["schemas"]["CatalogPage"]>(

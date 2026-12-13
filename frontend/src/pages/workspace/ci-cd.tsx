@@ -87,11 +87,10 @@ function StandList({ namespace, view, repository, project, writable }: {
   const [configuration, setConfiguration] = useState("");
   const offset = Number(params.get("offset"));
   const space = workspaceKey(namespace);
-  const list = useOffsetResults({
+  const { ref: resultsRef, minHeight: resultsHeight, ...list } = useOffsetResults({
     key: [...standListKey, space, view, repository],
     anchor: Number.isSafeInteger(offset) ? Math.max(0, offset) : 0,
     rowHeight: 52,
-    fitViewport: true,
     load: (limit, at, signal) => {
       const filters = new URLSearchParams({ limit: String(limit), offset: String(at) });
       if (repository) filters.set("repository_id", repository);
@@ -144,7 +143,7 @@ function StandList({ namespace, view, repository, project, writable }: {
           </DialogContent>
         </Dialog>
       )}
-      <PaginatedResults ref={list.ref} height={list.minHeight}
+      <PaginatedResults ref={resultsRef} height={resultsHeight}
         navigation={list.first && list.total > list.size ? {
           ...list.navigation, label: "Страницы стендов",
         } : undefined}>
