@@ -95,7 +95,6 @@ export function EnvironmentsPage() {
     search,
     status,
     anchor: offset,
-    fitViewport: true,
     onOffsetChange: setOffset,
   });
   const environmentOnPage = environments.items.find(

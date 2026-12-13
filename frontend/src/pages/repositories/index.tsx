@@ -1,5 +1,5 @@
 import { useApplicationAccess } from "@pdlc/ui/auth";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   ResourceListDescription,
   EmptyState,
@@ -8,33 +8,47 @@ import {
   CardTitle,
   Card,
   CardContent,
-  Input,
+  Button,
+  SearchInput,
+  Notice,
   NamespaceLink as Link,
   LoadingState,
   ErrorState,
   TextLink,
 } from "@pdlc/ui/ui";
-import { transportViewSelection, withNamespaceLocation } from "@pdlc/ui/lib";
-import { useViewSearch } from "@pdlc/ui/lib";
+import { transportViewSelection, useDebouncedValue, useViewSearch, withNamespaceLocation } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
 import type { components } from "@/api/schema";
 import { useOffsetResults } from "@/shared/lib/offset-results";
 export function RepositoriesPage() {
   const canAdmin = useApplicationAccess()?.permits([], true) === true;
   const view = useViewSearch();
-  const [page, setPage] = useState({ view, offset: 0 });
+  const [page, setPage] = useState({ view, offset: 0, search: "" });
   const offset = page.view === view ? page.offset : 0;
-  const setOffset = (offset: number) => setPage({ view, offset });
-  const [search, setSearch] = useState("");
+  const setOffset = (offset: number) => setPage((current) => ({ ...current, view, offset }));
+  const [searchInput, setSearchInput] = useState("");
+  const settledSearch = useDebouncedValue(searchInput, 300);
+  const applySearch = useCallback((search: string) => {
+    setPage((current) => current.search === search ? current : { view, offset: 0, search });
+  }, [view]);
+  useEffect(() => {
+    if (settledSearch === searchInput) applySearch(settledSearch);
+  }, [applySearch, searchInput, settledSearch]);
+  const changeSearchInput = (value: string) => {
+    setSearchInput(value);
+    if (!value) applySearch(value);
+  };
   const { ref: listRef, minHeight, ...catalog } = useOffsetResults({
-    key: ["repository-catalog", view, search],
+    key: ["repository-catalog", view],
+    search: page.search,
     anchor: offset,
     rowHeight: 72,
+    retainOnRefreshFailure: true,
     onOffsetChange: setOffset,
     load: (limit, offset, signal) =>
       api<components["schemas"]["CatalogPage"]>(
         transportViewSelection(
-          `/catalog/repositories?limit=${limit}&offset=${offset}&search=${encodeURIComponent(search)}`,
+          `/catalog/repositories?limit=${limit}&offset=${offset}&search=${encodeURIComponent(page.search)}`,
           view,
         ),
         { signal },
@@ -54,15 +68,16 @@ export function RepositoriesPage() {
           </>
         }
       />
-      <Input
-        className="max-w-md"
+      <SearchInput
+        containerClassName="max-w-md"
         aria-label="Поиск репозиториев"
         placeholder="Поиск репозиториев…"
-        value={search}
-        onChange={(event) => {
-          setSearch(event.target.value);
-          setOffset(0);
+        value={searchInput}
+        onChange={(event) => changeSearchInput(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.nativeEvent.isComposing) applySearch(searchInput);
         }}
+        clear={searchInput ? { label: "Очистить поиск", onClear: () => changeSearchInput("") } : undefined}
       />
       <PaginatedResults
         ref={listRef}
@@ -75,6 +90,12 @@ export function RepositoriesPage() {
           nextLabel: "Далее",
         } : undefined}
       >
+          {catalog.refreshError && (
+            <Notice role="alert" appearance="inline" tone="warning">
+              Не удалось обновить список репозиториев.
+              <Button variant="outline" size="sm" onClick={catalog.retry}>Повторить</Button>
+            </Notice>
+          )}
           {catalog.pending ? (
             <LoadingState message="Загружаем репозитории…" />
           ) : catalog.unavailable ? (

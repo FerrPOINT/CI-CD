@@ -136,7 +136,6 @@ function ExecutionResults({
     key: ["executions", namespace?.registry_instance_id, namespace?.namespace_id, deployment, query.toString(), view, preview],
     anchor: offset,
     rowHeight: 76,
-    fitViewport: !preview,
     rowLimit: preview ? 5 : 100,
     load: (limit, offset, signal) => {
       const page = new URLSearchParams(query);

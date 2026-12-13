@@ -89,6 +89,10 @@ export const jobKeys = {
 
 Mutation invalidates минимальное достаточное resource scope. Broad `queryClient.invalidateQueries()` без `queryKey` запрещён.
 
+Поток уведомлений обновляет журнал событий, список доставок и детали доставок
+своего проекта. Детали имеют ключ с проектом и ревизией сеанса. Ответ `403` от
+потока удаляет эти записи из кэша проекта и оставляет данные других проектов.
+
 | Mutation | Успешное действие cache |
 |---|---|
 | Create project | Invalidate `projectKeys.lists()`; при наличии response можно добавить/заменить matching first-page cache. |
