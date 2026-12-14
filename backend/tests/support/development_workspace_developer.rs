@@ -142,7 +142,8 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
             "task":{"tracker_instance_id":workspace.tracker_instance_id,"task_id":task},
             "task_key":"DEV-1","links_revision":1,"lifecycle_revision":1,"archived":false},
         "execution":{"interaction_protocol":"configured-cli-v1","root_task_id":task,
-            "stage":"Development","status":"InProgress","requirement_revision":1,"source_binding":source,
+            "stage":"Development","workspace_role":"developer","status":"InProgress",
+            "workspace_preparation_commit":null,"requirement_revision":1,"source_binding":source,
             "assignment":{"assignment_id":Uuid::new_v4(),"execution_id":Uuid::new_v4(),
                 "agent_id":Uuid::new_v4(),"version":1,"machine_subject":subject}}}),
     }));
@@ -240,6 +241,7 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
                 "restore_project"=>owner.context["relation"]["archived"]=json!(false),
                 "deployment_ready"=>{
                     owner.context["execution"]["stage"]=json!("Deployment");
+                    owner.context["execution"]["workspace_role"]=json!("devops");
                     owner.context["execution"]["status"]=json!("Ready");
                     let subject=owner.devops_subject;
                     owner.context["execution"]["assignment"]["machine_subject"]=json!(subject);

@@ -30,7 +30,8 @@ Trust и точная identity проверяются владельцем Forge
 Tracker consumer использует текущее техническое владение независимо от
 исторического `lease.expires_at`; current wire возвращает null. Подготовка
 configured Developer в Ready требует `execution.workspace_preparation_authorized=true`
-и точного commit из registered source. Forge URL/DTO не меняются; Auth/child
+и точного commit из registered source. Допуск определяется полем Tracker
+`execution.workspace_role` и снимком подтверждённого назначения. Auth/child
 expiry и собственные runner leases сохраняют прежние проверки.
 
 В configured Check Forge сверяет `source_commit` с HEAD назначенной ветки.
@@ -40,7 +41,7 @@ Check действует SHA подготовленного исходника.
 
 Configured DevOps использует существующий registered-workspace Check:
 `command:{action:"check",recipe,source_commit,source_pipeline_id}`. Своя machine
-session допускается в Ready/Deployment; delivery effect — только InProgress с
+session допускается в Ready со связанным воркфлоу DevOps; delivery effect — только InProgress с
 текущей immutable assignment authority. GET точной machine delivery operation добавляет в
 `result` typed `deploymentObservation` с вложенной `receipt`; envelope request,
 workspace/pipeline IDs и исторические GET сохраняются. Неизвестная deployment

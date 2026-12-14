@@ -499,6 +499,7 @@ pub(crate) mod tests {
                 machine_subject: subject,
                 requirement_revision: 3,
                 stage: "Development".into(),
+                role: cicd_domain::sdlc_workspace::WorkspaceRole::Developer,
                 source: serde_json::json!({}),
             },
             token: "pdlc_pat_fixture_same_root".into(),

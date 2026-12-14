@@ -715,7 +715,7 @@ async fn task_bound_oci_http_requires_current_authority_and_preserves_actual_rol
     let calls = hits.clone();
     let source_result = json!({"source":"delivery","receipt":{"result_id":b.task_fence.as_ref().unwrap().development_result_id,
         "assignment_id":binding.assignment_id,"task_id":binding.task_id,"cycle":0,
-        "output":{"role":"developer","commit_sha":t.t.f.request.source_commit},"next_stage":"Review"}});
+        "output":{"role":"developer","commit_sha":t.t.f.request.source_commit},"next_stage":"Review","next_status":"Ready"}});
     let tracker = Router::new()
         .route(
             &format!(

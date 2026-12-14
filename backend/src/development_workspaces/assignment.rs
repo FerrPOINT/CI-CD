@@ -1,6 +1,6 @@
 //! Current Tracker assignment, independent from native runs and CI workspaces.
 use crate::api::ApiError;
-use cicd_domain::development_workspace::WorkspaceAction;
+use cicd_domain::{development_workspace::WorkspaceAction, sdlc_workspace::WorkspaceRole};
 use pdlc_shared::{
     project_spaces::{ProjectSpaceOwnerQuery, ProjectSpaceOwnerReadback, ProjectSpaceOwnerSelector},
     resource_context::{NamespaceRef, TaskRef},
@@ -21,6 +21,7 @@ pub(super) struct WorkspaceAssignment {
     pub machine_subject: Uuid,
     pub requirement_revision: i64,
     pub stage: String,
+    pub role: WorkspaceRole,
     pub source: Value,
 }
 
@@ -79,11 +80,16 @@ impl WorkspaceAssignment {
             return Err(denied());
         }
         let execution = &context["execution"];
+        let role: WorkspaceRole = serde_json::from_value(execution["workspace_role"].clone())
+            .map_err(|_| denied())?;
+        if !matches!(role, WorkspaceRole::Developer | WorkspaceRole::Devops) {
+            return Err(denied());
+        }
         let assignment = &execution["assignment"];
         let source = &execution["source_binding"];
         let source_space = NamespaceRef::deserialize(&source["namespace"]).map_err(|_| denied())?;
         let preparation = if execution["status"] == "InProgress"
-            || (access == AssignmentAccess::Preparing && execution["stage"] == "Deployment" && execution["status"] == "Ready")
+            || (access == AssignmentAccess::Preparing && role == WorkspaceRole::Devops && execution["status"] == "Ready")
             || (access == AssignmentAccess::Reading && execution["status"] == "Completed")
         {
             None
@@ -92,15 +98,14 @@ impl WorkspaceAssignment {
             AssignmentAccess::Preparing | AssignmentAccess::Reading
         ) && execution["status"] == "Ready"
         {
-            if !matches!(execution["stage"].as_str(), Some("Development" | "Rework"))
+            if role != WorkspaceRole::Developer
                 || execution["workspace_preparation_authorized"] != true {
                 return Err(denied());
             }
-            let commit = if execution["stage"] == "Rework" {
-                Some(execution["workspace_preparation_commit"]
-                    .as_str().filter(|sha| commit_sha(sha)).ok_or_else(denied)?.to_owned())
-            } else {
-                None
+            let commit = match execution.get("workspace_preparation_commit") {
+                Some(Value::String(sha)) if commit_sha(sha) => Some(sha.clone()),
+                Some(Value::Null) => None,
+                _ => return Err(denied()),
             };
             Some(WorkspacePreparation { commit })
         } else {
@@ -108,7 +113,6 @@ impl WorkspaceAssignment {
         };
         if execution["interaction_protocol"] != "configured-cli-v1"
             || execution["root_task_id"] != task.to_string()
-            || !matches!(execution["stage"].as_str(), Some("Development" | "Rework" | "Deployment"))
             || assignment["machine_subject"] != subject.to_string()
             || subject.is_nil()
             || source["contract_version"] != 1
@@ -153,7 +157,9 @@ impl WorkspaceAssignment {
                 version: version(&assignment["version"])?,
                 machine_subject: subject,
                 requirement_revision: version(&execution["requirement_revision"])?,
-                stage: execution["stage"].as_str().ok_or_else(denied)?.to_owned(),
+                stage: execution["stage"].as_str().filter(|stage| !stage.is_empty())
+                    .ok_or_else(denied)?.to_owned(),
+                role,
                 source: source.clone(),
             },
             preparation,
@@ -161,7 +167,11 @@ impl WorkspaceAssignment {
     }
 
     pub(super) fn is_developer(&self) -> bool {
-        matches!(self.stage.as_str(), "Development" | "Rework")
+        self.role == WorkspaceRole::Developer
+    }
+
+    pub(super) fn is_devops(&self) -> bool {
+        self.role == WorkspaceRole::Devops
     }
 
     pub(super) fn require_action(&self, action: &WorkspaceAction, profile: &Value) -> Result<(), ApiError> {
@@ -173,11 +183,11 @@ impl WorkspaceAssignment {
                             && (check["executor"] == "forge" || (check["executor"] == "forge-build"
                                 && check["kind"] == "build" && check.get("commands").is_none()))
                     } else {
-                        self.stage == "Deployment" && source_pipeline_id.is_some_and(|id| !id.is_nil())
+                        self.is_devops() && source_pipeline_id.is_some_and(|id| !id.is_nil())
                             && check["executor"] == "forge-delivery"
                     }
                 })),
-            WorkspaceAction::BeginSession { .. } | WorkspaceAction::EndSession { .. } => self.is_developer() || self.stage == "Deployment",
+            WorkspaceAction::BeginSession { .. } | WorkspaceAction::EndSession { .. } => true,
             WorkspaceAction::Prepare { .. } => self.is_developer(),
             _ => false,
         };
@@ -232,7 +242,8 @@ mod tests {
                 "links_revision":1,"lifecycle_revision":1,"archived":false,
                 "validity":{"observed_at":now,"valid_until":now+60}},
             "execution":{"interaction_protocol":"configured-cli-v1","root_task_id":task,
-                "stage":"Development","status":"InProgress","requirement_revision":3,
+                "stage":"build-candidate","workspace_role":"developer","status":"InProgress","requirement_revision":3,
+                "workspace_preparation_commit":null,
                 "source_binding":{"contract_version":1,"task_id":task,"root_task_id":task,
                     "development_workspace_id":workspace,
                     "project_id":project,"tracker_instance_id":tracker,"repository_id":repository,
@@ -359,7 +370,9 @@ mod tests {
             ("/execution/root_task_id", json!(Uuid::new_v4())),
             ("/execution/interaction_protocol", json!("legacy")),
             ("/execution/status", json!("Completed")),
-            ("/execution/stage", json!("Testing")),
+            ("/execution/stage", json!("")),
+            ("/execution/workspace_role", json!("tester")),
+            ("/execution/workspace_role", Value::Null),
             (
                 "/execution/assignment/machine_subject",
                 json!(Uuid::new_v4()),
@@ -435,10 +448,12 @@ mod tests {
             (Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4());
         let mut value = context(&space,tracker,project,task,actor,repository,workspace);
         let developer = WorkspaceAssignment::read(&value,&space,tracker,project,task,actor,repository,workspace,AssignmentAccess::Active).unwrap().0;
-        value["execution"]["stage"] = json!("Deployment");
+        value["execution"]["stage"] = json!("publish-to-preview");
+        value["execution"]["workspace_role"] = json!("devops");
         let read = |value: &Value, access| WorkspaceAssignment::read(value,&space,tracker,project,task,actor,repository,workspace,access);
         let deployment = read(&value,AssignmentAccess::Active).unwrap().0;
         assert!(!deployment.is_developer());
+        assert!(deployment.is_devops());
         assert!(deployment.require_same(&developer).is_err());
         let profile = json!({"checks":[{"key":"unit","executor":"forge","requiresRuntime":false},
             {"key":"release","executor":"forge-delivery","requiresRuntime":true},
@@ -492,6 +507,7 @@ mod tests {
             AssignmentAccess::Active,
         ).unwrap().0;
         value["execution"]["stage"] = json!("Deployment");
+        value["execution"]["workspace_role"] = json!("devops");
         let deployment = WorkspaceAssignment::read(
             &value, &space, tracker, project, task, actor, repository, workspace,
             AssignmentAccess::Active,

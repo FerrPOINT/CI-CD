@@ -94,7 +94,7 @@ pub(crate) async fn prepare(
                         AND ((a.attempt_no=1 AND o.state='running')
                             OR (a.attempt_no>1 AND retry.owner_subject=s.owner_subject)))
                      OR (u.role='service_account' AND u.central_sub=s.owner_subject::text
-                        AND s.machine_assignment->>'stage'='Deployment'
+                        AND s.machine_assignment->>'role'='devops'
                         AND s.machine_assignment->>'machine_subject'=s.owner_subject::text
                         AND o.execution_plan ? 'developerAuthority'
                         AND o.request->>'action'='check'

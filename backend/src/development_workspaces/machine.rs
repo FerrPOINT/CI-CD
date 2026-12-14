@@ -474,7 +474,7 @@ pub(crate) async fn lock_merge_session(
     } else {
         crate::registered_source::default_branch(repository_path).await? == target
     };
-    if saved.stage != "Deployment"
+    if !saved.is_devops()
         || saved.source["candidate_ref"].as_str() != Some(source.as_str())
         || !target_matches
     {
@@ -972,6 +972,7 @@ mod tests {
             task_id: Uuid::new_v4(), assignment_id: Uuid::new_v4(), execution_id: Uuid::new_v4(),
             agent_id: Uuid::new_v4(), version: 7, machine_subject: Uuid::new_v4(),
             requirement_revision: 9, stage: "Development".into(),
+            role: cicd_domain::sdlc_workspace::WorkspaceRole::Developer,
             source: json!({"repository_id":repository,"development_workspace_id":workspace,
                 "candidate_ref":"refs/heads/sdlc/task"}),
         }

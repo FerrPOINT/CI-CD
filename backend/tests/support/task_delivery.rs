@@ -577,7 +577,7 @@ async fn task_bound_http_delivery_uses_live_devops_and_preserves_rollback_and_re
     let observed = reply.clone();
     let source_result = json!({"source":"delivery","receipt":{"result_id":b.task_fence.as_ref().unwrap().development_result_id,
         "assignment_id":binding.assignment_id,"task_id":binding.task_id,"cycle":0,
-        "output":{"role":"developer","commit_sha":t.f.request.source_commit},"next_stage":"Review"}});
+        "output":{"role":"developer","commit_sha":t.f.request.source_commit},"next_stage":"Review","next_status":"Ready"}});
     let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let calls = hits.clone();
     let tracker_app = Router::new()
