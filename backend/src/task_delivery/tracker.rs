@@ -561,6 +561,8 @@ mod tests {
             ("/receipt/cycle", json!(1)),
             ("/receipt/output/commit_sha", json!("c".repeat(40))),
             ("/receipt/output/role", json!("tester")),
+            ("/receipt/next_stage", json!("")),
+            ("/receipt/next_status", json!("Completed")),
         ] {
             let mut bad = good.clone();
             *bad.pointer_mut(path).unwrap() = value;
