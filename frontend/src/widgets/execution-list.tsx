@@ -579,7 +579,7 @@ function PipelineTable({ rows, view, project, statusLabel, compact }: {
                     {row.tasks.map(({ task, task_key }) => (
                       <li key={`${task.tracker_instance_id}:${task.task_id}`}>
                         {trackerUrl
-                          ? <TextLink href={withNamespaceLocation(trackerIssueUrl(trackerUrl, task.task_id), row.namespace, view)}>
+                          ? <TextLink href={trackerIssueUrl(trackerUrl, task.task_id, view, row.namespace)}>
                               {task_key ?? "Открыть задачу"}
                             </TextLink>
                           : <span>{task_key ?? task.task_id}</span>}

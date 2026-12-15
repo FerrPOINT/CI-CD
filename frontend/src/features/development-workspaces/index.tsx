@@ -26,7 +26,7 @@ import {
   NamespaceLink as Link,
   usePlatformServices,
 } from "@pdlc/ui/ui";
-import { readViewSelection, transportViewSelection, useViewSearch, type NamespaceLocation } from "@pdlc/ui/lib";
+import { readViewSelection, useViewSearch, type NamespaceLocation } from "@pdlc/ui/lib";
 import { ApiError } from "@/api/client";
 import { projectReference } from "@/api/view-catalog";
 import {
@@ -653,10 +653,7 @@ function WorkspaceCard({
                 Владелец: {session.actor_name ?? session.actor_id} · задача{" "}
                 {trackerOrigin ? (
                   <TextLink
-                    href={transportViewSelection(
-                      trackerIssueUrl(trackerOrigin, session.task_ref),
-                      view,
-                    )}
+                    href={trackerIssueUrl(trackerOrigin, session.task_ref, view)}
                   >
                     {session.task_ref}
                   </TextLink>

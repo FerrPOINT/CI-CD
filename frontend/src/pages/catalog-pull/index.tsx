@@ -182,11 +182,7 @@ export function CatalogPullPage() {
               <CardContent>
                 {trackerUrl ? (
                   <TextLink
-                    href={withNamespaceLocation(
-                      trackerIssueUrl(trackerUrl, link.task.task_id),
-                      link.namespace,
-                      search,
-                    )}
+                    href={trackerIssueUrl(trackerUrl, link.task.task_id, search, link.namespace)}
                   >
                     {link.task_key}
                   </TextLink>

@@ -98,7 +98,11 @@ it("shows a real task link and an unlinked commit in the project pipeline table"
   const table = await screen.findByRole("table", { name: "Запуски пайплайнов" });
   expect(within(table).getByRole("columnheader", { name: "Задача" })).toBeVisible();
   const link = within(table).getByRole("link", { name: "MARKETDEMO-21" });
-  expect(new URL(link.getAttribute("href")!).pathname).toBe(`/tracker/issues/${task.task_id}`);
+  const url = new URL(link.getAttribute("href")!);
+  expect(url.pathname).toBe(`/tracker/issues/${task.task_id}`);
+  expect(url.searchParams.get("registry_instance_id")).toBe(namespace.registry_instance_id);
+  expect(url.searchParams.get("space_id")).toBe(namespace.namespace_id);
+  expect(url.searchParams.has("namespace_id")).toBe(false);
   expect(within(table).getByLabelText("Задача не привязана")).toBeVisible();
   expect(within(table).getByRole("link", { name: "Витрина" })).toHaveAttribute("href", expect.stringContaining("/pipelines/run"));
 });
