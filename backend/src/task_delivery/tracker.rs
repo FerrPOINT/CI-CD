@@ -75,7 +75,7 @@ fn validate(
             && policy.tracker_project_id == b.tracker_project_id
             && b.task_id == b.root_task_id
             && task["task_id"] == json!(b.task_id)
-            && task["stage"] == "Deployment"
+            && task["stage"].as_str().is_some_and(|stage| !stage.is_empty())
             && task["status"] == "InProgress"
             && task["runtime"] == "running"
             && value["runtime_state"] == "running"
@@ -105,7 +105,7 @@ fn validate(
     );
     ensure!(
         assignment["role"] == "devops"
-            && assignment["stage"] == "Deployment"
+            && assignment["stage"] == task["stage"]
             && assignment["task_id"] == json!(b.task_id)
             && assignment["assignment_id"] == json!(fence.assignment_id)
             && assignment["execution_id"] == json!(fence.execution_id)
@@ -163,7 +163,8 @@ fn validate_source(
             && accepted["cycle"] == *cycle
             && accepted["output"]["role"] == "developer"
             && accepted["output"]["commit_sha"] == original.request.source_commit
-            && accepted["next_stage"] == "Review",
+            && accepted["next_status"] == "Ready"
+            && accepted["next_stage"].as_str().is_some_and(|stage| !stage.is_empty()),
         "accepted Developer result does not bind this build"
     );
     match original.request.role {
@@ -437,13 +438,13 @@ mod tests {
                 "routes":routes,"verification":"declared","native_ready":false,"dispatch_allowed":false,
                 "author_subject":"owner","created_at":now}});
         let mut assignment = json!({"assignment_id":fence.assignment_id,"execution_id":fence.execution_id,
-            "task_id":task,"owner_subject":"owner","role":"devops","stage":"Deployment","cycle":0,
+            "task_id":task,"owner_subject":"owner","role":"devops","stage":"publish-to-preview","cycle":0,
             "attempt":1,"agent_id":agent,"routing":routing,"previous_result_id":Uuid::new_v4(),
             "fencing_token":fence.fencing_token,"lease_id":fence.lease_id});
         fence.assignment_hash = sha(&serde_json::to_vec(&canonical(assignment.clone())).unwrap());
         assignment["assignment_hash"] = json!(fence.assignment_hash);
         let value = json!({"observed_at":now,"runtime_state":"running","receipt":{"task":{"task_id":task,"owner_subject":"owner",
-            "version":1,"stage":"Deployment","status":"InProgress","cycle":0,"transient_retries":0,
+            "version":1,"stage":"publish-to-preview","status":"InProgress","cycle":0,"transient_retries":0,
             "waiting_reason":null,"runtime":"running","routing":routing,"previous_result_id":assignment["previous_result_id"]},
             "assignment":assignment,"lease":{"lease_id":fence.lease_id,"version":3,"holder_subject":policy.holder_subject,
                 "claimed_at":now,"heartbeat_at":now,"expires_at":now+chrono::Duration::seconds(30)},
@@ -545,7 +546,8 @@ mod tests {
     fn accepted(original: &WorkspaceOperationReceipt, fence: &TaskDeliveryFence) -> Value {
         json!({"source":"delivery","receipt":{"result_id":fence.development_result_id,
             "assignment_id":original.request.binding.assignment_id,"task_id":original.request.binding.task_id,
-            "cycle":0,"output":{"role":"developer","commit_sha":original.request.source_commit},"next_stage":"Review"}})
+            "cycle":0,"output":{"role":"developer","commit_sha":original.request.source_commit},
+            "next_stage":"verify-change","next_status":"Ready"}})
     }
 
     #[test]
@@ -559,6 +561,8 @@ mod tests {
             ("/receipt/cycle", json!(1)),
             ("/receipt/output/commit_sha", json!("c".repeat(40))),
             ("/receipt/output/role", json!("tester")),
+            ("/receipt/next_stage", json!("")),
+            ("/receipt/next_status", json!("Completed")),
         ] {
             let mut bad = good.clone();
             *bad.pointer_mut(path).unwrap() = value;

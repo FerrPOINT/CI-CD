@@ -1100,7 +1100,7 @@ async fn install_devops_peer(f: &TaskPipeline, built: &Built) -> DeliveryCommand
     let hash = sha(&serde_json::to_vec(&canonical(assignment.clone())).unwrap());
     assignment["assignment_hash"] = json!(hash);
     let result_id = Uuid::new_v4();
-    let source_result = json!({"source":"delivery","receipt":{"result_id":result_id,"assignment_id":b.assignment_id,"task_id":b.task_id,"cycle":0,"output":{"role":"developer","commit_sha":f.intent.source_commit},"next_stage":"Review"}});
+    let source_result = json!({"source":"delivery","receipt":{"result_id":result_id,"assignment_id":b.assignment_id,"task_id":b.task_id,"cycle":0,"output":{"role":"developer","commit_sha":f.intent.source_commit},"next_stage":"Review","next_status":"Ready"}});
     let now = Utc::now();
     *current = json!({"observed_at":now,"runtime_state":"running","receipt":{"task":{"task_id":b.task_id,"owner_subject":"qa-owner","version":2,"stage":"Deployment","status":"InProgress","runtime":"running","cycle":0,"waiting_reason":null,"routing":routing},"assignment":assignment,"lease":{"lease_id":assignment["lease_id"],"version":1,"holder_subject":"qa-scheduler","claimed_at":now,"heartbeat_at":now,"expires_at":now+Duration::seconds(30)},"binding":{"chat_id":Uuid::new_v4(),"run_id":Uuid::new_v4(),"machine_subject":"qa-devops"}}});
     current["native_result"] = source_result;
