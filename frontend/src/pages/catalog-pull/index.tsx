@@ -22,6 +22,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { withNamespaceLocation } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
 import type { components } from "@/api/schema";
+import { trackerIssueUrl } from "@/shared/lib/tracker-issue-url";
 import { useNamespaceRef } from "@/widgets/namespace-context";
 import { PullComments } from "@/features/pull-request";
 export function CatalogPullPage() {
@@ -182,7 +183,7 @@ export function CatalogPullPage() {
                 {trackerUrl ? (
                   <TextLink
                     href={withNamespaceLocation(
-                      `${trackerUrl}/issues/${link.task.task_id}`,
+                      trackerIssueUrl(trackerUrl, link.task.task_id),
                       link.namespace,
                       search,
                     )}

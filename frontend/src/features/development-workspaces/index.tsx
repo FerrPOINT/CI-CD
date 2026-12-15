@@ -38,6 +38,7 @@ import {
   type WorkspaceTrackerProject,
 } from "@/api/development-workspaces";
 import { useOffsetResults } from "@/shared/lib/offset-results";
+import { trackerIssueUrl } from "@/shared/lib/tracker-issue-url";
 
 const stateNames: Record<string, string> = {
   unprepared: "Не подготовлено",
@@ -653,7 +654,7 @@ function WorkspaceCard({
                 {trackerOrigin ? (
                   <TextLink
                     href={transportViewSelection(
-                      `${trackerOrigin.replace(/\/$/, "")}/issues/${encodeURIComponent(session.task_ref)}`,
+                      trackerIssueUrl(trackerOrigin, session.task_ref),
                       view,
                     )}
                   >
