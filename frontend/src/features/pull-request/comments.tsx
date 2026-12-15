@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 import {
-  ActionGroup, AdaptivePageNavigation, Badge, Button, FormField, Input, Notice, Prose, QueryState,
+  ActionGroup, AdaptivePageNavigation, Badge, Button, FormField, Input, NamespaceLink as Link, Notice, Prose, QueryState,
   ResourceList, ResourceListDescription, ResourceListRow, SectionHeader,
   Select, Tabs, TabsContent, TabsList, TabsTrigger, Textarea, TextLink,
 } from "@pdlc/ui/ui";
@@ -159,8 +159,10 @@ function ActorPullComments({ repositoryId, number, repo, namespace, actor }: Pul
   return <section className="space-y-4" aria-label="Замечания к PR">
     <SectionHeader title="Замечания к PR" />
     {context.data && <ResourceListDescription technical>
-      <TextLink href={withNamespaceLocation(`/repositories/${encodeURIComponent(repo)}/compare?from=${context.data.base_sha}&to=${context.data.head_sha}`, namespace ?? null)}>
-        Открыть diff проверяемой версии
+      <TextLink asChild>
+        <Link to={withNamespaceLocation(`/repositories/${encodeURIComponent(repo)}/compare?from=${context.data.base_sha}&to=${context.data.head_sha}`, namespace ?? null)}>
+          Открыть diff проверяемой версии
+        </Link>
       </TextLink> · {context.data.head_sha}
     </ResourceListDescription>}
     <ActionGroup align="start"><Button variant="outline" disabled={!context.data || downloading} onClick={() => void downloadPatch()}>
@@ -187,7 +189,9 @@ function ActorPullComments({ repositoryId, number, repo, namespace, actor }: Pul
               return { total, items: items.map((check) => ({ ...check, id: check.pipeline_id })) };
             }}
             renderRow={(check) => <div className="flex flex-wrap items-center justify-between gap-2">
-              <TextLink href={withNamespaceLocation(`/pipelines/${check.pipeline_id}`, namespace ?? null)}>Проверка {check.pipeline_id.slice(0, 8)}</TextLink>
+              <TextLink asChild>
+                <Link to={withNamespaceLocation(`/pipelines/${check.pipeline_id}`, namespace ?? null)}>Проверка {check.pipeline_id.slice(0, 8)}</Link>
+              </TextLink>
               <Badge>{t(`pipelines.${check.status}`)}</Badge>
             </div>}
           />
@@ -246,8 +250,10 @@ function ActorPullComments({ repositoryId, number, repo, namespace, actor }: Pul
             return <div className="min-w-0 space-y-2 break-words" id={`comment-${comment.id}`}>
               <p>{comment.author ?? "Участник"} · {new Date(comment.created_at).toLocaleString("ru-RU")} · <Badge>{comment.severity === "note" ? "Примечание" : comment.severity}</Badge>
                 {outdated && <Badge>Предыдущая версия</Badge>}</p>
-              {comment.anchor && <TextLink href={withNamespaceLocation(`/repositories/${encodeURIComponent(repo)}/compare?from=${comment.base_sha}&to=${comment.head_sha}`, namespace ?? null)}>
-                {comment.anchor.path}:{comment.anchor.line} · {comment.anchor.side === "old" ? "до изменения" : "после изменения"}
+              {comment.anchor && <TextLink asChild>
+                <Link to={withNamespaceLocation(`/repositories/${encodeURIComponent(repo)}/compare?from=${comment.base_sha}&to=${comment.head_sha}`, namespace ?? null)}>
+                  {comment.anchor.path}:{comment.anchor.line} · {comment.anchor.side === "old" ? "до изменения" : "после изменения"}
+                </Link>
               </TextLink>}
               <Prose><p className="whitespace-pre-wrap">{comment.body}</p></Prose>
               <ResourceListDescription technical>Commit: {comment.head_sha}</ResourceListDescription>

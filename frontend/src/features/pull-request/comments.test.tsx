@@ -1,5 +1,6 @@
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PullComments } from "./comments";
 import { ApiError } from "@/api/client";
@@ -11,7 +12,13 @@ vi.mock("@/api/client", async (original) => ({ ...await original<typeof import("
 const base = "a".repeat(40), head = "b".repeat(40);
 function show(repositoryId = "repo-id", number = 3) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(<QueryClientProvider client={client}><PullComments repositoryId={repositoryId} number={number} repo="group/repo" /></QueryClientProvider>);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter basename="/forge" initialEntries={["/forge/"]}>
+        <PullComments repositoryId={repositoryId} number={number} repo="group/repo" />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
   const composer = screen.queryByRole("button", { name: "Новое замечание" });
   if (composer) fireEvent.click(composer);
   return view;
@@ -181,7 +188,8 @@ describe("PR comments", () => {
     });
     show();
     expect(await screen.findByText("Предыдущая версия")).toBeVisible();
-    expect(screen.getByRole("link", { name: "src/auth.rs:17 · до изменения" })).toHaveAttribute("href", expect.stringContaining("c".repeat(40)));
+    expect(screen.getByRole("link", { name: "src/auth.rs:17 · до изменения" }))
+      .toHaveAttribute("href", `/forge/repositories/group%2Frepo/compare?from=${base}&to=${"c".repeat(40)}`);
   });
   it("downloads the complete patch for the pinned source through the protected client", async () => {
     const patch = { blob: new Blob(["full diff"]), filename: "review.patch" };
@@ -216,7 +224,7 @@ describe("PR comments", () => {
     expect(screen.queryByRole("link", { name: "Проверка last-che" })).toBeNull();
     expect(request.mock.calls.filter(([url]) => url.includes("/checks?")).every(([url]) => url.endsWith("offset=0"))).toBe(true);
     fireEvent.click(pageButtons.at(-1)!);
-    expect(await screen.findByRole("link", { name: "Проверка last-che" })).toHaveAttribute("href", "/pipelines/last-check");
+    expect(await screen.findByRole("link", { name: "Проверка last-che" })).toHaveAttribute("href", "/forge/pipelines/last-check");
     expect(request.mock.calls.filter(([url]) => url.includes("/checks?")).every(([url]) => url.includes(`head_sha=${head}`))).toBe(true);
     expect(request.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
   });
