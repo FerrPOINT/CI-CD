@@ -149,6 +149,12 @@ pub(crate) fn build_router_with_cors(
         .merge(crate::platform::routes())
         .route("/api/v1/runners", get(list_runners).post(register_runner))
         .route("/api/v1/runners/{runner_id}", delete(delete_runner))
+        .route(
+            "/api/v1/runners/{runner_id}/dispatch-grant",
+            get(super::runner_inventory_routes::get_dispatch_grant)
+                .put(super::runner_inventory_routes::put_dispatch_grant)
+                .delete(super::runner_inventory_routes::revoke_dispatch_grant),
+        )
         .merge(super::repository_sync_routes::routes())
         .merge(crate::development_workspaces::routes())
         .merge(crate::runner_protocol::routes())

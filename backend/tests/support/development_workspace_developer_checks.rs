@@ -78,6 +78,11 @@ pub(super) async fn exercise(
         json!({"protocolVersion":1,"registrationToken":"workspace-runner-fixture","name":format!("workspace-checks-{}",Uuid::new_v4()),"capabilities":{"executorKinds":["shell"],"pipelineVariables":true}})).await;
     assert_eq!(status, StatusCode::CREATED, "{registered}");
     let runner = registered["credential"].as_str().unwrap();
+    let project = store::workspace(pool, workspace).await.unwrap().project_id;
+    crate::runner_dispatch_grant::grant(
+        pool, registered["runnerId"].as_str().unwrap().parse().unwrap(), project,
+        true, &[], &[],
+    ).await;
     let (status, response) = http(app,"POST","/api/v1/runner/heartbeat",Some(runner),
         json!({"protocolVersion":1,"status":"online","capacity":{"totalSlots":1,"busySlots":0},"capabilities":{"executorKinds":["shell"],"pipelineVariables":true}})).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{response}");
@@ -461,6 +466,10 @@ pub(super) async fn exercise_publication(app:&Router,pool:&PgPool,workspace:Uuid
     let (status,registered)=http(app,"POST","/api/v1/runner/register",None,json!({"protocolVersion":1,"registrationToken":"workspace-runner-fixture","name":"publication-check","capabilities":capabilities})).await;
     assert_eq!(status,StatusCode::CREATED,"{registered}");
     let runner=registered["credential"].as_str().unwrap();
+    crate::runner_dispatch_grant::grant(
+        pool, registered["runnerId"].as_str().unwrap().parse().unwrap(), current.project_id,
+        false, &[publication_repository], &[],
+    ).await;
     assert_eq!(http(app,"POST","/api/v1/runner/heartbeat",Some(runner),json!({"protocolVersion":1,"status":"online","capacity":{"totalSlots":1,"busySlots":0},"capabilities":capabilities,"activeLeaseIds":[]})).await.0,StatusCode::NO_CONTENT);
     let poll=json!({"protocolVersion":1,"capacity":{"freeSlots":1},"waitSeconds":0});
     client.post(&control_url).json("stale").send().await.unwrap().error_for_status().unwrap();
@@ -620,6 +629,10 @@ pub(super) async fn exercise_devops(app:&Router,pool:&PgPool,workspace:Uuid,data
     let (status,registered)=http(app,"POST","/api/v1/runner/register",None,json!({"protocolVersion":1,"registrationToken":"workspace-runner-fixture","name":"devops-fence","capabilities":capabilities})).await;
     assert_eq!(status,StatusCode::CREATED,"{registered}");
     let token=registered["credential"].as_str().unwrap();
+    crate::runner_dispatch_grant::grant(
+        pool, registered["runnerId"].as_str().unwrap().parse().unwrap(), current.project_id,
+        false, &[], &[environment],
+    ).await;
     assert_eq!(http(app,"POST","/api/v1/runner/heartbeat",Some(token),json!({"protocolVersion":1,"status":"online","capacity":{"totalSlots":1,"busySlots":0},"capabilities":capabilities,"activeLeaseIds":[]})).await.0,StatusCode::NO_CONTENT);
     let (status,blocked)=http(app,"POST","/api/v1/runner/work:poll",Some(token),json!({"protocolVersion":1,"capacity":{"freeSlots":1},"waitSeconds":0})).await;
     assert_eq!(status,StatusCode::FORBIDDEN,"{blocked}");

@@ -7,9 +7,10 @@ use crate::platform::ResourcePage;
 use axum::{
     Json,
     extract::{Extension, Path, Query, State},
+    http::StatusCode,
 };
 use cicd_app::auth::AccessClaims;
-use cicd_infra::runner_inventory::Runner;
+use cicd_infra::runner_inventory::{DispatchGrant, Runner};
 use serde::Deserialize;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -70,6 +71,40 @@ pub(crate) async fn delete_runner(
     let actor = claims.ok_or_else(ApiError::unauthorized)?.0.sub;
     let deleted = runner_inventory::delete(pool(&state)?, actor, runner_id).await?;
     Ok(Json(serde_json::json!({"deleted": deleted})))
+}
+
+#[utoipa::path(get, path = "/api/v1/runners/{runner_id}/dispatch-grant", tag = "runners", responses((status = 200, body = DispatchGrant), (status = 404)))]
+pub(crate) async fn get_dispatch_grant(
+    State(state): State<Arc<AppState>>,
+    Path(runner_id): Path<Uuid>,
+) -> ApiResult<DispatchGrant> {
+    let grant = cicd_infra::runner_inventory::dispatch_grant(pool(&state)?, runner_id)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(grant))
+}
+
+#[utoipa::path(put, path = "/api/v1/runners/{runner_id}/dispatch-grant", tag = "runners", request_body = DispatchGrant, responses((status = 200, body = DispatchGrant), (status = 400), (status = 404)))]
+pub(crate) async fn put_dispatch_grant(
+    State(state): State<Arc<AppState>>,
+    Path(runner_id): Path<Uuid>,
+    Extension(actor): Extension<AccessClaims>,
+    Json(grant): Json<DispatchGrant>,
+) -> ApiResult<DispatchGrant> {
+    let grant =
+        runner_inventory::set_dispatch_grant(pool(&state)?, actor.sub, runner_id, grant).await?;
+    Ok(Json(grant))
+}
+
+#[utoipa::path(delete, path = "/api/v1/runners/{runner_id}/dispatch-grant", tag = "runners", responses((status = 204), (status = 404)))]
+pub(crate) async fn revoke_dispatch_grant(
+    State(state): State<Arc<AppState>>,
+    Path(runner_id): Path<Uuid>,
+    Extension(actor): Extension<AccessClaims>,
+) -> Result<StatusCode, ApiError> {
+    runner_inventory::clear_dispatch_grant(pool(&state)?, actor.sub, runner_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]

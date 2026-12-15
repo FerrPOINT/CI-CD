@@ -19,6 +19,8 @@ use uuid::Uuid;
 mod developer;
 #[path = "support/pull_fixture.rs"]
 mod pull_fixture;
+#[path = "support/runner_dispatch_grant.rs"]
+mod runner_dispatch_grant;
 
 struct Fixture {
     pool: PgPool,
@@ -260,6 +262,15 @@ async fn typed_publication_claims_frozen_workspace_and_repository_plans_only() {
             "tags":["linux"],"capabilities":{"executorKinds":["kubernetes"],"jobKinds":["image-publish-v1"]}})).await;
     assert_eq!(status, StatusCode::CREATED, "{registered}");
     let credential = registered["credential"].as_str().unwrap();
+    runner_dispatch_grant::grant(
+        &f.pool,
+        registered["runnerId"].as_str().unwrap().parse().unwrap(),
+        f.project,
+        false,
+        &["registry.example.test/team/application"],
+        &[],
+    )
+    .await;
     let heartbeat = |prefix: Option<&str>| {
         let mut capabilities = json!({"executorKinds": ["kubernetes"], "jobKinds": ["image-publish-v1"]});
         if let Some(prefix) = prefix {
@@ -553,6 +564,15 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
             json!({"protocolVersion":1,"registrationToken":registration,"name":"delivery-owner-fixture","tags":["linux"],"capabilities":capabilities})).await;
         assert_eq!(status, StatusCode::CREATED, "{registered}");
         let credential = registered["credential"].as_str().unwrap();
+        runner_dispatch_grant::grant(
+            &f.pool,
+            registered["runnerId"].as_str().unwrap().parse().unwrap(),
+            f.project,
+            false,
+            &[],
+            &[environment],
+        )
+        .await;
         assert_eq!(http(&app,"POST","/api/v1/runner/heartbeat",Some(credential),
             json!({"protocolVersion":1,"status":"online","capacity":{"totalSlots":1,"busySlots":0},"capabilities":capabilities,"activeLeaseIds":[]})).await.0,StatusCode::NO_CONTENT);
         let target = json!({"schema":"forge/kubernetes-environment/v1","cluster":"fixture","namespace":"product","release":"product","chart":"chart","health_url":"https://product.example.test/health"});

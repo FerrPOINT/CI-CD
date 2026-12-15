@@ -1,7 +1,7 @@
 //! PostgreSQL access for the runner inventory.
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;
 
@@ -13,6 +13,71 @@ pub struct Runner {
     pub status: String,
     pub last_seen_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, Serialize, FromRow, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DispatchGrant {
+    pub project_id: Uuid,
+    #[serde(default)]
+    pub allow_commands: bool,
+    #[serde(default)]
+    pub publish_repositories: Vec<String>,
+    #[serde(default)]
+    pub helm_environments: Vec<Uuid>,
+}
+
+pub async fn dispatch_grant(
+    db: &PgPool,
+    runner: Uuid,
+) -> Result<Option<DispatchGrant>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT project_id, allow_commands, publish_repositories, helm_environments
+         FROM external_runner_dispatch_grants WHERE runner_id = $1",
+    )
+    .bind(runner)
+    .fetch_optional(db)
+    .await
+}
+
+pub async fn save_dispatch_grant(
+    db: &mut PgConnection,
+    runner: Uuid,
+    grant: &DispatchGrant,
+) -> Result<bool, sqlx::Error> {
+    let updated = sqlx::query(
+        "INSERT INTO external_runner_dispatch_grants AS current
+            (runner_id, project_id, allow_commands, publish_repositories, helm_environments)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (runner_id) DO UPDATE SET
+            project_id = excluded.project_id,
+            allow_commands = excluded.allow_commands,
+            publish_repositories = excluded.publish_repositories,
+            helm_environments = excluded.helm_environments
+         WHERE (current.project_id, current.allow_commands, current.publish_repositories,
+                current.helm_environments) IS DISTINCT FROM
+               (excluded.project_id, excluded.allow_commands, excluded.publish_repositories,
+                excluded.helm_environments)",
+    )
+    .bind(runner)
+    .bind(grant.project_id)
+    .bind(grant.allow_commands)
+    .bind(&grant.publish_repositories)
+    .bind(&grant.helm_environments)
+    .execute(db)
+    .await?;
+    Ok(updated.rows_affected() != 0)
+}
+
+pub async fn revoke_dispatch_grant(
+    db: &mut PgConnection,
+    runner: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let removed = sqlx::query("DELETE FROM external_runner_dispatch_grants WHERE runner_id = $1")
+        .bind(runner)
+        .execute(db)
+        .await?;
+    Ok(removed.rows_affected() != 0)
 }
 
 pub async fn list(
