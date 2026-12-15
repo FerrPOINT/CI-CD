@@ -577,15 +577,7 @@ pub(crate) async fn poll_runner_work(
             return Ok(StatusCode::NO_CONTENT.into_response());
         }
         let notified = crate::dispatch_signal::runner_work_notifier().notified();
-        match claim_next_work(
-            db,
-            &state.config.artifacts,
-            &runner,
-            &runner_tags,
-            state.config.runner.external_project_id,
-        )
-        .await?
-        {
+        match claim_next_work(db, &state.config.artifacts, &runner, &runner_tags).await? {
             Some(offer) => return Ok(Json(offer).into_response()),
             None if input.wait_seconds == 0 => {
                 return Ok(StatusCode::NO_CONTENT.into_response());
@@ -1284,7 +1276,6 @@ async fn claim_next_work(
     artifacts: &crate::config::ArtifactsConfig,
     runner: &AuthenticatedRunner,
     runner_tags: &[String],
-    project_id: Option<Uuid>,
 ) -> Result<Option<RunnerLeaseOffer>, ApiError> {
     crate::store::enqueue_missing_ready_jobs(db)
         .await
@@ -1300,6 +1291,7 @@ async fn claim_next_work(
             .execute(&mut *tx)
             .await
             .map_err(ApiError::internal)?;
+        // The grant row must remain valid until this lease transaction commits.
         let row = sqlx::query_as::<_, ClaimedWork>(
         "WITH candidate AS ( \
              SELECT q.id AS queue_id, q.attempt_id, \
@@ -1313,13 +1305,13 @@ async fn claim_next_work(
              JOIN stages s ON s.id = j.stage_id \
              JOIN pipelines p ON p.id = s.pipeline_id \
              JOIN projects pr ON pr.id = p.project_id \
+             JOIN external_runner_dispatch_grants g ON g.runner_id = $2 AND g.project_id = pr.id \
              JOIN pipeline_plans pp ON pp.pipeline_id = p.id \
              LEFT JOIN repository_catalog rc ON rc.id=pr.repository_id \
              LEFT JOIN git_groups gg ON gg.id=rc.group_id \
              WHERE q.state = 'queued' AND NOT EXISTS (SELECT 1 FROM task_pipeline_intents ti WHERE ti.pipeline_id=p.id) \
-                AND ($13::uuid IS NULL OR p.project_id=$13::uuid) \
+                AND forge_external_runner_allows_job(g, j.command, j.name, pp.plan->'jobs') \
                 AND pp.config_source <> 'architecture_scan' \
-                AND j.command <> 'forge:image-build' \
                 AND ($12::boolean OR p.variables IS NULL OR p.variables IN ('null'::jsonb, '{}'::jsonb)) \
                 AND (j.command <> 'forge:image-publish' OR ($9::text IS NOT NULL AND EXISTS ( \
                   SELECT 1 FROM jsonb_array_elements(COALESCE(pp.plan->'jobs','[]'::jsonb)) granted \
@@ -1369,7 +1361,7 @@ async fn claim_next_work(
                ) \
              ORDER BY q.priority DESC, q.not_before, q.queued_at, p.created_at, s.position, j.position, q.id \
              LIMIT 1 \
-             FOR UPDATE OF q, pr SKIP LOCKED \
+             FOR UPDATE OF q, pr SKIP LOCKED FOR SHARE OF g \
          ), claimed_job AS ( \
              UPDATE jobs j \
              SET status = 'running', started_at = COALESCE(started_at, now()) \
@@ -1429,7 +1421,6 @@ async fn claim_next_work(
     .bind(runner_supports_job(&runner.capabilities, "helm-deploy-v1") && selected_executor(&runner.capabilities)==Some("kubernetes"))
     .bind(runner_helm_targets(&runner.capabilities))
     .bind(runner.capabilities.get("pipelineVariables").and_then(serde_json::Value::as_bool) == Some(true))
-    .bind(project_id)
         .fetch_optional(&mut *tx)
         .await;
         let row = match row {

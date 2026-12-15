@@ -359,6 +359,7 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
         .unwrap();
     let restored_space = command(registry, instance, Uuid::new_v4());
     let restored_work = group_drain::work(pool, None).await;
+    crate::runner_dispatch_grant::grant(pool, runner, restored_work.project, true, &[], &[]).await;
     restored_work.prepare_execution(pool, runner_owner).await;
     let restored_group = restored_work.group;
     assert!(ack(send(&http, &origin, &restored_space).await, &restored_space)

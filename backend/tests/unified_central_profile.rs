@@ -11,6 +11,8 @@ mod group_drain;
 mod pull_fixture;
 #[path = "support/space_owner.rs"]
 mod space_owner;
+#[path = "support/runner_dispatch_grant.rs"]
+mod runner_dispatch_grant;
 use axum::{Json, Router, routing::{get, post}};
 use cicd::central_auth::{link_central_user, try_verified_central};
 use pdlc_auth_core::application_access::{
