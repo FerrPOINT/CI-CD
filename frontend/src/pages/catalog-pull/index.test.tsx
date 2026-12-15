@@ -7,7 +7,7 @@ import { CatalogPullPage } from "./index";
 
 vi.mock("@pdlc/ui/ui", async importOriginal => ({
   ...await importOriginal<object>(),
-  usePlatformServices: () => ({ services: [] }),
+  usePlatformServices: () => ({ services: [{ key: "task-tracker", ui_url: "https://platform.example.test/tracker/" }] }),
 }));
 
 vi.mock("@/shared/auth/auth-provider", () => ({
@@ -18,13 +18,27 @@ vi.mock("@/api/client", async importOriginal => ({ ...await importOriginal<objec
 
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
-it("keeps review and diff links on the catalog public name, preserving stored PR history", async () => {
+it.each(["/", "/forge"])("keeps catalog review and diff links within the router at %s", async basename => {
   const id = "33333333-3333-4333-8333-333333333333";
+  const prefix = basename === "/" ? "" : basename;
+  const namespace = {
+    registry_instance_id: "11111111-1111-4111-8111-111111111111",
+    namespace_id: "22222222-2222-4222-8222-222222222222",
+  };
+  const scope = new URLSearchParams({ ...namespace, view_projects: "none" });
+  const task = { tracker_instance_id: namespace.registry_instance_id, task_id: "44444444-4444-4444-8444-444444444444" };
+  const trackerScope = new URLSearchParams({
+    registry_instance_id: namespace.registry_instance_id,
+    space_id: namespace.namespace_id,
+    view_projects: "none",
+  });
   vi.mocked(api).mockImplementation(async path => {
     if (path === `/catalog/repositories/${id}`)
-      return { id, public_name: "project/api", storage_name: "private-storage-id", kind: "hosted", ready: true, namespace: null };
+      return { id, public_name: "project/api", storage_name: "private-storage-id", kind: "hosted", ready: true, namespace };
     if (path === `/catalog/repositories/${id}/pulls/7`)
       return { number: 7, repository_name: "private-storage-id", title: "Review", source_branch: "feature", target_branch: "main", status: "open" };
+    if (path === `/catalog/repositories/${id}/pulls/7/tasks`)
+      return [{ namespace, task, task_key: "DEMO-7", source_commit_sha: "b".repeat(40) }];
     if (path.endsWith("/review-context"))
       return { base_sha: "a".repeat(40), head_sha: "b".repeat(40) };
     if (path.includes("/comments?") || path.includes("/checks?"))
@@ -33,13 +47,15 @@ it("keeps review and diff links on the catalog public name, preserving stored PR
   });
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={[`/catalog/repositories/${id}/pulls/7`]}>
+      <MemoryRouter basename={basename} initialEntries={[`${prefix}/catalog/repositories/${id}/pulls/7?${scope}`]}>
         <Routes><Route path="/catalog/repositories/:id/pulls/:number" element={<CatalogPullPage />} /></Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   );
   expect(await screen.findByRole("link", { name: "Diff и проверки" }))
-    .toHaveAttribute("href", "/repositories/project%2Fapi/pulls/7");
+    .toHaveAttribute("href", `${prefix}/repositories/project%2Fapi/pulls/7?${scope}`);
   expect(await screen.findByRole("link", { name: "Открыть diff проверяемой версии" }))
-    .toHaveAttribute("href", `/repositories/project%2Fapi/compare?from=${"a".repeat(40)}&to=${"b".repeat(40)}`);
+    .toHaveAttribute("href", `${prefix}/repositories/project%2Fapi/compare?from=${"a".repeat(40)}&to=${"b".repeat(40)}&${scope}`);
+  expect(await screen.findByRole("link", { name: "DEMO-7" }))
+    .toHaveAttribute("href", `https://platform.example.test/tracker/issues/${task.task_id}?${trackerScope}`);
 });
