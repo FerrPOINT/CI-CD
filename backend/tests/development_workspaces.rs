@@ -599,9 +599,12 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
             sqlx::query("UPDATE development_workspaces SET desired_runtime='stopped',runtime='stopped',environment_hash=$2 WHERE id=$1")
                 .bind(f.workspace).bind(store::request_hash(&source).unwrap()).execute(&f.pool).await.unwrap();
         }
+        let machine_assignment = case.machine.then(|| {
+            json!({"role": "devops", "stage": "Deployment", "machine_subject": subject})
+        });
         sqlx::query("INSERT INTO development_workspace_sessions(id,workspace_id,actor_id,owner_subject,task_id,task_ref,sources,machine_assignment) VALUES($1,$2,$3,$4,$5,'DEV-1',$6,$7)")
             .bind(session).bind(f.workspace).bind(f.actor).bind(subject).bind(Uuid::new_v4()).bind(&sources)
-            .bind(if case.machine { Some(json!({"fixture":true})) } else { None }).execute(&f.pool).await.unwrap();
+            .bind(machine_assignment).execute(&f.pool).await.unwrap();
         sqlx::query("INSERT INTO development_workspace_operations(id,workspace_id,actor_id,owner_subject,request_hash,request,expected_version,state,finished_at,result) VALUES($1,$2,$3,$4,$5,'{\"action\":\"begin_session\"}',$6,'succeeded',now(),'{}')")
             .bind(session).bind(f.workspace).bind(f.actor).bind(subject).bind("a".repeat(64))
             .bind(if case.stale_session { 3_i64 } else { 1_i64 }).execute(&f.pool).await.unwrap();
