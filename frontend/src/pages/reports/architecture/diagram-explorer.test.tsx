@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { api } from "@/api/client";
 import type { components } from "@/api/schema";
 import i18n from "@/shared/i18n/config";
@@ -9,6 +9,7 @@ import { contextDiagram, snapshotSystems } from "./diagram-model";
 import { SnapshotExplorer } from "./snapshot";
 
 vi.mock("@/api/client", async original => ({ ...await original<object>(), api: vi.fn() }));
+afterEach(() => { vi.unstubAllGlobals(); });
 
 const tracker = "11111111-1111-4111-8111-111111111111";
 const wiki = "22222222-2222-4222-8222-222222222222";
@@ -50,6 +51,11 @@ it("keeps cross-repository links unverified without a located caller", () => {
 });
 
 it("opens C1–C4 from one snapshot and fetches the detailed report only at C3", async () => {
+  vi.stubGlobal("ResizeObserver", class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
   await i18n.changeLanguage("ru");
   const reportPath = `/projects/${project}/reports/architecture/scans/${scan}/repositories/${tracker}`;
   const request = vi.mocked(api);
