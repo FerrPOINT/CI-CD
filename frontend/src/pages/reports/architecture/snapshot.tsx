@@ -168,7 +168,7 @@ function SourceEvidence({ file, repository, report }: {
   report: ScanReport;
 }) {
   const { t } = useTranslation();
-  const { path, classification } = file;
+  const { path, classification, code_elements: codeElements } = file;
   const commit = report.input.commit;
   const react = report.react_rules.results.find((result) => result.path === path);
   const imports = report.typescript.files.find((item) => item.path === path)?.imports ?? [];
@@ -193,6 +193,25 @@ function SourceEvidence({ file, repository, report }: {
       </div>
       {classification.status === "unclassified" && <p>{status(classification.reason)}</p>}
       {file.origin.reason && <p>{file.origin.reason}</p>}
+      {path && (file.coverage === "rust" || file.coverage === "typescript") && (
+        <section className="space-y-1" aria-label={t("reports.architecture.codeElements")}>
+          <h3 className="font-medium">{t("reports.architecture.codeElements")}</h3>
+          {codeElements?.length ? (
+            <ul className="space-y-1">
+              {codeElements.map(({ scope, name, kind, line, conditional }, index) => (
+                <li key={index}>
+                  <TextLink asChild>
+                    <Link to={sourcePath(repository, commit, path, line)}>
+                      {[...(scope ?? []), name].join("::")} · L{line}
+                    </Link>
+                  </TextLink>{" "}· {t(`reports.architecture.codeKind.${kind}`, { defaultValue: kind })}
+                  {conditional && <> · {t("reports.architecture.codeConditional")}</>}
+                </li>
+              ))}
+            </ul>
+          ) : <p>{t(codeElements === undefined ? "reports.architecture.codeNotScanned" : "reports.architecture.codeEmpty")}</p>}
+        </section>
+      )}
       {react && <p>{status(react.status)} · {react.rules.join(", ")}</p>}
       {path && react?.findings.map((finding, index) => (
         <p key={index}>

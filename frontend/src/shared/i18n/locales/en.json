@@ -600,6 +600,21 @@
       "module": "Module",
       "partFiles": "Component files",
       "file": "File",
+      "codeElements": "Code elements",
+      "codeNotScanned": "This snapshot does not contain declaration analysis.",
+      "codeEmpty": "This file has no supported declarations.",
+      "codeConditional": "Conditional compilation",
+      "codeKind": {
+        "function": "Function",
+        "variable": "Variable",
+        "struct": "Struct",
+        "enum": "Enum",
+        "union": "Union",
+        "trait": "Trait",
+        "type_alias": "Type alias",
+        "class": "Class",
+        "interface": "Interface"
+      },
       "check": "Check",
       "import": "Import",
       "progress": {

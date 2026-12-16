@@ -1,7 +1,16 @@
+type CodeElement = {
+  name: string;
+  kind: string;
+  line: number;
+  scope?: string[];
+  conditional?: boolean;
+};
+
 export type SourceFile = {
   path: string | null;
   path_bytes?: string;
   coverage: string;
+  code_elements?: CodeElement[];
   origin: { kind: string; reason?: string };
   classification:
     | { status: "classified"; component: string; layer: string | null; module: string | null; role: string }

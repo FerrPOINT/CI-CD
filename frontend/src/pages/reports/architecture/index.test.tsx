@@ -1,11 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { expect, it, vi } from "vitest";
 import { ApiError, api } from "@/api/client";
 import type { components } from "@/api/schema";
 import i18n from "@/shared/i18n/config";
+import { chooseValue } from "../../../test/choice";
 import ArchitecturePage from "./index";
+import { SnapshotExplorer } from "./snapshot";
+import type { ScanReport, SourceFile } from "./report";
 
 vi.mock("@/api/client", async (original) => ({ ...await original<object>(), api: vi.fn() }));
 vi.mock("@pdlc/ui/auth", async (original) => ({
@@ -71,4 +74,63 @@ it("hides the archived snapshot and its explanation link when scan access is den
   expect(await screen.findByRole("link", { name: linkName })).toHaveAttribute("href", expectedHref);
   expect(screen.queryByRole("heading", { name: "Доступ запрещён" })).not.toBeInTheDocument();
   expect(request.mock.calls.map(([path]) => path)).not.toContain(page);
+});
+
+it("links saved code declarations to the snapshot SHA and distinguishes missing analysis", async () => {
+  await i18n.changeLanguage("ru");
+  const project = "11111111-1111-4111-8111-111111111111";
+  const scan = "22222222-2222-4222-8222-222222222222";
+  const repository = "33333333-3333-4333-8333-333333333333";
+  const commit = "b".repeat(40);
+  const path = "backend/api/src/routes.rs";
+  const empty = "backend/api/src/empty.rs";
+  const archive = "backend/api/src/archive.rs";
+  const source: Omit<SourceFile, "path"> = {
+    coverage: "rust", origin: { kind: "unmarked" },
+    classification: { status: "classified", component: "backend/api", layer: "api", module: null, role: "source" },
+  };
+  const report: ScanReport = {
+    schema_version: 1, scanner_version: "0.1.1", input: { repository_id: repository, commit },
+    files: [
+      { ...source, path, code_elements: [{ name: "read", kind: "function", line: 42, scope: ["http"], conditional: true }] },
+      { ...source, path: empty, code_elements: [] },
+      { ...source, path: archive },
+    ],
+    rust_edges: [], rust_rules: { revision: "rules", results: [] },
+    react_rules: { revision: "rules", results: [] }, typescript: { files: [] },
+  };
+  vi.mocked(api).mockImplementation(async (request) => {
+    if (request === `/catalog/repositories/${repository}`) return { id: repository, public_name: "test/code" };
+    if (request === `/projects/${project}/reports/architecture/scans/${scan}/repositories/${repository}`) return report;
+    throw new Error(`Unexpected request: ${request}`);
+  });
+  const overview: components["schemas"]["Snapshot"] = {
+    receipt: { scan_id: scan, content_sha256: "a".repeat(64), published_at: "2026-12-10T00:00:00Z" },
+    inputs: [report.input],
+  };
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <SnapshotExplorer projectId={project} overview={overview} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: "test/code" }));
+  await screen.findByRole("heading", { name: "test/code" });
+  fireEvent.click(screen.getByText("backend/api", { exact: true }));
+  await chooseValue(await screen.findByRole("combobox", { name: "Модуль" }), "module:");
+  const file = screen.getByRole("combobox", { name: "Файл" });
+  await chooseValue(file, path);
+  const link = screen.getByRole("link", { name: "http::read · L42" });
+  const target = new URL(link.getAttribute("href")!, "https://forge.test");
+  expect(target.pathname).toBe(`/catalog/repositories/${repository}`);
+  expect(Object.fromEntries(target.searchParams)).toEqual({ tab: "files", ref: commit, file: path, line: "42" });
+  expect(link.closest("li")).toHaveTextContent("Функция · Условная компиляция");
+
+  await chooseValue(file, empty);
+  expect(screen.getByText("Поддерживаемых объявлений в файле нет.")).toBeVisible();
+  await chooseValue(file, archive);
+  expect(screen.getByText("В этом снимке объявления не анализировались.")).toBeVisible();
+  expect(screen.queryByRole("link", { name: "http::read · L42" })).not.toBeInTheDocument();
 });
