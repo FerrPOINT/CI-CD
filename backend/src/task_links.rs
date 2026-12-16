@@ -518,22 +518,31 @@ fn deployment_namespace(result: &serde_json::Value, operation: Uuid, commit: &st
         (Some(observed), None) => {
             let observed: cicd_domain::helm_deploy::DeploymentObservation =
                 serde_json::from_value(observed.clone()).ok()?;
-            if observed.phase != "deployed" || observed.source_commit != commit {
+            let receipt = observed.receipt?;
+            if observed.phase != "deployed"
+                || observed.source_commit != commit
+                || receipt.source_commit != commit
+                || receipt.namespace_uid != observed.namespace_uid
+            {
                 return None;
             }
-            (observed.namespace_uid, observed.receipt?.namespace)
+            (receipt.namespace_uid, receipt.namespace)
         }
         (None, Some(observed)) => {
+            let receipt = &observed["deliveryReceipt"]["receipt"];
+            let target = &observed["target"];
             if observed["schema"] != "forge/base-operation-observation/v1"
                 || observed["workspaceOperationId"] != operation.to_string()
                 || observed["sourceCommit"] != commit
-                || observed["deliveryReceipt"]["receipt"]["phase"] != "complete"
+                || receipt["phase"] != "complete"
+                || receipt["component"]["namespaceUid"] != target["namespaceUid"]
+                || receipt["component"]["namespace"] != target["namespace"]
             {
                 return None;
             }
             (
-                serde_json::from_value(observed["target"]["namespaceUid"].clone()).ok()?,
-                observed["target"]["namespace"].as_str()?.to_owned(),
+                serde_json::from_value(target["namespaceUid"].clone()).ok()?,
+                target["namespace"].as_str()?.to_owned(),
             )
         }
         _ => return None,
@@ -556,14 +565,66 @@ mod deployment_evidence_tests {
             "workspaceOperationId":operation,
             "sourceCommit":commit,
             "target":{"namespaceUid":namespace,"namespace":"integration"},
-            "deliveryReceipt":{"receipt":{"phase":"complete"}}
+            "deliveryReceipt":{"receipt":{
+                "phase":"complete",
+                "component":{"namespaceUid":namespace,"namespace":"integration"}
+            }}
         }});
         assert_eq!(deployment_namespace(&result, operation, &commit), Some((namespace, "integration".into())));
         assert_eq!(deployment_namespace(&result, Uuid::new_v4(), &commit), None);
         assert_eq!(deployment_namespace(&result, operation, &"b".repeat(40)), None);
+        let mut wrong_stand = result.clone();
+        wrong_stand["baseOperationObservation"]["deliveryReceipt"]["receipt"]["component"]["namespaceUid"] =
+            json!(Uuid::new_v4());
+        assert_eq!(deployment_namespace(&wrong_stand, operation, &commit), None);
         result["deploymentObservation"] = json!({});
         assert_eq!(deployment_namespace(&result, operation, &commit), None);
         assert_eq!(deployment_namespace(&json!({"state":"succeeded"}), operation, &commit), None);
+    }
+
+    #[test]
+    fn helm_evidence_uses_the_commit_and_namespace_confirmed_by_the_runner() {
+        let operation = Uuid::new_v4();
+        let namespace = Uuid::new_v4();
+        let attempt = Uuid::new_v4();
+        let lease = Uuid::new_v4();
+        let pipeline = Uuid::new_v4();
+        let commit = "a".repeat(40);
+        let mut result = json!({"deploymentObservation": {
+            "schema": "forge/kubernetes-deployment-observation/v1",
+            "phase": "deployed",
+            "deploymentId": operation,
+            "pipelineId": pipeline,
+            "attemptId": attempt,
+            "leaseId": lease,
+            "generation": 1,
+            "sourceCommit": commit,
+            "namespaceUid": namespace,
+            "releaseRevision": 1,
+            "receipt": {
+                "schema": "forge/kubernetes-deployment/v1",
+                "deploymentId": operation,
+                "pipelineId": pipeline,
+                "attemptId": attempt,
+                "leaseId": lease,
+                "generation": 1,
+                "sourceCommit": commit,
+                "cluster": "fixture",
+                "namespace": "integration",
+                "namespaceUid": namespace,
+                "release": "backend",
+                "releaseRevision": 1,
+                "images": {},
+                "healthStatus": 200,
+                "healthTransport": "https"
+            }
+        }});
+        assert_eq!(
+            deployment_namespace(&result, operation, &commit),
+            Some((namespace, "integration".into()))
+        );
+        result["deploymentObservation"]["receipt"]["sourceCommit"] = json!("b".repeat(40));
+        assert_eq!(deployment_namespace(&result, operation, &commit), None);
     }
 }
 
