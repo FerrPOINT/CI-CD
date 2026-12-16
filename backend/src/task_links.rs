@@ -459,22 +459,19 @@ pub async fn deployment_evidence(
                 COALESCE(o.result#>>'{deploymentObservation,receipt,release}',
                          (o.result#>>'{baseOperationObservation,target,deploymentUid}') || '/' ||
                          (o.result#>>'{baseOperationObservation,target,container}')) AS component
-         FROM development_workspace_operations o
-         JOIN development_workspaces w ON w.id=o.workspace_id
+         FROM development_workspace_sessions s
+         JOIN development_workspaces w ON w.id=s.workspace_id
+         JOIN development_workspace_operations o ON o.workspace_id=s.workspace_id
+           AND o.actor_id=s.actor_id AND o.owner_subject=s.owner_subject
+           AND o.created_at>=s.started_at
+           AND (s.ended_at IS NULL OR o.finished_at<=s.ended_at)
          JOIN repository_catalog r ON r.id=w.repository_id
          JOIN forge_space_catalog c ON c.group_id=r.group_id
          JOIN git_groups g ON g.id=r.group_id
-         WHERE w.tracker_instance_id=$1
+         WHERE s.task_id=$4 AND w.tracker_instance_id=$1
            AND c.registry_instance_id=$2 AND c.space_id=$3
            AND o.state='succeeded' AND o.result->>'state'='succeeded'
            AND o.request->>'action'='check' AND o.request->>'source_commit' IS NOT NULL
-           AND EXISTS (
-               SELECT 1 FROM development_workspace_sessions s
-               WHERE s.workspace_id=w.id AND s.task_id=$4
-                 AND s.actor_id=o.actor_id AND s.owner_subject=o.owner_subject
-                 AND s.started_at <= o.created_at
-                 AND (s.ended_at IS NULL OR s.ended_at >= o.finished_at)
-           )
          ), latest AS (
              SELECT DISTINCT ON (namespace_uid, repository_id, component) * FROM observed
              WHERE namespace_uid IS NOT NULL AND component IS NOT NULL
