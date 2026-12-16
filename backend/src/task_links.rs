@@ -1,5 +1,6 @@
 //! Forge owns PR/task links and exact-commit check evidence. Stored reads never call Tracker.
 use crate::api::{ApiError, AppState};
+use crate::repository_catalog::RegisteredReaderPage;
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
@@ -408,70 +409,119 @@ pub struct TaskDeliveryEvidencePage {
 pub struct TaskDeploymentEvidence {
     pub task: TaskRef,
     pub repository: RepositoryRef,
+    pub repository_name: String,
     pub operation_id: Uuid,
     pub namespace_uid: Uuid,
+    pub namespace: String,
     pub source_commit: String,
     pub confirmed_at: DateTime<Utc>,
 }
 
-#[utoipa::path(get,operation_id="forge_task_deployment_evidence",path="/api/v2/spaces/{registry}/{space}/task-deployments/{tracker}/{task}/{operation}",tag="spaces-v2",params(("registry"=Uuid,Path),("space"=Uuid,Path),("tracker"=Uuid,Path),("task"=Uuid,Path),("operation"=Uuid,Path)),responses((status=200,body=TaskDeploymentEvidence),(status=403,description="Registered namespace reader required"),(status=404),(status=503)))]
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct TaskDeploymentEvidencePage {
+    pub items: Vec<TaskDeploymentEvidence>,
+    pub next_offset: Option<u32>,
+}
+
+#[utoipa::path(get,operation_id="forge_task_deployment_evidence",path="/api/v2/spaces/{registry}/{space}/task-deployments/{tracker}/{task}",tag="spaces-v2",params(("registry"=Uuid,Path),("space"=Uuid,Path),("tracker"=Uuid,Path),("task"=Uuid,Path),RegisteredReaderPage),responses((status=200,body=TaskDeploymentEvidencePage),(status=400),(status=403,description="Registered namespace reader required"),(status=503)))]
 pub async fn deployment_evidence(
     State(state): State<Arc<AppState>>,
-    Path((registry, space, tracker, task, operation)): Path<(Uuid, Uuid, Uuid, Uuid, Uuid)>,
-) -> Result<Json<TaskDeploymentEvidence>, ApiError> {
+    Path((registry, space, tracker, task)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+    Query(page): Query<RegisteredReaderPage>,
+) -> Result<Json<TaskDeploymentEvidencePage>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let row = sqlx::query_as::<_, (Uuid, String, serde_json::Value, DateTime<Utc>, Option<String>)>(
-        "SELECT w.repository_id,o.request->>'source_commit',o.result,o.finished_at,
-                c.command->>'participant_instance_id'
+    let limit = page.limit(10)?;
+    let offset = page.offset.unwrap_or_default();
+    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx).await.map_err(ApiError::internal)?;
+    let owner = sqlx::query_scalar(
+        "SELECT command->>'participant_instance_id' FROM forge_space_catalog
+         WHERE registry_instance_id=$1 AND space_id=$2 AND state='active'",
+    ).bind(registry).bind(space).fetch_one(&mut *tx).await.map_err(|error| match error {
+        sqlx::Error::RowNotFound => ApiError::forbidden(),
+        other => ApiError::internal(other),
+    })?;
+    crate::namespace::confirm_space_owner(registry, space, owner)?;
+    let forge_instance_id = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?;
+    let rows = sqlx::query(
+        "WITH observed AS (
+         SELECT o.id,w.repository_id,g.slug||'/'||r.slug AS repository_name,
+                o.request->>'source_commit' AS source_commit,o.result,o.finished_at,
+                CASE
+                    WHEN o.result->'deploymentObservation'->>'phase'='deployed'
+                        AND NOT (o.result ? 'baseOperationObservation')
+                        THEN o.result#>>'{deploymentObservation,namespaceUid}'
+                    WHEN o.result#>>'{baseOperationObservation,deliveryReceipt,receipt,phase}'='complete'
+                        AND NOT (o.result ? 'deploymentObservation')
+                        THEN o.result#>>'{baseOperationObservation,target,namespaceUid}'
+                END AS namespace_uid,
+                COALESCE(o.result#>>'{deploymentObservation,receipt,release}',
+                         (o.result#>>'{baseOperationObservation,target,deploymentUid}') || '/' ||
+                         (o.result#>>'{baseOperationObservation,target,container}')) AS component
          FROM development_workspace_operations o
          JOIN development_workspaces w ON w.id=o.workspace_id
          JOIN repository_catalog r ON r.id=w.repository_id
          JOIN forge_space_catalog c ON c.group_id=r.group_id
-         WHERE o.id=$1 AND w.tracker_instance_id=$2
-           AND c.registry_instance_id=$3 AND c.space_id=$4
+         JOIN git_groups g ON g.id=r.group_id
+         WHERE w.tracker_instance_id=$1
+           AND c.registry_instance_id=$2 AND c.space_id=$3
            AND o.state='succeeded' AND o.result->>'state'='succeeded'
            AND o.request->>'action'='check' AND o.request->>'source_commit' IS NOT NULL
            AND EXISTS (
                SELECT 1 FROM development_workspace_sessions s
-               WHERE s.workspace_id=w.id AND s.task_id=$5
+               WHERE s.workspace_id=w.id AND s.task_id=$4
                  AND s.actor_id=o.actor_id AND s.owner_subject=o.owner_subject
                  AND s.started_at <= o.created_at
                  AND (s.ended_at IS NULL OR s.ended_at >= o.finished_at)
-           )",
+           )
+         ), latest AS (
+             SELECT DISTINCT ON (namespace_uid, repository_id, component) * FROM observed
+             WHERE namespace_uid IS NOT NULL AND component IS NOT NULL
+             ORDER BY namespace_uid,repository_id,component,finished_at DESC,id DESC
+         )
+         SELECT * FROM latest ORDER BY finished_at DESC,id DESC LIMIT $5 OFFSET $6",
     )
-    .bind(operation).bind(tracker).bind(registry).bind(space).bind(task)
-    .fetch_optional(pool).await.map_err(ApiError::internal)?
-    .ok_or_else(|| ApiError::not_found_named("confirmed task deployment"))?;
-    let (repository_id, source_commit, result, confirmed_at, owner) = row;
-    crate::namespace::confirm_space_owner(registry, space, owner)?;
-    let namespace_uid = deployment_namespace(&result, operation, &source_commit)
-        .ok_or_else(|| ApiError::not_found_named("confirmed task deployment"))?;
-    Ok(Json(TaskDeploymentEvidence {
-        task: TaskRef { tracker_instance_id: tracker, task_id: task },
-        repository: RepositoryRef {
-            forge_instance_id: crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?,
-            repository_id,
-        },
-        operation_id: operation,
-        namespace_uid,
-        source_commit,
-        confirmed_at,
-    }))
+    .bind(tracker).bind(registry).bind(space).bind(task)
+    .bind(limit + 1).bind(i64::from(offset))
+    .fetch_all(&mut *tx).await.map_err(ApiError::internal)?;
+    tx.commit().await.map_err(ApiError::internal)?;
+    let next_offset = (rows.len() > limit as usize)
+        .then(|| offset.checked_add(limit as u32))
+        .flatten();
+    let items = rows.into_iter().take(limit as usize).map(|row| {
+        let operation_id = row.try_get("id").map_err(ApiError::internal)?;
+        let source_commit: String = row.try_get("source_commit").map_err(ApiError::internal)?;
+        let result = row.try_get("result").map_err(ApiError::internal)?;
+        let (namespace_uid, namespace) = deployment_namespace(&result, operation_id, &source_commit)
+            .ok_or_else(|| ApiError::service_unavailable("invalid_task_deployment_evidence"))?;
+        Ok(TaskDeploymentEvidence {
+            task: TaskRef { tracker_instance_id: tracker, task_id: task },
+            repository: RepositoryRef { forge_instance_id, repository_id: row.try_get("repository_id").map_err(ApiError::internal)? },
+            repository_name: row.try_get("repository_name").map_err(ApiError::internal)?,
+            operation_id,
+            namespace_uid,
+            namespace,
+            source_commit,
+            confirmed_at: row.try_get("finished_at").map_err(ApiError::internal)?,
+        })
+    }).collect::<Result<Vec<_>, ApiError>>()?;
+    Ok(Json(TaskDeploymentEvidencePage { items, next_offset }))
 }
 
-fn deployment_namespace(result: &serde_json::Value, operation: Uuid, commit: &str) -> Option<Uuid> {
+fn deployment_namespace(result: &serde_json::Value, operation: Uuid, commit: &str) -> Option<(Uuid, String)> {
     if !cicd_domain::image_build::valid_commit(commit) {
         return None;
     }
     // Both receipts come from Forge's immutable operation result after owner verification.
-    let namespace = match (result.get("deploymentObservation"), result.get("baseOperationObservation")) {
+    let (uid, namespace) = match (result.get("deploymentObservation"), result.get("baseOperationObservation")) {
         (Some(observed), None) => {
             let observed: cicd_domain::helm_deploy::DeploymentObservation =
                 serde_json::from_value(observed.clone()).ok()?;
-            if observed.phase != "deployed" || observed.source_commit != commit || observed.receipt.is_none() {
+            if observed.phase != "deployed" || observed.source_commit != commit {
                 return None;
             }
-            observed.namespace_uid
+            (observed.namespace_uid, observed.receipt?.namespace)
         }
         (None, Some(observed)) => {
             if observed["schema"] != "forge/base-operation-observation/v1"
@@ -481,11 +531,14 @@ fn deployment_namespace(result: &serde_json::Value, operation: Uuid, commit: &st
             {
                 return None;
             }
-            serde_json::from_value(observed["target"]["namespaceUid"].clone()).ok()?
+            (
+                serde_json::from_value(observed["target"]["namespaceUid"].clone()).ok()?,
+                observed["target"]["namespace"].as_str()?.to_owned(),
+            )
         }
         _ => return None,
     };
-    (!namespace.is_nil()).then_some(namespace)
+    (!uid.is_nil() && !namespace.trim().is_empty()).then_some((uid, namespace))
 }
 
 #[cfg(test)]
@@ -502,10 +555,10 @@ mod deployment_evidence_tests {
             "schema":"forge/base-operation-observation/v1",
             "workspaceOperationId":operation,
             "sourceCommit":commit,
-            "target":{"namespaceUid":namespace},
+            "target":{"namespaceUid":namespace,"namespace":"integration"},
             "deliveryReceipt":{"receipt":{"phase":"complete"}}
         }});
-        assert_eq!(deployment_namespace(&result, operation, &commit), Some(namespace));
+        assert_eq!(deployment_namespace(&result, operation, &commit), Some((namespace, "integration".into())));
         assert_eq!(deployment_namespace(&result, Uuid::new_v4(), &commit), None);
         assert_eq!(deployment_namespace(&result, operation, &"b".repeat(40)), None);
         result["deploymentObservation"] = json!({});

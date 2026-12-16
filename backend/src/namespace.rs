@@ -205,7 +205,7 @@ pub fn routes() -> axum::Router<Arc<AppState>> {
                     axum::routing::get(crate::task_links::evidence),
                 )
                 .route(
-                    "/api/v2/spaces/{registry}/{space}/task-deployments/{tracker}/{task}/{operation}",
+                    "/api/v2/spaces/{registry}/{space}/task-deployments/{tracker}/{task}",
                     axum::routing::get(crate::task_links::deployment_evidence),
                 )
                 .route_layer(axum::middleware::from_fn(reader_auth)),

@@ -7716,7 +7716,7 @@ paths:
                 $ref: '#/components/schemas/SpaceRepositoryPage'
         '403':
           description: Space unavailable to the registered reader
-  /api/v2/spaces/{registry}/{space}/task-deployments/{tracker}/{task}/{operation}:
+  /api/v2/spaces/{registry}/{space}/task-deployments/{tracker}/{task}:
     get:
       tags:
       - spaces-v2
@@ -7746,23 +7746,36 @@ paths:
         schema:
           type: string
           format: uuid
-      - name: operation
-        in: path
-        required: true
+      - name: offset
+        in: query
+        required: false
         schema:
-          type: string
-          format: uuid
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          maximum: 50
+          minimum: 1
       responses:
         '200':
           description: ''
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TaskDeploymentEvidence'
+                $ref: '#/components/schemas/TaskDeploymentEvidencePage'
+        '400':
+          description: ''
         '403':
           description: Registered namespace reader required
-        '404':
-          description: ''
         '503':
           description: ''
   /api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}:
@@ -13925,14 +13938,18 @@ components:
       required:
       - task
       - repository
+      - repository_name
       - operation_id
       - namespace_uid
+      - namespace
       - source_commit
       - confirmed_at
       properties:
         confirmed_at:
           type: string
           format: date-time
+        namespace:
+          type: string
         namespace_uid:
           type: string
           format: uuid
@@ -13941,10 +13958,27 @@ components:
           format: uuid
         repository:
           $ref: '#/components/schemas/RepositoryRef'
+        repository_name:
+          type: string
         source_commit:
           type: string
         task:
           $ref: '#/components/schemas/TaskRef'
+    TaskDeploymentEvidencePage:
+      type: object
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskDeploymentEvidence'
+        next_offset:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
     TaskExecutionPolicy:
       type: object
       description: Explicit owner-published target binding. Never supplied by the calling agent.

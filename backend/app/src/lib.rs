@@ -355,7 +355,7 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     },
     RoutePolicy {
         methods: GET,
-        path: "/api/v2/spaces/{registry}/{space}/task-deployments/{tracker}/{task}/{operation}",
+        path: "/api/v2/spaces/{registry}/{space}/task-deployments/{tracker}/{task}",
         access: RouteAccess::NamespaceReader,
         human_access: HumanAccess::Technical,
     },

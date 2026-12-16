@@ -2735,7 +2735,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v2/spaces/{registry}/{space}/task-deployments/{tracker}/{task}/{operation}": {
+    "/api/v2/spaces/{registry}/{space}/task-deployments/{tracker}/{task}": {
         parameters: {
             query?: never;
             header?: never;
@@ -5240,13 +5240,20 @@ export interface components {
         TaskDeploymentEvidence: {
             /** Format: date-time */
             confirmed_at: string;
+            namespace: string;
             /** Format: uuid */
             namespace_uid: string;
             /** Format: uuid */
             operation_id: string;
             repository: components["schemas"]["RepositoryRef"];
+            repository_name: string;
             source_commit: string;
             task: components["schemas"]["TaskRef"];
+        };
+        TaskDeploymentEvidencePage: {
+            items: components["schemas"]["TaskDeploymentEvidence"][];
+            /** Format: int32 */
+            next_offset?: number | null;
         };
         /** @description Explicit owner-published target binding. Never supplied by the calling agent. */
         TaskExecutionPolicy: {
@@ -12835,14 +12842,16 @@ export interface operations {
     };
     forge_task_deployment_evidence: {
         parameters: {
-            query?: never;
+            query?: {
+                offset?: number | null;
+                limit?: number | null;
+            };
             header?: never;
             path: {
                 registry: string;
                 space: string;
                 tracker: string;
                 task: string;
-                operation: string;
             };
             cookie?: never;
         };
@@ -12853,17 +12862,17 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TaskDeploymentEvidence"];
+                    "application/json": components["schemas"]["TaskDeploymentEvidencePage"];
                 };
             };
-            /** @description Registered namespace reader required */
-            403: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            404: {
+            /** @description Registered namespace reader required */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
