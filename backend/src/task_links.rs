@@ -4,6 +4,7 @@ use axum::{
     Extension, Json,
     extract::{Path, Query, State},
 };
+use chrono::{DateTime, Utc};
 use pdlc_shared::resource_context::*;
 use sqlx::Row;
 use std::sync::Arc;
@@ -400,6 +401,117 @@ pub async fn list(
 pub struct TaskDeliveryEvidencePage {
     pub items: Vec<TaskPullEvidence>,
     pub total: u64,
+}
+
+/// A deployment confirmed by the owning runner for the original task operation.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct TaskDeploymentEvidence {
+    pub task: TaskRef,
+    pub repository: RepositoryRef,
+    pub operation_id: Uuid,
+    pub namespace_uid: Uuid,
+    pub source_commit: String,
+    pub confirmed_at: DateTime<Utc>,
+}
+
+#[utoipa::path(get,operation_id="forge_task_deployment_evidence",path="/api/v2/spaces/{registry}/{space}/task-deployments/{tracker}/{task}/{operation}",tag="spaces-v2",params(("registry"=Uuid,Path),("space"=Uuid,Path),("tracker"=Uuid,Path),("task"=Uuid,Path),("operation"=Uuid,Path)),responses((status=200,body=TaskDeploymentEvidence),(status=403,description="Registered namespace reader required"),(status=404),(status=503)))]
+pub async fn deployment_evidence(
+    State(state): State<Arc<AppState>>,
+    Path((registry, space, tracker, task, operation)): Path<(Uuid, Uuid, Uuid, Uuid, Uuid)>,
+) -> Result<Json<TaskDeploymentEvidence>, ApiError> {
+    let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
+    let row = sqlx::query_as::<_, (Uuid, String, serde_json::Value, DateTime<Utc>, Option<String>)>(
+        "SELECT w.repository_id,o.request->>'source_commit',o.result,o.finished_at,
+                c.command->>'participant_instance_id'
+         FROM development_workspace_operations o
+         JOIN development_workspaces w ON w.id=o.workspace_id
+         JOIN repository_catalog r ON r.id=w.repository_id
+         JOIN forge_space_catalog c ON c.group_id=r.group_id
+         WHERE o.id=$1 AND w.tracker_instance_id=$2
+           AND c.registry_instance_id=$3 AND c.space_id=$4
+           AND o.state='succeeded' AND o.result->>'state'='succeeded'
+           AND o.request->>'action'='check' AND o.request->>'source_commit' IS NOT NULL
+           AND EXISTS (
+               SELECT 1 FROM development_workspace_sessions s
+               WHERE s.workspace_id=w.id AND s.task_id=$5
+                 AND s.actor_id=o.actor_id AND s.owner_subject=o.owner_subject
+                 AND s.started_at <= o.created_at
+                 AND (s.ended_at IS NULL OR s.ended_at >= o.finished_at)
+           )",
+    )
+    .bind(operation).bind(tracker).bind(registry).bind(space).bind(task)
+    .fetch_optional(pool).await.map_err(ApiError::internal)?
+    .ok_or_else(|| ApiError::not_found_named("confirmed task deployment"))?;
+    let (repository_id, source_commit, result, confirmed_at, owner) = row;
+    crate::namespace::confirm_space_owner(registry, space, owner)?;
+    let namespace_uid = deployment_namespace(&result, operation, &source_commit)
+        .ok_or_else(|| ApiError::not_found_named("confirmed task deployment"))?;
+    Ok(Json(TaskDeploymentEvidence {
+        task: TaskRef { tracker_instance_id: tracker, task_id: task },
+        repository: RepositoryRef {
+            forge_instance_id: crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?,
+            repository_id,
+        },
+        operation_id: operation,
+        namespace_uid,
+        source_commit,
+        confirmed_at,
+    }))
+}
+
+fn deployment_namespace(result: &serde_json::Value, operation: Uuid, commit: &str) -> Option<Uuid> {
+    if !cicd_domain::image_build::valid_commit(commit) {
+        return None;
+    }
+    // Both receipts come from Forge's immutable operation result after owner verification.
+    let namespace = match (result.get("deploymentObservation"), result.get("baseOperationObservation")) {
+        (Some(observed), None) => {
+            let observed: cicd_domain::helm_deploy::DeploymentObservation =
+                serde_json::from_value(observed.clone()).ok()?;
+            if observed.phase != "deployed" || observed.source_commit != commit || observed.receipt.is_none() {
+                return None;
+            }
+            observed.namespace_uid
+        }
+        (None, Some(observed)) => {
+            if observed["schema"] != "forge/base-operation-observation/v1"
+                || observed["workspaceOperationId"] != operation.to_string()
+                || observed["sourceCommit"] != commit
+                || observed["deliveryReceipt"]["receipt"]["phase"] != "complete"
+            {
+                return None;
+            }
+            serde_json::from_value(observed["target"]["namespaceUid"].clone()).ok()?
+        }
+        _ => return None,
+    };
+    (!namespace.is_nil()).then_some(namespace)
+}
+
+#[cfg(test)]
+mod deployment_evidence_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn base_evidence_needs_the_original_operation_and_commit() {
+        let operation = Uuid::new_v4();
+        let namespace = Uuid::new_v4();
+        let commit = "a".repeat(40);
+        let mut result = json!({"baseOperationObservation": {
+            "schema":"forge/base-operation-observation/v1",
+            "workspaceOperationId":operation,
+            "sourceCommit":commit,
+            "target":{"namespaceUid":namespace},
+            "deliveryReceipt":{"receipt":{"phase":"complete"}}
+        }});
+        assert_eq!(deployment_namespace(&result, operation, &commit), Some(namespace));
+        assert_eq!(deployment_namespace(&result, Uuid::new_v4(), &commit), None);
+        assert_eq!(deployment_namespace(&result, operation, &"b".repeat(40)), None);
+        result["deploymentObservation"] = json!({});
+        assert_eq!(deployment_namespace(&result, operation, &commit), None);
+        assert_eq!(deployment_namespace(&json!({"state":"succeeded"}), operation, &commit), None);
+    }
 }
 
 #[utoipa::path(get,operation_id="forge_task_pull_evidence",path="/api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}",tag="spaces-v2",params(("registry"=Uuid,Path),("space"=Uuid,Path),("tracker"=Uuid,Path),("task"=Uuid,Path),crate::repository_catalog::RegisteredReaderPage),responses((status=200,body=TaskDeliveryEvidencePage)))]

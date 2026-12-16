@@ -7716,6 +7716,55 @@ paths:
                 $ref: '#/components/schemas/SpaceRepositoryPage'
         '403':
           description: Space unavailable to the registered reader
+  /api/v2/spaces/{registry}/{space}/task-deployments/{tracker}/{task}/{operation}:
+    get:
+      tags:
+      - spaces-v2
+      operationId: forge_task_deployment_evidence
+      parameters:
+      - name: registry
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: space
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: tracker
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: task
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: operation
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskDeploymentEvidence'
+        '403':
+          description: Registered namespace reader required
+        '404':
+          description: ''
+        '503':
+          description: ''
   /api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}:
     get:
       tags:
@@ -13870,6 +13919,32 @@ components:
       oneOf:
       - $ref: '#/components/schemas/DeliveryReadback'
       - $ref: '#/components/schemas/OciDeliveryReadback'
+    TaskDeploymentEvidence:
+      type: object
+      description: A deployment confirmed by the owning runner for the original task operation.
+      required:
+      - task
+      - repository
+      - operation_id
+      - namespace_uid
+      - source_commit
+      - confirmed_at
+      properties:
+        confirmed_at:
+          type: string
+          format: date-time
+        namespace_uid:
+          type: string
+          format: uuid
+        operation_id:
+          type: string
+          format: uuid
+        repository:
+          $ref: '#/components/schemas/RepositoryRef'
+        source_commit:
+          type: string
+        task:
+          $ref: '#/components/schemas/TaskRef'
     TaskExecutionPolicy:
       type: object
       description: Explicit owner-published target binding. Never supplied by the calling agent.

@@ -56,6 +56,11 @@ fn namespace_owner_and_reader_routes_never_grant_human_roles() {
             "/api/v2/spaces/018f3c59-38f6-7c2a-bc55-081eb78cbf17/018f3c59-38f6-7c2a-bc55-081eb78cbf18/task-evidence/018f3c59-38f6-7c2a-bc55-081eb78cbf17/018f3c59-38f6-7c2a-bc55-081eb78cbf18",
             RouteAccess::NamespaceReader,
         ),
+        (
+            "GET",
+            "/api/v2/spaces/018f3c59-38f6-7c2a-bc55-081eb78cbf17/018f3c59-38f6-7c2a-bc55-081eb78cbf18/task-deployments/018f3c59-38f6-7c2a-bc55-081eb78cbf17/018f3c59-38f6-7c2a-bc55-081eb78cbf18/018f3c59-38f6-7c2a-bc55-081eb78cbf19",
+            RouteAccess::NamespaceReader,
+        ),
     ] {
         assert_eq!(route_access(method, path), Some(expected));
         assert!(!allows(Role::Viewer, method, path));
