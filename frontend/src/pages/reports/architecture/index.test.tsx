@@ -30,6 +30,7 @@ it("hides the archived snapshot and its explanation link when scan access is den
   const snapshot: components["schemas"]["Snapshot"] = {
     receipt: { scan_id: scan, content_sha256: "a".repeat(64), published_at: "2026-12-10T00:00:00Z" },
     inputs: [{ repository_id: repository, commit: "b".repeat(40) }],
+    c4_inputs: [{ repository_id: repository, declaration: null }],
   };
   let allowed = true;
   const request = vi.mocked(api);
@@ -107,6 +108,7 @@ it("links saved code declarations to the snapshot SHA and distinguishes missing 
   const overview: components["schemas"]["Snapshot"] = {
     receipt: { scan_id: scan, content_sha256: "a".repeat(64), published_at: "2026-12-10T00:00:00Z" },
     inputs: [report.input],
+    c4_inputs: [{ repository_id: repository, declaration: null }],
   };
   render(
     <QueryClientProvider client={new QueryClient()}>
