@@ -1,4 +1,4 @@
-type CodeElement = {
+export type CodeElement = {
   name: string;
   kind: string;
   line: number;

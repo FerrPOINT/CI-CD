@@ -23,8 +23,10 @@
     "shell:check": "node ../../services-base/base-modules/ui/scripts/check-ui-contract.mjs --repo .. --shell-only --shell frontend/src/widgets/app-shell.tsx --tooling-from package.json"
   },
   "dependencies": {
+    "@dagrejs/dagre": "3.1.5",
     "@pdlc/ui": "file:../../services-base/base-modules/ui",
     "@tanstack/react-query": "^5.74.4",
+    "@xyflow/react": "13.1.0",
     "i18next": "^26.4.0",
     "lucide-react": "^0.487.0",
     "playwright": "^1.62.1",
