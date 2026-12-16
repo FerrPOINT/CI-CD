@@ -2986,7 +2986,9 @@ export interface components {
             truncated: boolean;
         };
         C4Input: {
-            declaration?: Record<string, never> | null;
+            declaration?: {
+                [key: string]: unknown;
+            } | null;
             /** Format: uuid */
             repository_id: string;
         };

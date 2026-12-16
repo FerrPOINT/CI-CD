@@ -37,7 +37,7 @@ pub struct SnapshotReceipt {
 #[derive(Debug, FromRow, Serialize, utoipa::ToSchema)]
 pub struct C4Input {
     pub repository_id: Uuid,
-    #[schema(value_type = Option<Object>)]
+    #[schema(value_type = Option<std::collections::BTreeMap<String, Value>>)]
     pub declaration: Option<Value>,
 }
 

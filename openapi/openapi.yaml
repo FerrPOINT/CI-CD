@@ -8278,6 +8278,9 @@ components:
           type:
           - object
           - 'null'
+          additionalProperties: {}
+          propertyNames:
+            type: string
         repository_id:
           type: string
           format: uuid
