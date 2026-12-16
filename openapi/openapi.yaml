@@ -8269,6 +8269,21 @@ components:
           format: int64
         truncated:
           type: boolean
+    C4Input:
+      type: object
+      required:
+      - repository_id
+      properties:
+        declaration:
+          type:
+          - object
+          - 'null'
+          additionalProperties: {}
+          propertyNames:
+            type: string
+        repository_id:
+          type: string
+          format: uuid
     CanceledPipelineResult:
       type: object
       required:
@@ -13443,7 +13458,12 @@ components:
       required:
       - receipt
       - inputs
+      - c4_inputs
       properties:
+        c4_inputs:
+          type: array
+          items:
+            $ref: '#/components/schemas/C4Input'
         inputs:
           type: array
           items:

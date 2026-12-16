@@ -63,6 +63,10 @@ it("shows Rust links from the selected snapshot independently of rule results", 
               { repository_id: repository, commit },
               { repository_id: secondRepository, commit: "c".repeat(40) },
             ],
+            c4_inputs: [
+              { repository_id: repository, declaration: null },
+              { repository_id: secondRepository, declaration: null },
+            ],
           }}
         />
       </MemoryRouter>

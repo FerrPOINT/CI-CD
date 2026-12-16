@@ -34,6 +34,13 @@ pub struct SnapshotReceipt {
     pub published_at: DateTime<Utc>,
 }
 
+#[derive(Debug, FromRow, Serialize, utoipa::ToSchema)]
+pub struct C4Input {
+    pub repository_id: Uuid,
+    #[schema(value_type = Option<std::collections::BTreeMap<String, Value>>)]
+    pub declaration: Option<Value>,
+}
+
 #[derive(FromRow, Serialize, utoipa::ToSchema)]
 pub struct ConfigurationChoice {
     pub id: Uuid,
@@ -457,4 +464,25 @@ pub async fn snapshot_report(
     .fetch_optional(pool)
     .await?;
     Ok(report.map(|Json(body)| body))
+}
+
+/// Return the compact declarations after the caller has authorized the entire snapshot.
+pub async fn snapshot_c4(
+    pool: &PgPool,
+    project: Uuid,
+    selection: &SnapshotSelection,
+) -> Result<Vec<C4Input>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT (report.value #>> '{input,repository_id}')::uuid AS repository_id,
+                report.value -> 'c4' AS declaration
+         FROM architecture_scans r JOIN architecture_snapshots s ON s.scan_id=r.id
+         CROSS JOIN LATERAL jsonb_array_elements(s.reports) AS report(value)
+         WHERE r.project_id=$1 AND s.scan_id=$2 AND s.content_sha256=$3
+         ORDER BY repository_id",
+    )
+    .bind(project)
+    .bind(selection.receipt.scan_id)
+    .bind(&selection.receipt.content_sha256)
+    .fetch_all(pool)
+    .await
 }

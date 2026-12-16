@@ -2985,6 +2985,13 @@ export interface components {
             size: number;
             truncated: boolean;
         };
+        C4Input: {
+            declaration?: {
+                [key: string]: unknown;
+            } | null;
+            /** Format: uuid */
+            repository_id: string;
+        };
         CanceledPipelineResult: {
             /** Format: uuid */
             canceled: string;
@@ -5051,6 +5058,7 @@ export interface components {
             name: string;
         };
         Snapshot: {
+            c4_inputs: components["schemas"]["C4Input"][];
             inputs: components["schemas"]["ScanInput"][];
             receipt: components["schemas"]["SnapshotReceipt"];
             tracker_project?: null | components["schemas"]["ProjectRef"];
