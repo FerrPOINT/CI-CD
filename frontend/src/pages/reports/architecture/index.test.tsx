@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { expect, it, vi } from "vitest";
 import { ApiError, api } from "@/api/client";
@@ -75,6 +75,68 @@ it("hides the archived snapshot and its explanation link when scan access is den
   expect(await screen.findByRole("link", { name: linkName })).toHaveAttribute("href", expectedHref);
   expect(screen.queryByRole("heading", { name: "Доступ запрещён" })).not.toBeInTheDocument();
   expect(request.mock.calls.map(([path]) => path)).not.toContain(page);
+});
+
+it("clears the snapshot when a repository report is denied before the overview refresh returns", async () => {
+  await i18n.changeLanguage("ru");
+  const project = "11111111-1111-4111-8111-111111111111";
+  const scan = "22222222-2222-4222-8222-222222222222";
+  const repository = "33333333-3333-4333-8333-333333333333";
+  const page = `/projects/${project}/reports/architecture`;
+  const details = `${page}/scans/${scan}/repositories/${repository}`;
+  const forbidden = new ApiError({ kind: "api", status: 403, message: "Repository access denied" });
+  const snapshot: components["schemas"]["Snapshot"] = {
+    receipt: { scan_id: scan, content_sha256: "a".repeat(64), published_at: "2026-12-10T00:00:00Z" },
+    inputs: [{ repository_id: repository, commit: "b".repeat(40) }],
+    c4_inputs: [{ repository_id: repository, declaration: null }],
+  };
+  const report: ScanReport = {
+    schema_version: 1, scanner_version: "0.1.1", input: snapshot.inputs[0],
+    files: [], rust_edges: [], rust_rules: { revision: "rules", results: [] },
+    react_rules: { revision: "rules", results: [] }, typescript: { files: [] },
+  };
+  let allowed = true;
+  let denyOverview: () => void = () => {};
+  const request = vi.mocked(api);
+  request.mockImplementation(async (path) => {
+    if (path === page) {
+      if (allowed) return snapshot;
+      return new Promise<never>((_, reject) => { denyOverview = () => reject(forbidden); });
+    }
+    if (path === details) {
+      if (!allowed) throw forbidden;
+      return report;
+    }
+    if (path === `/catalog/repositories/${repository}`) return { id: repository, public_name: "test/source" };
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  const client = new QueryClient();
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[page]}>
+        <Routes>
+          <Route path="/projects/:projectId/reports/architecture" element={<ArchitecturePage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "test/source" }));
+  expect(await screen.findByRole("heading", { name: "test/source" })).toBeVisible();
+  expect(screen.getByRole("link", { name: "Пояснить результаты" })).toBeVisible();
+
+  allowed = false;
+  await act(async () => { await client.invalidateQueries({ queryKey: ["architecture-report"] }); });
+
+  await waitFor(() => expect(request.mock.calls.filter(([path]) => path === page)).toHaveLength(2));
+  expect(screen.queryByRole("region", { name: "Снимок архитектуры" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Пояснить результаты" })).not.toBeInTheDocument();
+
+  await act(async () => { denyOverview(); });
+  expect(await screen.findByRole("heading", { name: "Доступ запрещён" })).toBeVisible();
+
+  allowed = true;
+  await act(async () => { await client.invalidateQueries({ queryKey: ["architecture-snapshot"] }); });
+  expect(await screen.findByRole("link", { name: "Пояснить результаты" })).toBeVisible();
 });
 
 it("links saved code declarations to the snapshot SHA and distinguishes missing analysis", async () => {
