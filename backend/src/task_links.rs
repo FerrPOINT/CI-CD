@@ -404,7 +404,7 @@ pub struct TaskDeliveryEvidencePage {
     pub total: u64,
 }
 
-/// A deployment confirmed by the owning runner for the original task operation.
+/// The confirmed deployment covering the task on this stand.
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct TaskDeploymentEvidence {
     pub task: TaskRef,
@@ -420,7 +420,79 @@ pub struct TaskDeploymentEvidence {
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct TaskDeploymentEvidencePage {
     pub items: Vec<TaskDeploymentEvidence>,
+    pub uncovered_namespace_uids: Vec<Uuid>,
     pub next_offset: Option<u32>,
+}
+
+#[derive(sqlx::FromRow)]
+struct TaskDeploymentCheck {
+    id: Uuid,
+    repository_id: Uuid,
+    repository_name: String,
+    storage_name: String,
+    source_commit: String,
+    result: serde_json::Value,
+    current_id: Option<Uuid>,
+    current_repository_id: Option<Uuid>,
+    current_commit: Option<String>,
+    current_result: Option<serde_json::Value>,
+    confirmed_at: Option<DateTime<Utc>>,
+}
+
+impl TaskDeploymentCheck {
+    async fn covered_deployment(
+        self,
+        git_root: &std::path::Path,
+        forge_instance_id: Uuid,
+        task: TaskRef,
+    ) -> Result<(Uuid, Option<TaskDeploymentEvidence>), ApiError> {
+        let invalid = || ApiError::service_unavailable("invalid_task_deployment_evidence");
+        let (namespace_uid, namespace) =
+            deployment_namespace(&self.result, self.id, &self.source_commit).ok_or_else(invalid)?;
+        let (Some(operation_id), Some(source_commit), Some(result), Some(confirmed_at)) = (
+            self.current_id,
+            self.current_commit,
+            self.current_result,
+            self.confirmed_at,
+        ) else {
+            return Ok((namespace_uid, None));
+        };
+        if self.current_repository_id != Some(self.repository_id) {
+            return Ok((namespace_uid, None));
+        }
+        let (current_uid, current_namespace) =
+            deployment_namespace(&result, operation_id, &source_commit).ok_or_else(invalid)?;
+        if current_uid != namespace_uid || current_namespace != namespace {
+            return Ok((namespace_uid, None));
+        }
+        if source_commit != self.source_commit
+            && !crate::development_workspaces::machine::branch_contains(
+                git_root,
+                &self.storage_name,
+                &self.source_commit,
+                &source_commit,
+            )
+            .await?
+        {
+            return Ok((namespace_uid, None));
+        }
+        Ok((
+            namespace_uid,
+            Some(TaskDeploymentEvidence {
+                task,
+                repository: RepositoryRef {
+                    forge_instance_id,
+                    repository_id: self.repository_id,
+                },
+                repository_name: self.repository_name,
+                operation_id,
+                namespace_uid,
+                namespace,
+                source_commit,
+                confirmed_at,
+            }),
+        ))
+    }
 }
 
 #[utoipa::path(get,operation_id="forge_task_deployment_evidence",path="/api/v2/spaces/{registry}/{space}/task-deployments/{tracker}/{task}",tag="spaces-v2",params(("registry"=Uuid,Path),("space"=Uuid,Path),("tracker"=Uuid,Path),("task"=Uuid,Path),RegisteredReaderPage),responses((status=200,body=TaskDeploymentEvidencePage),(status=400),(status=403,description="Registered namespace reader required"),(status=503)))]
@@ -444,66 +516,41 @@ pub async fn deployment_evidence(
     })?;
     crate::namespace::confirm_space_owner(registry, space, owner)?;
     let forge_instance_id = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?;
-    let rows = sqlx::query(
-        "WITH observed AS (
-         SELECT o.id,w.repository_id,g.slug||'/'||r.slug AS repository_name,
-                o.request->>'source_commit' AS source_commit,o.result,o.finished_at,
-                CASE
-                    WHEN o.result->'deploymentObservation'->>'phase'='deployed'
-                        AND NOT (o.result ? 'baseOperationObservation')
-                        THEN o.result#>>'{deploymentObservation,namespaceUid}'
-                    WHEN o.result#>>'{baseOperationObservation,deliveryReceipt,receipt,phase}'='complete'
-                        AND NOT (o.result ? 'deploymentObservation')
-                        THEN o.result#>>'{baseOperationObservation,target,namespaceUid}'
-                END AS namespace_uid,
-                COALESCE(o.result#>>'{deploymentObservation,receipt,release}',
-                         (o.result#>>'{baseOperationObservation,target,deploymentUid}') || '/' ||
-                         (o.result#>>'{baseOperationObservation,target,container}')) AS component
-         FROM development_workspace_sessions s
-         JOIN development_workspaces w ON w.id=s.workspace_id
-         JOIN development_workspace_operations o ON o.workspace_id=s.workspace_id
-           AND o.actor_id=s.actor_id AND o.owner_subject=s.owner_subject
-           AND o.created_at>=s.started_at
-           AND (s.ended_at IS NULL OR o.finished_at<=s.ended_at)
-         JOIN repository_catalog r ON r.id=w.repository_id
-         JOIN forge_space_catalog c ON c.group_id=r.group_id
-         JOIN git_groups g ON g.id=r.group_id
-         WHERE s.task_id=$4 AND w.tracker_instance_id=$1
-           AND c.registry_instance_id=$2 AND c.space_id=$3
-           AND o.state='succeeded' AND o.result->>'state'='succeeded'
-           AND o.request->>'action'='check' AND o.request->>'source_commit' IS NOT NULL
-         ), latest AS (
-             SELECT DISTINCT ON (namespace_uid, repository_id, component) * FROM observed
-             WHERE namespace_uid IS NOT NULL AND component IS NOT NULL
-             ORDER BY namespace_uid,repository_id,component,finished_at DESC,id DESC
-         )
-         SELECT * FROM latest ORDER BY finished_at DESC,id DESC LIMIT $5 OFFSET $6",
-    )
-    .bind(tracker).bind(registry).bind(space).bind(task)
-    .bind(limit + 1).bind(i64::from(offset))
-    .fetch_all(&mut *tx).await.map_err(ApiError::internal)?;
+    let rows = sqlx::query_as::<_, TaskDeploymentCheck>(include_str!("task_deployments.sql"))
+        .bind(tracker)
+        .bind(registry)
+        .bind(space)
+        .bind(task)
+        .bind(limit + 1)
+        .bind(i64::from(offset))
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
     tx.commit().await.map_err(ApiError::internal)?;
     let next_offset = (rows.len() > limit as usize)
         .then(|| offset.checked_add(limit as u32))
         .flatten();
-    let items = rows.into_iter().take(limit as usize).map(|row| {
-        let operation_id = row.try_get("id").map_err(ApiError::internal)?;
-        let source_commit: String = row.try_get("source_commit").map_err(ApiError::internal)?;
-        let result = row.try_get("result").map_err(ApiError::internal)?;
-        let (namespace_uid, namespace) = deployment_namespace(&result, operation_id, &source_commit)
-            .ok_or_else(|| ApiError::service_unavailable("invalid_task_deployment_evidence"))?;
-        Ok(TaskDeploymentEvidence {
-            task: TaskRef { tracker_instance_id: tracker, task_id: task },
-            repository: RepositoryRef { forge_instance_id, repository_id: row.try_get("repository_id").map_err(ApiError::internal)? },
-            repository_name: row.try_get("repository_name").map_err(ApiError::internal)?,
-            operation_id,
-            namespace_uid,
-            namespace,
-            source_commit,
-            confirmed_at: row.try_get("finished_at").map_err(ApiError::internal)?,
-        })
-    }).collect::<Result<Vec<_>, ApiError>>()?;
-    Ok(Json(TaskDeploymentEvidencePage { items, next_offset }))
+    let mut items = Vec::new();
+    let mut uncovered = std::collections::BTreeSet::new();
+    for row in rows.into_iter().take(limit as usize) {
+        let task = TaskRef {
+            tracker_instance_id: tracker,
+            task_id: task,
+        };
+        let (namespace_uid, deployment) = row
+            .covered_deployment(&state.git.root, forge_instance_id, task)
+            .await?;
+        if let Some(deployment) = deployment {
+            items.push(deployment);
+        } else {
+            uncovered.insert(namespace_uid);
+        }
+    }
+    Ok(Json(TaskDeploymentEvidencePage {
+        items,
+        uncovered_namespace_uids: uncovered.into_iter().collect(),
+        next_offset,
+    }))
 }
 
 fn deployment_namespace(result: &serde_json::Value, operation: Uuid, commit: &str) -> Option<(Uuid, String)> {
@@ -551,6 +598,65 @@ fn deployment_namespace(result: &serde_json::Value, operation: Uuid, commit: &st
 mod deployment_evidence_tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn replacement_must_still_cover_the_task_commit() {
+        let directory = tempfile::tempdir().unwrap();
+        let repository = directory.path().join("repo.git");
+        std::fs::create_dir(&repository).unwrap();
+        let git = |args: &[&str]| {
+            let result = std::process::Command::new("git")
+                .args(["-c", "user.name=Forge tests", "-c", "user.email=forge@example.invalid"])
+                .args(args)
+                .current_dir(&repository)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{:?}", result.stderr);
+            String::from_utf8(result.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "--bare", "--object-format=sha1"]);
+        let tree = git(&["write-tree"]);
+        let original = git(&["commit-tree", &tree, "-m", "Original task"]);
+        let cumulative = git(&["commit-tree", &tree, "-p", &original, "-m", "Both tasks"]);
+        let unrelated = git(&["commit-tree", &tree, "-m", "Unrelated task"]);
+        let original_id = Uuid::new_v4();
+        let stand = Uuid::new_v4();
+        let repository_id = Uuid::new_v4();
+        let observation = |id, commit: &str| json!({"baseOperationObservation": {
+            "schema": "forge/base-operation-observation/v1", "workspaceOperationId": id,
+            "sourceCommit": commit, "target": {"namespaceUid": stand, "namespace": "integration"},
+            "deliveryReceipt": {"receipt": {
+                "phase": "complete", "component": {"namespaceUid": stand, "namespace": "integration"}
+            }}
+        }});
+        for (replacement, expected) in [(cumulative, true), (unrelated, false)] {
+            let current_id = Uuid::new_v4();
+            let check = TaskDeploymentCheck {
+                id: original_id,
+                repository_id,
+                repository_name: "test/repo".into(),
+                storage_name: "repo".into(),
+                source_commit: original.clone(),
+                result: observation(original_id, &original),
+                current_id: Some(current_id),
+                current_repository_id: Some(repository_id),
+                current_result: Some(observation(current_id, &replacement)),
+                current_commit: Some(replacement.clone()),
+                confirmed_at: Some(Utc::now()),
+            };
+            let (namespace_uid, covered) = check
+                .covered_deployment(
+                    directory.path(),
+                    Uuid::new_v4(),
+                    TaskRef { tracker_instance_id: Uuid::new_v4(), task_id: Uuid::new_v4() },
+                )
+                .await
+                .unwrap();
+            assert_eq!(namespace_uid, stand);
+            assert_eq!(covered.map(|evidence| (evidence.operation_id, evidence.source_commit)),
+                       expected.then_some((current_id, replacement)));
+        }
+    }
 
     #[test]
     fn base_evidence_needs_the_original_operation_and_commit() {

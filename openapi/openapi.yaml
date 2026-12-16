@@ -13934,7 +13934,7 @@ components:
       - $ref: '#/components/schemas/OciDeliveryReadback'
     TaskDeploymentEvidence:
       type: object
-      description: A deployment confirmed by the owning runner for the original task operation.
+      description: The confirmed deployment covering the task on this stand.
       required:
       - task
       - repository
@@ -13968,6 +13968,7 @@ components:
       type: object
       required:
       - items
+      - uncovered_namespace_uids
       properties:
         items:
           type: array
@@ -13979,6 +13980,11 @@ components:
           - 'null'
           format: int32
           minimum: 0
+        uncovered_namespace_uids:
+          type: array
+          items:
+            type: string
+            format: uuid
     TaskExecutionPolicy:
       type: object
       description: Explicit owner-published target binding. Never supplied by the calling agent.

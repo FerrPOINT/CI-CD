@@ -5236,7 +5236,7 @@ export interface components {
             leaseId: string;
         };
         TaskDeliveryReadback: components["schemas"]["DeliveryReadback"] | components["schemas"]["OciDeliveryReadback"];
-        /** @description A deployment confirmed by the owning runner for the original task operation. */
+        /** @description The confirmed deployment covering the task on this stand. */
         TaskDeploymentEvidence: {
             /** Format: date-time */
             confirmed_at: string;
@@ -5254,6 +5254,7 @@ export interface components {
             items: components["schemas"]["TaskDeploymentEvidence"][];
             /** Format: int32 */
             next_offset?: number | null;
+            uncovered_namespace_uids: string[];
         };
         /** @description Explicit owner-published target binding. Never supplied by the calling agent. */
         TaskExecutionPolicy: {
