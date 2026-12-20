@@ -268,7 +268,10 @@ Typed jobs `image_publish` и `helm_deploy` исполняют закреплё�
 Другие рецепты этот параметр не принимают. Настоящий publication pipeline
 должен успешно завершиться для того же проекта и commit; Forge проверяет его
 immutable plan/config hashes, typed publication job и исходный image descriptor.
-Квитанция содержит `sourcePipelineId`.
+Квитанция содержит `sourcePipelineId`. Для ручной и машинной сессии
+успешная операция delivery Check сохраняет проверенное `deploymentObservation`.
+Если исходная квитанция не подтверждена, операция остаётся в состоянии
+`unknown` до сверки своего исходного выполнения.
 
 Владелец каталога может объявить delivery Check с `requiresRuntime: false` и
 `helm_deploy.environment_id` другого окружения того же Forge-проекта. Source-only
