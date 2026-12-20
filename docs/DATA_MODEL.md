@@ -792,12 +792,12 @@ External claim выполняется в транзакции `SERIALIZABLE`: п
 **DB notifications:** channel `runner_work_available` является ускорителем, не источником истины. После любого wakeup runner всё равно повторяет durable claim через `job_queue` + `SKIP LOCKED`; потерянный `NOTIFY` приводит только к ожиданию следующего poll timeout, а не к потере работы.
 
 **Проектный допуск внешнего раннера.** `external_runner_dispatch_grants` хранит
-одну запись на `runner_id`, ссылку на проект и три вида разрешения. Поле
+одну запись на пару `runner_id, project_id` и три вида разрешения. Поле
 `allow_commands` включает обычные команды, `publish_repositories` содержит
 точные OCI-репозитории, `helm_environments` содержит UUID целевых сред. Выдача и
 диагностика очереди используют общий `forge_external_runner_allows_job` и связь
 с `pipelines.project_id`. Выдача держит `FOR SHARE` на записи допуска до commit.
-Удаление допуска сохраняет регистрацию и историю в `job_leases`.
+Удаление допуска сохраняет регистрацию, допуски остальных проектов и историю в `job_leases`.
 
 ## 5.2 job_leases
 

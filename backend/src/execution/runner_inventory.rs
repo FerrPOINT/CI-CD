@@ -108,10 +108,11 @@ pub(crate) async fn clear_dispatch_grant(
     pool: &PgPool,
     actor: Uuid,
     runner: Uuid,
+    project: Uuid,
 ) -> Result<(), InventoryError> {
     let mut tx = pool.begin().await?;
     lock_runner(&mut tx, runner).await?;
-    if runner_inventory::revoke_dispatch_grant(&mut tx, runner).await? {
+    if runner_inventory::revoke_dispatch_grant(&mut tx, runner, project).await? {
         record_change(&mut tx, "runner.dispatch_grant_revoked", runner, actor).await?;
     }
     tx.commit().await?;

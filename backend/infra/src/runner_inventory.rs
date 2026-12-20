@@ -30,12 +30,14 @@ pub struct DispatchGrant {
 pub async fn dispatch_grant(
     db: &PgPool,
     runner: Uuid,
+    project: Uuid,
 ) -> Result<Option<DispatchGrant>, sqlx::Error> {
     sqlx::query_as(
         "SELECT project_id, allow_commands, publish_repositories, helm_environments
-         FROM external_runner_dispatch_grants WHERE runner_id = $1",
+         FROM external_runner_dispatch_grants WHERE runner_id = $1 AND project_id = $2",
     )
     .bind(runner)
+    .bind(project)
     .fetch_optional(db)
     .await
 }
@@ -49,14 +51,13 @@ pub async fn save_dispatch_grant(
         "INSERT INTO external_runner_dispatch_grants AS current
             (runner_id, project_id, allow_commands, publish_repositories, helm_environments)
          VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (runner_id) DO UPDATE SET
-            project_id = excluded.project_id,
+         ON CONFLICT (runner_id, project_id) DO UPDATE SET
             allow_commands = excluded.allow_commands,
             publish_repositories = excluded.publish_repositories,
             helm_environments = excluded.helm_environments
-         WHERE (current.project_id, current.allow_commands, current.publish_repositories,
+         WHERE (current.allow_commands, current.publish_repositories,
                 current.helm_environments) IS DISTINCT FROM
-               (excluded.project_id, excluded.allow_commands, excluded.publish_repositories,
+               (excluded.allow_commands, excluded.publish_repositories,
                 excluded.helm_environments)",
     )
     .bind(runner)
@@ -72,11 +73,15 @@ pub async fn save_dispatch_grant(
 pub async fn revoke_dispatch_grant(
     db: &mut PgConnection,
     runner: Uuid,
+    project: Uuid,
 ) -> Result<bool, sqlx::Error> {
-    let removed = sqlx::query("DELETE FROM external_runner_dispatch_grants WHERE runner_id = $1")
-        .bind(runner)
-        .execute(db)
-        .await?;
+    let removed = sqlx::query(
+        "DELETE FROM external_runner_dispatch_grants WHERE runner_id = $1 AND project_id = $2",
+    )
+    .bind(runner)
+    .bind(project)
+    .execute(db)
+    .await?;
     Ok(removed.rows_affected() != 0)
 }
 

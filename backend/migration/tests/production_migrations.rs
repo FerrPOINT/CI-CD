@@ -50,6 +50,71 @@ fn original_columns(mut observed: Value, original: &Value) -> Value {
 
 #[tokio::test]
 #[ignore = "requires explicit disposable CICD_TEST_DATABASE_URL"]
+async fn production_runner_grant_migration_preserves_existing_project() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let catalog = catalog::load(&root.join("migrations")).await.unwrap();
+    let url =
+        std::env::var("CICD_TEST_DATABASE_URL").expect("explicit disposable PostgreSQL required");
+    let options = PgConnectOptions::from_str(&url).unwrap();
+    assert!(
+        options
+            .get_database()
+            .is_some_and(|name| name.starts_with("forge_test_"))
+    );
+    let admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    let schema = format!("runner_grants_{}", Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(options.options([("search_path", schema.as_str())]))
+        .await
+        .unwrap();
+    subset(&catalog, 132).run(&pool).await.unwrap();
+    let runner = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    let sibling = Uuid::new_v4();
+    sqlx::query("INSERT INTO runners(id,name) VALUES($1,'retained runner')")
+        .bind(runner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (id, name) in [
+        (project, "retained project"),
+        (sibling, "additional project"),
+    ] {
+        sqlx::query("INSERT INTO projects(id,name,repository_url) VALUES($1,$2,'https://example.test/source.git')")
+            .bind(id).bind(name).execute(&pool).await.unwrap();
+    }
+    let before: Value = sqlx::query_scalar(
+        "INSERT INTO external_runner_dispatch_grants(runner_id,project_id,allow_commands,publish_repositories)
+         VALUES($1,$2,true,ARRAY['registry.test/retained/control']) RETURNING to_jsonb(external_runner_dispatch_grants.*)",
+    ).bind(runner).bind(project).fetch_one(&pool).await.unwrap();
+    let history = snapshot(&pool, 132).await;
+    catalog.run(&pool).await.unwrap();
+    assert_eq!(snapshot(&pool, 132).await, history);
+    sqlx::query("INSERT INTO external_runner_dispatch_grants(runner_id,project_id,allow_commands) VALUES($1,$2,true)")
+        .bind(runner).bind(sibling).execute(&pool).await.unwrap();
+    let after: Value = sqlx::query_scalar(
+        "SELECT to_jsonb(g) FROM external_runner_dispatch_grants g WHERE runner_id=$1 AND project_id=$2",
+    ).bind(runner).bind(project).fetch_one(&pool).await.unwrap();
+    assert_eq!(after, before);
+    pool.close().await;
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit disposable CICD_TEST_DATABASE_URL"]
 async fn production_prefix_preserves_populated_rows_and_checksums() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let catalog = catalog::load(&root.join("migrations"))
