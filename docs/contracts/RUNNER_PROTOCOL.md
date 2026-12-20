@@ -51,10 +51,31 @@
 
 Успешный `201` возвращает `{protocolVersion, runnerId, credential, credentialExpiresAt, heartbeatIntervalSeconds, pollWaitMaxSeconds}`. `credential` показывается ровно один раз. Current MVP сверяет `registrationToken` с `CICD_RUNNER_REGISTRATION_TOKEN`, нормализует optional `tags`, принимает optional object `capabilities`, валидирует optional `capabilities.executorKinds` и хранит credential hash + hint; одноразовые/scoped registration tokens, protected tags и registration-token audit остаются target.
 
-В установке с `CICD_EXTERNAL_RUNNER_PROJECT_ID` Forge выдаёт внешнему runner
-только задания указанного проекта конфигурации Forge. Ограничение участвует
-в атомарном выборе задания до выдачи lease и действует поверх tags и
-проверок возможностей runner.
+Внешний раннер получает задания одного проекта по допуску, назначенному
+администратором Forge для `runnerId`. Регистрация и heartbeat сообщают теги и
+возможности. Сервер сверяет их с назначенным проектом, видом задания и точной
+целью в сохранённом плане. Пустой допуск возвращает `204` на опросе работы.
+Встроенный исполнитель и выделенный сканер используют свои существующие маршруты.
+
+Администратор читает, назначает и отзывает допуск через
+`GET|PUT|DELETE /api/v1/runners/{runner_id}/dispatch-grant`.
+`PUT` заменяет допуск целиком. `allow_commands` разрешает обычные команды,
+`publish_repositories` перечисляет полные OCI-репозитории, `helm_environments`
+перечисляет UUID сред того же проекта. Нужно хотя бы одно разрешение. Пример
+допуска после регистрации:
+
+```json
+{
+  "project_id": "a728eb99-24bb-4a80-9c19-20dde5246f5f",
+  "allow_commands": true,
+  "publish_repositories": ["registry.example/pdlc/tracker-docs"],
+  "helm_environments": []
+}
+```
+
+`DELETE` отзывает выдачу новых заданий с ответом `204`. Раннер сохраняет своё
+удостоверение, права на операции уже выданного lease и чтение квитанции по его ID.
+`GET` возвращает `404`, когда допуска нет. См. [порядок перехода](../adr/0052-external-runner-dispatch-grants.md).
 
 `pollWaitMaxSeconds` равен `30`: runner может запросить long-poll wait от `0` до `30` секунд, а `0` сохраняет immediate-poll совместимость.
 

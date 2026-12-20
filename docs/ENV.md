@@ -81,7 +81,7 @@ version/journals128KiB, health/acceptance64KiB. Origin принадлежит о
 | `CICD_RUNNER_SHARED_SOURCES_VOLUME` | пусто | Опциональный Docker volume, доступный job только для чтения в `/runner-sources`; writable checkout и кэши в него не попадают |
 | `CICD_RUNNER_KEEP_WORKSPACE` | `false` | Сохраняет exact `forge-runner-<job-id>` workspace после terminal job только для краткой отладки; stand default удаляет workspace, сохраняя managed logs и declared artifacts. truthy: `true`, `1`, `yes`, `on` |
 | `CICD_RUNNER_QUEUE_TIMEOUT_SECONDS` | `86400` | Safety timeout для dispatch-eligible `queued` job без совместимого execution path; `0` отключает. Таймаут срабатывает только если нет embedded path для untagged work и нет online protocol runner-а с подходящими tags/current `shell` capability |
-| `CICD_RUNNER_REGISTRATION_TOKEN` | — | Bootstrap token для `POST /api/v1/runner/register`; пусто отключает регистрацию внешних runner-ов |
+| `CICD_RUNNER_REGISTRATION_TOKEN` | — | Bootstrap token для `POST /api/v1/runner/register`. Выдачу заданий открывает [проектный допуск](contracts/RUNNER_PROTOCOL.md), назначенный администратором. Пустое значение отключает регистрацию. |
 | `CICD_RUNNER_CREDENTIAL` | — | Bearer credential уже зарегистрированного `forge-runner`; если пусто, runner регистрируется через `CICD_RUNNER_REGISTRATION_TOKEN` |
 | `CICD_RUNNER_NAME` | `forge-runner` | Имя внешнего runner process |
 | `CICD_RUNNER_TAGS` | `linux,host` | Теги внешнего runner process, через запятую |

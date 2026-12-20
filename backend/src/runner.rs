@@ -1011,6 +1011,8 @@ pub async fn reconcile_queue_timeouts_with_config(
                AND NOT EXISTS ( \
                  SELECT 1 \
                  FROM runners r \
+                 JOIN external_runner_dispatch_grants g ON g.runner_id = r.id AND g.project_id = p.project_id \
+                 JOIN pipeline_plans plan ON plan.pipeline_id = p.id \
                  WHERE r.disabled_at IS NULL \
                    AND r.status = 'online' \
                    AND NOT r.draining \
@@ -1019,23 +1021,22 @@ pub async fn reconcile_queue_timeouts_with_config(
                    AND (p.variables IS NULL OR p.variables IN ('null'::jsonb, '{}'::jsonb) OR \
                         r.capabilities->'pipelineVariables' = 'true'::jsonb) \
                    AND q.required_tags <@ r.tags \
-                   AND NOT EXISTS (SELECT 1 FROM pipeline_plans pp \
-                     WHERE pp.pipeline_id=p.id AND pp.config_source='architecture_scan') \
+                   AND plan.config_source <> 'architecture_scan' \
+                   AND forge_external_runner_allows_job(g, j.command, j.name, plan.plan->'jobs') \
                    AND (j.command <> 'forge:image-publish' OR ( \
                         r.capabilities->'jobKinds' @> '[\"image-publish-v1\"]'::jsonb AND \
                         r.capabilities->'executorKinds' @> '[\"kubernetes\"]'::jsonb AND \
                         jsonb_typeof(r.capabilities->'imagePublishRegistryPrefix') = 'string' AND \
-                        EXISTS(SELECT 1 FROM pipeline_plans pp, jsonb_array_elements(pp.plan->'jobs') entry \
-                            WHERE pp.pipeline_id=p.id AND entry->>'key'=j.name AND \
+                        EXISTS(SELECT 1 FROM jsonb_array_elements(plan.plan->'jobs') entry \
+                            WHERE entry->>'key'=j.name AND \
                             starts_with(entry->'image_publish'->>'repository', \
                                         (r.capabilities->>'imagePublishRegistryPrefix') || '/')))) \
                    AND (j.command <> 'forge:helm-deploy' OR ( \
                         r.capabilities->'jobKinds' @> '[\"helm-deploy-v1\"]'::jsonb AND \
                         r.capabilities->'executorKinds' @> '[\"kubernetes\"]'::jsonb AND \
-                        EXISTS(SELECT 1 FROM pipeline_plans pp, jsonb_array_elements(pp.plan->'jobs') entry \
-                            WHERE pp.pipeline_id=p.id AND entry->>'key'=j.name AND \
+                        EXISTS(SELECT 1 FROM jsonb_array_elements(plan.plan->'jobs') entry \
+                            WHERE entry->>'key'=j.name AND \
                             r.capabilities->'helmTargets' ? (entry->'helm_deploy'->>'environment_id')))) \
-                   AND j.command <> 'forge:image-build' \
                    AND ( \
                      NOT (r.capabilities ? 'executorKinds') \
                      OR EXISTS ( \

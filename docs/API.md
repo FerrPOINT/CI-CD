@@ -1671,6 +1671,7 @@ GET списков раннеров, секретов, артефактов, о�
 | GET | `/runners` | Список зарегистрированных runner-ов |
 | POST | `/runners` | Ручная инвентарная запись (`name`, `tags[]`); начальный статус offline, heartbeat отсутствует |
 | DELETE | `/runners/{runner_id}` | Удалить runner |
+| GET, PUT, DELETE | `/runners/{runner_id}/dispatch-grant` | Прочитать, назначить или отозвать проектный допуск раннера. Требуется администратор Forge. |
 
 ### Project Secrets
 

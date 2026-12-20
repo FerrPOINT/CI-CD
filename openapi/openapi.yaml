@@ -6631,6 +6631,71 @@ paths:
           description: ''
         '404':
           description: ''
+  /api/v1/runners/{runner_id}/dispatch-grant:
+    get:
+      tags:
+      - runners
+      operationId: get_dispatch_grant
+      parameters:
+      - name: runner_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DispatchGrant'
+        '404':
+          description: ''
+    put:
+      tags:
+      - runners
+      operationId: put_dispatch_grant
+      parameters:
+      - name: runner_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DispatchGrant'
+        required: true
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DispatchGrant'
+        '400':
+          description: ''
+        '404':
+          description: ''
+    delete:
+      tags:
+      - runners
+      operationId: revoke_dispatch_grant
+      parameters:
+      - name: runner_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: ''
+        '404':
+          description: ''
   /api/v1/schedules/{schedule_id}:
     delete:
       tags:
@@ -9793,6 +9858,26 @@ components:
       enum:
       - old
       - new
+    DispatchGrant:
+      type: object
+      required:
+      - project_id
+      properties:
+        allow_commands:
+          type: boolean
+        helm_environments:
+          type: array
+          items:
+            type: string
+            format: uuid
+        project_id:
+          type: string
+          format: uuid
+        publish_repositories:
+          type: array
+          items:
+            type: string
+      additionalProperties: false
     Environment:
       type: object
       required:
