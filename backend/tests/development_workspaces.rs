@@ -155,11 +155,11 @@ async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_ne
     let commit="a".repeat(40);
     let publication=Uuid::new_v4();
     let mut unresolved = Vec::new();
-    for (machine,neighbor,separate_target) in [(false,true,false),(true,false,false),(true,false,true),(true,true,false),(true,true,true)] {
+    for (machine,neighbor,separate_target) in [(false,false,false),(true,false,false),(false,false,true),(true,false,true),(false,true,false),(true,true,true)] {
         // Both missing-receipt cases must retain unknown custody. Give the
         // independent case its existing fixture workspace instead of trying to
         // start a second unresolved operation in the first workspace.
-        let workspace = if machine && neighbor && separate_target { f.other_workspace } else { f.workspace };
+        let workspace = if neighbor && separate_target { f.other_workspace } else { f.workspace };
         let environment = if separate_target {
             let id = Uuid::new_v4();
             sqlx::query("INSERT INTO environments(id,project_id,name) VALUES($1,$2,$3)")
@@ -216,15 +216,14 @@ async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_ne
         let (status,public)=http(&app,"GET",&path,Some(READER),json!(null)).await;
         assert_eq!(status,StatusCode::OK,"{public}");
         assert_eq!(public["request"],request);
-        if machine && neighbor {
+        if neighbor {
             assert_eq!(result.state,"unknown");
             assert_eq!(public["result"]["requiresReconciliation"],true);
             assert!(public["result"]["deploymentObservation"].is_null());
             unresolved.push((workspace,operation,public));
         } else {
             assert_eq!(result.state,"succeeded","{:?}",result.result);
-            if machine { assert_eq!(public["result"]["deploymentObservation"],observed); }
-            else { assert!(public["result"]["deploymentObservation"].is_null()); }
+            assert_eq!(public["result"]["deploymentObservation"],observed);
             assert_eq!(http(&app,"GET",&path,Some(READER),json!(null)).await.1,public);
         }
     }
