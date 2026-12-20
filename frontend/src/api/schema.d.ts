@@ -2415,6 +2415,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runners/{runner_id}/dispatch-grant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_dispatch_grant"];
+        put: operations["put_dispatch_grant"];
+        post?: never;
+        delete: operations["revoke_dispatch_grant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/schedules/{schedule_id}": {
         parameters: {
             query?: never;
@@ -2735,6 +2751,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/spaces/{registry}/{space}/task-deployments/{tracker}/{task}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["forge_task_deployment_evidence"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}": {
         parameters: {
             query?: never;
@@ -2984,6 +3016,13 @@ export interface components {
             /** Format: int64 */
             size: number;
             truncated: boolean;
+        };
+        C4Input: {
+            declaration?: {
+                [key: string]: unknown;
+            } | null;
+            /** Format: uuid */
+            repository_id: string;
         };
         CanceledPipelineResult: {
             /** Format: uuid */
@@ -3588,6 +3627,13 @@ export interface components {
         };
         /** @enum {string} */
         DiffSide: "old" | "new";
+        DispatchGrant: {
+            allow_commands?: boolean;
+            helm_environments?: string[];
+            /** Format: uuid */
+            project_id: string;
+            publish_repositories?: string[];
+        };
         Environment: {
             /** Format: date-time */
             created_at: string;
@@ -5051,6 +5097,7 @@ export interface components {
             name: string;
         };
         Snapshot: {
+            c4_inputs: components["schemas"]["C4Input"][];
             inputs: components["schemas"]["ScanInput"][];
             receipt: components["schemas"]["SnapshotReceipt"];
             tracker_project?: null | components["schemas"]["ProjectRef"];
@@ -5220,6 +5267,26 @@ export interface components {
             leaseId: string;
         };
         TaskDeliveryReadback: components["schemas"]["DeliveryReadback"] | components["schemas"]["OciDeliveryReadback"];
+        /** @description The confirmed deployment covering the task on this stand. */
+        TaskDeploymentEvidence: {
+            /** Format: date-time */
+            confirmed_at: string;
+            namespace: string;
+            /** Format: uuid */
+            namespace_uid: string;
+            /** Format: uuid */
+            operation_id: string;
+            repository: components["schemas"]["RepositoryRef"];
+            repository_name: string;
+            source_commit: string;
+            task: components["schemas"]["TaskRef"];
+        };
+        TaskDeploymentEvidencePage: {
+            items: components["schemas"]["TaskDeploymentEvidence"][];
+            /** Format: int32 */
+            next_offset?: number | null;
+            uncovered_namespace_uids: string[];
+        };
         /** @description Explicit owner-published target binding. Never supplied by the calling agent. */
         TaskExecutionPolicy: {
             environment: string;
@@ -12037,6 +12104,95 @@ export interface operations {
             };
         };
     };
+    get_dispatch_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                runner_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DispatchGrant"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    put_dispatch_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                runner_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DispatchGrant"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DispatchGrant"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    revoke_dispatch_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                runner_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     delete_schedule: {
         parameters: {
             query?: never;
@@ -12798,6 +12954,52 @@ export interface operations {
             };
             /** @description Space unavailable to the registered reader */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    forge_task_deployment_evidence: {
+        parameters: {
+            query?: {
+                offset?: number | null;
+                limit?: number | null;
+            };
+            header?: never;
+            path: {
+                registry: string;
+                space: string;
+                tracker: string;
+                task: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskDeploymentEvidencePage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Registered namespace reader required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

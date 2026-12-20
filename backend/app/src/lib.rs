@@ -353,6 +353,12 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
         access: RouteAccess::NamespaceReader,
         human_access: HumanAccess::Technical,
     },
+    RoutePolicy {
+        methods: GET,
+        path: "/api/v2/spaces/{registry}/{space}/task-deployments/{tracker}/{task}",
+        access: RouteAccess::NamespaceReader,
+        human_access: HumanAccess::Technical,
+    },
     work(
         GET,
         "/api/v1/catalog/available-repositories",
@@ -673,6 +679,24 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     ),
     administration(GET, "/api/v1/runners", Action::Read, Role::Maintainer),
     administration(POST, "/api/v1/runners", Action::Admin, Role::Admin),
+    administration(
+        GET,
+        "/api/v1/runners/{runner_id}/dispatch-grant",
+        Action::Read,
+        Role::Admin,
+    ),
+    administration(
+        PUT,
+        "/api/v1/runners/{runner_id}/dispatch-grant",
+        Action::Admin,
+        Role::Admin,
+    ),
+    administration(
+        DELETE,
+        "/api/v1/runners/{runner_id}/dispatch-grant",
+        Action::Admin,
+        Role::Admin,
+    ),
     administration(
         DELETE,
         "/api/v1/runners/{runner_id}",
@@ -1331,6 +1355,17 @@ mod tests {
         assert!(allows(Role::Developer, "POST", "/api/v1/projects"));
         assert!(!allows(Role::Developer, "POST", "/api/v1/users"));
         assert!(!allows(Role::Developer, "DELETE", "/api/v1/runners/{id}"));
+    }
+
+    #[test]
+    fn runner_dispatch_grants_are_administrative() {
+        let path = "/api/v1/runners/1f8627ef-77eb-4c03-8133-e23870d6f056/dispatch-grant";
+        for method in ["GET", "PUT", "DELETE"] {
+            assert!(allows(Role::Admin, method, path));
+            assert!(!allows(Role::Maintainer, method, path));
+            assert!(human_allows(true, method, path));
+            assert!(!human_allows(false, method, path));
+        }
     }
 
     #[test]

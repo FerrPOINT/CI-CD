@@ -1,6 +1,8 @@
 //! The real router, owner-reader HTTP client, migrated PG and native clone/push.
 #[path = "support/pull_fixture.rs"]
 mod pull_fixture;
+#[path = "support/runner_dispatch_grant.rs"]
+mod runner_dispatch_grant;
 
 use axum::{
     Json, Router,
@@ -663,6 +665,7 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     let runner_token = "cicd_runner_owned_fixture";
     sqlx::query("INSERT INTO runners(id,name,status,credential_hash,credential_expires_at,capabilities,last_seen_at) VALUES($1,'owned-protocol','online',$2,now()+interval '1 hour',$3,now())").bind(runner).bind(cicd_app::auth::hash_token(runner_token)).bind(json!({"executorKinds":["shell"]})).execute(&pool).await.unwrap();
     let poll_url = format!("{origin}/api/v1/runner/work:poll");
+    runner_dispatch_grant::grant(&pool, runner, project, true, &[], &[]).await;
     let poll = json!({"protocolVersion":1,"capacity":{"freeSlots":1},"waitSeconds":0,"tags":[]});
     owner.write().unwrap().applications.clear();
     assert_eq!(

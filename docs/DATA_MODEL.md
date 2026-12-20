@@ -791,6 +791,14 @@ External claim выполняется в транзакции `SERIALIZABLE`: п
 
 **DB notifications:** channel `runner_work_available` является ускорителем, не источником истины. После любого wakeup runner всё равно повторяет durable claim через `job_queue` + `SKIP LOCKED`; потерянный `NOTIFY` приводит только к ожиданию следующего poll timeout, а не к потере работы.
 
+**Проектный допуск внешнего раннера.** `external_runner_dispatch_grants` хранит
+одну запись на `runner_id`, ссылку на проект и три вида разрешения. Поле
+`allow_commands` включает обычные команды, `publish_repositories` содержит
+точные OCI-репозитории, `helm_environments` содержит UUID целевых сред. Выдача и
+диагностика очереди используют общий `forge_external_runner_allows_job` и связь
+с `pipelines.project_id`. Выдача держит `FOR SHARE` на записи допуска до commit.
+Удаление допуска сохраняет регистрацию и историю в `job_leases`.
+
 ## 5.2 job_leases
 
 Durable ledger владения execution attempt. Текущий MVP использует таблицу для embedded runner и external runner protocol: claim одним SQL statement переводит compatible `job_queue` row в `leased`, `jobs` и `execution_attempts` в `running`, создаёт active lease и фиксирует generation/expiry. Embedded runner закрывает lease при terminal result/cancel, reconciler закрывает expired/missing owner, а external protocol дополнительно хранит hash lease token, ack deadline, ack/renew state и protocol version, плюс проверяет current `shell` executor compatibility перед claim. Unacknowledged external lease после `ack_deadline` закрывается как `expired` delivery, а текущая queue row/attempt возвращается в `queued` для следующей generation. `forge-runner` уже работает как отдельный shell process поверх этой модели, получает declared secrets, держит active-lease heartbeat и загружает declared artifact files через lease-scoped endpoint; stale-runner reconciliation не переводит runner в `offline`, пока за ним есть unexpired active lease. Production chunked artifact sessions, protected tag/pool policy, advanced capability matching, sandbox и расширенная restart/race lost-runner suite остаются target.

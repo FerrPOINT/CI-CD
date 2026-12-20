@@ -18,6 +18,9 @@ mod pipeline_reports;
 #[path = "support/pipeline_recipe_fixture.rs"]
 mod pipeline_recipe_fixture;
 
+#[path = "support/runner_dispatch_grant.rs"]
+mod runner_dispatch_grant;
+
 use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Request, StatusCode},
@@ -1708,6 +1711,21 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
         .await
         .expect("insert project");
     let webhook_id = Uuid::new_v4();
+    let grant_path = format!("/api/v1/runners/{runner_id}/dispatch-grant");
+    let response = authenticated_app(pool.clone())
+        .await
+        .oneshot(
+            Request::put(&grant_path)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"project_id":project_id,"allow_commands":true}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response_json(response).await["project_id"], project_id.to_string());
     sqlx::query(
         "INSERT INTO webhooks (id, project_id, url, events)
          VALUES ($1, $2, 'https://example.invalid/runner-complete', ARRAY['pipeline.success'])",
@@ -1969,6 +1987,17 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
     );
     let lease_id = Uuid::parse_str(offer["leaseId"].as_str().unwrap()).unwrap();
     let lease_token = offer["leaseToken"].as_str().unwrap().to_owned();
+    let admin = authenticated_app(pool.clone()).await;
+    let response = admin.clone()
+        .oneshot(Request::delete(&grant_path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let response = admin
+        .oneshot(Request::get(&grant_path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let runner_artifact_body = b"runner artifact bytes".to_vec();
     let checkout_request = |repo: &str, service: &str, fence: &str| {
         Request::get(format!("/git/{repo}.git/info/refs?service={service}"))
@@ -2794,6 +2823,7 @@ async fn external_runner_long_poll_wakes_when_work_is_enqueued() {
         .execute(&pool)
         .await
         .expect("insert project");
+    runner_dispatch_grant::grant(&pool, runner_id, project_id, true, &[], &[]).await;
     sqlx::query(
         "INSERT INTO pipelines (id, project_id, git_ref, status) VALUES ($1, $2, 'main', 'queued')",
     )
@@ -2821,6 +2851,7 @@ async fn external_runner_long_poll_wakes_when_work_is_enqueued() {
     .execute(&pool)
     .await
     .expect("insert initially manual job");
+    seed_current_execution_plan(&pool, pipeline_id, "compile").await;
     sqlx::query(
         "INSERT INTO execution_attempts (id, job_id, attempt_no, status, trigger) \
          VALUES ($1, $2, 1, 'queued', 'initial')",
@@ -2940,6 +2971,7 @@ async fn external_runner_long_poll_wakes_from_postgres_notify() {
         .execute(&pool)
         .await
         .expect("insert project");
+    runner_dispatch_grant::grant(&pool, runner_id, project_id, true, &[], &[]).await;
     sqlx::query(
         "INSERT INTO pipelines (id, project_id, git_ref, status) VALUES ($1, $2, 'main', 'queued')",
     )
@@ -2967,6 +2999,7 @@ async fn external_runner_long_poll_wakes_from_postgres_notify() {
     .execute(&pool)
     .await
     .expect("insert initially manual job");
+    seed_current_execution_plan(&pool, pipeline_id, "compile").await;
     sqlx::query(
         "INSERT INTO execution_attempts (id, job_id, attempt_no, status, trigger) \
          VALUES ($1, $2, 1, 'queued', 'initial')",
@@ -6263,6 +6296,7 @@ async fn unacknowledged_external_lease_is_requeued_after_ack_deadline() {
     assert_eq!(lease_status, "expired");
     assert_eq!(lease_terminal_status.as_deref(), Some("failed"));
 
+    runner_dispatch_grant::grant(&pool, runner_id, project_id, true, &[], &[]).await;
     let app = authenticated_app(pool.clone()).await;
     let response = app
         .oneshot(
@@ -6682,6 +6716,8 @@ async fn queue_timeout_keeps_old_work_when_compatible_protocol_runner_exists() {
     .execute(&pool)
     .await
     .expect("insert compatible runner");
+    runner_dispatch_grant::grant(&pool, runner_id, project_id, true, &[], &[]).await;
+    seed_current_execution_plan(&pool, pipeline_id, "compile").await;
 
     let timed_out = cicd::runner::reconcile_queue_timeouts_with_config(&pool, Some(60), false)
         .await
@@ -9011,7 +9047,10 @@ async fn project_dispatch_limit_defers_work_beyond_cap() {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
-        credentials.push(credential);
+        credentials.push((
+            registered["runnerId"].as_str().unwrap().parse::<Uuid>().unwrap(),
+            credential,
+        ));
     }
 
     // Project with a concurrency cap of 1.
@@ -9024,6 +9063,9 @@ async fn project_dispatch_limit_defers_work_beyond_cap() {
     .execute(&pool)
     .await
     .expect("insert capped project");
+    for (runner_id, _) in &credentials {
+        runner_dispatch_grant::grant(&pool, *runner_id, project_id, true, &[], &[]).await;
+    }
     sqlx::query(
         "INSERT INTO pipelines (id, project_id, git_ref, status, created_at) \
          VALUES ($1, $2, 'main', 'queued', now())",
@@ -9033,6 +9075,7 @@ async fn project_dispatch_limit_defers_work_beyond_cap() {
     .execute(&pool)
     .await
     .expect("insert pipeline");
+    seed_current_execution_plan(&pool, pipeline_id, "job-0").await;
     sqlx::query(
         "INSERT INTO stages (id, pipeline_id, name, position, status) \
          VALUES ($1, $2, 'build', 0, 'running')",
@@ -9111,7 +9154,7 @@ async fn project_dispatch_limit_defers_work_beyond_cap() {
         pool.acquire().await.unwrap(),
         pool.acquire().await.unwrap(),
     ];
-    let single = poll(app.clone(), credentials[0].clone()).await;
+    let single = poll(app.clone(), credentials[0].1.clone()).await;
     drop(held_connections);
     let single_status = single.status();
     let single = response_json(single).await;
@@ -9137,10 +9180,10 @@ async fn project_dispatch_limit_defers_work_beyond_cap() {
     // the unacknowledged offer so the next round tests a fresh claim.
     for round in 0..20 {
         let (first, second, third, fourth) = tokio::join!(
-            poll(app.clone(), credentials[0].clone()),
-            poll(app.clone(), credentials[1].clone()),
-            poll(app.clone(), credentials[0].clone()),
-            poll(app.clone(), credentials[1].clone()),
+            poll(app.clone(), credentials[0].1.clone()),
+            poll(app.clone(), credentials[1].1.clone()),
+            poll(app.clone(), credentials[0].1.clone()),
+            poll(app.clone(), credentials[1].1.clone()),
         );
         let mut responses = [first, second, third, fourth];
         for response in &mut responses {
@@ -9213,7 +9256,7 @@ async fn project_dispatch_limit_defers_work_beyond_cap() {
         .execute(&pool)
         .await
         .expect("raise cap");
-    let response = poll(app.clone(), credentials[0].clone()).await;
+    let response = poll(app.clone(), credentials[0].1.clone()).await;
     assert_eq!(response.status(), StatusCode::OK);
     let second_offer = response_json(response).await;
     assert!(

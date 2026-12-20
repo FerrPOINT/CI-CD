@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ThemeProvider } from "@pdlc/ui/lib";
 import { appRoutes } from "./router";
 import { acceptSso, clearSession, currentSession } from "@/api/auth";
+import type { components } from "@/api/schema";
 import { ssoConfig } from "@/shared/auth/auth-provider";
 import { browserToken } from "@/test/application-access";
 
@@ -782,7 +783,8 @@ function mockFetch(
     return json(architectureSnapshot ? {
       receipt: { scan_id: attemptId, published_at: now, content_sha256: "b".repeat(64) },
       inputs: [{ repository_id: repositoryId, commit: pipeline.commit_sha }],
-    } : null);
+      c4_inputs: [{ repository_id: repositoryId, declaration: null }],
+    } satisfies components["schemas"]["Snapshot"] : null);
   }
   if (architectureSnapshot && path === `/projects/${projectId}/reports/architecture/scans/${attemptId}/repositories/${repositoryId}`) {
     return Promise.resolve(new Response(null, { status: 403 }));

@@ -50,6 +50,7 @@ pub(crate) struct SnapshotQuery {
 pub(crate) struct Snapshot {
     receipt: snapshots::SnapshotReceipt,
     inputs: Vec<ScanInput>,
+    c4_inputs: Vec<snapshots::C4Input>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tracker_project: Option<ProjectRef>,
 }
@@ -263,11 +264,19 @@ pub(crate) async fn read_snapshot(
     } else {
         (None, None)
     };
-    let overview = selection.map(|selection| Snapshot {
-        receipt: selection.receipt,
-        inputs: selection.inputs,
-        tracker_project,
-    });
+    let overview = if let Some(selection) = selection {
+        let c4_inputs = snapshots::snapshot_c4(db, project, &selection)
+            .await
+            .map_err(ApiError::internal)?;
+        Some(Snapshot {
+            receipt: selection.receipt,
+            inputs: selection.inputs,
+            c4_inputs,
+            tracker_project,
+        })
+    } else {
+        None
+    };
     let response = crate::space_admission::read_response(scope, Json(overview).into_response())?;
     match catalog {
         Some(catalog) => catalog.response(response),

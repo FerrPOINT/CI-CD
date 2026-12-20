@@ -130,11 +130,17 @@ async fn concurrent_replay_and_late_completions_preserve_the_latest_success() {
         store::publish(&pool, project, a.id, &[artifact(&first, "0.1.0")]).await,
         Err(Error::Invalid(_))
     ));
+    let mut declared: serde_json::Value =
+        serde_json::from_slice(&artifact(&first, "0.1.1")).unwrap();
+    declared["c4"] = json!({"status": "declared", "system": {"id": "example/wiki"}});
     store::publish(
         &pool,
         project,
         a.id,
-        &[artifact(&first, "0.1.0"), artifact(&second, "0.1.0")],
+        &[
+            serde_json::to_vec(&declared).unwrap(),
+            artifact(&second, "0.1.0"),
+        ],
     )
     .await
     .unwrap();
@@ -162,6 +168,12 @@ async fn concurrent_replay_and_late_completions_preserve_the_latest_success() {
         .await
         .unwrap()
         .unwrap();
+    let overview = store::snapshot_c4(&pool, project, &older).await.unwrap();
+    assert_eq!(overview.len(), 2);
+    assert_eq!(overview[0].repository_id, first.repository_id);
+    assert_eq!(overview[0].declaration.as_ref(), Some(&declared["c4"]));
+    assert_eq!(overview[1].repository_id, second.repository_id);
+    assert_eq!(overview[1].declaration, None);
     assert_eq!(
         store::snapshot_report(&pool, project, &older, first.repository_id)
             .await
@@ -176,6 +188,12 @@ async fn concurrent_replay_and_late_completions_preserve_the_latest_success() {
             .is_none()
     );
     let other_project = Uuid::new_v4();
+    assert!(
+        store::snapshot_c4(&pool, other_project, &older)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         store::snapshot_report(&pool, other_project, &latest, second.repository_id)
             .await

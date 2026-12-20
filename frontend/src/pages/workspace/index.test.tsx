@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { api, ApiError } from '@/api/client'
 import { WorkspacePage } from './index'
 
@@ -10,13 +10,8 @@ vi.mock('@/shared/auth/auth-provider', () => ({
   useAuth: () => ({ session: { subject: 'fixture-user' } }),
 }))
 
-beforeEach(() => {
-  vi.stubGlobal('innerHeight', 248)
-})
-
 afterEach(() => {
   cleanup()
-  vi.unstubAllGlobals()
   vi.resetAllMocks()
 })
 
@@ -43,7 +38,7 @@ it.each([
   const space = '22222222-2222-4222-8222-222222222222'
   const group = '33333333-3333-4333-8333-333333333333'
   const detail = `/workspace-spaces/${registry}/${space}`
-  const repositories = `/git-groups/${group}/repositories?limit=2&offset=0&search=`
+  const repositories = `/git-groups/${group}/repositories?limit=20&offset=0&search=`
   vi.mocked(api).mockImplementation(async (path) => {
     if (path === detail) return {
       registry_instance_id: registry,
@@ -76,7 +71,7 @@ it.each([true, false])('opens the project repository list only for a linked spac
   const exactView = { view_spaces: registry + '/' + space, view_projects: project }
   const detail = `/workspace-spaces/${registry}/${space}?` + new URLSearchParams({ project })
   const repositories = `/git-groups/${group}/repositories?` + new URLSearchParams({
-    limit: '2', offset: '0', search: '', ...exactView,
+    limit: '20', offset: '0', search: '', ...exactView,
   })
   vi.mocked(api).mockImplementation(async (path) => {
     if (path === detail && linked) return {

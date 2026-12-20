@@ -19,6 +19,8 @@ use uuid::Uuid;
 mod developer;
 #[path = "support/pull_fixture.rs"]
 mod pull_fixture;
+#[path = "support/runner_dispatch_grant.rs"]
+mod runner_dispatch_grant;
 
 struct Fixture {
     pool: PgPool,
@@ -260,6 +262,15 @@ async fn typed_publication_claims_frozen_workspace_and_repository_plans_only() {
             "tags":["linux"],"capabilities":{"executorKinds":["kubernetes"],"jobKinds":["image-publish-v1"]}})).await;
     assert_eq!(status, StatusCode::CREATED, "{registered}");
     let credential = registered["credential"].as_str().unwrap();
+    runner_dispatch_grant::grant(
+        &f.pool,
+        registered["runnerId"].as_str().unwrap().parse().unwrap(),
+        f.project,
+        false,
+        &["registry.example.test/team/application"],
+        &[],
+    )
+    .await;
     let heartbeat = |prefix: Option<&str>| {
         let mut capabilities = json!({"executorKinds": ["kubernetes"], "jobKinds": ["image-publish-v1"]});
         if let Some(prefix) = prefix {
@@ -553,6 +564,15 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
             json!({"protocolVersion":1,"registrationToken":registration,"name":"delivery-owner-fixture","tags":["linux"],"capabilities":capabilities})).await;
         assert_eq!(status, StatusCode::CREATED, "{registered}");
         let credential = registered["credential"].as_str().unwrap();
+        runner_dispatch_grant::grant(
+            &f.pool,
+            registered["runnerId"].as_str().unwrap().parse().unwrap(),
+            f.project,
+            false,
+            &[],
+            &[environment],
+        )
+        .await;
         assert_eq!(http(&app,"POST","/api/v1/runner/heartbeat",Some(credential),
             json!({"protocolVersion":1,"status":"online","capacity":{"totalSlots":1,"busySlots":0},"capabilities":capabilities,"activeLeaseIds":[]})).await.0,StatusCode::NO_CONTENT);
         let target = json!({"schema":"forge/kubernetes-environment/v1","cluster":"fixture","namespace":"product","release":"product","chart":"chart","health_url":"https://product.example.test/health"});
@@ -579,9 +599,12 @@ async fn typed_delivery_uses_the_frozen_workspace_operation_owner() {
             sqlx::query("UPDATE development_workspaces SET desired_runtime='stopped',runtime='stopped',environment_hash=$2 WHERE id=$1")
                 .bind(f.workspace).bind(store::request_hash(&source).unwrap()).execute(&f.pool).await.unwrap();
         }
+        let machine_assignment = case.machine.then(|| {
+            json!({"role": "devops", "stage": "Deployment", "machine_subject": subject})
+        });
         sqlx::query("INSERT INTO development_workspace_sessions(id,workspace_id,actor_id,owner_subject,task_id,task_ref,sources,machine_assignment) VALUES($1,$2,$3,$4,$5,'DEV-1',$6,$7)")
             .bind(session).bind(f.workspace).bind(f.actor).bind(subject).bind(Uuid::new_v4()).bind(&sources)
-            .bind(if case.machine { Some(json!({"fixture":true})) } else { None }).execute(&f.pool).await.unwrap();
+            .bind(machine_assignment).execute(&f.pool).await.unwrap();
         sqlx::query("INSERT INTO development_workspace_operations(id,workspace_id,actor_id,owner_subject,request_hash,request,expected_version,state,finished_at,result) VALUES($1,$2,$3,$4,$5,'{\"action\":\"begin_session\"}',$6,'succeeded',now(),'{}')")
             .bind(session).bind(f.workspace).bind(f.actor).bind(subject).bind("a".repeat(64))
             .bind(if case.stale_session { 3_i64 } else { 1_i64 }).execute(&f.pool).await.unwrap();
