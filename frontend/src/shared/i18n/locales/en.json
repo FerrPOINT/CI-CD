@@ -606,6 +606,8 @@
       "codeConditional": "Conditional compilation",
       "diagram": {
         "title": "Architecture diagram",
+        "openDiagrams": "Open in Diagrams",
+        "handoffFailed": "The selected snapshot could not be opened in Diagrams. Try again.",
         "C1": "C1 · System context",
         "C2": "C2 · Containers",
         "C3": "C3 · Components",

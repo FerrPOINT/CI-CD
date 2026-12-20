@@ -25,6 +25,9 @@ export default function ArchitecturePage() {
   const fleetBase = applicationAccess?.permits(["fleet-control"], false)
     ? services.find(({ key }) => key === "fleet-control")?.ui_url
     : undefined;
+  const diagramsBase = applicationAccess?.permits(["next-ai-draw-io"], false)
+    ? services.find(({ key }) => key === "next-ai-draw-io")?.ui_url
+    : undefined;
   const { projectId } = useParams();
   const [params, setParams] = useSearchParams();
   const [scanFormOpened, setScanFormOpened] = useState(false);
@@ -119,7 +122,7 @@ export default function ArchitecturePage() {
                 {label("explain")}
               </TextLink>
             )}
-            <SnapshotExplorer key={overview.receipt.scan_id} projectId={projectId} overview={overview} />
+            <SnapshotExplorer key={overview.receipt.scan_id} projectId={projectId} overview={overview} diagramsBase={diagramsBase} />
           </section>
         ) : <EmptyState message={label("noSnapshot")} />}
       </QueryState>}

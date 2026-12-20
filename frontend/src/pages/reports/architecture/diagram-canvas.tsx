@@ -1,13 +1,12 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { graphlib, layout } from "@dagrejs/dagre";
 import { Background, BaseEdge, Controls, EdgeLabelRenderer, MarkerType, Position, ReactFlow,
   type Edge, type EdgeProps, type Node } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import type { Diagram } from "./diagram-model";
+import { layoutDiagram, diagramNodeSize } from "./diagram-layout";
 
-const width = 216;
-const height = 68;
+const { width, height } = diagramNodeSize;
 type Point = { x: number; y: number };
 type ArchitectureEdge = Edge<{ points: Point[]; labelPosition: Point }, "architecture">;
 
@@ -28,18 +27,12 @@ function ArchitectureLink({ id, data, label, style, markerEnd }: EdgeProps<Archi
 
 const edgeTypes = { architecture: ArchitectureLink };
 
-function layoutDiagram(diagram: Diagram) {
-  const graph = new graphlib.Graph({ multigraph: true });
-  graph.setGraph({ rankdir: "LR", ranksep: 56, nodesep: 34, edgesep: 28 });
-  graph.setDefaultEdgeLabel(() => ({}));
-  for (const node of diagram.nodes) graph.setNode(node.id, { width, height });
-  for (const edge of diagram.edges) graph.setEdge(edge.from, edge.to, { width: 176, height: 40, labelpos: "c" }, edge.id);
-  layout(graph);
-
+function canvasElements(diagram: Diagram) {
+  const graph = layoutDiagram(diagram);
   const nodes: Node[] = diagram.nodes.map(node => {
-    const position = graph.node(node.id);
+    const position = graph.nodes.get(node.id)!;
     return {
-      id: node.id, position: { x: position.x - width / 2, y: position.y - height / 2 },
+      id: node.id, position,
       sourcePosition: Position.Right, targetPosition: Position.Left, ariaLabel: node.name,
       data: { label: node.name },
       style: { width, height, display: "grid", placeItems: "center", overflowWrap: "anywhere",
@@ -48,10 +41,10 @@ function layoutDiagram(diagram: Diagram) {
     };
   });
   const edges: ArchitectureEdge[] = diagram.edges.map(edge => {
-    const route = graph.edge({ v: edge.from, w: edge.to, name: edge.id });
+    const route = graph.edges.get(edge.id)!;
     return {
       id: edge.id, source: edge.from, target: edge.to, type: "architecture", label: edge.label, ariaLabel: edge.label,
-      data: { points: route.points, labelPosition: { x: route.x, y: route.y } },
+      data: route,
       markerEnd: { type: MarkerType.ArrowClosed, color: "var(--color-text-secondary)" },
       style: { stroke: "var(--color-text-secondary)", strokeDasharray: edge.status === "unverified" ? "5 4" : undefined },
     };
@@ -63,7 +56,7 @@ export default function DiagramCanvas({ diagram, onNode, onEdge }: {
   diagram: Diagram; onNode: (id: string) => void; onEdge: (id: string) => void;
 }) {
   const { t } = useTranslation();
-  const { nodes, edges } = useMemo(() => layoutDiagram(diagram), [diagram]);
+  const { nodes, edges } = useMemo(() => canvasElements(diagram), [diagram]);
 
   return (
     <div className="h-[28rem] rounded-lg border border-border bg-surface" aria-label={t("reports.architecture.diagram.canvas")}>
