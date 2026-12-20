@@ -823,7 +823,7 @@ pub(super) async fn confirm_candidate_commit(
     Ok(())
 }
 
-async fn branch_contains(root: &std::path::Path, repository: &str, ancestor: &str,
+pub(crate) async fn branch_contains(root: &std::path::Path, repository: &str, ancestor: &str,
     reference: &str) -> Result<bool, ApiError> {
     let name = crate::git_host::validate_repo_name(repository).map_err(|_| ApiError::forbidden())?;
     let mut command = tokio::process::Command::new("git");

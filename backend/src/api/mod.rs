@@ -116,6 +116,7 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::task_links::link,
         crate::task_links::list,
         crate::task_links::evidence,
+        crate::task_links::deployment_evidence,
         crate::task_links::task_pulls,
         crate::task_links::lookup,
         crate::pull_comments::create,
