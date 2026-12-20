@@ -25,6 +25,7 @@ import { WorkspaceLinks } from "@/widgets/workspace-links";
 import { ExecutionList } from "@/widgets/execution-list";
 import { WorkspaceRepositories } from "./repositories";
 import { WorkspaceDelivery } from "./ci-cd";
+import { WorkspaceArchitecture } from "./architecture";
 import { projectViewPath, readProjectView } from "@/shared/lib/project-view";
 export function WorkspacePage() {
   const { search } = useLocation();
@@ -118,6 +119,8 @@ export function WorkspacePage() {
           view={view}
           project={project}
         />
+      ) : section === "architecture" ? (
+        <WorkspaceArchitecture key={workspaceKey(ref) + (project ?? "")} groupId={data.group_id} view={view} project={project} />
       ) : section === "ci-cd" ? (
         <WorkspaceDelivery key={workspaceKey(ref) + (project ?? "")} namespace={ref} view={view} project={project} writable={data.state === "active"} />
       ) : (

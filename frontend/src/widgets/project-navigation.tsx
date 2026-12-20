@@ -1,5 +1,5 @@
 import { Link, useLocation, useMatch } from 'react-router'
-import { GitFork, LayoutDashboard, Rocket } from 'lucide-react'
+import { GitFork, LayoutDashboard, Network, Rocket } from 'lucide-react'
 import { Button, LoadingState, Notice, ProjectNavigationGroup, SidebarItem, SidebarItemLabel, SidebarList } from '@pdlc/ui/ui'
 import { readViewSelection, sortProjectNavigation, type useProjectDisclosures } from '@pdlc/ui/lib'
 import { projectReference, useProjectNavigation } from '@/api/view-catalog'
@@ -9,6 +9,7 @@ import { projectViewPath, readProjectView } from '@/shared/lib/project-view'
 const sectionIcons = {
   '': LayoutDashboard,
   repositories: GitFork,
+  architecture: Network,
   'ci-cd': Rocket,
 }
 

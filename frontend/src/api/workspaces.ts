@@ -17,6 +17,7 @@ export const workspacePath = (ref: NamespaceLocation, section = '') =>
 export const workspaceSections = [
   ['', 'Обзор'],
   ['repositories', 'Репозитории'],
+  ['architecture', 'Архитектура'],
   ['ci-cd', 'CI/CD'],
 ] as const
 
