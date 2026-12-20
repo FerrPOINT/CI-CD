@@ -540,8 +540,7 @@ async fn poll_pipeline(pool: &PgPool, work: &Work) -> Result<(), ApiError> {
             .map_err(ApiError::internal)?;
     }
     let mut result = json!({"state":if status=="success" {"succeeded"}else{"failed"},"pipelineId":pipeline,"pipelineStatus":status});
-    if work.execution_plan.get("developerAuthority").is_some()
-        && let WorkspaceAction::Check { source_commit, source_pipeline_id: Some(source), .. } =
+    if let WorkspaceAction::Check { source_commit, source_pipeline_id: Some(source), .. } =
             serde_json::from_value(work.request.clone()).map_err(|_| ApiError::conflict("workspace_saved_command_invalid"))?
     {
         match crate::deployment_runtime::workspace_observation(&mut tx, work.id, work.workspace_id,
