@@ -6707,6 +6707,12 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          format: uuid
       responses:
         '200':
           description: ''
@@ -6751,6 +6757,12 @@ paths:
       parameters:
       - name: runner_id
         in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: project_id
+        in: query
         required: true
         schema:
           type: string

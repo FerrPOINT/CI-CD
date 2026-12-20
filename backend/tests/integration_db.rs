@@ -1712,6 +1712,7 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
         .expect("insert project");
     let webhook_id = Uuid::new_v4();
     let grant_path = format!("/api/v1/runners/{runner_id}/dispatch-grant");
+    let project_grant_path = format!("{grant_path}?project_id={project_id}");
     let response = authenticated_app(pool.clone())
         .await
         .oneshot(
@@ -1726,6 +1727,45 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response_json(response).await["project_id"], project_id.to_string());
+    let sibling_project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects (id, name, repository_url) VALUES ($1, $2, $3)")
+        .bind(sibling_project)
+        .bind(format!("runner sibling {sibling_project}"))
+        .bind("https://example.invalid/sibling.git")
+        .execute(&pool)
+        .await
+        .expect("insert sibling project");
+    let sibling_grant_path = format!("{grant_path}?project_id={sibling_project}");
+    let admin = authenticated_app(pool.clone()).await;
+    let response = admin
+        .clone()
+        .oneshot(
+            Request::put(&grant_path)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "project_id": sibling_project,
+                        "allow_commands": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    for (path, expected) in [
+        (&project_grant_path, project_id),
+        (&sibling_grant_path, sibling_project),
+    ] {
+        let response = admin
+            .clone()
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response_json(response).await["project_id"], expected.to_string());
+    }
     sqlx::query(
         "INSERT INTO webhooks (id, project_id, url, events)
          VALUES ($1, $2, 'https://example.invalid/runner-complete', ARRAY['pipeline.success'])",
@@ -1988,16 +2028,23 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
     let lease_id = Uuid::parse_str(offer["leaseId"].as_str().unwrap()).unwrap();
     let lease_token = offer["leaseToken"].as_str().unwrap().to_owned();
     let admin = authenticated_app(pool.clone()).await;
-    let response = admin.clone()
-        .oneshot(Request::delete(&grant_path).body(Body::empty()).unwrap())
+    let response = admin
+        .clone()
+        .oneshot(Request::delete(&project_grant_path).body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    let response = admin
-        .oneshot(Request::get(&grant_path).body(Body::empty()).unwrap())
+    let response = admin.clone()
+        .oneshot(Request::get(&project_grant_path).body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = admin
+        .oneshot(Request::get(&sibling_grant_path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response_json(response).await["project_id"], sibling_project.to_string());
     let runner_artifact_body = b"runner artifact bytes".to_vec();
     let checkout_request = |repo: &str, service: &str, fence: &str| {
         Request::get(format!("/git/{repo}.git/info/refs?service={service}"))
