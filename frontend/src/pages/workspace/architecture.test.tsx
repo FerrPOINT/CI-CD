@@ -43,3 +43,9 @@ it("opens a project diagram using the confirmed branch and immutable Git revisio
   expect(screen.queryByRole("link", { name: /outdated/ })).not.toBeInTheDocument();
   expect(screen.getByText(commit)).toBeVisible();
 });
+
+it("shows the empty project state when the repository catalog has no diagrams", async () => {
+  vi.mocked(api).mockResolvedValue({ items: [], total: 0 });
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><WorkspaceArchitecture groupId="group" view="" project={null} /></MemoryRouter></QueryClientProvider>);
+  expect(await screen.findByText("В этих репозиториях нет схем draw.io")).toBeVisible();
+});

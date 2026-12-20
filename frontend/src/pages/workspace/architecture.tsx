@@ -107,7 +107,7 @@ export function WorkspaceArchitecture({ groupId, view, project }: { groupId: str
           {failed.length > 0 && <Notice tone="warning" appearance="panel" role="alert">
             Не удалось проверить схемы в репозиториях: {failed.map(({ public_name }) => public_name).join(", ")}.
           </Notice>}
-          {!pending && !catalog.isPending && !diagrams.length && !failed.length && <EmptyState title="На этой странице репозиториев нет схем draw.io" />}
+          {!pending && !catalog.isPending && !diagrams.length && !failed.length && <EmptyState message="В этих репозиториях нет схем draw.io" />}
           {diagrams.map(({ repository, diagram }) => <Card key={`${repository.id}:${diagram.path}`}>
             <CardContent className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0 space-y-1">
