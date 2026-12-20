@@ -26,7 +26,7 @@ export default function ArchitecturePage() {
     ? services.find(({ key }) => key === "fleet-control")?.ui_url
     : undefined;
   const diagramsBase = applicationAccess?.permits(["next-ai-draw-io"], false)
-    ? services.find(({ key }) => key === "next-ai-draw-io")?.ui_url
+    ? services.find(({ key }) => key === "next-ai-draw-io")?.ui_url ?? undefined
     : undefined;
   const { projectId } = useParams();
   const [params, setParams] = useSearchParams();
