@@ -420,6 +420,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/catalog/repositories/{id}/diagram-proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["forge_repository_diagram_proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/catalog/repositories/{id}/group": {
         parameters: {
             query?: never;
@@ -2863,6 +2879,14 @@ export interface components {
             /** Format: int64 */
             valid_until: number;
         };
+        ApiErrorDetail: {
+            code: string;
+            message: string;
+            request_id: string;
+        };
+        ApiErrorEnvelope: {
+            error: components["schemas"]["ApiErrorDetail"];
+        };
         ApiToken: {
             /** Format: date-time */
             created_at: string;
@@ -3604,6 +3628,25 @@ export interface components {
             source: components["schemas"]["VerifiedSource"];
             target: components["schemas"]["TargetEvidence"];
         };
+        /**
+         * @example {
+         *       "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+         *       "branch": "main",
+         *       "content": "<mxfile><diagram><mxGraphModel><root/></mxGraphModel></diagram></mxfile>",
+         *       "expected_blob": null,
+         *       "operation_id": "11111111-1111-4111-8111-111111111111",
+         *       "path": "docs/architecture/system.drawio"
+         *     }
+         */
+        DiagramProposal: {
+            base: string;
+            branch: string;
+            content: string;
+            expected_blob?: string | null;
+            /** Format: uuid */
+            operation_id: string;
+            path: string;
+        };
         DiffFile: {
             /** Format: int32 */
             additions: number;
@@ -4250,6 +4293,23 @@ export interface components {
             project_id: string;
             /** Format: uuid */
             tracker_instance_id: string;
+        };
+        /**
+         * @example {
+         *       "blob": "cccccccccccccccccccccccccccccccccccccccc",
+         *       "branch": "diagrams/actor/operation",
+         *       "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+         *       "repository": "22222222-2222-4222-8222-222222222222",
+         *       "target": "main"
+         *     }
+         */
+        ProposalReceipt: {
+            blob: string;
+            branch: string;
+            commit: string;
+            /** Format: uuid */
+            repository: string;
+            target: string;
         };
         PublishedImage: {
             descriptorSha256: string;
@@ -6639,6 +6699,86 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExecutionPage"];
+                };
+            };
+        };
+    };
+    forge_repository_diagram_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Repository identity */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiagramProposal"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProposalReceipt"];
+                };
+            };
+            /** @description Invalid proposal */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+            /** @description Repository write denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+            /** @description Repository unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+            /** @description Source changed or conflicting proposal */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+            /** @description Proposal result unconfirmed */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
                 };
             };
         };
