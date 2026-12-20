@@ -3,7 +3,6 @@ use super::*;
 use crate::space_admission::RepositoryWrite;
 use axum::Json;
 use serde::Serialize;
-use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -172,7 +171,16 @@ async fn save(
         clock,
     };
     let result = git.write(&input, &branch, actor, &username).await?;
-    // The ref transaction owns the only durable mutation. This SQL transaction holds admission and branch policy locks.
+    crate::platform::audit_with_refs(
+        &mut *tx,
+        "git.diagram_proposal",
+        "repository",
+        id,
+        Some(&username),
+        Some(serde_json::json!([{"kind":"local_principal_id","alias":actor}])),
+    )
+    .await?;
+    // The original admission and branch policy remain locked through publication and audit.
     tx.commit().await.map_err(ApiError::internal)?;
     notify_repository_change(pool, id).await;
     Ok(ProposalReceipt {

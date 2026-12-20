@@ -56,6 +56,7 @@ export function CatalogRepositoryPage() {
   const proposal = params.get("proposal") ?? "";
   const target = params.get("target") ?? "";
   const [showPullForm, setShowPullForm] = useState(Boolean(proposal && target));
+  const [pullPending, setPullPending] = useState(false);
   const tab = params.get("tab") ?? "git";
   function tabLocation(nextTab: string) {
     const next = new URLSearchParams(params);
@@ -110,6 +111,7 @@ export function CatalogRepositoryPage() {
   });
   function closePullForm(created = false) {
     setShowPullForm(false);
+    setPullPending(false);
     setParams((current) => {
       const next = new URLSearchParams(current);
       next.delete("proposal");
@@ -323,13 +325,13 @@ export function CatalogRepositoryPage() {
           repo.kind === "hosted" && (
             <Dialog
               open={showPullForm}
-              onOpenChange={(open) => open ? setShowPullForm(true) : closePullForm()}
+              onOpenChange={(open) => { if (!pullPending) open ? setShowPullForm(true) : closePullForm(); }}
             >
               <DialogContent aria-describedby={undefined}>
                 <DialogTitle>Создать PR</DialogTitle>
                 {showPullForm && <CreatePullRequestForm repo={repo.public_name}
                   initialSource={proposal} initialTarget={target || "main"}
-                  onClose={() => closePullForm()} onCreated={() => closePullForm(true)} />}
+                  onClose={() => closePullForm()} onCreated={() => closePullForm(true)} onPendingChange={setPullPending} />}
               </DialogContent>
             </Dialog>
           )}

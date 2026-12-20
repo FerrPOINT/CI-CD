@@ -1,6 +1,6 @@
 import { ActionGroup, AutocompleteInput, Button, ContentSection, FormField, Input, Notice, Textarea, toast } from "@pdlc/ui/ui";
 import { useDebouncedValue } from "@pdlc/ui/lib";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "@/api/client";
 import { useRepositoryRefs } from "@/api/hooks";
@@ -13,12 +13,14 @@ export function CreatePullRequestForm({
   initialSource = "",
   initialTarget = "",
   onCreated,
+  onPendingChange,
 }: {
   repo: string;
   onClose: () => void;
   initialSource?: string;
   initialTarget?: string;
   onCreated?: () => void;
+  onPendingChange?: (pending: boolean) => void;
 }) {
   const { t } = useTranslation();
   const createPullRequest = useCreatePullRequest(repo);
@@ -30,6 +32,8 @@ export function CreatePullRequestForm({
     target_branch: initialTarget,
   });
   const [resolvingTask, setResolvingTask] = useState(false);
+  const pending = resolvingTask || createPullRequest.isPending;
+  useEffect(() => onPendingChange?.(pending), [onPendingChange, pending]);
   const deferredSource = useDebouncedValue(form.source_branch.trim());
   const deferredTarget = useDebouncedValue(form.target_branch.trim());
   const sourceRefs = useRepositoryRefs(repo, {
@@ -243,7 +247,7 @@ export function CreatePullRequestForm({
           <Button
             type="button"
             variant="ghost"
-
+            disabled={pending}
             onClick={onClose}
           >
             {t("common.cancel")}
