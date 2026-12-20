@@ -73,15 +73,23 @@ pub(crate) async fn delete_runner(
     Ok(Json(serde_json::json!({"deleted": deleted})))
 }
 
-#[utoipa::path(get, path = "/api/v1/runners/{runner_id}/dispatch-grant", tag = "runners", responses((status = 200, body = DispatchGrant), (status = 404)))]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct DispatchGrantQuery {
+    project_id: Uuid,
+}
+
+#[utoipa::path(get, path = "/api/v1/runners/{runner_id}/dispatch-grant", tag = "runners", params(("runner_id" = Uuid, Path), DispatchGrantQuery), responses((status = 200, body = DispatchGrant), (status = 404)))]
 pub(crate) async fn get_dispatch_grant(
     State(state): State<Arc<AppState>>,
     Path(runner_id): Path<Uuid>,
+    Query(query): Query<DispatchGrantQuery>,
 ) -> ApiResult<DispatchGrant> {
-    let grant = cicd_infra::runner_inventory::dispatch_grant(pool(&state)?, runner_id)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(ApiError::not_found)?;
+    let grant =
+        cicd_infra::runner_inventory::dispatch_grant(pool(&state)?, runner_id, query.project_id)
+            .await
+            .map_err(ApiError::internal)?
+            .ok_or_else(ApiError::not_found)?;
     Ok(Json(grant))
 }
 
@@ -97,13 +105,15 @@ pub(crate) async fn put_dispatch_grant(
     Ok(Json(grant))
 }
 
-#[utoipa::path(delete, path = "/api/v1/runners/{runner_id}/dispatch-grant", tag = "runners", responses((status = 204), (status = 404)))]
+#[utoipa::path(delete, path = "/api/v1/runners/{runner_id}/dispatch-grant", tag = "runners", params(("runner_id" = Uuid, Path), DispatchGrantQuery), responses((status = 204), (status = 404)))]
 pub(crate) async fn revoke_dispatch_grant(
     State(state): State<Arc<AppState>>,
     Path(runner_id): Path<Uuid>,
+    Query(query): Query<DispatchGrantQuery>,
     Extension(actor): Extension<AccessClaims>,
 ) -> Result<StatusCode, ApiError> {
-    runner_inventory::clear_dispatch_grant(pool(&state)?, actor.sub, runner_id).await?;
+    runner_inventory::clear_dispatch_grant(pool(&state)?, actor.sub, runner_id, query.project_id)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

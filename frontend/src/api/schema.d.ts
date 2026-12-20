@@ -12246,7 +12246,9 @@ export interface operations {
     };
     get_dispatch_grant: {
         parameters: {
-            query?: never;
+            query: {
+                project_id: string;
+            };
             header?: never;
             path: {
                 runner_id: string;
@@ -12310,7 +12312,9 @@ export interface operations {
     };
     revoke_dispatch_grant: {
         parameters: {
-            query?: never;
+            query: {
+                project_id: string;
+            };
             header?: never;
             path: {
                 runner_id: string;
