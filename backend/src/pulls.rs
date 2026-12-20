@@ -1268,7 +1268,7 @@ async fn pr_action_owned(
                 }
             }
             // Use git merge-tree for bare repos (no worktree needed)
-            let merge_output = crate::git_host::pr_output(
+            let merge_output = crate::git_host::native_output(
                 &state,
                 &path,
                 &["merge-tree", "--write-tree", "-z", &target.oid, &source.oid],
@@ -1276,6 +1276,7 @@ async fn pr_action_owned(
                 write.as_ref().map(RepositoryWrite::proof),
                 application_clock,
                 mutation_guard,
+                None,
             )
             .await?;
             if !merge_output.status.success() {
@@ -1289,7 +1290,7 @@ async fn pr_action_owned(
                 .unwrap_or("")
                 .to_string();
             if machine_session.is_some() {
-                let source_tree = crate::git_host::pr_output(
+                let source_tree = crate::git_host::native_output(
                     &state,
                     &path,
                     &["rev-parse", &format!("{}^{{tree}}", source.oid)],
@@ -1297,6 +1298,7 @@ async fn pr_action_owned(
                     write.as_ref().map(RepositoryWrite::proof),
                     application_clock,
                     mutation_guard,
+                    None,
                 )
                 .await?;
                 if !source_tree.status.success()
@@ -1309,7 +1311,7 @@ async fn pr_action_owned(
             }
             // Create merge commit
             let message = format!("Merge PR #{}: {}", pr.number, pr.title);
-            let commit_output = crate::git_host::pr_output(
+            let commit_output = crate::git_host::native_output(
                 &state,
                 &path,
                 &[
@@ -1330,6 +1332,7 @@ async fn pr_action_owned(
                 write.as_ref().map(RepositoryWrite::proof),
                 application_clock,
                 mutation_guard,
+                None,
             )
             .await?;
             if !commit_output.status.success() {
@@ -1689,7 +1692,7 @@ async fn publish_merge(
         source.reference, source.oid, target.reference, merged, target.oid
     );
     let (written, observed) = if let Some((state, proof, application_clock)) = permit {
-        let observed = crate::git_host::pr_output(
+        let observed = crate::git_host::native_output(
             state,
             path,
             &["update-ref", "--stdin"],
@@ -1697,6 +1700,7 @@ async fn publish_merge(
             proof,
             application_clock,
             guard.ok_or_else(ApiError::forbidden)?,
+            None,
         )
         .await?;
         (Ok::<(), std::io::Error>(()), observed)
@@ -2024,7 +2028,7 @@ pub(crate) async fn read_blob_content(
     })
 }
 
-const MAX_BLOB_LEN: usize = 512 * 1024;
+pub(crate) const MAX_BLOB_LEN: usize = 512 * 1024;
 
 async fn read_blob(source: GitRead<'_>, spec: &str) -> Result<(Vec<u8>, i64, bool), ApiError> {
     let size_output = source

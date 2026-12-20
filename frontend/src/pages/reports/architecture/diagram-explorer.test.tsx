@@ -7,6 +7,7 @@ import type { components } from "@/api/schema";
 import i18n from "@/shared/i18n/config";
 import { contextDiagram, snapshotSystems } from "./diagram-model";
 import { SnapshotExplorer } from "./snapshot";
+import { exportDrawio } from "./diagram-export";
 
 vi.mock("@/api/client", async original => ({ ...await original<object>(), api: vi.fn() }));
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -48,6 +49,28 @@ it("keeps cross-repository links unverified without a located caller", () => {
   const { systems } = snapshotSystems(overview(false));
   const diagram = contextDiagram(systems);
   expect(diagram.edges).toEqual([expect.objectContaining({ status: "unverified", evidence: [], gap: path })]);
+});
+
+it.each([true, false])("exports the same cross-repository graph with evidence=%s", verified => {
+  const snapshot = overview(verified);
+  const diagram = contextDiagram(snapshotSystems(snapshot).systems);
+  const document = new DOMParser().parseFromString(exportDrawio(diagram, {
+    project, scan, digest: snapshot.receipt.content_sha256, scope: { level: "C1" }, inputs: snapshot.inputs,
+  }, "C1", item => {
+    const commit = snapshot.inputs.find(input => input.repository_id === item.repository)!.commit;
+    return { ...item, commit, url: `/forge/catalog/repositories/${item.repository}?ref=${commit}&file=${encodeURIComponent(item.path)}` };
+  }), "text/xml");
+  expect(document.querySelector("parsererror")).toBeNull();
+  const nodes = [...document.querySelectorAll("object[kind]")];
+  expect(nodes.map(node => node.getAttribute("sourceId"))).toEqual(diagram.nodes.map(node => node.id));
+  const edge = document.querySelector("object[status]")!;
+  expect(edge.getAttribute("status")).toBe(verified ? "confirmed" : "unverified");
+  expect(JSON.parse(edge.getAttribute("evidence")!)).toHaveLength(verified ? 2 : 0);
+  const edgeLinks = [...document.querySelectorAll(`diagram[id='evidence'] object[sourceId='${diagram.edges[0].id}']`)].map(item => item.getAttribute("link"));
+  expect(edgeLinks).toHaveLength(verified ? 2 : 0);
+  if (verified) { expect(edgeLinks[0]).toContain(`ref=${trackerCommit}`); expect(edgeLinks[1]).toContain(`ref=${wikiCommit}`); }
+  expect(edge.querySelector("mxCell")?.getAttribute("style")?.includes("dashed=1")).toBe(!verified);
+  expect(JSON.parse(document.querySelector("diagram")!.getAttribute("snapshot")!).scan).toBe(scan);
 });
 
 it("opens C1–C4 from one snapshot and fetches the detailed report only at C3", async () => {

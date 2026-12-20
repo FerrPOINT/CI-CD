@@ -2,8 +2,6 @@ import { useApplicationAccess } from "@pdlc/ui/auth";
 import {
   AdaptivePageNavigation,
   EmptyState,
-  CardContent,
-  Card,
   PageHeader,
   SectionHeader,
   CopyButton,
@@ -24,7 +22,7 @@ import {
   ResourceList,
   ResourceListRow,
 } from "@pdlc/ui/ui";
-import { useCallback, useState, type FormEvent } from "react";
+import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useParams, useSearchParams } from "react-router";
@@ -35,6 +33,7 @@ import { api } from "@/api/client";
 import { RepositoryConfigurations } from "@/widgets/repository-configurations";
 import { RepositoryBrowserPage } from "@/features/repository-browser";
 import { RepositorySyncPage } from "@/features/repository-sync";
+import { CreatePullRequestForm } from "@/features/pull-request";
 import { useWorkspace, workspaceDeliveryPath, workspaceKey, workspacePath } from "@/api/workspaces";
 import type { ResourcePage } from "@/api/types";
 import { useOffsetResults } from "@/shared/lib/offset-results";
@@ -54,8 +53,10 @@ export function CatalogRepositoryPage() {
   const { ref, malformed } = useNamespaceRef();
   const cache = useQueryClient();
   const [error, setError] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  const [showPullForm, setShowPullForm] = useState(false);
+  const proposal = params.get("proposal") ?? "";
+  const target = params.get("target") ?? "";
+  const [showPullForm, setShowPullForm] = useState(Boolean(proposal && target));
+  const [pullPending, setPullPending] = useState(false);
   const tab = params.get("tab") ?? "git";
   function tabLocation(nextTab: string) {
     const next = new URLSearchParams(params);
@@ -108,38 +109,19 @@ export function CatalogRepositoryPage() {
     },
     onOffsetChange: changePullOffset,
   });
-  async function createPull(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    setBusy(true);
-    setError(undefined);
-    try {
-      await api(`/catalog/repositories/${id}/pulls`, {
-        method: "POST",
-        body: JSON.stringify({
-          title: data.get("title"),
-          source_branch: data.get("source_branch"),
-          target_branch: data.get("target_branch"),
-          description: "",
-        }),
-      });
-      changePullOffset(0, true);
-      await cache.invalidateQueries({
-        queryKey: [
-          "catalog-pulls",
-          ref?.registry_instance_id,
-          ref?.namespace_id,
-          id,
-        ],
-      });
-      form.reset();
-      setShowPullForm(false);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Не удалось создать PR");
-    } finally {
-      setBusy(false);
-    }
+  function closePullForm(created = false) {
+    setShowPullForm(false);
+    setPullPending(false);
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      next.delete("proposal");
+      next.delete("target");
+      if (created) next.delete("pull_offset");
+      return next;
+    }, { replace: true });
+    if (created) void cache.invalidateQueries({
+      queryKey: ["catalog-pulls", ref?.registry_instance_id, ref?.namespace_id, id],
+    });
   }
   if (repository.isPending)
     return <LoadingState message="Загружаем репозиторий…" />;
@@ -343,30 +325,13 @@ export function CatalogRepositoryPage() {
           repo.kind === "hosted" && (
             <Dialog
               open={showPullForm}
-              onOpenChange={(open) => {
-                if (!busy) setShowPullForm(open);
-              }}
+              onOpenChange={(open) => { if (!pullPending) open ? setShowPullForm(true) : closePullForm(); }}
             >
               <DialogContent aria-describedby={undefined}>
                 <DialogTitle>Создать PR</DialogTitle>
-                <Card asChild className="max-w-xl">
-                  <form onSubmit={createPull}>
-                    <CardContent className="space-y-3">
-                      <Label htmlFor="pr-title">Название</Label>
-                      <Input id="pr-title" name="title" required />
-                      <Label htmlFor="pr-source">Исходная ветка</Label>
-                      <Input id="pr-source" name="source_branch" required />
-                      <Label htmlFor="pr-target">Целевая ветка</Label>
-                      <Input
-                        id="pr-target"
-                        name="target_branch"
-                        defaultValue="main"
-                        required
-                      />
-                      <Button disabled={busy}>Создать PR</Button>
-                    </CardContent>
-                  </form>
-                </Card>
+                {showPullForm && <CreatePullRequestForm repo={repo.public_name}
+                  initialSource={proposal} initialTarget={target || "main"}
+                  onClose={() => closePullForm()} onCreated={() => closePullForm(true)} onPendingChange={setPullPending} />}
               </DialogContent>
             </Dialog>
           )}

@@ -17,9 +17,10 @@ import { SourceEvidence } from "./source-evidence";
 
 type CatalogRepository = components["schemas"]["CatalogRepository"];
 
-export function SnapshotExplorer({ projectId, overview }: {
+export function SnapshotExplorer({ projectId, overview, diagramsBase }: {
   projectId: string;
   overview: components["schemas"]["Snapshot"];
+  diagramsBase?: string;
 }) {
   const { t } = useTranslation();
   const [selected, setSelected] = useState("");
@@ -83,7 +84,7 @@ export function SnapshotExplorer({ projectId, overview }: {
 
   return (
     <div className="space-y-4">
-      <DiagramExplorer project={projectId} overview={overview} model={model} repositories={accessibleRepositories} />
+      <DiagramExplorer project={projectId} overview={overview} model={model} repositories={accessibleRepositories} diagramsBase={diagramsBase} />
       {model.systems.length > 0 ? (
         <Disclosure appearance="row" summary={t("reports.architecture.diagram.inventory")}>{inventory}</Disclosure>
       ) : inventory}

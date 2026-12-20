@@ -258,6 +258,10 @@ pub(crate) fn build_router_with_cors(
             get(crate::repository_catalog::pulls).post(crate::repository_catalog::create_pull),
         )
         .route(
+            "/api/v1/catalog/repositories/{id}/diagram-proposals",
+            post(crate::git_host::proposals::create),
+        )
+        .route(
             "/api/v1/catalog/repositories/{id}/pulls/{number}",
             get(crate::repository_catalog::pull),
         )

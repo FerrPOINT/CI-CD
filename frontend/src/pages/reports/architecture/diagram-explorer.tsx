@@ -7,6 +7,8 @@ import { codeDiagram, contextDiagram, type Diagram, type DiagramEdge, type Diagr
   type Scope, type snapshotSystems } from "./diagram-model";
 import { useSnapshotReport } from "./report-query";
 import { SourceEvidence, sourcePath } from "./source-evidence";
+import { exportDrawio, type SnapshotReference } from "./diagram-export";
+import { openSnapshotInDiagrams } from "./diagram-handoff";
 
 const DiagramCanvas = lazy(() => import("./diagram-canvas"));
 const empty: Diagram = { nodes: [], edges: [] };
@@ -14,14 +16,17 @@ type Snapshot = components["schemas"]["Snapshot"];
 export type CatalogRepository = components["schemas"]["CatalogRepository"];
 type Selected = { node: DiagramNode } | { edge: DiagramEdge; direction: string };
 
-export function DiagramExplorer({ project, overview, model, repositories }: {
+export function DiagramExplorer({ project, overview, model, repositories, diagramsBase }: {
   project: string; overview: Snapshot; model: ReturnType<typeof snapshotSystems>;
   repositories: ReadonlyMap<string, CatalogRepository>;
+  diagramsBase?: string;
 }) {
   const { t } = useTranslation();
   const [history, setHistory] = useState<{ scope: Scope; title?: string }[]>([{ scope: { level: "C1" } }]);
   const [selected, setSelected] = useState<Selected>();
   const [activeFile, setActiveFile] = useState<string>();
+  const [handoffError, setHandoffError] = useState(false);
+  const handoff = useRef<AbortController>(undefined);
   const heading = useRef<HTMLHeadingElement>(null);
   const current = history[history.length - 1];
   const scope = current.scope;
@@ -39,6 +44,30 @@ export function DiagramExplorer({ project, overview, model, repositories }: {
     });
   }, [systems, system, detail, report.data, activeFile, t]);
   const title = t(`reports.architecture.diagram.${scope.level}`);
+  const sourcesReady = overview.inputs.every(input => repositories.has(input.repository_id));
+  function openInDiagrams() {
+    if (!diagramsBase || report.error || !diagram.nodes.length || !sourcesReady) return;
+    handoff.current?.abort();
+    const controller = new AbortController();
+    handoff.current = controller;
+    setHandoffError(false);
+    const reference: SnapshotReference = { project, scan: overview.receipt.scan_id,
+      digest: overview.receipt.content_sha256, scope, activeFile, inputs: overview.inputs };
+    const viewTitle = current.title ? `${title} · ${current.title}` : title;
+    try {
+      const document = exportDrawio(diagram, reference, viewTitle, item => {
+        const source = repositories.get(item.repository);
+        const input = overview.inputs.find(value => value.repository_id === item.repository);
+        const prefix = import.meta.env.BASE_URL.replace(/\/$/, "");
+        return { ...item, commit: input?.commit, url: source && input
+          ? prefix + sourcePath(source, input.commit, item.path, item.line) : undefined };
+      });
+      void openSnapshotInDiagrams(diagramsBase, reference, viewTitle, document, controller.signal).catch(() => {
+        if (!controller.signal.aborted) setHandoffError(true);
+      });
+    } catch { setHandoffError(true); }
+  }
+  useEffect(() => () => handoff.current?.abort(), [scope, activeFile, overview.receipt.scan_id]);
   const focusHeading = useRef(false);
   useEffect(() => {
     if (focusHeading.current) {
@@ -99,7 +128,13 @@ export function DiagramExplorer({ project, overview, model, repositories }: {
             ))}
           </ol>
         </nav>}
-        <h2 className="font-semibold" ref={heading} tabIndex={-1}>{title}</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-semibold" ref={heading} tabIndex={-1}>{title}</h2>
+          {diagramsBase && diagram.nodes.length > 0 && !report.error && <Button type="button" variant="outline" size="sm" disabled={!sourcesReady} onClick={openInDiagrams}>
+            {t("reports.architecture.diagram.openDiagrams")}
+          </Button>}
+        </div>
+        {handoffError && <p role="alert" className="text-sm text-text-secondary">{t("reports.architecture.diagram.handoffFailed")}</p>}
         {system && <p className="break-all font-mono text-xs text-text-secondary">{system.commit}</p>}
         <div className={`grid min-w-0 items-start gap-4${selected ? " lg:grid-cols-[minmax(0,1fr)_20rem]" : ""}`}>
           <div className="min-w-0 space-y-3">
