@@ -502,10 +502,20 @@ mod tests {
         for &(name, _) in BASE_PG_HELPERS {
             let path = root.0.join(name);
             let original = std::fs::read(&path).unwrap();
-            std::fs::write(&path, b"raise RuntimeError('unreviewed policy')").unwrap();
+            let mut changed = original.clone();
+            if let Some(first) = changed.first_mut() {
+                *first ^= 1;
+                std::fs::write(&path, &changed).unwrap();
+                assert_eq!(
+                    verify_base_utilities(&root.0).unwrap_err().to_string(),
+                    "pinned Base utility differs"
+                );
+            }
+            changed.push(0);
+            std::fs::write(&path, changed).unwrap();
             assert_eq!(
                 verify_base_utilities(&root.0).unwrap_err().to_string(),
-                "pinned Base utility differs"
+                "owner file exceeds bound"
             );
             std::fs::write(&path, original).unwrap();
         }

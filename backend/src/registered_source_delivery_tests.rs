@@ -378,7 +378,9 @@ async fn namespace_delivery_reader_middleware_preserves_machine_and_human_bounda
                         value["scopes"] = json!(["ci-cd:read",format!("ci-cd:sdlc:task:v1:{}", "a".repeat(64))]);
                     }
                 },
-                "Bearer pdlc_pat_revoked" => return (StatusCode::UNAUTHORIZED, Json(json!({}))),
+                "Bearer pdlc_pat_revoked" | "Bearer forge_sat_fixture_not_a_central_reader" => {
+                    return (StatusCode::UNAUTHORIZED, Json(json!({})));
+                }
                 "Bearer pdlc_pat_reader" => (),
                 _ => panic!("unexpected synthetic token"),
             }
