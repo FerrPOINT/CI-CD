@@ -563,6 +563,12 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
         Role::Developer,
     ),
     work(
+        POST,
+        "/api/v1/catalog/repositories/{id}/diagram-proposals",
+        Action::Write,
+        Role::Developer,
+    ),
+    work(
         GET,
         "/api/v1/catalog/repositories/{id}/pulls/{number}",
         Action::Read,

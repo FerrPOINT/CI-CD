@@ -2,6 +2,8 @@
 
 Центральный PAT ограничен явными `ci-cd:read`/`ci-cd:write` независимо от отсутствия локального token UUID. Для Git право выбирается по `upload-pack`/`receive-pack`, включая POST read RPC; тот же контракт определяет writable в метаданных repository sync. Пустой или посторонний PAT не создаёт локальный профиль. Обычная human session сохраняет текущие предметные права, локальный PAT — точные `api:*`/`git:*` scopes.
 
+Ручные схемы Diagrams сохраняются через каталог Forge в ветку `diagrams/<actor>/<operation>`. Forge использует текущий native mutation guard, допуск прав и временный Git index для создания одного коммита. Транзакция Git refs одновременно проверяет исходный SHA и создаёт ветку предложения, защищённые ветки сохраняются. Повторный запрос подтверждает родителя, дерево и отпечаток операции существующего коммита. Изменение помечает репозиторий для штатного reconciliation. PR создаётся существующей формой Forge с привязкой к задаче Tracker.
+
 Объединение установленного Kubernetes Forge с main описано в [ADR-0042](adr/0042-production-migration-chain.md). Git RPC сохраняет bounded streaming с anonymous disk spool и исходный proof deadline. PR merge сохраняет durable attempt, выбранную CI-политику и исходного владельца; outbox создаётся после подтверждённой публикации. Перед dispatch повторно проверяются текущие права именно этого владельца.
 
 Допуск синхронизаций, effective Space lifecycle, восстановление credentials и

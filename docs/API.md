@@ -2160,6 +2160,7 @@ attempt directory. Wire API не меняется, новый SDLC receipt endpo
 | GET | `/repos/{repo}/compare/files?base=&head=&limit=&offset=` | `{items,total}` с изменёнными файлами для точных SHA `merge_base` и `head` из сравнения. Сводка и страницы переиспользуют список файлов из кэша с общим бюджетом 32 МиБ и максимумом 16 сравнений |
 | GET | `/repos/{repo}/pulls?limit=&offset=&status=&search=` | Страница pull requests по имени репозитория |
 | GET | `/catalog/repositories/{id}/pulls?limit=&offset=&status=&search=` | Та же страница по идентификатору репозитория в каталоге |
+| POST | `/catalog/repositories/{id}/diagram-proposals` | Создание одного коммита с ручной `.drawio`-схемой в отдельной ветке |
 | POST | `/repos/{repo}/pulls` | Создание pull request |
 | GET | `/repos/{repo}/pulls/{number}` | Один pull request по номеру |
 | POST | `/repos/{repo}/pulls/{number}/action` | `{action:"merge"|"close"|"reopen"}`; повтор merge с сохранённым intent выполняет только exact-ref recovery, см. ADR-0038 |
@@ -2170,6 +2171,8 @@ attempt directory. Wire API не меняется, новый SDLC receipt endpo
 Git Smart HTTP допускает unauthenticated read только для `repositories.visibility = public`. При непустом `CICD_AUTH_SECRET` private read и receive-pack требуют JWT/PAT principal с применимым human ACL: `viewer+` для read, `developer+` для write. PAT требует `git:read`/`git:write` и соблюдает свой `project_id`. Service-account token использует те же Git scopes и точную связь CI-конфигурации с stable repository UUID, без human membership. Полный lifecycle — `docs/GIT_HOSTING.md`; PR merge semantics — `docs/PULL_REQUESTS.md`.
 
 После связывания с CI-конфигурацией direct receive не обновляет и не удаляет её default/protected branches. Только admin с проверенным JWT/PAT может впервые опубликовать один default ref в репозиторий без refs; custom hooks сохраняют право отказа. Service-account, developer, read-only и чужой project token не получают bootstrap. Все последующие изменения проходят прежний PR merge gate.
+
+Предложение ручной схемы принимает `operation_id` (UUID), `branch`, исходный SHA `base`, точный `path` в `docs/architecture/*.drawio`, `expected_blob` (SHA исходного blob или `null` для нового файла) и `content` (UTF-8 XML до 512 КиБ). Операция требует developer+ с текущим правом записи. Ответ содержит `repository`, `branch` предложения, `target`, `commit` и `blob`. Повтор той же операции возвращает тот же коммит, в том числе после изменения целевой ветки. Изменённые параметры с тем же идентификатором, устаревшая целевая ветка и несовпадающий исходный blob дают 409. Ветка предложения создаётся атомарно с проверкой SHA целевой ветки, а её дальнейшая интеграция использует штатный PR. Действующая политика Git-синхронизации определяет публикацию в upstream.
 
 Обе страницы по умолчанию используют `limit=20` и `offset=0`. Допустимый
 диапазон `limit` от 1 до 100. Фильтр `status` принимает `open`, `closed` и

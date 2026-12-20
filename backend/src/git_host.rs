@@ -26,6 +26,7 @@ mod body;
 mod deadline;
 pub(crate) use deadline::{DeadlineError, GitDeadline};
 mod receive_hooks;
+pub(crate) mod proposals;
 
 pub(crate) async fn notify_repository_change(pool: &PgPool, repository: Uuid) {
     if cicd_infra::repository_sync::mark_repository_dirty(pool, repository)
@@ -36,9 +37,10 @@ pub(crate) async fn notify_repository_change(pool: &PgPool, repository: Uuid) {
     }
 }
 
-/// PR native effects share the same fixed-clock owner and reference preparation
-/// guard as receive-pack. The detached PR owner holds its lease/MutationGuard.
-pub(crate) async fn pr_output(
+/// Native repository mutations share the fixed-clock owner and reference preparation
+/// guard with receive-pack. The detached caller holds its lease/MutationGuard.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn native_output(
     state: &AppState,
     path: &Path,
     args: &[&str],
@@ -46,6 +48,7 @@ pub(crate) async fn pr_output(
     proof: Option<&pdlc_auth_core::service_bridge::ConfirmedSpaceRead>,
     application_clock: Option<GitDeadline>,
     guard: &cicd_infra::sync_git::MutationGuard,
+    index: Option<&Path>,
 ) -> Result<std::process::Output, ApiError> {
     let deadline = match (
         proof.map(deadline::GitDeadline::admission),
@@ -58,6 +61,10 @@ pub(crate) async fn pr_output(
     guard
         .inherit(&mut command)
         .map_err(crate::api::ApiError::from)?;
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+        command.env("GIT_NO_REPLACE_OBJECTS", "1");
+    }
     let hooks = if let Some(deadline) = deadline.filter(|_| args.first() == Some(&"update-ref")) {
         let hooks = receive_hooks::ReceiveHooks::prepare(
             state.pool.as_ref().ok_or_else(ApiError::unavailable)?,

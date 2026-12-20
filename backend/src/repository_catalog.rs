@@ -369,6 +369,16 @@ pub(crate) async fn resolve_hosted(pool: &PgPool, raw: &str) -> Result<HostedRep
     }
     let row = sqlx::query("SELECT id,storage_name,kind,ready FROM repository_catalog WHERE id=forge_repository_public_id($1)")
         .bind(name).fetch_optional(pool).await.map_err(catalog_database_error)?.ok_or_else(ApiError::not_found)?;
+    decode_hosted(row)
+}
+
+pub(crate) async fn resolve_hosted_id(pool: &PgPool, id: Uuid) -> Result<HostedRepository, ApiError> {
+    let row = sqlx::query("SELECT id,storage_name,kind,ready FROM repository_catalog WHERE id=$1")
+        .bind(id).fetch_optional(pool).await.map_err(catalog_database_error)?.ok_or_else(ApiError::not_found)?;
+    decode_hosted(row)
+}
+
+fn decode_hosted(row: sqlx::postgres::PgRow) -> Result<HostedRepository, ApiError> {
     if row.get::<String, _>("kind") != "hosted" {
         return Err(ApiError::bad_request(
             "external_repository_has_no_local_git_storage",

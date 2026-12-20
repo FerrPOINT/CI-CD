@@ -231,6 +231,7 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::pulls::list_pull_requests,
         crate::pulls::get_pull_request,
         crate::pulls::create_pull_request, crate::pulls::pr_action,
+        crate::git_host::proposals::create,
         crate::api::release_routes::list_releases, crate::api::release_routes::create_release,
         crate::api::release_routes::get_release, crate::api::release_routes::update_release, crate::api::release_routes::delete_release,
         crate::api::pipelines_routes::pipeline_badge, crate::api::pipelines_routes::pipeline_variables,
@@ -333,6 +334,8 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::pulls::TagInfo, crate::pulls::CommitInfo, crate::pulls::DiffResult, crate::pulls::DiffFile,
         crate::pulls::PullRequest, crate::pulls::PullRequestPage,
         crate::pulls::CreatePullRequest, crate::pulls::PrAction,
+        crate::git_host::proposals::DiagramProposal, crate::git_host::proposals::ProposalReceipt,
+        ApiErrorEnvelope, ApiErrorDetail,
     )),
     tags(
         (name = "health", description = "Liveness/readiness"),
@@ -418,6 +421,18 @@ async fn metrics(State(state): State<std::sync::Arc<AppState>>) -> impl IntoResp
 pub struct ApiError {
     pub(crate) status: StatusCode,
     pub(crate) message: String,
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub(crate) struct ApiErrorEnvelope {
+    error: ApiErrorDetail,
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub(crate) struct ApiErrorDetail {
+    code: String,
+    message: String,
+    request_id: String,
 }
 impl ApiError {
     pub(crate) fn resource_delete(error: sqlx::Error) -> Self {
@@ -870,13 +885,11 @@ impl IntoResponse for ApiError {
             .unwrap_or_else(|_| uuid::Uuid::nil().to_string());
         pdlc_shared::error::error_response(
             self.status,
-            serde_json::json!({
-                "error": {
-                    "code": self.code(),
-                    "message": self.message,
-                    "request_id": request_id,
-                }
-            }),
+            ApiErrorEnvelope { error: ApiErrorDetail {
+                code: self.code().to_owned(),
+                message: self.message,
+                request_id: request_id.clone(),
+            } },
             Some(&request_id),
         )
     }
