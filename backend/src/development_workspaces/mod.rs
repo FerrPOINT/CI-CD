@@ -241,7 +241,7 @@ async fn enqueue(
     if machine_authority.is_some() {
         machine::require_pipeline(action, &plan, &workspace.profile)?;
     }
-    catalog::bind_execution_environment(&mut **tx, workspace, &mut plan).await?;
+    catalog::bind_execution_environment(tx, workspace, &mut plan).await?;
     if let Some(authority) = machine_authority {
         // Keep the stored protocol key so original operation replay remains readable.
         plan["developerAuthority"] = authority;
