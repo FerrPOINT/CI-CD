@@ -632,7 +632,8 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
         .execute(&mut *writer)
         .await
         .unwrap();
-    profile.write().unwrap().expires_in = 1;
+    // Leave room for the SDK's conservative whole-second expiry and admission IO.
+    profile.write().unwrap().expires_in = 3;
     let delayed_http = http.clone();
     let delayed_origin = origin.clone();
     let delayed =
@@ -641,7 +642,7 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
         let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT pg_advisory_xact_lock(hashtextextended%')").fetch_one(pool).await.unwrap();
         if waiting{break;}assert!(!delayed.is_finished());tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }}).await.unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(3200)).await;
     writer.rollback().await.unwrap();
     assert_eq!(
         delayed.await.unwrap().status(),

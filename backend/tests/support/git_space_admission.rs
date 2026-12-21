@@ -47,12 +47,6 @@ async fn attach(
         .execute(pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO repository_aliases(alias,repository_id) VALUES($1,$2)")
-        .bind(format!("{slug}/repository"))
-        .bind(repository)
-        .execute(pool)
-        .await
-        .unwrap();
     let command = SpaceOwnerCommandV2 {
         schema_version: 2,
         space: space.clone(),
