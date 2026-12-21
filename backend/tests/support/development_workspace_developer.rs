@@ -319,6 +319,12 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
             .any(|line| line == marker),
         "isolated Developer case did not confirm publication coverage"
     );
+    let child_stderr = String::from_utf8_lossy(&output.stderr);
+    let publication_readback = child_stderr
+        .lines()
+        .find(|line| line.starts_with("PDLC88_PROTOCOL_FIXTURE "))
+        .expect("isolated Developer case did not report publication readback metrics");
+    eprintln!("{publication_readback}");
     let base_marker = "FORGE_BASE_NATIVE_DELIVERY=verified";
     assert!(String::from_utf8_lossy(&output.stderr).lines().any(|line| line == base_marker),
         "isolated DevOps case did not confirm Base-native delivery coverage");
