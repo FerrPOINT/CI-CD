@@ -1282,7 +1282,11 @@ async fn claim_next_work(
         .map_err(ApiError::internal)?;
     // The project cap reads active leases before inserting a new one. A single
     // READ COMMITTED statement can oversubscribe it under concurrent polls.
-    for _ in 0..CLAIM_SERIALIZATION_ATTEMPTS {
+    let mut denied_attempts: Vec<Uuid> = Vec::new();
+    let mut authority_denial = None;
+    let mut remaining_attempts = CLAIM_SERIALIZATION_ATTEMPTS;
+    while remaining_attempts > 0 {
+        remaining_attempts -= 1;
         let lease_id = Uuid::new_v4();
         let lease_token = new_opaque_token("cicd_lease");
         let lease_token_hash = cicd_app::auth::hash_token(&lease_token);
@@ -1310,6 +1314,7 @@ async fn claim_next_work(
              LEFT JOIN repository_catalog rc ON rc.id=pr.repository_id \
              LEFT JOIN git_groups gg ON gg.id=rc.group_id \
              WHERE q.state = 'queued' AND NOT EXISTS (SELECT 1 FROM task_pipeline_intents ti WHERE ti.pipeline_id=p.id) \
+                AND NOT (q.attempt_id = ANY($13::uuid[])) \
                 AND forge_external_runner_allows_job(g, j.command, j.name, pp.plan->'jobs') \
                 AND pp.config_source <> 'architecture_scan' \
                 AND ($12::boolean OR p.variables IS NULL OR p.variables IN ('null'::jsonb, '{}'::jsonb)) \
@@ -1421,13 +1426,14 @@ async fn claim_next_work(
     .bind(runner_supports_job(&runner.capabilities, "helm-deploy-v1") && selected_executor(&runner.capabilities)==Some("kubernetes"))
     .bind(runner_helm_targets(&runner.capabilities))
     .bind(runner.capabilities.get("pipelineVariables").and_then(serde_json::Value::as_bool) == Some(true))
+    .bind(&denied_attempts)
         .fetch_optional(&mut *tx)
         .await;
         let row = match row {
             Ok(Some(row)) => row,
             Ok(None) => {
                 tx.rollback().await.map_err(ApiError::internal)?;
-                return Ok(None);
+                return authority_denial.map_or(Ok(None), Err);
             }
             Err(error) if is_claim_serialization_failure(&error) => {
                 tx.rollback().await.map_err(ApiError::internal)?;
@@ -1436,8 +1442,27 @@ async fn claim_next_work(
             }
             Err(error) => return Err(ApiError::internal(error)),
         };
-        let owner_clock =
-            crate::pipeline_authority::confirm(&mut tx, row.pipeline_id, row.attempt_id).await?;
+        let owner_clock = match crate::pipeline_authority::confirm(
+            &mut tx,
+            row.pipeline_id,
+            row.attempt_id,
+        )
+        .await
+        {
+            Ok(clock) => clock,
+            Err(error) if error.status == StatusCode::FORBIDDEN => {
+                // Roll back the provisional lease. Current authority can be restored;
+                // only exclude this exact attempt from the current poll.
+                tx.rollback().await.map_err(ApiError::internal)?;
+                tracing::debug!(pipeline_id = %row.pipeline_id, attempt_id = %row.attempt_id,
+                    "runner claim refused by current pipeline authority");
+                denied_attempts.push(row.attempt_id);
+                authority_denial = Some(error);
+                remaining_attempts += 1;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         if let Some(clock) = owner_clock {
             clock.bind_commit_clock(&mut tx).await?;
         }
@@ -1607,7 +1632,7 @@ async fn claim_next_work(
         attempts = CLAIM_SERIALIZATION_ATTEMPTS,
         "runner claim remained contended after serialization retries"
     );
-    Ok(None)
+    authority_denial.map_or(Ok(None), Err)
 }
 
 async fn refuse_undispatched(

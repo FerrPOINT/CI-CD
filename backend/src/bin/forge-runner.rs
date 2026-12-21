@@ -312,12 +312,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
             }
-            Err(error) if !cli.once && is_poll_transport_error(&error) => {
+            Err(error) if !cli.once && is_retryable_poll_error(&error) => {
                 drop(_effect);
                 let delay = empty_poll_sleep_duration(&cli, poll_started.elapsed())
                     .unwrap_or_default()
                     .max(Duration::from_secs(1));
-                eprintln!("work poll interrupted, retrying in {delay:?}: {error:#}");
+                eprintln!("work poll failed, retrying in {delay:?}: {error:#}");
                 tokio::time::sleep(delay).await;
                 continue;
             }
@@ -650,13 +650,21 @@ async fn poll_work(
     if response.status() == reqwest::StatusCode::NO_CONTENT {
         return Ok(None);
     }
+    if response.status() == reqwest::StatusCode::FORBIDDEN {
+        response
+            .error_for_status_ref()
+            .context("work poll authority denied")?;
+    }
     Ok(Some(response_json(response).await?))
 }
 
-fn is_poll_transport_error(error: &anyhow::Error) -> bool {
+fn is_retryable_poll_error(error: &anyhow::Error) -> bool {
     error.downcast_ref::<reqwest::Error>().is_some_and(|error| {
         // reqwest reports an interrupted body read as a decode error. Parse JSON separately.
-        error.is_request() || error.is_body() || error.is_decode()
+        error.is_request()
+            || error.is_body()
+            || error.is_decode()
+            || error.status() == Some(reqwest::StatusCode::FORBIDDEN)
     })
 }
 
@@ -2403,6 +2411,56 @@ mod tests {
             "fencingToken": offer.fencing_token, "leaseStatus": "completed",
             "terminalStatus": "success", "completedAt": Utc::now(), "terminalAcknowledged": true
         })
+    }
+
+    #[tokio::test]
+    async fn idle_runner_continues_polling_after_work_authority_denial() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let polls = Arc::new(AtomicUsize::new(0));
+        let next_poll = Arc::new(tokio::sync::Notify::new());
+        let observed = next_poll.clone();
+        let count = polls.clone();
+        let app = axum::Router::new()
+            .route(
+                "/api/v1/runner/heartbeat",
+                axum::routing::post(|| async { axum::http::StatusCode::NO_CONTENT }),
+            )
+            .route(
+                "/api/v1/runner/work:poll",
+                axum::routing::post(move || {
+                    let count = count.clone();
+                    let observed = observed.clone();
+                    async move {
+                        if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                            axum::http::StatusCode::FORBIDDEN
+                        } else {
+                            observed.notify_one();
+                            axum::http::StatusCode::NO_CONTENT
+                        }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cli = test_cli(root.path().to_owned());
+        cli.api_url = format!("http://{}", listener.local_addr().unwrap());
+        cli.once = false;
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                result = run(cli) => panic!("runner exited after poll authority denial: {result:?}"),
+                _ = next_poll.notified() => {}
+            }
+        })
+        .await
+        .unwrap();
+        assert!(polls.load(Ordering::SeqCst) >= 2);
+        assert!(cicd::runner_workspace::OwnedWorkspace::inventory(root.path()).unwrap().is_empty());
+        server.abort();
     }
 
     #[tokio::test]

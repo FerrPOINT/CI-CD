@@ -475,6 +475,41 @@ pub(super) async fn exercise_publication(app:&Router,pool:&PgPool,workspace:Uuid
     client.post(&control_url).json("stale").send().await.unwrap().error_for_status().unwrap();
     assert_eq!(http(app,"POST","/api/v1/runner/work:poll",Some(runner),poll.clone()).await.0,StatusCode::FORBIDDEN);
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM job_leases l JOIN execution_attempts a ON a.id=l.attempt_id JOIN jobs j ON j.id=a.job_id JOIN stages s ON s.id=j.stage_id WHERE s.pipeline_id=$1").bind(pipeline).fetch_one(pool).await.unwrap(),0);
+
+    // A denied owner cannot block a different project served by the same runner.
+    let (neighbor_project, neighbor_pipeline, neighbor_stage, neighbor_job, neighbor_attempt) =
+        (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (status, human) = http(app, "GET", "/api/v1/auth/principal", Some(PROJECT_OWNER), Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{human}");
+    let owner_subject: String = sqlx::query_scalar("SELECT central_sub FROM users WHERE id=$1")
+        .bind(human["sub"].as_str().unwrap().parse::<Uuid>().unwrap()).fetch_one(pool).await.unwrap();
+    sqlx::query("INSERT INTO projects(id,name,repository_url,repository_id) SELECT $1,$2,repository_url,repository_id FROM projects WHERE id=$3")
+        .bind(neighbor_project).bind(neighbor_project.to_string()).bind(current.project_id).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,commit_sha,status) SELECT $1,$2,git_ref,commit_sha,'queued' FROM pipelines WHERE id=$3")
+        .bind(neighbor_pipeline).bind(neighbor_project).bind(pipeline).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan) SELECT $1,config_source,parser_version,git_ref,resolved_commit_sha,config_sha256,plan_sha256,raw_config,plan FROM pipeline_plans WHERE pipeline_id=$2")
+        .bind(neighbor_pipeline).bind(pipeline).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO stages(id,pipeline_id,name,position,status) SELECT $1,$2,name,position,'queued' FROM stages WHERE pipeline_id=$3")
+        .bind(neighbor_stage).bind(neighbor_pipeline).bind(pipeline).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO jobs(id,stage_id,name,image,command,required_tags,required_secrets,artifact_paths,position,status,timeout_seconds,allow_failure,manual) SELECT $1,$2,j.name,j.image,j.command,j.required_tags,j.required_secrets,j.artifact_paths,j.position,'queued',j.timeout_seconds,j.allow_failure,j.manual FROM jobs j JOIN stages s ON s.id=j.stage_id WHERE s.pipeline_id=$3")
+        .bind(neighbor_job).bind(neighbor_stage).bind(pipeline).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO execution_attempts(id,job_id,attempt_no,status,trigger) VALUES($1,$2,1,'queued','initial')")
+        .bind(neighbor_attempt).bind(neighbor_job).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO pipeline_human_owners(pipeline_id,owner_subject) VALUES($1,$2)")
+        .bind(neighbor_pipeline).bind(owner_subject.parse::<Uuid>().unwrap()).execute(pool).await.unwrap();
+    crate::runner_dispatch_grant::grant(pool, registered["runnerId"].as_str().unwrap().parse().unwrap(), neighbor_project, false, &[publication_repository], &[]).await;
+    let (status, neighbor_offer) = http(app, "POST", "/api/v1/runner/work:poll", Some(runner), poll.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{neighbor_offer}");
+    assert_eq!(neighbor_offer["attempt"]["pipelineId"], neighbor_pipeline.to_string());
+    assert_eq!(neighbor_offer["attempt"]["id"], neighbor_attempt.to_string());
+    let neighbor_lease = neighbor_offer["leaseId"].as_str().unwrap();
+    let neighbor_control = json!({"protocolVersion":1,"leaseToken":neighbor_offer["leaseToken"],"fencingToken":neighbor_offer["fencingToken"]});
+    assert_eq!(http(app,"POST",&format!("/api/v1/runner/leases/{neighbor_lease}/ack"),Some(runner),neighbor_control).await.0,StatusCode::OK);
+    let (status, result) = http(app,"POST",&format!("/api/v1/runner/leases/{neighbor_lease}/complete"),Some(runner),json!({"protocolVersion":1,"leaseToken":neighbor_offer["leaseToken"],"fencingToken":neighbor_offer["fencingToken"],"attemptId":neighbor_attempt,"outcome":"failed","exitCode":1,"finishedAt":chrono::Utc::now()})).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(http(app,"POST","/api/v1/runner/work:poll",Some(runner),poll.clone()).await.0,StatusCode::FORBIDDEN);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM job_leases l JOIN jobs j ON j.id=l.job_id JOIN stages s ON s.id=j.stage_id WHERE s.pipeline_id=$1").bind(pipeline).fetch_one(pool).await.unwrap(),0);
+
     client.post(&control_url).json("restore").send().await.unwrap().error_for_status().unwrap();
     let (status,offer)=http(app,"POST","/api/v1/runner/work:poll",Some(runner),poll).await;
     assert_eq!(status,StatusCode::OK,"{offer}");
