@@ -1444,7 +1444,11 @@ async fn current_session_checks_read_original_operations_and_isolate_attempts() 
                 && receipt.operation.state == "succeeded")
     );
     assert!(receipts.iter().all(|receipt| receipt.operation.id != prior));
-    assert!(receipts.iter().all(|receipt| receipt.operation.id != neighboring_check));
+    assert!(
+        receipts
+            .iter()
+            .all(|receipt| receipt.operation.id != neighboring_check)
+    );
     assert!(
         store::session_checks(&f.pool, f.other_workspace, session, f.actor, f.actor)
             .await

@@ -261,33 +261,57 @@ pub(super) async fn exercise(
         } else {
             let session_id = store::session(pool, workspace).await.unwrap().unwrap().id;
             let detail_path = format!("/api/v1/development-workspaces/{workspace}");
-            let count_before: i64 = sqlx::query_scalar("SELECT count(*) FROM pipelines WHERE project_id=$1")
-                .bind(project).fetch_one(pool).await.unwrap();
+            let count_before: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM pipelines WHERE project_id=$1")
+                    .bind(project)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
             for _ in 0..2 {
                 let (status, card) = http(app, "GET", &detail_path, Some(TOKEN), Value::Null).await;
                 assert_eq!(status, StatusCode::OK, "{card}");
                 let checks = &card["current_session_checks"];
                 assert_eq!(checks["session_id"], session_id.to_string());
                 assert!(checks["configuration_error"].is_null(), "{checks}");
-                let found = checks["operations"].as_array().unwrap().iter()
-                    .find(|receipt| receipt["request"]["recipe"] == command["recipe"]
-                        && receipt["request"]["source_commit"] == commit).unwrap();
+                let found = checks["operations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|receipt| {
+                        receipt["request"]["recipe"] == command["recipe"]
+                            && receipt["request"]["source_commit"] == commit
+                    })
+                    .unwrap();
                 assert_eq!(found["id"], operation.to_string());
                 assert_eq!(found["pipeline_id"], pipeline.to_string());
                 assert_eq!(found["state"], "succeeded");
                 assert!(!checks.to_string().contains("developerAuthority"));
-                let (status, original) = http(app,"GET",&format!("{path}/{operation}"),Some(TOKEN),Value::Null).await;
-                assert_eq!(status,StatusCode::OK,"{original}");
+                let (status, original) = http(
+                    app,
+                    "GET",
+                    &format!("{path}/{operation}"),
+                    Some(TOKEN),
+                    Value::Null,
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK, "{original}");
                 assert_eq!(original, *found);
             }
-            let (status, foreign_card)=http(app,"GET",&detail_path,Some(PROJECT_OWNER),Value::Null).await;
-            assert_eq!(status,StatusCode::OK,"{foreign_card}");
+            let (status, foreign_card) =
+                http(app, "GET", &detail_path, Some(PROJECT_OWNER), Value::Null).await;
+            assert_eq!(status, StatusCode::OK, "{foreign_card}");
             assert!(foreign_card["current_session_checks"].is_null());
             let (status, replay) = http(app, "POST", &path, Some(TOKEN), request).await;
             assert_eq!(status, StatusCode::OK, "{replay}");
             assert_eq!(replay["id"], operation.to_string());
-            assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM pipelines WHERE project_id=$1")
-                .bind(project).fetch_one(pool).await.unwrap(), count_before);
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pipelines WHERE project_id=$1")
+                    .bind(project)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap(),
+                count_before
+            );
             assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM job_leases l JOIN execution_attempts a ON a.id=l.attempt_id JOIN jobs j ON j.id=a.job_id JOIN stages s ON s.id=j.stage_id WHERE s.pipeline_id=$1")
                 .bind(pipeline).fetch_one(pool).await.unwrap(),1);
         }
@@ -427,10 +451,20 @@ pub(super) async fn exercise_publication(app:&Router,pool:&PgPool,workspace:Uuid
     replaced_image["recipes"]["unit"]["jobs"]["unit"]["image"] =
         json!(format!("fixture/tools@sha256:{}", "b".repeat(64)));
     std::fs::write(&recipes_path, serde_json::to_vec(&replaced_image).unwrap()).unwrap();
-    let (status, card) = http(app, "GET", &format!("/api/v1/development-workspaces/{workspace}"),Some(TOKEN),Value::Null).await;
-    assert_eq!(status,StatusCode::OK,"{card}");
-    assert_eq!(card["current_session_checks"]["configuration_error"],"workspace_published_recipes_changed");
-    assert_eq!(card["current_session_checks"]["operations"],json!([]));
+    let (status, card) = http(
+        app,
+        "GET",
+        &format!("/api/v1/development-workspaces/{workspace}"),
+        Some(TOKEN),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    assert_eq!(
+        card["current_session_checks"]["configuration_error"],
+        "workspace_published_recipes_changed"
+    );
+    assert_eq!(card["current_session_checks"]["operations"], json!([]));
     let replaced = request(command.clone());
     let replaced_id = replaced["operation_id"].as_str().unwrap().parse().unwrap();
     let (status, body) = http(app, "POST", &path, Some(TOKEN), replaced).await;
@@ -625,7 +659,8 @@ pub(super) async fn exercise_publication(app:&Router,pool:&PgPool,workspace:Uuid
         StatusCode::OK
     );
     use sha2::{Digest, Sha256};
-    let descriptor = serde_json::to_vec(&json!({"fixture": "publication", "source_commit": commit})).unwrap();
+    let descriptor =
+        serde_json::to_vec(&json!({"fixture": "publication", "source_commit": commit})).unwrap();
     let image = cicd_domain::published_image::PublishedImage::new(
         commit.clone(),
         format!(
