@@ -9075,6 +9075,24 @@ components:
         properties:
           value:
             type: string
+    CurrentSessionChecks:
+      type: object
+      required:
+      - session_id
+      - operations
+      properties:
+        configuration_error:
+          type:
+          - string
+          - 'null'
+          description: Existing receipts cannot be selected until the accepted configuration is readable.
+        operations:
+          type: array
+          items:
+            $ref: '#/components/schemas/DevelopmentWorkspaceOperation'
+        session_id:
+          type: string
+          format: uuid
     DeletedRepository:
       type: object
       required:
@@ -9741,6 +9759,10 @@ components:
           format: uuid
         busy:
           type: boolean
+        current_session_checks:
+          oneOf:
+          - type: 'null'
+          - $ref: '#/components/schemas/CurrentSessionChecks'
         latest_operation:
           oneOf:
           - type: 'null'
