@@ -706,6 +706,37 @@ where
         .bind(id).bind(project).fetch_optional(executor).await.map_err(ApiError::internal)?.ok_or_else(ApiError::not_found)
 }
 
+/// Bind the accepted source and selected execution target for a new plan or
+/// for comparison with the frozen plan of an existing operation.
+pub(super) async fn bind_execution_environment(
+    connection: &mut sqlx::PgConnection,
+    workspace: &cicd_infra::development_workspace::Workspace,
+    plan: &mut Value,
+) -> Result<(), ApiError> {
+    use cicd_infra::development_workspace::request_hash;
+    if plan.as_object().is_some_and(|value| value.is_empty()) {
+        return Ok(());
+    }
+    let source_environment = execution_target(
+        &mut *connection,
+        workspace.environment_id,
+        workspace.project_id,
+    )
+    .await?;
+    if request_hash(&source_environment).map_err(super::error)? != workspace.environment_hash {
+        return Err(ApiError::conflict("workspace_environment_target_drift"));
+    }
+    let selected = delivery_environment(plan)?.unwrap_or(workspace.environment_id);
+    let environment = if selected == workspace.environment_id {
+        source_environment
+    } else {
+        execution_target(connection, selected, workspace.project_id).await?
+    };
+    plan["environmentHash"] = serde_json::json!(request_hash(&environment).map_err(super::error)?);
+    plan["environment"] = environment;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

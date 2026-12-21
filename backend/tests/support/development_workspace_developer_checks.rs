@@ -258,6 +258,38 @@ pub(super) async fn exercise(
             assert_eq!(status, StatusCode::OK, "{replay}");
             assert_eq!(replay["id"], operation.to_string());
             assert_eq!(replay["pipeline_id"], pipeline.to_string());
+        } else {
+            let session_id = store::session(pool, workspace).await.unwrap().unwrap().id;
+            let detail_path = format!("/api/v1/development-workspaces/{workspace}");
+            let count_before: i64 = sqlx::query_scalar("SELECT count(*) FROM pipelines WHERE project_id=$1")
+                .bind(project).fetch_one(pool).await.unwrap();
+            for _ in 0..2 {
+                let (status, card) = http(app, "GET", &detail_path, Some(TOKEN), Value::Null).await;
+                assert_eq!(status, StatusCode::OK, "{card}");
+                let checks = &card["current_session_checks"];
+                assert_eq!(checks["session_id"], session_id.to_string());
+                assert!(checks["configuration_error"].is_null(), "{checks}");
+                let found = checks["operations"].as_array().unwrap().iter()
+                    .find(|receipt| receipt["request"]["recipe"] == command["recipe"]
+                        && receipt["request"]["source_commit"] == commit).unwrap();
+                assert_eq!(found["id"], operation.to_string());
+                assert_eq!(found["pipeline_id"], pipeline.to_string());
+                assert_eq!(found["state"], "succeeded");
+                assert!(!checks.to_string().contains("developerAuthority"));
+                let (status, original) = http(app,"GET",&format!("{path}/{operation}"),Some(TOKEN),Value::Null).await;
+                assert_eq!(status,StatusCode::OK,"{original}");
+                assert_eq!(original, *found);
+            }
+            let (status, foreign_card)=http(app,"GET",&detail_path,Some(PROJECT_OWNER),Value::Null).await;
+            assert_eq!(status,StatusCode::OK,"{foreign_card}");
+            assert!(foreign_card["current_session_checks"].is_null());
+            let (status, replay) = http(app, "POST", &path, Some(TOKEN), request).await;
+            assert_eq!(status, StatusCode::OK, "{replay}");
+            assert_eq!(replay["id"], operation.to_string());
+            assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM pipelines WHERE project_id=$1")
+                .bind(project).fetch_one(pool).await.unwrap(), count_before);
+            assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM job_leases l JOIN execution_attempts a ON a.id=l.attempt_id JOIN jobs j ON j.id=a.job_id JOIN stages s ON s.id=j.stage_id WHERE s.pipeline_id=$1")
+                .bind(pipeline).fetch_one(pool).await.unwrap(),1);
         }
     }
     assert_eq!(
@@ -395,6 +427,10 @@ pub(super) async fn exercise_publication(app:&Router,pool:&PgPool,workspace:Uuid
     replaced_image["recipes"]["unit"]["jobs"]["unit"]["image"] =
         json!(format!("fixture/tools@sha256:{}", "b".repeat(64)));
     std::fs::write(&recipes_path, serde_json::to_vec(&replaced_image).unwrap()).unwrap();
+    let (status, card) = http(app, "GET", &format!("/api/v1/development-workspaces/{workspace}"),Some(TOKEN),Value::Null).await;
+    assert_eq!(status,StatusCode::OK,"{card}");
+    assert_eq!(card["current_session_checks"]["configuration_error"],"workspace_published_recipes_changed");
+    assert_eq!(card["current_session_checks"]["operations"],json!([]));
     let replaced = request(command.clone());
     let replaced_id = replaced["operation_id"].as_str().unwrap().parse().unwrap();
     let (status, body) = http(app, "POST", &path, Some(TOKEN), replaced).await;
@@ -534,6 +570,187 @@ pub(super) async fn exercise_publication(app:&Router,pool:&PgPool,workspace:Uuid
     }}).await.unwrap();
     assert_eq!(http(app,"POST",&path,Some(TOKEN),body).await.1["id"],operation.to_string());
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM pipelines WHERE variables->>'development_workspace_operation_id'=$1").bind(operation.to_string()).fetch_one(pool).await.unwrap(),1);
+    // Explicit recovery after the confirmed failure creates one new publication.
+    // The following two consumers read its original receipts and uploaded bytes.
+    let retry = Uuid::new_v4();
+    let version = store::workspace(pool, workspace).await.unwrap().version;
+    let (status, result) = http(
+        app,
+        "POST",
+        &path,
+        Some(TOKEN),
+        json!({"operation_id":retry,"expected_version":version,
+        "command":{"action":"check","recipe":"publish","source_commit":commit}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let retry_pipeline = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let row = store::operation(pool, workspace, retry).await.unwrap();
+            assert!(
+                !matches!(row.state.as_str(), "failed" | "unknown"),
+                "{:?}",
+                row.result
+            );
+            if let Some(pipeline) = row.pipeline_id {
+                break pipeline;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let (status, offer) = http(
+        app,
+        "POST",
+        "/api/v1/runner/work:poll",
+        Some(runner),
+        json!({"protocolVersion":1,"capacity":{"freeSlots":1},"waitSeconds":0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{offer}");
+    assert_eq!(offer["attempt"]["pipelineId"], retry_pipeline.to_string());
+    let lease = offer["leaseId"].as_str().unwrap();
+    let control = json!({"protocolVersion":1,"leaseToken":offer["leaseToken"],"fencingToken":offer["fencingToken"]});
+    assert_eq!(
+        http(
+            app,
+            "POST",
+            &format!("/api/v1/runner/leases/{lease}/ack"),
+            Some(runner),
+            control
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    use sha2::{Digest, Sha256};
+    let descriptor = serde_json::to_vec(&json!({"fixture": "publication", "source_commit": commit})).unwrap();
+    let image = cicd_domain::published_image::PublishedImage::new(
+        commit.clone(),
+        format!(
+            "registry.example.test/team/application@sha256:{}",
+            "b".repeat(64)
+        ),
+        format!("{:x}", Sha256::digest(&descriptor)),
+    )
+    .unwrap();
+    let mut artifacts = Vec::new();
+    for (name, bytes) in [
+        ("out/build.json", descriptor),
+        ("out/image.json", serde_json::to_vec(&image).unwrap()),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/v1/runner/leases/{lease}/artifacts"))
+                    .header("authorization", format!("Bearer {runner}"))
+                    .header("x-runner-protocol-version", "1")
+                    .header("x-lease-token", offer["leaseToken"].as_str().unwrap())
+                    .header("x-fencing-token", offer["fencingToken"].to_string())
+                    .header("x-attempt-id", offer["attempt"]["id"].as_str().unwrap())
+                    .header("x-artifact-path", name)
+                    .header(
+                        "x-artifact-name",
+                        cicd_domain::artifact_names::artifact_name_from_declared_path(name),
+                    )
+                    .header("content-type", "application/json")
+                    .body(Body::from(bytes.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let saved: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 256 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(saved["sha256"], format!("{:x}", Sha256::digest(&bytes)));
+        artifacts.push((saved["id"].as_str().unwrap().to_owned(), bytes));
+    }
+    let (status,result)=http(app,"POST",&format!("/api/v1/runner/leases/{lease}/complete"),Some(runner),
+        json!({"protocolVersion":1,"leaseToken":offer["leaseToken"],"fencingToken":offer["fencingToken"],
+            "attemptId":offer["attempt"]["id"],"outcome":"success","exitCode":0,"finishedAt":chrono::Utc::now()})).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let row = store::operation(pool, workspace, retry).await.unwrap();
+            assert!(
+                !matches!(row.state.as_str(), "failed" | "unknown"),
+                "{:?}",
+                row.result
+            );
+            if row.state == "succeeded" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let before = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pipelines WHERE project_id=$1")
+        .bind(current.project_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let (status, card) = http(
+            app,
+            "GET",
+            &format!("/api/v1/development-workspaces/{workspace}"),
+            Some(TOKEN),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{card}");
+        let checks = &card["current_session_checks"];
+        assert!(checks["configuration_error"].is_null(), "{checks}");
+        let original = checks["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| {
+                row["request"]["recipe"] == "publish" && row["request"]["source_commit"] == commit
+            })
+            .unwrap();
+        assert_eq!(original["id"], retry.to_string());
+        assert_eq!(original["pipeline_id"], retry_pipeline.to_string());
+        assert_eq!(original["state"], "succeeded");
+        for (id, original_bytes) in &artifacts {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::get(format!("/api/v1/artifacts/{id}/download"))
+                        .header("authorization", format!("Bearer {TOKEN}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                &to_bytes(response.into_body(), 256 * 1024).await.unwrap()[..],
+                original_bytes.as_slice()
+            );
+        }
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pipelines WHERE project_id=$1")
+            .bind(current.project_id)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        before
+    );
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM artifacts a JOIN jobs j ON j.id=a.job_id JOIN stages s ON s.id=j.stage_id WHERE s.pipeline_id=$1")
+        .bind(retry_pipeline).fetch_one(pool).await.unwrap(),2);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM job_leases l JOIN execution_attempts a ON a.id=l.attempt_id JOIN jobs j ON j.id=a.job_id JOIN stages s ON s.id=j.stage_id WHERE s.pipeline_id=$1")
+        .bind(retry_pipeline).fetch_one(pool).await.unwrap(),1);
+    let active_seconds: f64 = sqlx::query_scalar("SELECT extract(epoch FROM a.finished_at-a.started_at)::float8 FROM execution_attempts a JOIN jobs j ON j.id=a.job_id JOIN stages s ON s.id=j.stage_id WHERE s.pipeline_id=$1")
+        .bind(retry_pipeline).fetch_one(pool).await.unwrap();
+    eprintln!(
+        "PDLC88_PROTOCOL_FIXTURE publication_pipeline={retry_pipeline} readbacks=2 successful_attempts=1 artifacts=2 active_seconds={active_seconds:.3}"
+    );
+
     sqlx::query("UPDATE development_workspaces SET sources=$2 WHERE id=$1")
         .bind(workspace).bind(&current.sources).execute(pool).await.unwrap();
     sqlx::query("UPDATE development_workspace_sessions SET sources=$2 WHERE id=$1")
