@@ -221,14 +221,17 @@ export function listRepositoryTree(
   return api<components['schemas']['GitPage_TreeEntry']>(`/repos/${repositoryPath(repo)}/tree?${params}`, { signal })
 }
 
+export function readRepositoryBlob(repo: string, gitRef: string | undefined, path: string, signal?: AbortSignal) {
+  return api<BlobContent>(`/repos/${repositoryPath(repo)}/blob?${new URLSearchParams({
+    ...(gitRef ? { ref: gitRef } : {}),
+    path,
+  })}`, { signal })
+}
+
 export function useRepositoryBlob(repo: string | undefined, gitRef: string | undefined, path: string) {
   return useQuery({
     queryKey: KEYS.repositoryBlob(repo ?? '', gitRef ?? '', path),
-    queryFn: () =>
-      api<BlobContent>(`/repos/${repositoryPath(repo ?? '')}/blob?${new URLSearchParams({
-        ...(gitRef ? { ref: gitRef } : {}),
-        path,
-      })}`),
+    queryFn: ({ signal }) => readRepositoryBlob(repo ?? '', gitRef, path, signal),
     enabled: !!repo && !!path,
   })
 }

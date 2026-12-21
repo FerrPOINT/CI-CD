@@ -10,9 +10,10 @@ import { listRepositoryCommits, listRepositoryRefs, listRepositoryTree } from "@
 import { listConfigurations } from "@/api/delivery-configurations";
 import type { components } from "@/api/schema";
 import { projectViewPath } from "@/shared/lib/project-view";
+import { DiagramSources } from "./diagram-sources";
 
 type Repository = components["schemas"]["CatalogRepository"];
-type Diagram = { path: string; name: string; commit: string; branches: string[] };
+type Diagram = { path: string; name: string; commit: string; branches: string[]; sourcesPath?: string };
 const pageSize = 10;
 const diagramDirectory = "docs/architecture";
 const diagramPath = /^docs\/architecture\/[a-zA-Z0-9_.-]+\.drawio$/;
@@ -23,11 +24,13 @@ async function readDiagrams(repository: Repository, signal: AbortSignal): Promis
   const commit = head.items[0]?.sha;
   if (!commit) return [];
   const files: { path: string; name: string }[] = [];
+  const paths = new Set<string>();
   let offset = 0;
   try {
     do {
       const page = await listRepositoryTree(name, commit, diagramDirectory, { limit: 100, offset, search: "" }, signal);
       files.push(...page.items.filter((file) => file.kind === "blob" && diagramPath.test(file.path)));
+      page.items.filter((file) => file.kind === "blob").forEach((file) => paths.add(file.path));
       offset += page.items.length;
       if (offset >= page.total || page.items.length === 0) break;
     } while (true);
@@ -46,7 +49,10 @@ async function readDiagrams(repository: Repository, signal: AbortSignal): Promis
     if (offset >= page.total || page.items.length === 0) break;
   } while (true);
   if (!branches.length) throw new Error("Ревизия изменилась во время чтения. Обновите список схем.");
-  return files.map((file) => ({ ...file, commit, branches }));
+  return files.map((file) => {
+    const sourcesPath = file.path.replace(/\.drawio$/, ".sources.json");
+    return { ...file, commit, branches, sourcesPath: paths.has(sourcesPath) ? sourcesPath : undefined };
+  });
 }
 
 function diagramUrl(base: string, repository: string, diagram: Diagram, branch: string) {
@@ -109,21 +115,26 @@ export function WorkspaceArchitecture({ groupId, view, project }: { groupId: str
           </Notice>}
           {!pending && !catalog.isPending && !diagrams.length && !failed.length && <EmptyState message="В этих репозиториях нет схем draw.io" />}
           {diagrams.map(({ repository, diagram }) => <Card key={`${repository.id}:${diagram.path}`}>
-            <CardContent className="flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0 space-y-1">
-                <h3 className="font-medium break-all">{diagram.name}</h3>
-                <p className="text-sm text-text-muted break-all">{repository.public_name}/{diagram.path}</p>
-                <p className="text-xs text-text-muted break-all">Ревизия файла <code>{diagram.commit}</code></p>
+            <CardContent className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 space-y-1">
+                  <h3 className="font-medium break-all">{diagram.name}</h3>
+                  <p className="text-sm text-text-muted break-all">{repository.public_name}/{diagram.path}</p>
+                  <p className="text-xs text-text-muted break-all">Ревизия файла <code>{diagram.commit}</code></p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {diagram.branches.map((branch) => {
+                    const href = base && diagramUrl(base, repository.id, diagram, branch);
+                    return href && <Button asChild key={branch} variant="outline">
+                      <a href={href} target="_blank" rel="noopener noreferrer">Открыть в Diagrams · {branch}</a>
+                    </Button>;
+                  })}
+                  {!base && <p className="text-sm text-text-muted">Diagrams недоступен для этой учётной записи.</p>}
+                </div>
               </div>
-              <div className="flex flex-wrap gap-2">
-                {diagram.branches.map((branch) => {
-                  const href = base && diagramUrl(base, repository.id, diagram, branch);
-                  return href && <Button asChild key={branch} variant="outline">
-                    <a href={href} target="_blank" rel="noopener noreferrer">Открыть в Diagrams · {branch}</a>
-                  </Button>;
-                })}
-                {!base && <p className="text-sm text-text-muted">Diagrams недоступен для этой учётной записи.</p>}
-              </div>
+              {diagram.sourcesPath ? <DiagramSources key={`${diagram.commit}:${diagram.sourcesPath}`}
+                repository={repository.public_name} commit={diagram.commit} path={diagram.sourcesPath} project={project} />
+                : <p className="text-sm text-text-muted">Исходные ревизии схемы не зафиксированы.</p>}
             </CardContent>
           </Card>)}
           <SectionHeader title="Архитектурные отчёты" />
