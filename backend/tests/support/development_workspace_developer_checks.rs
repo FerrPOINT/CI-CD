@@ -783,7 +783,7 @@ pub(super) async fn exercise_publication(app:&Router,pool:&PgPool,workspace:Uuid
     let active_seconds: f64 = sqlx::query_scalar("SELECT extract(epoch FROM a.finished_at-a.started_at)::float8 FROM execution_attempts a JOIN jobs j ON j.id=a.job_id JOIN stages s ON s.id=j.stage_id WHERE s.pipeline_id=$1")
         .bind(retry_pipeline).fetch_one(pool).await.unwrap();
     eprintln!(
-        "PDLC88_PROTOCOL_FIXTURE publication_pipeline={retry_pipeline} readbacks=2 successful_attempts=1 artifacts=2 active_seconds={active_seconds:.3}"
+        "FORGE_PUBLICATION_REUSE_METRICS publication_pipeline={retry_pipeline} readbacks=2 successful_attempts=1 artifacts=2 active_seconds={active_seconds:.3}"
     );
 
     sqlx::query("UPDATE development_workspaces SET sources=$2 WHERE id=$1")

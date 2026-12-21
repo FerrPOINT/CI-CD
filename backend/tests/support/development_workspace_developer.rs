@@ -322,7 +322,7 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
     let child_stderr = String::from_utf8_lossy(&output.stderr);
     let publication_readback = child_stderr
         .lines()
-        .find(|line| line.starts_with("PDLC88_PROTOCOL_FIXTURE "))
+        .find(|line| line.starts_with("FORGE_PUBLICATION_REUSE_METRICS "))
         .expect("isolated Developer case did not report publication readback metrics");
     eprintln!("{publication_readback}");
     let base_marker = "FORGE_BASE_NATIVE_DELIVERY=verified";
