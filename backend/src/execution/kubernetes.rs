@@ -2335,7 +2335,11 @@ mod lifecycle_tests {
         patch_error: Option<(bool, u16)>,
     }
     async fn fixture() -> (Execution, Arc<Mutex<Api>>, tokio::task::JoinHandle<()>) {
-        let config = super::tests::config();
+        fixture_with_config(super::tests::config()).await
+    }
+    async fn fixture_with_config(
+        config: Config,
+    ) -> (Execution, Arc<Mutex<Api>>, tokio::task::JoinHandle<()>) {
         let state = Arc::new(Mutex::new(Api::default()));
         let api = state.clone();
         let c = config.clone();
@@ -2738,6 +2742,76 @@ mod lifecycle_tests {
             read::<Value>(&path.join("not-submitted.json")).unwrap(),
             proof
         );
+        task.abort();
+        fs::remove_dir_all(&execution.directory).unwrap();
+    }
+    #[tokio::test]
+    async fn unsubmitted_helm_observation_preserves_original_custody_without_release_receipt() {
+        use cicd_domain::helm_deploy::{DeploymentOffer, KubernetesTarget};
+        use cicd_domain::published_image::PublishedImage;
+
+        let mut config = super::tests::config();
+        let grant = HelmGrant {
+            environment_id: Uuid::new_v4(),
+            cluster: "fixture".into(),
+            namespace: "application".into(),
+            namespace_uid: Uuid::new_v4(),
+            cluster_ca_sha256: config.cluster_ca_sha256.clone(),
+            release: "application".into(),
+            client_image: config.allowed_images[0].clone(),
+            service_account: "helm-deployer".into(),
+            target_secret: "helm-target".into(),
+        };
+        config.helm_targets.push(grant.clone());
+        let (mut execution, state, task) = fixture_with_config(config).await;
+        let scope = execution.scope().clone();
+        let offer = DeploymentOffer {
+            environment_id: grant.environment_id,
+            deployment_id: Uuid::new_v4(),
+            pipeline_id: Uuid::new_v4(),
+            source_pipeline_id: None,
+            workspace_bootstrap: None,
+            job_id: scope.job_id,
+            attempt_id: scope.attempt_id,
+            lease_id: scope.lease_id,
+            generation: scope.generation,
+            source_commit: scope.source_commit.clone(),
+            pipeline_order: 1,
+            target: KubernetesTarget {
+                schema: "forge/kubernetes-environment/v1".into(),
+                cluster: grant.cluster.clone(),
+                namespace: grant.namespace.clone(),
+                release: grant.release.clone(),
+                chart: "deploy/chart".into(),
+                values: vec![],
+                files: BTreeMap::new(),
+                health_url: "https://application.example.test/health".into(),
+                publication_images: BTreeMap::new(),
+            },
+            images: BTreeMap::from([(
+                "image".into(),
+                PublishedImage::new(
+                    scope.source_commit.clone(),
+                    format!("registry.test/forge/application@sha256:{}", "a".repeat(64)),
+                    "b".repeat(64),
+                )
+                .unwrap(),
+            )]),
+            receipt_artifact: "deployment.json".into(),
+            rollback: None,
+        };
+        execution.helm_template(&offer).unwrap();
+        assert!(super::super::helm::unsubmitted_observation(&execution).is_err());
+        assert!(execution.close_not_submitted().await.unwrap());
+        let observation = super::super::helm::unsubmitted_observation(&execution)
+            .unwrap()
+            .unwrap();
+        assert_eq!(observation.phase, "no-effect");
+        assert_eq!(observation.namespace_uid, grant.namespace_uid);
+        assert!(observation.validates(&offer));
+        assert!(observation.receipt.is_none());
+        assert!(observation.release_revision.is_none());
+        assert_eq!(state.lock().unwrap().creates, 0);
         task.abort();
         fs::remove_dir_all(&execution.directory).unwrap();
     }

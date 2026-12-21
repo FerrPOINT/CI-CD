@@ -731,7 +731,11 @@ outcome и terminal lease status; bounded body, без redirect/automatic retry.
 неуспех без Pod UID. Forge проверяет исходный attempt, generation и владельца,
 запечатанную квитанцию об отсутствии отправки либо об отказе admission и повторно
 читает Kubernetes. Истечение lease без такой сверки не освобождает задание для
-retry. Runner сохраняет custody до получения authenticated completion receipt.
+retry. Runner сохраняет custody до получения authenticated completion receipt. Для
+Helm-выкладки подтверждённое отсутствие запуска сохраняется сервером как
+`no-effect` в исходной попытке. Результат закрывает неуспешную выкладку без
+квитанции релиза и изменения состояния стенда. То же правило применяется к
+неуспеху до истечения lease.
 
 ```bash
 curl -fsS -H "Authorization: Bearer $CICD_RUNNER_CREDENTIAL" \
