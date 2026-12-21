@@ -44,12 +44,14 @@ LEFT JOIN LATERAL (
     (
         SELECT d.id, page.repository_id,
                CASE WHEN d.status = 'success' AND d.runtime_phase = 'finished'
+                          AND environment.status = 'available'
                           AND d.runtime_receipt#>>'{receipt,release}' = page.component
                     THEN d.runtime_receipt->>'sourceCommit' END AS source_commit,
                jsonb_build_object('deploymentObservation', d.runtime_receipt) AS result,
                a.finished_at AS confirmed_at
         FROM deployments original
         JOIN deployments d ON d.environment_id = original.environment_id
+        JOIN environments environment ON environment.id = d.environment_id
         LEFT JOIN execution_attempts a ON a.id = d.execution_attempt_id
         WHERE page.helm IS NOT NULL AND original.id = (page.helm->>'deploymentId')::uuid
           AND d.runtime_phase IS NOT NULL
