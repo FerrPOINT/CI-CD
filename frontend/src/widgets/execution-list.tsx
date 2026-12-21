@@ -133,7 +133,7 @@ function ExecutionResults({
   const path = namespace
     ? `/workspace-spaces/${workspaceKey(namespace)}/${deployment ? "deployments" : "pipelines"}`
     : "/workspace-pipelines";
-  const list = useOffsetResults({
+  const { ref: listRef, ...list } = useOffsetResults({
     key: ["executions", namespace?.registry_instance_id, namespace?.namespace_id, deployment, query.toString(), view, preview],
     anchor: offset,
     rowHeight: 76,
@@ -347,7 +347,7 @@ function ExecutionResults({
           />
         </DialogContent>
       </Dialog>
-      <PaginatedResults ref={list.ref} height={preview ? undefined : list.minHeight} card={!namespace}
+      <PaginatedResults ref={listRef} height={preview ? undefined : list.minHeight} card={!namespace}
         navigation={!preview && list.first && list.total > list.size ? {
           ...list.navigation,
           label: deployment ? "Страницы деплоев" : "Страницы пайплайнов",

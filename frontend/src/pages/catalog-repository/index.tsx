@@ -325,7 +325,11 @@ export function CatalogRepositoryPage() {
           repo.kind === "hosted" && (
             <Dialog
               open={showPullForm}
-              onOpenChange={(open) => { if (!pullPending) open ? setShowPullForm(true) : closePullForm(); }}
+              onOpenChange={(open) => {
+                if (pullPending) return;
+                if (open) setShowPullForm(true);
+                else closePullForm();
+              }}
             >
               <DialogContent aria-describedby={undefined}>
                 <DialogTitle>Создать PR</DialogTitle>
