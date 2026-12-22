@@ -204,13 +204,17 @@ export function RepositoryBrowser({
                           preview: null,
                         })
                       }
-                      onLine={(line) =>
-                        updateParams({ line: String(line), preview: "source" })
-                      }
                       onSourceView={(source) =>
                         updateParams({
                           preview: source ? "source" : null,
                           line: null,
+                        })
+                      }
+                      lineHref={(line) =>
+                        href({
+                          ref: data.commit!.sha,
+                          line: String(line),
+                          preview: "source",
                         })
                       }
                       permalink={(line) => {

@@ -1,10 +1,12 @@
 import { useMemo } from "react";
+import { useNavigate } from "react-router";
 import { ArrowLeft } from "lucide-react";
 import { Highlight, Prism, type PrismTheme } from "prism-react-renderer";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useTranslation } from "react-i18next";
 import {
+  ActionGroup,
   Button,
   Breadcrumbs,
   BreadcrumbItem,
@@ -77,8 +79,8 @@ export function FilePreview({
   line,
   sourceView,
   onBack,
-  onLine,
   onSourceView,
+  lineHref,
   permalink,
   fileHref,
   directoryHref,
@@ -89,8 +91,8 @@ export function FilePreview({
   line: number;
   sourceView: boolean;
   onBack: () => void;
-  onLine: (line: number) => void;
   onSourceView: (source: boolean) => void;
+  lineHref: (line: number) => string;
   permalink: (line: number) => string;
   fileHref: (path: string) => string;
   directoryHref: (path: string) => string;
@@ -169,8 +171,8 @@ export function FilePreview({
                   </Notice>
                 )}
                 {markdown && (
-                  <div
-                    className="flex gap-2"
+                  <ActionGroup
+                    align="start"
                     role="group"
                     aria-label={t(
                       "repositoryBrowser.markdownMode",
@@ -179,6 +181,7 @@ export function FilePreview({
                   >
                     <Button
                       size="sm"
+                      aria-pressed={!sourceView && !line}
                       variant={!sourceView && !line ? "default" : "outline"}
                       onClick={() => onSourceView(false)}
                     >
@@ -186,12 +189,13 @@ export function FilePreview({
                     </Button>
                     <Button
                       size="sm"
+                      aria-pressed={Boolean(sourceView || line)}
                       variant={sourceView || line ? "default" : "outline"}
                       onClick={() => onSourceView(true)}
                     >
                       {t("repositoryBrowser.markdownSource", "Исходник")}
                     </Button>
-                  </div>
+                  </ActionGroup>
                 )}
                 {markdown && !sourceView && !line ? (
                   <MarkdownPreview
@@ -205,7 +209,7 @@ export function FilePreview({
                     content={blob.content}
                     path={filePath}
                     line={line}
-                    onLine={onLine}
+                    lineHref={lineHref}
                   />
                 )}
               </>
@@ -221,14 +225,15 @@ function SourceLines({
   content,
   path,
   line,
-  onLine,
+  lineHref,
 }: {
   content: string;
   path: string;
   line: number;
-  onLine: (line: number) => void;
+  lineHref: (line: number) => string;
 }) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const lines = useMemo(() => content.split("\n"), [content]);
   const start =
     Math.floor((Math.min(Math.max(1, line), lines.length) - 1) / linesPerPage) *
@@ -250,16 +255,18 @@ function SourceLines({
             : undefined
         }
       >
-        <button
-          type="button"
-          tabIndex={-1}
-          className="shrink-0 select-none px-3 text-right text-text-muted hover:text-accent focus-visible:outline focus-visible:outline-accent"
-          style={{ width: `${String(lines.length).length + 3}ch` }}
-          aria-label={`${t("repositoryBrowser.line", "Строка")} ${number}`}
-          onClick={() => onLine(number)}
-        >
-          {number}
-        </button>
+        <TextLink asChild>
+          <Link
+            to={lineHref(number)}
+            tabIndex={-1}
+            className="shrink-0 select-none px-3 text-right"
+            style={{ width: `${String(lines.length).length + 3}ch` }}
+            aria-label={`${t("repositoryBrowser.line", "Строка")} ${number}`}
+            aria-current={line === number ? "location" : undefined}
+          >
+            {number}
+          </Link>
+        </TextLink>
         <span
           className={
             line === number
@@ -302,7 +309,7 @@ function SourceLines({
             selected >= 1 &&
             selected <= lines.length
           )
-            onLine(selected);
+            void navigate(lineHref(selected));
         }}
       >
         <div className="space-y-1">
@@ -358,7 +365,9 @@ function SourceLines({
             size="sm"
             variant="outline"
             disabled={!start}
-            onClick={() => onLine(Math.max(1, start - linesPerPage + 1))}
+            onClick={() =>
+              void navigate(lineHref(Math.max(1, start - linesPerPage + 1)))
+            }
           >
             {t("common.back")}
           </Button>
@@ -369,7 +378,7 @@ function SourceLines({
             size="sm"
             variant="outline"
             disabled={end === lines.length}
-            onClick={() => onLine(end + 1)}
+            onClick={() => void navigate(lineHref(end + 1))}
           >
             {t("repositoryBrowser.nextLines", "Следующие строки")}
           </Button>

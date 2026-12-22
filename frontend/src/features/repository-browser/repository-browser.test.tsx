@@ -538,9 +538,9 @@ describe("Repository browser", () => {
       truncated: false,
     }));
     setup("/catalog/repositories/demo-id?ref=main&file=example.txt&line=2");
-    const second = await screen.findByRole("button", { name: "repositoryBrowser.line 2" });
+    const second = await screen.findByRole("link", { name: "repositoryBrowser.line 2" });
     expect(second).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "repositoryBrowser.line 3" }));
+    fireEvent.click(screen.getByRole("link", { name: "repositoryBrowser.line 3" }));
     expect(screen.getByTestId("location")).toHaveTextContent("line=3");
   });
 

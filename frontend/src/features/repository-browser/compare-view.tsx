@@ -1,6 +1,12 @@
 import { ContentSection } from "@pdlc/ui/ui";
 import { useEffect, useState } from "react";
-import { AutocompleteInput, Button, Label, Notice } from "@pdlc/ui/ui";
+import {
+  ActionGroup,
+  AutocompleteInput,
+  Button,
+  Label,
+  Notice,
+} from "@pdlc/ui/ui";
 import { useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { GitCompareArrows } from "lucide-react";
@@ -190,13 +196,14 @@ export function CompareView({
           {(result) => (
             <>
               <div className="space-y-2">
-                <div
-                  className="flex gap-2"
+                <ActionGroup
+                  align="start"
                   role="group"
                   aria-label={t("compare.title")}
                 >
                   <Button
                     size="sm"
+                    aria-pressed={searchParams.get("compareView") !== "files"}
                     variant={
                       searchParams.get("compareView") !== "files"
                         ? "default"
@@ -214,6 +221,7 @@ export function CompareView({
                   </Button>
                   <Button
                     size="sm"
+                    aria-pressed={searchParams.get("compareView") === "files"}
                     variant={
                       searchParams.get("compareView") === "files"
                         ? "default"
@@ -229,7 +237,7 @@ export function CompareView({
                   >
                     {t("compare.filesChanged")} ({result.total})
                   </Button>
-                </div>
+                </ActionGroup>
                 {searchParams.get("compareView") === "files" ? (
                   <RepositoryComparison
                     repository={repo}
