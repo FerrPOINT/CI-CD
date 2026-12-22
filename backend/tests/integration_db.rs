@@ -11515,8 +11515,8 @@ async fn catalog_write_lease_requires_an_active_confirmed_group() {
                 .await
                 .unwrap();
         } else {
-            let error = lease
-                .expect_err("closed lifecycle must reject admission before any effect");
+            let error =
+                lease.expect_err("closed lifecycle must reject admission before any effect");
             let response = axum::response::IntoResponse::into_response(error);
             assert_eq!(response.status(), StatusCode::CONFLICT, "{lifecycle}");
             assert_eq!(
