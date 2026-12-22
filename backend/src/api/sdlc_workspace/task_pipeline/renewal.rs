@@ -12,7 +12,7 @@ use std::{sync::Arc, time::Instant};
 use uuid::Uuid;
 
 #[cfg(test)]
-use {chrono::Utc, serde_json::Value, std::time::Duration};
+use {serde_json::Value, std::time::Duration, time::OffsetDateTime};
 use crate::delegated_credentials::{custody, digest};
 use axum::{
     http::HeaderMap,

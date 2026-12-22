@@ -39,7 +39,7 @@ openapi/openapi.yaml              # generated contract committed with code
 
 ## Dependency rules
 
-- `domain` imports only stdlib, serde, uuid, chrono, thiserror.
+- `domain` imports only stdlib, serde, uuid, time, thiserror.
 - `app` may import `domain`; it defines application errors and use cases but imports no Axum/SQLx/git2/Docker.
 - `infra` implements domain/application ports. It may import `domain`, `app`, SQLx, git2, AES-GCM and filesystem/process dependencies.
 - `api` maps HTTP DTOs to application commands. It depends on `app`, `domain`, and `infra` only for composition-facing interfaces; no business SQL.

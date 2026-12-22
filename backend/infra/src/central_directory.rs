@@ -1,6 +1,6 @@
 //! Local projections for the verified central working directory.
-use chrono::{DateTime, Utc};
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, sqlx::FromRow)]
@@ -10,7 +10,7 @@ pub struct DirectoryProjection {
     pub username: String,
     pub role: String,
     pub enabled: bool,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
 }
 
 /// Enrollment is insert-only. A directory read never changes an existing local identity.

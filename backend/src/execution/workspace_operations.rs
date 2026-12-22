@@ -4,12 +4,12 @@ use crate::{
     config::{RuntimeConfig, SdlcWorkspaceConfig},
     store::sdlc_workspace as ledger,
 };
-use chrono::Utc;
 use cicd_app::auth::AccessClaims;
 use cicd_app::workspace_receipt::{WorkspaceOperationError, request_hash};
 use cicd_domain::sdlc_workspace::*;
 use sqlx::{PgConnection, PgPool};
 use std::{path::Path, time::Duration};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::task_pipeline::authorize_machine;
@@ -168,7 +168,7 @@ pub(crate) async fn prepare(
         project_id: project,
         request_hash: hash,
         request,
-        recorded_at: Utc::now(),
+        recorded_at: OffsetDateTime::now_utc(),
         status: WorkspaceOperationStatus::Blocked,
         blockers,
         physical_source_observed: observed,
@@ -297,7 +297,7 @@ mod tests {
             generation: 1,
             current_generation: 1,
             status: "active".into(),
-            expires_at: Utc::now(),
+            expires_at: OffsetDateTime::now_utc(),
             expired: false,
             acknowledged: true,
             completion_received: false,

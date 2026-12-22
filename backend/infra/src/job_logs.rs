@@ -1,6 +1,6 @@
 //! SQL projections for attempt history, log pages and live log tails.
 
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use serde::Serialize;
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
@@ -14,9 +14,12 @@ pub struct JobAttempt {
     trigger: String,
     exit_code: Option<i32>,
     error_tail: Option<String>,
-    created_at: DateTime<Utc>,
-    started_at: Option<DateTime<Utc>>,
-    finished_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    started_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    finished_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
@@ -26,7 +29,8 @@ pub struct JobLog {
     pub attempt_id: Uuid,
     pub sequence: i32,
     pub message: String,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]

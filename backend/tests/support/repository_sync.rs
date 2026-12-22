@@ -1286,7 +1286,7 @@ async fn durable_sync_cas_idempotency_coalescing_and_fencing() {
     .unwrap();
     assert_eq!(saved.version, 1);
     assert!(saved.has_credential);
-    assert!(saved.next_check_at.unwrap() > Utc::now());
+    assert!(saved.next_check_at.unwrap() > time::OffsetDateTime::now_utc());
     assert_eq!(
         app::save(
             &store,

@@ -1969,8 +1969,8 @@ packages:
     peerDependencies:
       react: ^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0
 
-  lucide-react@1.52.0:
-    resolution: {integrity: sha512-TUgPtl5ZI9WgxOcbu4ckaC5B3l1qxPQrCMgb6OfUB9owx/OvSJfcf93SMgUWAxRw5/1XDfh9uI5F5iNGXCcGDQ==}
+  lucide-react@1.74.0:
+    resolution: {integrity: sha512-A1doIs/1fj1WnPbtIT7WRiM6Kvw5NUg+BtkoOh3Shpr4obwSDVt6WxCEcNH56EWprzuCoKle1OF0RqIkojwL1A==}
     peerDependencies:
       '@types/react': '*'
       react: ^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0
@@ -3091,7 +3091,7 @@ snapshots:
       clsx: 2.1.1
       i18next: 26.4.0(typescript@5.9.3)
       jose: 6.2.13
-      lucide-react: 1.52.0(@types/react@19.2.18)(react@19.2.8)
+      lucide-react: 1.74.0(@types/react@19.2.18)(react@19.2.8)
       postcss: 8.5.31
       react: 19.2.8
       react-dom: 19.2.8(react@19.2.8)
@@ -4504,7 +4504,7 @@ snapshots:
     dependencies:
       react: 19.2.8
 
-  lucide-react@1.52.0(@types/react@19.2.18)(react@19.2.8):
+  lucide-react@1.74.0(@types/react@19.2.18)(react@19.2.8):
     dependencies:
       react: 19.2.8
     optionalDependencies:

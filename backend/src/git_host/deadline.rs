@@ -20,17 +20,17 @@ pub(crate) struct GitDeadline {
 }
 impl GitDeadline {
     pub(crate) fn native(instant: Instant) -> Result<Self, DeadlineError> {
-        let wall = Utc::now();
+        let wall = OffsetDateTime::now_utc();
         let remaining = instant
             .checked_duration_since(Instant::now())
             .ok_or(DeadlineError::InvalidTimestamp)?;
         let until = wall
-            .checked_add_signed(
-                chrono::Duration::from_std(remaining)
+            .checked_add(
+                time::Duration::try_from(remaining)
                     .map_err(|_| DeadlineError::InvalidTimestamp)?,
             )
             .ok_or(DeadlineError::InvalidTimestamp)?
-            .timestamp();
+            .unix_timestamp();
         let clock = Self {
             instant: Some(instant),
             until: Some(until),
@@ -54,15 +54,15 @@ impl GitDeadline {
             return Ok(None);
         };
         // Wall first: scheduling delay can only shorten the original clock.
-        let wall = Utc::now();
+        let wall = OffsetDateTime::now_utc();
         let remaining = instant
             .checked_duration_since(Instant::now())
             .ok_or_else(ApiError::forbidden)?;
-        let duration = chrono::Duration::from_std(remaining).map_err(|_| ApiError::forbidden())?;
+        let duration = time::Duration::try_from(remaining).map_err(|_| ApiError::forbidden())?;
         let local_until = wall
-            .checked_add_signed(duration)
+            .checked_add(duration)
             .ok_or_else(ApiError::forbidden)?
-            .timestamp();
+            .unix_timestamp();
         let clock = Self {
             instant: Some(instant),
             until: Some(until.map_or(local_until, |until| until.min(local_until))),
@@ -70,10 +70,13 @@ impl GitDeadline {
         clock.require()?;
         Ok(Some(clock))
     }
-    pub(crate) fn valid_until(self) -> Result<Option<DateTime<Utc>>, DeadlineError> {
+    pub(crate) fn valid_until(self) -> Result<Option<OffsetDateTime>, DeadlineError> {
         self.require()?;
         self.until
-            .map(|until| DateTime::from_timestamp(until, 0).ok_or(DeadlineError::InvalidTimestamp))
+            .map(|until| {
+                OffsetDateTime::from_unix_timestamp(until)
+                    .map_err(|_| DeadlineError::InvalidTimestamp)
+            })
             .transpose()
     }
     pub(crate) fn intersect(self, other: Self) -> Self {
@@ -95,15 +98,15 @@ impl GitDeadline {
         };
         // Observe DB time before measuring original remaining monotonic life.
         // This fixed cap cannot be extended by DB/client clock skew or SQL waits.
-        let observed_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        let observed_at: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut **transaction)
             .await?;
         let remaining = instant
             .checked_duration_since(Instant::now())
             .ok_or(DeadlineError::Expired)?;
         let cap = observed_at
-            .checked_add_signed(
-                chrono::Duration::from_std(remaining).map_err(|_| DeadlineError::Expired)?,
+            .checked_add(
+                time::Duration::try_from(remaining).map_err(|_| DeadlineError::Expired)?,
             )
             .ok_or(DeadlineError::Expired)?
             .min(self.valid_until()?.ok_or(DeadlineError::Expired)?);
@@ -131,7 +134,7 @@ impl GitDeadline {
     pub(crate) fn cap_until(self, until: i64) -> Self {
         // The cap belongs to an actual preparation/owner, not credential renewal.
         let until = self.until.map_or(until, |original| original.min(until));
-        let wall = Utc::now().timestamp();
+        let wall = OffsetDateTime::now_utc().unix_timestamp();
         let cap = until
             .checked_sub(wall)
             .and_then(|remaining| u64::try_from(remaining).ok())
@@ -161,7 +164,7 @@ impl GitDeadline {
     pub(crate) fn current(self) -> bool {
         match (self.instant, self.until) {
             (None, None) => true,
-            (Some(instant), Some(until)) => Instant::now() < instant && Utc::now().timestamp() < until,
+            (Some(instant), Some(until)) => Instant::now() < instant && OffsetDateTime::now_utc().unix_timestamp() < until,
             _ => false,
         }
     }
@@ -410,11 +413,11 @@ mod tests {
         let finite = GitDeadline::native(Instant::now() + Duration::from_secs(30)).unwrap();
         assert_eq!(root.intersect(finite).instant, finite.instant);
         assert_eq!(finite.intersect(root).until, finite.until);
-        let capped = root.cap_until(Utc::now().timestamp() + 20);
+        let capped = root.cap_until(OffsetDateTime::now_utc().unix_timestamp() + 20);
         assert!(capped.current());
         assert!(capped.instant.is_some());
         assert!(capped.valid_until().unwrap().is_some());
-        assert!(!root.cap_until(Utc::now().timestamp() - 1).current());
+        assert!(!root.cap_until(OffsetDateTime::now_utc().unix_timestamp() - 1).current());
         assert_eq!(root.until, None);
     }
 }

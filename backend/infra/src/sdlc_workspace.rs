@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use cicd_domain::sdlc_workspace::{
     TaskWorkspaceIntent, WorkspaceOperationReceipt, WorkspaceOperationRequest,
 };
@@ -253,7 +253,7 @@ pub struct LeaseObservation {
     pub generation: i64,
     pub current_generation: i64,
     pub status: String,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: OffsetDateTime,
     pub expired: bool,
     pub acknowledged: bool,
     pub completion_received: bool,
@@ -302,7 +302,7 @@ pub struct CandidatePipelineObservation {
     pub pipeline_id: Uuid,
     pub repository_name: String,
     pub status: String,
-    pub finished_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<OffsetDateTime>,
     pub commit_sha: Option<String>,
     pub config_source: Option<String>,
     pub resolved_commit_sha: Option<String>,

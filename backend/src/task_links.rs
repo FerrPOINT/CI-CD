@@ -5,7 +5,7 @@ use axum::{
     Extension, Json,
     extract::{Path, Query, State},
 };
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use pdlc_shared::resource_context::*;
 use sqlx::Row;
 use std::sync::Arc;
@@ -413,8 +413,11 @@ pub struct TaskDeploymentEvidence {
     pub operation_id: Uuid,
     pub namespace_uid: Uuid,
     pub namespace: String,
+    /// Published request URL of the verified stand, when one is registered.
+    pub stand_url: Option<String>,
     pub source_commit: String,
-    pub confirmed_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub confirmed_at: OffsetDateTime,
 }
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
@@ -436,7 +439,8 @@ struct TaskDeploymentCheck {
     current_repository_id: Option<Uuid>,
     current_commit: Option<String>,
     current_result: Option<serde_json::Value>,
-    confirmed_at: Option<DateTime<Utc>>,
+    confirmed_at: Option<OffsetDateTime>,
+    stand_url: Option<String>,
 }
 
 impl TaskDeploymentCheck {
@@ -488,6 +492,7 @@ impl TaskDeploymentCheck {
                 operation_id,
                 namespace_uid,
                 namespace,
+                stand_url: self.stand_url,
                 source_commit,
                 confirmed_at,
             }),
@@ -642,7 +647,8 @@ mod deployment_evidence_tests {
                 current_repository_id: Some(repository_id),
                 current_result: Some(observation(current_id, &replacement)),
                 current_commit: Some(replacement.clone()),
-                confirmed_at: Some(Utc::now()),
+                confirmed_at: Some(OffsetDateTime::now_utc()),
+                stand_url: None,
             };
             let (namespace_uid, covered) = check
                 .covered_deployment(

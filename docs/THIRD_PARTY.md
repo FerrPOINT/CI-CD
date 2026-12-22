@@ -15,7 +15,7 @@
 | Rust runtime | tokio | async runtime/processes | MIT | critical runtime |
 | Rust runtime | sqlx | PostgreSQL access/migrations | MIT OR Apache-2.0 | data boundary |
 | Rust runtime | serde, serde_json, yaml_serde (`serde_yaml` alias) | API/DSL parsing | MIT OR Apache-2.0 | parser compatibility path; diagnostics/limits hardening target |
-| Rust runtime | uuid, chrono | IDs/time | MIT OR Apache-2.0 | data integrity |
+| Rust runtime | uuid, time | IDs/time | MIT OR Apache-2.0 | data integrity |
 | Rust runtime | aes-gcm | secrets encryption at rest | Apache-2.0 OR MIT | cryptography |
 | Rust target | argon2, jsonwebtoken, hmac | passwords/JWT/signatures | MIT OR Apache-2.0 | authentication/crypto |
 | Frontend | react, react-dom | UI runtime | MIT | client runtime |

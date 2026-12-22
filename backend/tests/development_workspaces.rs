@@ -207,7 +207,7 @@ async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_ne
                 assert_eq!(headers["authorization"],format!("Bearer {READER}"));
                 axum::Json(json!({"sub":subject,"subject_kind":"human","email":"observation-reader@fixture.invalid",
                     "subject_role":"user","scopes":["ci-cd:read"],
-                    "observed_at":chrono::Utc::now(),"expires_at":chrono::Utc::now()+chrono::Duration::seconds(300)}))
+                    "observed_at":time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"expires_at":(time::OffsetDateTime::now_utc()+time::Duration::seconds(300)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")}))
             }));
         let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let uri=format!("http://{}/oidc/jwks",listener.local_addr().unwrap());

@@ -1,4 +1,4 @@
-use chrono::{DateTime, Datelike, Duration, Timelike, Utc};
+use time::{Duration, OffsetDateTime, UtcOffset};
 
 const SEARCH_WINDOW_DAYS: i64 = 366 * 5;
 
@@ -42,12 +42,13 @@ pub(crate) fn parse_cron(expression: &str) -> Result<CronSchedule, String> {
 
 pub(crate) fn next_fire_after(
     schedule: &CronSchedule,
-    after: DateTime<Utc>,
-) -> Option<DateTime<Utc>> {
+    after: OffsetDateTime,
+) -> Option<OffsetDateTime> {
+    let after = after.to_offset(UtcOffset::UTC);
     let mut candidate = after + Duration::minutes(1);
     candidate = candidate
-        .with_second(0)
-        .and_then(|value| value.with_nanosecond(0))
+        .replace_second(0)
+        .and_then(|value| value.replace_nanosecond(0))
         .expect("zero second and nanosecond are valid");
     let deadline = after + Duration::days(SEARCH_WINDOW_DAYS);
     while candidate <= deadline {
@@ -61,8 +62,8 @@ pub(crate) fn next_fire_after(
 
 pub(crate) fn next_fire_after_expr(
     expression: &str,
-    after: DateTime<Utc>,
-) -> Result<DateTime<Utc>, String> {
+    after: OffsetDateTime,
+) -> Result<OffsetDateTime, String> {
     let schedule = parse_cron(expression)?;
     next_fire_after(&schedule, after).ok_or_else(|| {
         "cron expression has no matching fire time in the next five years".to_owned()
@@ -70,18 +71,18 @@ pub(crate) fn next_fire_after_expr(
 }
 
 impl CronSchedule {
-    fn matches(&self, value: DateTime<Utc>) -> bool {
-        let day_of_month = value.day();
-        let day_of_week = value.weekday().num_days_from_sunday();
+    fn matches(&self, value: OffsetDateTime) -> bool {
+        let day_of_month = u32::from(value.day());
+        let day_of_week = u32::from(value.weekday().number_days_from_sunday());
         let day_matches = if !self.days_of_month.any && !self.days_of_week.any {
             self.days_of_month.matches(day_of_month) || self.days_of_week.matches(day_of_week)
         } else {
             self.days_of_month.matches(day_of_month) && self.days_of_week.matches(day_of_week)
         };
-        self.minutes.matches(value.minute())
-            && self.hours.matches(value.hour())
+        self.minutes.matches(u32::from(value.minute()))
+            && self.hours.matches(u32::from(value.hour()))
             && day_matches
-            && self.months.matches(value.month())
+            && self.months.matches(u32::from(u8::from(value.month())))
     }
 }
 
@@ -250,7 +251,6 @@ fn expansion_bounds(kind: CronFieldKind) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     #[test]
     fn parses_ranges_steps_lists_and_names() {
@@ -271,27 +271,37 @@ mod tests {
     #[test]
     fn next_fire_honors_minute_hour_and_weekday() {
         let schedule = parse_cron("0 4 * * MON").unwrap();
-        let after = Utc.with_ymd_and_hms(2026, 8, 31, 3, 58, 30).unwrap();
+        let after = time::macros::datetime!(2026-08-31 03:58:30 UTC);
         assert_eq!(
             next_fire_after(&schedule, after).unwrap(),
-            Utc.with_ymd_and_hms(2026, 8, 31, 4, 0, 0).unwrap()
+            time::macros::datetime!(2026-08-31 04:00:00 UTC)
+        );
+    }
+
+    #[test]
+    fn next_fire_is_utc_even_for_an_offset_input() {
+        let schedule = parse_cron("0 4 * * MON").unwrap();
+        let after = time::macros::datetime!(2026-08-31 06:58:30 +03:00);
+        assert_eq!(
+            next_fire_after(&schedule, after).unwrap(),
+            time::macros::datetime!(2026-08-31 04:00:00 UTC)
         );
     }
 
     #[test]
     fn day_of_month_and_day_of_week_use_cron_or_semantics() {
         let schedule = parse_cron("0 0 13 * MON").unwrap();
-        let after = Utc.with_ymd_and_hms(2026, 8, 10, 0, 0, 0).unwrap();
+        let after = time::macros::datetime!(2026-08-10 00:00:00 UTC);
         assert_eq!(
             next_fire_after(&schedule, after).unwrap(),
-            Utc.with_ymd_and_hms(2026, 8, 13, 0, 0, 0).unwrap()
+            time::macros::datetime!(2026-08-13 00:00:00 UTC)
         );
     }
 
     #[test]
     fn impossible_calendar_schedule_has_no_next_fire() {
         let schedule = parse_cron("0 0 31 FEB *").unwrap();
-        let after = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let after = time::macros::datetime!(2026-01-01 00:00:00 UTC);
         assert!(next_fire_after(&schedule, after).is_none());
     }
 }

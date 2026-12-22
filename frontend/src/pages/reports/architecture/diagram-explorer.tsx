@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Badge, Button, NamespaceLink as Link, TextLink } from "@pdlc/ui/ui";
+import { Badge, Button, Disclosure, NamespaceLink as Link, Notice, TextLink } from "@pdlc/ui/ui";
 import type { components } from "@/api/schema";
 import { QueryState } from "@/shared/ui/query-state";
 import { codeDiagram, contextDiagram, type Diagram, type DiagramEdge, type DiagramNode,
@@ -134,7 +134,7 @@ export function DiagramExplorer({ project, overview, model, repositories, diagra
             {t("reports.architecture.diagram.openDiagrams")}
           </Button>}
         </div>
-        {handoffError && <p role="alert" className="text-sm text-text-secondary">{t("reports.architecture.diagram.handoffFailed")}</p>}
+        {handoffError && <Notice role="alert" tone="danger" appearance="inline">{t("reports.architecture.diagram.handoffFailed")}</Notice>}
         {system && <p className="break-all font-mono text-xs text-text-secondary">{system.commit}</p>}
         <div className={`grid min-w-0 items-start gap-4${selected ? " lg:grid-cols-[minmax(0,1fr)_20rem]" : ""}`}>
           <div className="min-w-0 space-y-3">
@@ -145,8 +145,7 @@ export function DiagramExplorer({ project, overview, model, repositories, diagra
               </QueryState>
             ) : canvas}
             {diagram.nodes.length > 0 && (
-              <details>
-                <summary className="cursor-pointer text-sm font-medium">{t("reports.architecture.diagram.elements")}</summary>
+              <Disclosure appearance="plain" summary={t("reports.architecture.diagram.elements")}>
                 <ul className="mt-2 max-h-60 space-y-1 overflow-auto text-sm">
                   {diagram.nodes.map(item => <li key={item.id}>
                     <Button type="button" variant="link" size="sm" onClick={() => chooseNode(item.id)}>{item.name}</Button>
@@ -157,7 +156,7 @@ export function DiagramExplorer({ project, overview, model, repositories, diagra
                     </Button>
                   </li>)}
                 </ul>
-              </details>
+              </Disclosure>
             )}
           </div>
           {selected && <aside className="min-w-0 space-y-2 break-words rounded-lg border border-border p-3 text-sm"

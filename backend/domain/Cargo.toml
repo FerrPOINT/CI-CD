@@ -11,6 +11,6 @@ utoipa = { workspace = true }
 serde.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
-chrono.workspace = true
+time.workspace = true
 url = "2.5"
 serde_json.workspace = true

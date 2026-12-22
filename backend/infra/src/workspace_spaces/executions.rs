@@ -1,6 +1,6 @@
 //! PostgreSQL execution history and its exact resource constraints.
 
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use serde_json::Value;
 use sqlx::{PgConnection, PgExecutor};
 use uuid::Uuid;
@@ -40,8 +40,8 @@ pub struct ExecutionFilters<'a> {
     pub configuration_id: Option<Uuid>,
     pub status: Option<&'a str>,
     pub git_ref: Option<&'a str>,
-    pub since: Option<DateTime<Utc>>,
-    pub until: Option<DateTime<Utc>>,
+    pub since: Option<OffsetDateTime>,
+    pub until: Option<OffsetDateTime>,
     pub environment_id: Option<Uuid>,
     pub approval_state: Option<&'a str>,
     pub registry: Uuid,

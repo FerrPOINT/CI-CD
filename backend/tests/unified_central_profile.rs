@@ -24,9 +24,15 @@ use uuid::Uuid;
 #[derive(Clone)]
 struct Profile {
     subject: Uuid,
-    role: String,
+    role: ProfileRole,
     expires_in: i64,
     scopes: Vec<&'static str>,
+}
+#[derive(Clone, Copy)]
+enum ProfileRole {
+    Human(&'static str),
+    Agent,
+    Service,
 }
 const OWNER_READER_TOKEN: &str = "forge-current-owner-reader-fixture";
 
@@ -123,7 +129,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     cicd::migrations().await.unwrap().run(&pool).await.unwrap();
     let profile = Arc::new(RwLock::new(Profile {
         subject: Uuid::new_v4(),
-        role: "user".into(),
+        role: ProfileRole::Human("user"),
         expires_in: 300,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     }));
@@ -141,19 +147,29 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
             async move {
                 assert!(uri.query().is_none(), "one current introspection contract");
                 assert_eq!(headers["authorization"], "Bearer pdlc_pat_fixture_product_roles");
-                let observed_at = chrono::Utc::now();
-                let access = (profile.role != "service_account").then(|| {
-                    let role = if profile.role == "admin" { HumanRole::Admin } else { HumanRole::User };
-                    application_access(issuer, profile.subject, role)
-                });
-                Json(serde_json::json!({
-                    "sub": profile.subject, "email": "fixture@example.test",
-                    "subject_kind": if profile.role == "service_account" { "agent" } else { "human" },
-                    "subject_role": profile.role, "scopes": profile.scopes,
-                    "observed_at": observed_at,
-                    "expires_at": observed_at + chrono::Duration::seconds(profile.expires_in),
-                    "application_access": access,
-                }))
+                let observed_at = time::OffsetDateTime::now_utc();
+                let expires_at = observed_at + time::Duration::seconds(profile.expires_in);
+                Json(match profile.role {
+                    ProfileRole::Human(role) => {
+                        let human_role = if role == "admin" { HumanRole::Admin } else { HumanRole::User };
+                        serde_json::json!({
+                            "sub": profile.subject, "email": "fixture@example.test",
+                            "subject_kind": "human", "subject_role": role, "scopes": profile.scopes,
+                            "observed_at": observed_at.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"), "expires_at": expires_at.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),
+                            "application_access": application_access(issuer, profile.subject, human_role),
+                        })
+                    }
+                    ProfileRole::Agent => serde_json::json!({
+                        "sub": profile.subject, "email": "fixture@example.test",
+                        "subject_kind": "agent", "subject_role": "service_account", "scopes": profile.scopes,
+                        "observed_at": observed_at.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"), "expires_at": expires_at.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),
+                        "application_access": null,
+                    }),
+                    ProfileRole::Service => serde_json::json!({
+                        "sub": profile.subject, "subject_kind": "service", "scopes": profile.scopes,
+                        "observed_at": observed_at.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"), "expires_at": expires_at.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),
+                    }),
+                })
             }
         }))
         .route(
@@ -178,12 +194,12 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
         std::env::set_var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_REQUIRED", "true");
         std::env::set_var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_READER_TOKEN", OWNER_READER_TOKEN);
     }
-    profile.write().unwrap().role = "member".into();
+    profile.write().unwrap().role = ProfileRole::Human("member");
     assert!(
         try_verified_central("pdlc_pat_fixture_product_roles").await.is_err(),
         "retired owner role must not authenticate as a current human"
     );
-    profile.write().unwrap().role = "user".into();
+    profile.write().unwrap().role = ProfileRole::Human("user");
     let actor = try_verified_central("pdlc_pat_fixture_product_roles")
         .await
         .unwrap()
@@ -284,7 +300,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
             .unwrap();
     assert_eq!(markers, 0, "role changes retire old confirmation");
     // Current central admin grants administration without rewriting local history.
-    profile.write().unwrap().role = "admin".into();
+    profile.write().unwrap().role = ProfileRole::Human("admin");
     sqlx::query("UPDATE users SET role='viewer' WHERE id=$1")
         .bind(local)
         .execute(&pool)
@@ -321,7 +337,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     let machine = Uuid::new_v4();
     *profile.write().unwrap() = Profile {
         subject: machine,
-        role: "service_account".into(),
+        role: ProfileRole::Agent,
         expires_in: 300,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     };
@@ -339,7 +355,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     let fresh = Uuid::new_v4();
     *profile.write().unwrap() = Profile {
         subject: fresh,
-        role: "user".into(),
+        role: ProfileRole::Human("user"),
         expires_in: 300,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     };
@@ -355,7 +371,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     let expired = Uuid::new_v4();
     *profile.write().unwrap() = Profile {
         subject: expired,
-        role: "user".into(),
+        role: ProfileRole::Human("user"),
         expires_in: 2,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     };
@@ -374,7 +390,7 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
     let waiting_subject = Uuid::new_v4();
     *profile.write().unwrap() = Profile {
         subject: waiting_subject,
-        role: "user".into(),
+        role: ProfileRole::Human("user"),
         expires_in: 2,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     };

@@ -40,7 +40,7 @@ backend/
 
 Правила зависимостей:
 
-- `domain` → только std/serde/uuid/chrono/thiserror.
+- `domain` → только std/serde/uuid/time/thiserror.
 - `app` → `domain`; без axum/sqlx/git2/Docker.
 - `infra` → `domain`, `app`; владеет SQLx, git2, AES-GCM, процессами.
 - `api` → `app`, `domain`; без бизнес-SQL.

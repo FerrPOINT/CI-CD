@@ -11,13 +11,13 @@ import tomllib
 DEPENDENCIES = (
     "anyhow",
     "axum",
-    "chrono",
     "clap",
     "libc",
     "reqwest",
     "serde",
     "serde_json",
     "thiserror",
+    "time",
     "tokio",
     "uuid",
 )

@@ -1,5 +1,5 @@
 //! Real owner routes and full schema: no implicit group, durable replay and confirmed drain.
-use super::{Profile, group_drain};
+use super::{Profile, ProfileRole, group_drain};
 use pdlc_shared::{resource_context::{ResourceKind, ResourceRef}, space_access::SpaceRef, space_lifecycle::*};
 use sqlx::PgPool;
 use std::sync::{Arc, RwLock};
@@ -89,7 +89,7 @@ async fn catalog_projection(
     let response = http.get(&protected_catalog).bearer_auth(TOKEN).send().await.unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
     let mut machine = owner.clone();
-    machine.role = "service_account".into();
+    machine.role = ProfileRole::Service;
     machine.scopes = vec!["ci-cd:read"];
     *profile.write().unwrap() = machine;
     let response = http.get(&protected_catalog).bearer_auth(TOKEN).send().await.unwrap();
@@ -213,7 +213,7 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
     }
     *profile.write().unwrap() = Profile {
         subject: owner,
-        role: "user".into(),
+        role: ProfileRole::Human("user"),
         expires_in: 300,
         scopes: vec!["ci-cd:write"],
     };
@@ -241,10 +241,16 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
         reqwest::StatusCode::FORBIDDEN,
         "allowlisted human is not a machine owner"
     );
-    profile.write().unwrap().role = "service_account".into();
+    profile.write().unwrap().role = ProfileRole::Agent;
+    assert_eq!(
+        send(&http, &origin, &empty).await.status(),
+        reqwest::StatusCode::FORBIDDEN,
+        "allowlisted agent is not a service owner"
+    );
+    profile.write().unwrap().role = ProfileRole::Service;
     let owner_profile = profile.read().unwrap().clone();
     *profile.write().unwrap() = Profile {
-        role: "service_account".into(),
+        role: ProfileRole::Service,
         scopes: vec!["ci-cd:read"],
         ..owner_profile.clone()
     };
@@ -632,7 +638,8 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
         .execute(&mut *writer)
         .await
         .unwrap();
-    profile.write().unwrap().expires_in = 1;
+    // Leave room for the SDK's conservative whole-second expiry and admission IO.
+    profile.write().unwrap().expires_in = 3;
     let delayed_http = http.clone();
     let delayed_origin = origin.clone();
     let delayed =
@@ -641,7 +648,7 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
         let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT pg_advisory_xact_lock(hashtextextended%')").fetch_one(pool).await.unwrap();
         if waiting{break;}assert!(!delayed.is_finished());tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }}).await.unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(3200)).await;
     writer.rollback().await.unwrap();
     assert_eq!(
         delayed.await.unwrap().status(),

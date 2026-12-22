@@ -2,7 +2,7 @@
 
 pub mod architecture;
 
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use cicd_app::test_reports::JunitSuite;
 use serde::Serialize;
 use sqlx::{FromRow, PgPool};
@@ -27,7 +27,8 @@ pub struct TestReport {
     pub tests_failed: i32,
     pub tests_skipped: i32,
     pub duration_ms: Option<i32>,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 pub async fn project_summary(pool: &PgPool, project_id: Uuid) -> Result<Report, sqlx::Error> {

@@ -169,7 +169,7 @@ fn old_catalog_wire_shape_is_unchanged_and_source_has_no_git_grant() {
         base_ref: "refs/heads/main".into(),
         default_ref: "refs/heads/main".into(),
         protected_refs: vec!["refs/heads/main".into()],
-        observed_at: Utc::now(),
+        observed_at: time::OffsetDateTime::now_utc(),
         delivery_configuration: None,
     };
     let value = serde_json::to_value(source).unwrap();

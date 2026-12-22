@@ -1,7 +1,7 @@
 //! PostgreSQL reads and writes for the Forge audit log.
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use serde::{Deserialize, Serialize};
 use sqlx::encode::IsNull;
 use sqlx::error::BoxDynError;
@@ -18,7 +18,8 @@ pub struct AuditEvent {
     pub resource_id: Option<Uuid>,
     pub actor: Option<String>,
     pub actor_avatar_subject: Option<String>,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -46,8 +47,8 @@ const MAX_AUDIT_CURSOR_LENGTH: usize = 6_000;
 #[derive(Debug)]
 pub struct AuditCursor {
     snapshot: AuditSnapshot,
-    epoch: DateTime<Utc>,
-    before_time: DateTime<Utc>,
+    epoch: OffsetDateTime,
+    before_time: OffsetDateTime,
     before_id: i64,
 }
 
@@ -62,18 +63,22 @@ impl FromStr for AuditCursor {
         let (micros, boundary) = boundary.split_once(':').ok_or(())?;
         let (before_id, snapshot) = boundary.split_once(':').ok_or(())?;
         let before_id = before_id.parse().map_err(|_| ())?;
-        let before_time =
-            DateTime::from_timestamp_micros(micros.parse().map_err(|_| ())?).ok_or(())?;
+        let before_time = parse_cursor_timestamp(micros)?;
         if before_id <= 0 {
             return Err(());
         }
         Ok(Self {
             snapshot: AuditSnapshot::decode(snapshot)?,
-            epoch: DateTime::from_timestamp_micros(epoch.parse().map_err(|_| ())?).ok_or(())?,
+            epoch: parse_cursor_timestamp(epoch)?,
             before_time,
             before_id,
         })
     }
+}
+
+fn parse_cursor_timestamp(value: &str) -> Result<OffsetDateTime, ()> {
+    let micros = value.parse::<i64>().map_err(|_| ())?;
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(micros) * 1_000).map_err(|_| ())
 }
 
 #[derive(Debug)]
@@ -153,7 +158,7 @@ pub async fn page(
             Option<i64>,
             Option<Vec<String>>,
             Option<Vec<u8>>,
-            DateTime<Utc>,
+            OffsetDateTime,
         )>(
             &format!(
                 r#"WITH matching AS NOT MATERIALIZED (
@@ -206,8 +211,8 @@ pub async fn page(
         snapshot.zip(items.0.last()).map(|(snapshot, last)| {
             format!(
                 "{}:{}:{}:{}",
-                epoch.timestamp_micros(),
-                last.created_at.timestamp_micros(),
+                epoch.unix_timestamp_nanos().div_euclid(1_000),
+                last.created_at.unix_timestamp_nanos().div_euclid(1_000),
                 last.id,
                 URL_SAFE_NO_PAD.encode(snapshot)
             )
@@ -265,4 +270,22 @@ pub async fn record_group_attachment(
     .execute(db)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audit_cursor_preserves_signed_microseconds() {
+        let mut snapshot = 0u32.to_be_bytes().to_vec();
+        snapshot.extend_from_slice(&1u64.to_be_bytes());
+        snapshot.extend_from_slice(&1u64.to_be_bytes());
+        let cursor = format!("123456:-1:42:{}", URL_SAFE_NO_PAD.encode(snapshot));
+        let parsed: AuditCursor = cursor.parse().unwrap();
+        assert_eq!(parsed.epoch.unix_timestamp_nanos(), 123_456_000);
+        assert_eq!(parsed.before_time.unix_timestamp_nanos(), -1_000);
+        assert_eq!(parsed.before_id, 42);
+        assert!(parse_cursor_timestamp("9223372036854775807").is_err());
+    }
 }

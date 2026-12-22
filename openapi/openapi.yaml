@@ -14356,6 +14356,11 @@ components:
           type: string
         source_commit:
           type: string
+        stand_url:
+          type:
+          - string
+          - 'null'
+          description: Published request URL of the verified stand, when one is registered.
         task:
           $ref: '#/components/schemas/TaskRef'
     TaskDeploymentEvidencePage:

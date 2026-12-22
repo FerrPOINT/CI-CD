@@ -78,7 +78,7 @@ pub(super) fn observe_unadmitted(execution: &Execution) -> anyhow::Result<Option
         &execution.intent,
         &proof,
         issued_epoch,
-        chrono::Utc::now().timestamp(),
+        time::OffsetDateTime::now_utc().unix_timestamp(),
     )
     .map(Some)
 }
@@ -116,7 +116,14 @@ pub(super) fn observe(pod: &Value, uid: &str, config: &Config) -> anyhow::Result
     }
     let bytes = read_operator_observation(PATH)?;
     let proof: Observation = serde_json::from_slice(&bytes)?;
-    qualify(pod, uid, config, &proof, chrono::Utc::now().timestamp()).map(Some)
+    qualify(
+        pod,
+        uid,
+        config,
+        &proof,
+        time::OffsetDateTime::now_utc().unix_timestamp(),
+    )
+    .map(Some)
 }
 
 #[cfg(unix)]

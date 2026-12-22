@@ -459,8 +459,8 @@ async fn renewal_pg_http_handoff_racing_keys_and_lost_ack() {
                 let mut metadata = json!({"sub":original.subject,"subject_kind":"agent","email":"fixture@example.invalid",
                     "display_name":"Synthetic renewal P","scopes":scopes});
                 assert!(uri.query().is_none());
-                let now = Utc::now(); metadata["observed_at"] = json!(now);
-                metadata["expires_at"] = json!(now + chrono::Duration::seconds(600));
+                let now = OffsetDateTime::now_utc(); metadata["observed_at"] = json!(now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"));
+                metadata["expires_at"] = json!((now + time::Duration::seconds(600)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"));
                 metadata["subject_role"] = json!("service_account");
                 Ok(Json(metadata))
             }
@@ -468,9 +468,9 @@ async fn renewal_pg_http_handoff_racing_keys_and_lost_ack() {
         .route(&tracker_path, get(move |headers: HeaderMap| {
             let mut value = live.clone(); async move {
                 assert_eq!(headers["authorization"], "Bearer synthetic-tracker-reader");
-                let now = Utc::now(); value["observed_at"] = json!(now);
-                for name in ["claimed_at","heartbeat_at"] { value["receipt"]["lease"][name] = json!(now); }
-                value["receipt"]["lease"]["expires_at"] = json!(now + chrono::Duration::seconds(30));
+                let now = OffsetDateTime::now_utc(); value["observed_at"] = json!(now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"));
+                for name in ["claimed_at","heartbeat_at"] { value["receipt"]["lease"][name] = json!(now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")); }
+                value["receipt"]["lease"]["expires_at"] = json!((now + time::Duration::seconds(30)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"));
                 Json(value)
             }
         }))

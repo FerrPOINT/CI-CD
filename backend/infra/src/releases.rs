@@ -1,6 +1,6 @@
 //! Repository release metadata in PostgreSQL.
 
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use serde::Serialize;
 use serde_json::json;
 use sqlx::{FromRow, PgPool};
@@ -15,7 +15,8 @@ pub struct Release {
     pub description: String,
     pub prerelease: bool,
     pub created_by: Option<String>,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 pub struct NewRelease<'a> {

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 pub(crate) fn authority() -> SpaceOwnerAuthority {
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     SpaceOwnerAuthority::confirmed(
         CentralIdentity {
             issuer: "https://owner.fixture.invalid".into(),

@@ -164,7 +164,7 @@ pub(crate) async fn admit(
             issuer,
             assignment: proof.assignment.clone(),
             token: token.into(),
-            until: proof.clock.valid_until()?.map(|until| until.timestamp()),
+            until: proof.clock.valid_until()?.map(|until| until.unix_timestamp()),
         };
         let plain = serde_json::to_string(&ticket).map_err(|_| ApiError::forbidden())?;
         Some(
@@ -237,7 +237,7 @@ async fn check_callback(
         crate::platform::decrypt_secret(&request.developer_workspace, &state.config.secrets)
             .map_err(|_| ApiError::forbidden())?;
     let ticket: Ticket = serde_json::from_str(&plain).map_err(|_| ApiError::forbidden())?;
-    if ticket.purpose != PURPOSE || ticket.until.is_some_and(|until| chrono::Utc::now().timestamp() >= until) {
+    if ticket.purpose != PURPOSE || ticket.until.is_some_and(|until| time::OffsetDateTime::now_utc().unix_timestamp() >= until) {
         return Err(ApiError::forbidden());
     }
     let pool = super::pool(state)?;

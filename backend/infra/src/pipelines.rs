@@ -3,10 +3,10 @@
 pub mod authority;
 pub mod job_control;
 pub mod trigger;
-use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{FromRow, PgConnection, PgPool};
 use std::collections::HashMap;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
@@ -15,9 +15,12 @@ pub struct Pipeline {
     pub project_id: Uuid,
     pub git_ref: String,
     pub status: String,
-    pub created_at: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub started_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
 }
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
 pub struct Stage {
@@ -39,8 +42,10 @@ pub struct Job {
     pub artifact_paths: Vec<String>,
     pub position: i32,
     pub status: String,
-    pub started_at: Option<DateTime<Utc>>,
-    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub started_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
 }
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
 pub struct PipelinePlan {
@@ -53,7 +58,8 @@ pub struct PipelinePlan {
     pub plan_sha256: String,
     pub raw_config: String,
     pub plan: serde_json::Value,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct PipelineDetail {

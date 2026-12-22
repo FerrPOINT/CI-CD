@@ -1807,7 +1807,7 @@ mod tests {
                 project_id: project,
                 request_hash: sha(&serde_json::to_vec(&request).unwrap()),
                 request,
-                recorded_at: "2026-10-07T00:00:00Z".parse().unwrap(),
+                recorded_at: time::macros::datetime!(2026-10-07 00:00:00 UTC),
                 status: WorkspaceOperationStatus::Blocked,
                 blockers: vec![WorkspaceOperationBlocker::TrackerAdmissionUnavailable],
                 physical_source_observed: false,
@@ -1895,7 +1895,7 @@ mod tests {
                     status: DeliveryStatus::Verified,
                     http_status: Some(200),
                     body_sha256: Some(hash.into()),
-                    observed_at: timestamp.parse().unwrap(),
+                    observed_at: time::OffsetDateTime::parse(timestamp, &time::format_description::well_known::Rfc3339).unwrap(),
                 })
             };
             receipt.status = DeliveryStatus::Verified;
@@ -2191,7 +2191,7 @@ mod tests {
                 served_artifact: None,
                 health: None,
                 acceptance: None,
-                recorded_at: Utc::now(),
+                recorded_at: time::OffsetDateTime::now_utc(),
                 dispatch_allowed: false,
                 sdlc_acceptance_verified: false,
             },

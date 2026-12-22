@@ -1,6 +1,6 @@
 //! External Git synchronization policy. No IO or provider API dependencies.
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -221,9 +221,12 @@ pub struct SyncRun {
     pub state: String,
     pub message: Option<String>,
     pub cancel_requested: bool,
-    pub created_at: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub started_at: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[schema(as = RepositorySyncNamespace)]
@@ -246,7 +249,8 @@ pub struct Connection {
     pub can_manage_protected_branch_updates: bool,
     pub paused_reason: Option<String>,
     pub worker_enabled: bool,
-    pub next_check_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub next_check_at: Option<OffsetDateTime>,
     pub active_run: Option<SyncRun>,
     pub last_run: Option<SyncRun>,
 }
@@ -591,6 +595,35 @@ mod tests {
             settings.url(),
             "https://allowed.example.invalid/base/gitlab/team/repo.git"
         );
+    }
+
+    #[test]
+    fn sync_run_keeps_rfc3339_dates_and_optional_timestamps() {
+        let id = Uuid::new_v4();
+        let value = serde_json::json!({
+            "connection_id": id,
+            "id": id,
+            "repository_id": id,
+            "connection_version": 1,
+            "settings": {"provider": "github", "instance_url": "https://github.com", "repository_path": "owner/repo"},
+            "source": "manual",
+            "state": "pending",
+            "message": null,
+            "cancel_requested": false,
+            "created_at": "2026-12-22T03:04:05.123456Z",
+            "finished_at": null
+        });
+        let run: SyncRun = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            run.created_at,
+            time::macros::datetime!(2026-12-22 03:04:05.123456 UTC)
+        );
+        assert_eq!(run.started_at, None);
+        assert_eq!(run.finished_at, None);
+        let wire = serde_json::to_value(run).unwrap();
+        assert_eq!(wire["created_at"], "2026-12-22T03:04:05.123456Z");
+        assert!(wire["started_at"].is_null());
+        assert!(wire["finished_at"].is_null());
     }
 
     #[test]

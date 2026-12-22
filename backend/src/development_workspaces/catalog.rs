@@ -803,7 +803,7 @@ mod tests {
             "profile_hash":previous.profile_hash,"catalog_hash":cicd_infra::development_workspace::request_hash(&serde_json::to_value(&previous).unwrap()).unwrap(),
             "public_origin":null,"profile":previous.profile,"sources":[],"local_preparation":{},"preparation":"unprepared",
             "runtime":"stopped","desired_runtime":"stopped","observation":{},"observed_at":null,"version":1,
-            "created_by":Uuid::new_v4(),"owner_name":null,"created_at":chrono::Utc::now(),"retired_at":null})).unwrap();
+            "created_by":Uuid::new_v4(),"owner_name":null,"created_at":time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"retired_at":null})).unwrap();
         let mut next=previous.clone();next.id=Uuid::new_v4();next.profile_id=Uuid::new_v4();
         next.profile["checks"]=serde_json::json!([{"key":"new","executor":"forge","requiresRuntime":false,"commands":["test -f README.md"]}]);
         next.profile_hash=cicd_infra::development_workspace::request_hash(&next.profile).unwrap();

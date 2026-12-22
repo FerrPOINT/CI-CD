@@ -38,10 +38,10 @@ struct Owner {
 }
 
 fn current_application_access(subject: Uuid, role: &str, headers: &HeaderMap) -> Value {
-    let now=chrono::Utc::now();
+    let now=time::OffsetDateTime::now_utc();
     json!({"schema_version":1,"issuer":format!("http://{}",headers["host"].to_str().unwrap()),
         "subject":subject,"role":role,"applications":["ci-cd"],"revision":1,"enforced":true,
-        "observed_at":now,"expires_at":now+chrono::Duration::seconds(30)})
+        "observed_at":now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"expires_at":(now+time::Duration::seconds(30)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")})
 }
 
 #[tokio::test]
@@ -123,7 +123,7 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
         "repository_id":workspace.repository_id,"base_ref":"refs/heads/main",
         "candidate_ref":format!("refs/heads/sdlc/{task}"),
         "source_revision":1,"policy_hash":"c".repeat(64),"source_hash":"d".repeat(64),
-        "owner_subject":Uuid::new_v4(),"created_at":chrono::Utc::now()});
+        "owner_subject":Uuid::new_v4(),"created_at":time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")});
     let owner = Arc::new(RwLock::new(Owner {
         subject,
         devops_subject:Uuid::new_v4(),
@@ -166,8 +166,8 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
             let kind = if reader { "service" } else if role == "service_account" { "agent" } else { "human" };
             let mut profile=json!({"sub":subject,"subject_kind":kind,
                 "scopes":if reader{vec!["ci-cd:read"]}else{vec!["ci-cd:read","ci-cd:write"]},
-                "observed_at":chrono::Utc::now(),"expires_at":if role != "service_account" || reader || !owner.persistent {
-                    json!(chrono::Utc::now()+chrono::Duration::seconds(300))
+                "observed_at":time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"expires_at":if role != "service_account" || reader || !owner.persistent {
+                    json!((time::OffsetDateTime::now_utc()+time::Duration::seconds(300)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"))
                 } else {Value::Null}});
             if kind != "service" {
                 profile["email"] = json!(email);
@@ -214,7 +214,7 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
                     query["selector"] == json!({"kind":"task_key","tracker_instance_id":relation["task"]["tracker_instance_id"],
                         "task_key":relation["task_key"]}));
             }
-            let now=chrono::Utc::now().timestamp();
+            let now=time::OffsetDateTime::now_utc().unix_timestamp();
             relation["validity"] = json!({"observed_at":now,"valid_until":now+60});
             Json(relation)
         }))
@@ -223,7 +223,7 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
             let mut context=owner.read().unwrap().context.clone();
             assert_eq!(query,json!({"space":context["relation"]["space"],
                 "project":context["relation"]["project"],"task":context["relation"]["task"]}));
-            let now=chrono::Utc::now().timestamp();
+            let now=time::OffsetDateTime::now_utc().unix_timestamp();
             context["relation"]["validity"] = json!({"observed_at":now,"valid_until":now+60});
             if owner.read().unwrap().revoke_merge_assignment {
                 context["execution"]["assignment"]["version"]=json!(2);
@@ -1139,7 +1139,7 @@ async fn exercise_automatic_memberships(app: &Router, pool: &PgPool, data: &Valu
         reply,
         json!({"repository_id": repository, "project_id": project})
     );
-    let snapshot = || sqlx::query_as::<_, (Uuid, String, chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>(
+    let snapshot = || sqlx::query_as::<_, (Uuid, String, time::OffsetDateTime, time::OffsetDateTime)>(
         "SELECT user_id,role,created_at,updated_at FROM project_memberships WHERE project_id=$1 ORDER BY user_id").bind(project);
     let before = snapshot().fetch_all(pool).await.unwrap();
     for (actor, _, role) in &actors {

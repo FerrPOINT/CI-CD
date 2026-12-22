@@ -202,7 +202,7 @@ pub(super) async fn operate(
         .transpose()?
         .flatten()
     {
-        command.env("PDLC_DEVELOPMENT_AUTHORITY_UNTIL", until.timestamp().to_string());
+        command.env("PDLC_DEVELOPMENT_AUTHORITY_UNTIL", until.unix_timestamp().to_string());
     } else {
         // Never inherit an unrelated parent process's credential clock.
         command.env_remove("PDLC_DEVELOPMENT_AUTHORITY_UNTIL");

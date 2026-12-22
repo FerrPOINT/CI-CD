@@ -1,5 +1,5 @@
 //! Isolated opt-in policy on actual Git routes, with the real timed SDK client.
-use super::Profile;
+use super::{Profile, ProfileRole};
 use axum::{Json, Router, routing::post};
 use pdlc_shared::{resource_context::*, space_access::*, space_lifecycle::*};
 use sqlx::PgPool;
@@ -25,7 +25,7 @@ async fn attach(
     let saved = owner.profile.read().unwrap().clone();
     *owner.profile.write().unwrap() = Profile {
         subject: owner.subject,
-        role: "service_account".into(),
+        role: ProfileRole::Service,
         expires_in: 300,
         scopes: vec!["ci-cd:write"],
     };
@@ -43,12 +43,6 @@ async fn attach(
         .unwrap();
     sqlx::query("UPDATE repository_catalog SET group_id=$1,slug='repository' WHERE id=$2")
         .bind(group)
-        .bind(repository)
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO repository_aliases(alias,repository_id) VALUES($1,$2)")
-        .bind(format!("{slug}/repository"))
         .bind(repository)
         .execute(pool)
         .await
@@ -209,7 +203,10 @@ async fn verify_repository_reads(
     }
     let path = "/api/v1/delivery-configurations?managed=true";
     repository_read(http, origin, path, 403).await;
-    let human_role = std::mem::replace(&mut profile.write().unwrap().role, "admin".into());
+    let human_role = std::mem::replace(
+        &mut profile.write().unwrap().role,
+        ProfileRole::Human("admin"),
+    );
     let catalog = repository_read(http, origin, path, 200).await;
     profile.write().unwrap().role = human_role;
     let names = catalog["items"].as_array().unwrap();
@@ -445,7 +442,7 @@ async fn verify_repository_reads(
     )
     .await;
     *profile.write().unwrap() = saved.clone();
-    profile.write().unwrap().role = "service_account".into();
+    profile.write().unwrap().role = ProfileRole::Agent;
     repository_read(
         http,
         origin,
@@ -501,8 +498,10 @@ async fn verify_workspace_pages(
     let success = repository_read(http, origin, &format!("{base}/pipelines?status=success&git_ref=release"), 200).await;
     assert_eq!(success["total"], 28);
     let latest = repository_read(http, origin, &format!("{base}/pipelines?latest=true"), 200).await;
-    assert_eq!(latest["total"], 1);
-    assert_eq!(latest["items"][0]["configuration_id"], configuration.to_string());
+    assert_eq!(latest["total"], 2);
+    let latest_release = repository_read(http, origin, &format!("{base}/pipelines?latest=true&git_ref=release"), 200).await;
+    assert_eq!(latest_release["total"], 1);
+    assert_eq!(latest_release["items"][0]["configuration_id"], configuration.to_string());
     let summary = repository_read(http, origin, &format!("{base}/summary"), 200).await;
     assert_eq!(summary["failed"], 27);
     assert_eq!(summary["repositories"], 1);
@@ -637,7 +636,7 @@ pub(super) async fn verify(
                         headers["authorization"],
                         "Bearer fixture-narrow-admin-reader"
                     );
-                    let now = chrono::Utc::now().timestamp();
+                    let now = time::OffsetDateTime::now_utc().unix_timestamp();
                     Json(SpaceAdmission {
                         inheritance: None,
                         schema_version: 1,
@@ -783,7 +782,7 @@ pub(super) async fn verify(
         "obsolete header is not common admission"
     );
     assert_eq!(
-        http.post(format!("{origin}/git/{other_name}/git-upload-pack"))
+        http.post(format!("{origin}/git/{other_public}/git-upload-pack"))
             .bearer_auth("pdlc_pat_fixture_product_roles")
             .header("content-type", "application/x-git-upload-pack-request")
             .body("0000")
@@ -798,14 +797,16 @@ pub(super) async fn verify(
         http.get(format!(
             "{origin}/git/{public_name}/info/refs?service=git-upload-pack"
         ))
-        .bearer_auth("pdlc_pat_fixture_product_roles")
-        .header("x-forge-task-git-context", "{}")
+        .basic_auth(
+            format!("workspace-{}", Uuid::new_v4()),
+            Some("pdlc_pat_fixture_product_roles"),
+        )
         .send()
         .await
         .unwrap()
         .status(),
         403,
-        "V1 task context cannot borrow human admission"
+        "workspace Git authentication cannot borrow human admission"
     );
     let page = catalog(&http, origin, "?limit=1").await;
     assert_eq!(
@@ -1051,7 +1052,7 @@ pub(super) async fn verify(
         0
     );
     *profile.write().unwrap() = human.clone();
-    profile.write().unwrap().role = "service_account".into();
+    profile.write().unwrap().role = ProfileRole::Agent;
     assert_eq!(
         read(public_name.clone()).await.unwrap().status(),
         403,
@@ -1133,7 +1134,7 @@ pub(super) async fn verify(
     }
     *profile.write().unwrap() = Profile {
         subject: owner,
-        role: "service_account".into(),
+        role: ProfileRole::Service,
         expires_in: 300,
         scopes: vec!["ci-cd:write"],
     };

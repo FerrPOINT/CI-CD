@@ -85,7 +85,7 @@ export function DevelopmentWorkspacesPage({ namespace: ref, projectView }: {
   const offset = Number(params.get("development_workspace_offset"));
   const [registrationOpened, setRegistrationOpened] = useState(false);
   const listKey = keys.list(ref, view, repository);
-  const list = useOffsetResults({
+  const { ref: listRef, ...list } = useOffsetResults({
     key: listKey,
     anchor: Number.isSafeInteger(offset) ? Math.max(0, offset) : 0,
     rowHeight: 66,
@@ -149,7 +149,7 @@ export function DevelopmentWorkspacesPage({ namespace: ref, projectView }: {
           />
         )}
       </Disclosure>
-      <PaginatedResults ref={list.ref} height={list.minHeight}
+      <PaginatedResults ref={listRef} height={list.minHeight}
         navigation={list.first && list.total > list.size ? {
           ...list.navigation, label: "Страницы окружений", summary: `Найдено ${list.total}`,
         } : undefined}>

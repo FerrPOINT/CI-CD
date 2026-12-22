@@ -74,7 +74,7 @@ impl WorkspaceAssignment {
         };
         let proof = ProjectSpaceOwnerReadback::deserialize(&context["relation"])
             .map_err(|_| denied())?;
-        if !proof.valid_for(&query, tracker, chrono::Utc::now().timestamp())
+        if !proof.valid_for(&query, tracker, time::OffsetDateTime::now_utc().unix_timestamp())
             || proof.project.project_id != project
         {
             return Err(denied());
@@ -234,7 +234,7 @@ mod tests {
         repository: Uuid,
         workspace: Uuid,
     ) -> Value {
-        let now = chrono::Utc::now().timestamp();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
         json!({"relation": {
                 "space":space,
                 "project":{"tracker_instance_id":tracker,"project_id":project},
@@ -342,7 +342,7 @@ mod tests {
             AssignmentAccess::OwnedSession(Uuid::new_v4()),
         ).is_err());
         reserved["execution"]["workspace_preparation_expires_at"] =
-            json!(chrono::Utc::now() + chrono::Duration::seconds(30));
+            json!((time::OffsetDateTime::now_utc() + time::Duration::seconds(30)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"));
         reserved["execution"]["workspace_preparation_commit"] = json!("a".repeat(40));
         assert!(read(&reserved).is_err());
         assert!(read_preparation(&reserved).is_err(), "an old expiry is not authorization");
@@ -352,7 +352,7 @@ mod tests {
         preparing.require_same(&saved).unwrap();
         assert!(deadline.is_some());
         reserved["execution"]["workspace_preparation_expires_at"] =
-            json!(chrono::Utc::now() - chrono::Duration::seconds(1));
+            json!((time::OffsetDateTime::now_utc() - time::Duration::seconds(1)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"));
         assert!(read_preparation(&reserved).is_ok(), "historical expiry is not an ownership deadline");
         reserved["execution"]["workspace_preparation_authorized"] = json!(false);
         assert!(read_preparation(&reserved).is_err());

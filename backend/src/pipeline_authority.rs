@@ -350,7 +350,7 @@ mod tests {
                 assert_eq!(origin.subject(), subject);
                 assert_eq!(origin.admin, role == HumanRole::Admin);
                 assert_eq!(
-                    origin.clock.valid_until().unwrap().unwrap().timestamp(),
+                    origin.clock.valid_until().unwrap().unwrap().unix_timestamp(),
                     expires_at.unix_timestamp()
                 );
             } else {

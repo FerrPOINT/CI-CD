@@ -11,7 +11,7 @@ use axum::{
     extract::{Path, Query, State},
     response::{IntoResponse, Response},
 };
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use cicd_infra::{
     read_snapshot,
     workspace_spaces::{self as store, WorkspaceSpace, WorkspaceSpacePage, WorkspaceStandPage, WorkspaceSummary},
@@ -75,8 +75,10 @@ pub struct WorkspaceQuery {
     pub configuration_id: Option<Uuid>,
     pub status: Option<String>,
     pub git_ref: Option<String>,
-    pub since: Option<DateTime<Utc>>,
-    pub until: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub since: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub until: Option<OffsetDateTime>,
     pub environment_id: Option<Uuid>,
     pub approval_state: Option<String>,
     pub latest: Option<bool>,
@@ -172,14 +174,17 @@ pub struct ExecutionRow {
     pub configuration_name: String,
     pub status: String,
     pub git_ref: String,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
     pub pipeline_id: Option<Uuid>,
     pub commit_sha: Option<String>,
     pub environment_id: Option<Uuid>,
     pub environment_name: Option<String>,
     pub approval_state: Option<String>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub started_at: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
     pub stages: Option<Vec<String>>,
     pub tasks: Option<Vec<PipelineTask>>,
 }

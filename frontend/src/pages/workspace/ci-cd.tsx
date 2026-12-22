@@ -87,7 +87,7 @@ function StandList({ namespace, view, repository, project, writable }: {
   const [configuration, setConfiguration] = useState("");
   const offset = Number(params.get("offset"));
   const space = workspaceKey(namespace);
-  const list = useOffsetResults({
+  const { ref: listRef, ...list } = useOffsetResults({
     key: [...standListKey, space, view, repository],
     anchor: Number.isSafeInteger(offset) ? Math.max(0, offset) : 0,
     rowHeight: 52,
@@ -143,7 +143,7 @@ function StandList({ namespace, view, repository, project, writable }: {
           </DialogContent>
         </Dialog>
       )}
-      <PaginatedResults ref={list.ref} height={list.minHeight}
+      <PaginatedResults ref={listRef} height={list.minHeight}
         navigation={list.first && list.total > list.size ? {
           ...list.navigation, label: "Страницы стендов",
         } : undefined}>
