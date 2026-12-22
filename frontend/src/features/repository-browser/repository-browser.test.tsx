@@ -605,12 +605,12 @@ describe("Repository browser", () => {
       ),
     );
     expect(
-      await screen.findByRole("button", { name: /^main\b/ }),
+      await screen.findByRole("button", { name: "main repositoryBrowser.defaultBranch" }),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "v1" }),
     ).not.toBeInTheDocument();
-    fireEvent.click(await screen.findByRole("button", { name: /^main\b/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "main repositoryBrowser.defaultBranch" }));
     expect(screen.getByTestId("location")).toHaveTextContent(
       "ref=refs%2Fheads%2Fmain",
     );

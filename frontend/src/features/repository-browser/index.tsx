@@ -513,6 +513,11 @@ function BranchesList({
                           variant="ghost"
                           type="button"
                           className="min-w-0 flex-1 text-left"
+                          aria-label={
+                            ref.name === defaultBranch
+                              ? `${ref.name} ${t("repositoryBrowser.defaultBranch", "Основная")}`
+                              : ref.name
+                          }
                           onClick={() => onSelect(ref)}
                         >
                           <GitBranch
