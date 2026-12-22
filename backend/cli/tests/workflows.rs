@@ -679,7 +679,10 @@ async fn former_shared_token_does_not_authorize_a_request() {
     .await
     .unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("PDLC_API_TOKEN"));
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("obsolete SDLC or invalid PDLC environment variable")
+    );
     assert!(server.requests().is_empty());
 }
 

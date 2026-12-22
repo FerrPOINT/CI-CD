@@ -1209,13 +1209,21 @@ pub(crate) async fn complete_runner_lease(
         .map_err(ApiError::internal)?;
 
     if row.job_command == "forge:helm-deploy" {
+        let unsubmitted_observation =
+            if state.config.runner.mode == crate::config::RunnerMode::Kubernetes {
+                termination::active_unsubmitted_observation(&input, lease_id, row.job_id).await?
+            } else {
+                None
+            };
         crate::deployment_runtime::finish(
             &mut tx,
             row.attempt_id,
             lease_id,
             input.fencing_token,
             terminal_status,
-            input.deployment_observation.as_ref(),
+            unsubmitted_observation
+                .as_ref()
+                .or(input.deployment_observation.as_ref()),
         )
         .await?;
     } else if input.deployment_observation.is_some() {
