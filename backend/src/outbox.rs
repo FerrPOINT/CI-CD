@@ -13,8 +13,8 @@
 
 use std::path::{Path, PathBuf};
 
-use time::{OffsetDateTime, Duration};
 use sqlx::PgPool;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 /// Delivery lease (seconds): a claimed row is invisible to other workers
@@ -75,11 +75,16 @@ pub(crate) async fn enqueue_merge_ci(
         Some(&key),
         Some(reference),
     )
-    .await.map_err(ApiError::internal)?
+    .await
+    .map_err(ApiError::internal)?
     else {
         return Ok(());
     };
-    let matches: bool = cicd_infra::projects::belongs_to_repository(&mut *connection, configuration_id, repository_id)
+    let matches: bool = cicd_infra::projects::belongs_to_repository(
+        &mut *connection,
+        configuration_id,
+        repository_id,
+    )
     .await
     .map_err(ApiError::internal)?;
     if !matches {
@@ -145,9 +150,10 @@ async fn deliver_merge_ci(
     {
         return Err("invalid merge CI version or commit".to_string());
     }
-    let matches: bool = cicd_infra::projects::belongs_to_repository(pool, configuration_id, trigger.repository_id)
-    .await
-    .map_err(|error| error.to_string())?;
+    let matches: bool =
+        cicd_infra::projects::belongs_to_repository(pool, configuration_id, trigger.repository_id)
+            .await
+            .map_err(|error| error.to_string())?;
     if !matches {
         return Err("merge CI configuration repository mismatch".to_string());
     }
@@ -1293,7 +1299,9 @@ async fn materialize_schedule_fire(
         }
     };
     let Some(scheduled_for) = next_fire_at else {
-        let Some(next_fire_at) = crate::schedule::next_fire_after(&parsed, OffsetDateTime::now_utc()) else {
+        let Some(next_fire_at) =
+            crate::schedule::next_fire_after(&parsed, OffsetDateTime::now_utc())
+        else {
             mark_schedule_error(
                 pool,
                 schedule_id,
@@ -1441,7 +1449,9 @@ async fn mark_schedule_error(pool: &PgPool, schedule_id: Uuid, error: String) {
 fn schedule_timestamp(scheduled_for: OffsetDateTime) -> String {
     let utc = scheduled_for.to_offset(time::UtcOffset::UTC);
     let seconds = utc
-        .format(time::macros::format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]"))
+        .format(time::macros::format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second]"
+        ))
         .expect("UTC date and time can be formatted");
     let nanos = utc.nanosecond();
     if nanos == 0 {
@@ -1559,10 +1569,22 @@ mod tests {
     fn schedule_timestamp_preserves_persisted_trigger_key_format() {
         let base = time::macros::datetime!(2026-12-22 12:00:00 UTC);
         assert_eq!(schedule_timestamp(base), "2026-12-22T12:00:00+00:00");
-        assert_eq!(schedule_timestamp(base + Duration::milliseconds(120)), "2026-12-22T12:00:00.120+00:00");
-        assert_eq!(schedule_timestamp(base + Duration::microseconds(123400)), "2026-12-22T12:00:00.123400+00:00");
-        assert_eq!(schedule_timestamp(base + Duration::nanoseconds(123400001)), "2026-12-22T12:00:00.123400001+00:00");
-        assert_eq!(schedule_timestamp(time::macros::datetime!(2026-12-22 15:00:00 +03:00)), "2026-12-22T12:00:00+00:00");
+        assert_eq!(
+            schedule_timestamp(base + Duration::milliseconds(120)),
+            "2026-12-22T12:00:00.120+00:00"
+        );
+        assert_eq!(
+            schedule_timestamp(base + Duration::microseconds(123400)),
+            "2026-12-22T12:00:00.123400+00:00"
+        );
+        assert_eq!(
+            schedule_timestamp(base + Duration::nanoseconds(123400001)),
+            "2026-12-22T12:00:00.123400001+00:00"
+        );
+        assert_eq!(
+            schedule_timestamp(time::macros::datetime!(2026-12-22 15:00:00 +03:00)),
+            "2026-12-22T12:00:00+00:00"
+        );
     }
 
     #[test]

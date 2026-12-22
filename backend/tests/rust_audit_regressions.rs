@@ -167,11 +167,7 @@ impl Fixture {
         let status = response.status();
         let result = body(response).await;
         assert_eq!(status, StatusCode::OK, "{result}");
-        let pipeline: Uuid = result["pipeline"]["id"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap();
+        let pipeline: Uuid = result["pipeline"]["id"].as_str().unwrap().parse().unwrap();
         let (job,attempt):(Uuid,Uuid)=sqlx::query_as("SELECT j.id,a.id FROM jobs j JOIN stages s ON s.id=j.stage_id JOIN execution_attempts a ON a.job_id=j.id WHERE s.pipeline_id=$1 ORDER BY s.position,j.position LIMIT 1").bind(pipeline).fetch_one(&self.pool).await.unwrap();
         (pipeline, job, attempt)
     }

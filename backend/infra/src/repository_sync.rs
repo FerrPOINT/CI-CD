@@ -38,12 +38,14 @@ fn json<T: serde::Serialize>(value: &T) -> Result<serde_json::Value, Error> {
     serde_json::to_value(value).map_err(|_| Error::Unavailable("Ошибка сериализации синхронизации"))
 }
 fn connection_columns(writable: usize, worker: usize) -> String {
-    format!(r#"jsonb_build_object('id',c.id,'repository_id',r.id,'repository_name',COALESCE(g.slug||'/'||r.slug,r.slug),
+    format!(
+        r#"jsonb_build_object('id',c.id,'repository_id',r.id,'repository_name',COALESCE(g.slug||'/'||r.slug,r.slug),
 'namespace',CASE WHEN s.space_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',s.registry_instance_id,'namespace_id',s.space_id) ELSE NULL END,
 'version',c.version,'settings',c.settings,'has_credential',true,
 'writable',(${writable} AND r.ready AND COALESCE(s.state,'active')='active'),
 'paused_reason',CASE WHEN NOT r.ready THEN 'storage_pending' WHEN COALESCE(s.state,'active')<>'active' THEN 'namespace_read_only' ELSE NULL END,
-'worker_enabled',${worker},'next_check_at',c.next_check_at,'active_run',to_jsonb(a),'last_run',to_jsonb(l))"#)
+'worker_enabled',${worker},'next_check_at',c.next_check_at,'active_run',to_jsonb(a),'last_run',to_jsonb(l))"#
+    )
 }
 
 const CONNECTION_ROWS: &str = r#"
@@ -70,13 +72,21 @@ pub struct SyncListFilter<'a> {
 }
 
 impl SyncListFilter<'_> {
-    fn query<'q, O>(&'q self, sql: &'q str, project: Option<Uuid>) -> QueryScalar<'q, Postgres, O, PgArguments>
+    fn query<'q, O>(
+        &'q self,
+        sql: &'q str,
+        project: Option<Uuid>,
+    ) -> QueryScalar<'q, Postgres, O, PgArguments>
     where
         (O,): for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow>,
     {
         sqlx::query_scalar(sql)
-            .bind(self.repository).bind(project)
-            .bind(self.search).bind(self.provider).bind(self.group).bind(self.state)
+            .bind(self.repository)
+            .bind(project)
+            .bind(self.search)
+            .bind(self.provider)
+            .bind(self.group)
+            .bind(self.state)
     }
 
     pub async fn repository_candidates<'e>(
@@ -91,8 +101,13 @@ impl SyncListFilter<'_> {
              AND ($7::uuid[] IS NULL OR (s.registry_instance_id,s.space_id) IN
                  (SELECT * FROM unnest($7::uuid[],$8::uuid[]))) LIMIT $9"
         );
-        self.query(&sql, project).bind(spaces.0).bind(spaces.1).bind(limit)
-            .fetch_all(executor).await.map_err(db)
+        self.query(&sql, project)
+            .bind(spaces.0)
+            .bind(spaces.1)
+            .bind(limit)
+            .fetch_all(executor)
+            .await
+            .map_err(db)
     }
 }
 
@@ -159,16 +174,17 @@ impl PgSyncStore {
         access: Access,
     ) -> Result<Option<Connection>, Error> {
         let projection = connection_columns(3, 4);
-        let value: Option<serde_json::Value> =
-            sqlx::query_scalar(&format!("SELECT {projection} {CONNECTION_ROWS} AND c.id=$5"))
-                .bind(Some(id))
-                .bind(access.project_id)
-                .bind(access.writable)
-                .bind(self.worker_enabled)
-                .bind(connection)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(db)?;
+        let value: Option<serde_json::Value> = sqlx::query_scalar(&format!(
+            "SELECT {projection} {CONNECTION_ROWS} AND c.id=$5"
+        ))
+        .bind(Some(id))
+        .bind(access.project_id)
+        .bind(access.writable)
+        .bind(self.worker_enabled)
+        .bind(connection)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
         value.map(decode).transpose()
     }
     #[allow(clippy::too_many_arguments)]
@@ -196,11 +212,16 @@ impl PgSyncStore {
             AND ($7::uuid[] IS NOT NULL OR $11 OR $12 OR (NOT $13 AND s.group_id IS NOT NULL) OR EXISTS(SELECT 1 FROM projects p JOIN project_memberships m ON m.project_id=p.id WHERE p.repository_id=r.id AND m.user_id=$14))");
         macro_rules! admitted {
             ($sql:expr) => {
-                filter.query($sql, access.project_id)
-                    .bind(admitted_groups).bind(view_groups)
-                    .bind(view_bindings.0).bind(view_bindings.1)
-                    .bind(access.admin).bind(access.machine && access.project_id.is_some())
-                    .bind(access.machine).bind(access.actor_id)
+                filter
+                    .query($sql, access.project_id)
+                    .bind(admitted_groups)
+                    .bind(view_groups)
+                    .bind(view_bindings.0)
+                    .bind(view_bindings.1)
+                    .bind(access.admin)
+                    .bind(access.machine && access.project_id.is_some())
+                    .bind(access.machine)
+                    .bind(access.actor_id)
             };
         }
         let total: i64 = admitted!(&format!("SELECT count(*) {rows}"))
@@ -217,7 +238,10 @@ impl PgSyncStore {
         .fetch_all(tx)
         .await
         .map_err(db)?;
-        Ok((items.into_iter().map(decode).collect::<Result<_, _>>()?, total))
+        Ok((
+            items.into_iter().map(decode).collect::<Result<_, _>>()?,
+            total,
+        ))
     }
     pub async fn run(&self, repository: Uuid, id: Uuid) -> Result<SyncRun, Error> {
         let value: Option<serde_json::Value> = sqlx::query_scalar(
@@ -261,7 +285,10 @@ impl PgSyncStore {
         .fetch_one(executor)
         .await
         .map_err(db)?;
-        Ok((values.into_iter().map(decode).collect::<Result<_, _>>()?, total))
+        Ok((
+            values.into_iter().map(decode).collect::<Result<_, _>>()?,
+            total,
+        ))
     }
     pub async fn refs(
         &self,
@@ -696,16 +723,17 @@ impl Store for ConnectionStore<'_> {
             sqlx::query("UPDATE repository_sync_runs SET cancel_requested=true,state=CASE WHEN state='queued' THEN 'canceled' ELSE 'stopping' END,finished_at=CASE WHEN state='queued' THEN now() ELSE finished_at END WHERE repository_id=$1 AND connection_id=$2 AND state IN ('queued','running','stopping','reconciling')").bind(repository).bind(self.id).execute(&mut *tx).await.map_err(db)?;
         }
         let projection = connection_columns(3, 4);
-        let value: serde_json::Value =
-            sqlx::query_scalar(&format!("SELECT {projection} {CONNECTION_ROWS} AND c.id=$5"))
-                .bind(Some(repository))
-                .bind(access.project_id)
-                .bind(access.writable)
-                .bind(self.worker_enabled)
-                .bind(self.id)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(db)?;
+        let value: serde_json::Value = sqlx::query_scalar(&format!(
+            "SELECT {projection} {CONNECTION_ROWS} AND c.id=$5"
+        ))
+        .bind(Some(repository))
+        .bind(access.project_id)
+        .bind(access.writable)
+        .bind(self.worker_enabled)
+        .bind(self.id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
         sqlx::query("INSERT INTO repository_sync_operations(operation_id,repository_id,actor_id,kind,fingerprint,readback,connection_id) VALUES($1,$2,$3,'save',$4,$5,$6)").bind(operation).bind(repository).bind(access.actor_id).bind(fingerprint).bind(&value).bind(self.id).execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
         decode(value)

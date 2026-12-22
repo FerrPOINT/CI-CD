@@ -1,4 +1,8 @@
-use axum::{Json, http::{HeaderMap, StatusCode}, routing::{MethodRouter, post}};
+use axum::{
+    Json,
+    http::{HeaderMap, StatusCode},
+    routing::{MethodRouter, post},
+};
 use pdlc_shared::space_access::SpaceRef;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -19,9 +23,11 @@ pub(super) fn readback<S: Clone + Send + Sync + 'static>(
                 return Err(StatusCode::NOT_FOUND);
             }
             let now = time::OffsetDateTime::now_utc().unix_timestamp();
-            Ok(Json(json!({"space":space,"project":{"tracker_instance_id":tracker,"project_id":project},
+            Ok(Json(
+                json!({"space":space,"project":{"tracker_instance_id":tracker,"project_id":project},
                 "task":task,"task_key":"QA-1","links_revision":1,"lifecycle_revision":1,"archived":false,
-                "validity":{"observed_at":now,"valid_until":now+30}})))
+                "validity":{"observed_at":now,"valid_until":now+30}}),
+            ))
         }
     })
 }

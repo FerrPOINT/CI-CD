@@ -1,8 +1,8 @@
 //! PostgreSQL read projections for Forge spaces.
 
-use time::OffsetDateTime;
 use serde::Serialize;
 use sqlx::PgExecutor;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::project_access::{candidate_space_predicate, view_repository_predicate};
@@ -38,8 +38,7 @@ pub struct WorkspaceSummary {
     pub failed: i64,
 }
 
-pub const CONFIRMED_DEPLOYMENT: &str =
-    "d.status='success' AND d.runtime_receipt->>'phase'='deployed' AND d.runtime_receipt->'receipt' <> 'null'::jsonb";
+pub const CONFIRMED_DEPLOYMENT: &str = "d.status='success' AND d.runtime_receipt->>'phase'='deployed' AND d.runtime_receipt->'receipt' <> 'null'::jsonb";
 
 #[derive(Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct WorkspaceStand {
@@ -155,9 +154,15 @@ pub async fn development_workspaces(
                 IN (SELECT * FROM unnest($6::uuid[],$7::uuid[])))"
     );
     let total = sqlx::query_scalar(&format!("SELECT count(*) {rows}"))
-        .bind(group).bind(view_groups).bind(view_repositories).bind(repository)
-        .bind(workspace).bind(trackers).bind(projects)
-        .fetch_one(&mut *db).await?;
+        .bind(group)
+        .bind(view_groups)
+        .bind(view_repositories)
+        .bind(repository)
+        .bind(workspace)
+        .bind(trackers)
+        .bind(projects)
+        .fetch_one(&mut *db)
+        .await?;
     let items = sqlx::query_as(&format!(
         "SELECT w.id,w.name,w.project_id AS configuration_id,g.slug||'/'||r.slug AS repository_name,
                 w.runtime,w.preparation,w.retired_at,EXISTS (
@@ -166,9 +171,17 @@ pub async fn development_workspaces(
                 ) AS occupied
          {rows} ORDER BY (w.retired_at IS NOT NULL),lower(w.name),w.id LIMIT $8 OFFSET $9"
     ))
-    .bind(group).bind(view_groups).bind(view_repositories).bind(repository)
-    .bind(workspace).bind(trackers).bind(projects).bind(limit).bind(offset)
-    .fetch_all(db).await?;
+    .bind(group)
+    .bind(view_groups)
+    .bind(view_repositories)
+    .bind(repository)
+    .bind(workspace)
+    .bind(trackers)
+    .bind(projects)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(db)
+    .await?;
     Ok(WorkspaceDevelopmentPage { items, total })
 }
 
@@ -268,12 +281,14 @@ impl SpacePage<'_> {
 
     pub async fn total<'e>(&self, db: impl PgExecutor<'e>) -> Result<i64, sqlx::Error> {
         let filter = Self::filter();
-        sqlx::query_scalar(&format!("SELECT count(*) FROM forge_space_catalog c{filter}"))
-            .bind(self.registry)
-            .bind(self.spaces)
-            .bind(self.search)
-            .fetch_one(db)
-            .await
+        sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM forge_space_catalog c{filter}"
+        ))
+        .bind(self.registry)
+        .bind(self.spaces)
+        .bind(self.search)
+        .fetch_one(db)
+        .await
     }
 }
 

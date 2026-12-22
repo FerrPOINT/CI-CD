@@ -272,7 +272,8 @@ pub struct TrackerOwnerConfig {
 impl TrackerOwnerConfig {
     pub(crate) fn from_source(mut get: impl FnMut(&str) -> Option<String>) -> Self {
         let parse_id = |value: Option<String>| {
-            value.and_then(|value| value.parse::<uuid::Uuid>().ok())
+            value
+                .and_then(|value| value.parse::<uuid::Uuid>().ok())
                 .filter(|id| !id.is_nil())
         };
         Self {
@@ -439,7 +440,9 @@ impl RunnerConfig {
             RunnerMode::Kubernetes if !self.embedded_enabled => {
                 self.architecture_scanner_image.as_deref()
             }
-            RunnerMode::Docker if self.embedded_enabled => self.architecture_scanner_image.as_deref(),
+            RunnerMode::Docker if self.embedded_enabled => {
+                self.architecture_scanner_image.as_deref()
+            }
             _ => None,
         }
     }
@@ -1037,7 +1040,10 @@ mod tests {
 
     #[test]
     fn architecture_scanner_requires_an_immutable_image_and_a_supported_executor() {
-        let image = format!("registry.example/architecture-scanner@sha256:{}", "a".repeat(64));
+        let image = format!(
+            "registry.example/architecture-scanner@sha256:{}",
+            "a".repeat(64)
+        );
         for (mode, embedded, available) in [
             ("docker", "true", true),
             ("docker", "false", false),

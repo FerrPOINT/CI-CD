@@ -258,7 +258,9 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
             "followup": {"needs": ["build"], "commands": ["echo followup"]}
         }
     });
-    tokio::fs::write(&recipe_path, recipe.to_string()).await.unwrap();
+    tokio::fs::write(&recipe_path, recipe.to_string())
+        .await
+        .unwrap();
     git_ok(&work, &["add", "proof.txt", ".forge-ci.yml"]).await;
     git_ok(&work, &["commit", "-m", "Owned fixture"]).await;
     git_ok(
@@ -302,7 +304,9 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     sqlx::query("INSERT INTO repository_push_configs(repository_id,configuration_id) VALUES($1,$2) ON CONFLICT(repository_id) DO UPDATE SET configuration_id=excluded.configuration_id")
         .bind(repo.id).bind(project).execute(&pool).await.unwrap();
     recipe["jobs"]["followup"]["manual"] = json!(true);
-    tokio::fs::write(&recipe_path, recipe.to_string()).await.unwrap();
+    tokio::fs::write(&recipe_path, recipe.to_string())
+        .await
+        .unwrap();
     git_ok(&work, &["add", ".forge-ci.yml"]).await;
     git_ok(&work, &["commit", "-m", "Declare manual follow-up"]).await;
     git_ok(
@@ -493,10 +497,10 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
         "SELECT j.id FROM jobs j JOIN stages s ON s.id=j.stage_id
          WHERE s.pipeline_id=$1 AND j.manual AND j.status='queued'",
     )
-        .bind(git_pipeline)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    .bind(git_pipeline)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let response = http
         .post(format!("{origin}/api/v1/jobs/{manual}/start"))
         .bearer_auth(other_token)
@@ -714,8 +718,11 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
         let status = response.status();
         let value: serde_json::Value = response.json().await.unwrap();
         assert_eq!(status, StatusCode::OK, "{action}: {value}");
-        let until = time::OffsetDateTime::parse(value["leaseExpiresAt"].as_str().unwrap(), &time::format_description::well_known::Rfc3339)
-            .unwrap();
+        let until = time::OffsetDateTime::parse(
+            value["leaseExpiresAt"].as_str().unwrap(),
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
         assert!(
             until <= time::OffsetDateTime::now_utc() + time::Duration::seconds(30),
             "runner renew cannot add a 120s lease to a 30s owner proof"
@@ -733,7 +740,11 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     let status = response.status();
     let value: serde_json::Value = response.json().await.unwrap();
     assert_eq!(status, StatusCode::OK, "{value}");
-    let until = time::OffsetDateTime::parse(value["expiresAt"].as_str().unwrap(), &time::format_description::well_known::Rfc3339).unwrap();
+    let until = time::OffsetDateTime::parse(
+        value["expiresAt"].as_str().unwrap(),
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
     assert!(
         until <= time::OffsetDateTime::now_utc() + time::Duration::seconds(30),
         "secret envelope preserves original owner clock"
@@ -1376,7 +1387,12 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     assert_eq!(page["items"][0]["id"], repo.id.to_string());
     git_ok(
         &work,
-        &["remote", "set-url", "origin", &format!("{origin}/git/{visible_path}.git")],
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &format!("{origin}/git/{visible_path}.git"),
+        ],
     )
     .await;
     git_ok(
@@ -1442,8 +1458,14 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     }
     owner.write().unwrap().role = "admin".into();
     for (path, total) in [
-        ("/api/v1/catalog/repositories?managed=true&limit=1&offset=1", 2),
-        ("/api/v1/delivery-configurations?managed=true&limit=1&offset=1", 2),
+        (
+            "/api/v1/catalog/repositories?managed=true&limit=1&offset=1",
+            2,
+        ),
+        (
+            "/api/v1/delivery-configurations?managed=true&limit=1&offset=1",
+            2,
+        ),
         ("/api/v1/delivery-configurations?limit=1", 3),
     ] {
         let response = http

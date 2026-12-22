@@ -1,10 +1,6 @@
 //! Forge owns Git groups and its confirmed resource projection.
 use crate::api::{ApiError, AppState};
-use axum::{
-    extract::Request,
-    middleware::Next,
-    response::Response,
-};
+use axum::{extract::Request, middleware::Next, response::Response};
 use pdlc_shared::resource_context::NamespaceRef;
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
@@ -42,7 +38,9 @@ pub async fn reader_auth(req: Request, next: Next) -> Result<Response, ApiError>
     }
     let registered = std::env::var("CICD_NAMESPACE__READER_SUBJECTS").unwrap_or_default();
     let reader = pdlc_auth_core::service_bridge::RegisteredSpaceReader::verified_machine(
-        verified, "ci-cd", &registered,
+        verified,
+        "ci-cd",
+        &registered,
     )
     .map_err(|_| ApiError::forbidden())?;
     let response = next.run(req).await;
@@ -115,12 +113,19 @@ pub(crate) fn confirm_space_owner(
 ) -> Result<NamespaceRef, ProjectionError> {
     let expected_registry = crate::space_owner::configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?;
     let instance = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?;
-    if registry != expected_registry || space.is_nil()
-        || participant.as_deref().and_then(|id| id.parse::<Uuid>().ok()) != Some(instance)
+    if registry != expected_registry
+        || space.is_nil()
+        || participant
+            .as_deref()
+            .and_then(|id| id.parse::<Uuid>().ok())
+            != Some(instance)
     {
         return Err(ProjectionError::Invalid);
     }
-    Ok(NamespaceRef { registry_instance_id: registry, namespace_id: space })
+    Ok(NamespaceRef {
+        registry_instance_id: registry,
+        namespace_id: space,
+    })
 }
 
 /// Quiescence requires accepted execution receipts. Clock expiry and a terminal
@@ -185,29 +190,28 @@ pub fn valid_slug(slug: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 pub fn routes() -> axum::Router<Arc<AppState>> {
-    crate::space_owner::routes()
-        .merge(
-            axum::Router::new()
-                .route(
-                    "/api/v1/namespace-repositories/{id}",
-                    axum::routing::get(crate::repository_catalog::verified_repository),
-                )
-                .route(
-                    "/api/v1/namespace-repositories/{id}/source",
-                    axum::routing::get(crate::repository_catalog::verified_repository_source),
-                )
-                .route(
-                    "/api/v2/spaces/{registry}/{space}/repositories",
-                    axum::routing::get(crate::repository_catalog::verified_repositories),
-                )
-                .route(
-                    "/api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}",
-                    axum::routing::get(crate::task_links::evidence),
-                )
-                .route(
-                    "/api/v2/spaces/{registry}/{space}/task-deployments/{tracker}/{task}",
-                    axum::routing::get(crate::task_links::deployment_evidence),
-                )
-                .route_layer(axum::middleware::from_fn(reader_auth)),
-        )
+    crate::space_owner::routes().merge(
+        axum::Router::new()
+            .route(
+                "/api/v1/namespace-repositories/{id}",
+                axum::routing::get(crate::repository_catalog::verified_repository),
+            )
+            .route(
+                "/api/v1/namespace-repositories/{id}/source",
+                axum::routing::get(crate::repository_catalog::verified_repository_source),
+            )
+            .route(
+                "/api/v2/spaces/{registry}/{space}/repositories",
+                axum::routing::get(crate::repository_catalog::verified_repositories),
+            )
+            .route(
+                "/api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}",
+                axum::routing::get(crate::task_links::evidence),
+            )
+            .route(
+                "/api/v2/spaces/{registry}/{space}/task-deployments/{tracker}/{task}",
+                axum::routing::get(crate::task_links::deployment_evidence),
+            )
+            .route_layer(axum::middleware::from_fn(reader_auth)),
+    )
 }

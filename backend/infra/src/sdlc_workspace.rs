@@ -1,8 +1,8 @@
-use time::OffsetDateTime;
 use cicd_domain::sdlc_workspace::{
     TaskWorkspaceIntent, WorkspaceOperationReceipt, WorkspaceOperationRequest,
 };
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub async fn begin_candidate_snapshot(
@@ -68,11 +68,13 @@ pub async fn matching_repository_on(
     project: Uuid,
     repository: Uuid,
 ) -> Result<Option<Uuid>, sqlx::Error> {
-    sqlx::query_scalar("SELECT repository_id FROM projects WHERE id=$1 AND repository_id=$2 FOR SHARE")
-        .bind(project)
-        .bind(repository)
-        .fetch_optional(conn)
-        .await
+    sqlx::query_scalar(
+        "SELECT repository_id FROM projects WHERE id=$1 AND repository_id=$2 FOR SHARE",
+    )
+    .bind(project)
+    .bind(repository)
+    .fetch_optional(conn)
+    .await
 }
 
 pub async fn embedded_lease_matches(

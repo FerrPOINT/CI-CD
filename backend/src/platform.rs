@@ -12,7 +12,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, patch, post},
 };
-use time::{OffsetDateTime, Duration as TimeDuration};
 use cicd_infra::deployments::deployment_select;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -20,6 +19,7 @@ use sqlx::{
     Arguments, FromRow, PgPool,
     postgres::{PgArguments, PgRow},
 };
+use time::{Duration as TimeDuration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -59,17 +59,22 @@ pub(crate) async fn read_resource_page<T>(
 where
     T: for<'r> FromRow<'r, PgRow> + Send + Unpin,
 {
-    let mut tx = cicd_infra::read_snapshot(db).await.map_err(ApiError::internal)?;
-    let total = sqlx::query_scalar_with(&format!("SELECT count(*) {from_filter}"), arguments.clone())
-        .fetch_one(&mut *tx)
+    let mut tx = cicd_infra::read_snapshot(db)
         .await
         .map_err(ApiError::internal)?;
+    let total =
+        sqlx::query_scalar_with(&format!("SELECT count(*) {from_filter}"), arguments.clone())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(ApiError::internal)?;
     let limit_parameter = arguments.len() + 1;
     let offset_parameter = limit_parameter + 1;
-    arguments.add(limit)
+    arguments
+        .add(limit)
         .map_err(sqlx::Error::Encode)
         .map_err(ApiError::internal)?;
-    arguments.add(offset)
+    arguments
+        .add(offset)
         .map_err(sqlx::Error::Encode)
         .map_err(ApiError::internal)?;
     let items = sqlx::query_as_with(
@@ -293,9 +298,14 @@ async fn list_secrets(
     let from_filter = "FROM project_secrets WHERE project_id = $1
          AND strpos(lower(key), lower($2)) > 0 AND ($3::text IS NULL OR key = $3)";
     read_resource_page(
-        pool(&state)?, from_filter,
-        &format!("SELECT id, project_id, key, created_at, updated_at {from_filter} ORDER BY key, id"),
-        resource_arguments![project_id, search, filter.exact_key], limit, offset,
+        pool(&state)?,
+        from_filter,
+        &format!(
+            "SELECT id, project_id, key, created_at, updated_at {from_filter} ORDER BY key, id"
+        ),
+        resource_arguments![project_id, search, filter.exact_key],
+        limit,
+        offset,
     )
     .await
 }
@@ -769,7 +779,15 @@ pub async fn purge_expired_artifacts_with_config(
         .await
         .map_err(ApiError::internal)?;
         if result.rows_affected() > 0 {
-            audit_with_refs(&mut *tx, "artifact.purged", "artifact", candidate.id, None, None).await?;
+            audit_with_refs(
+                &mut *tx,
+                "artifact.purged",
+                "artifact",
+                candidate.id,
+                None,
+                None,
+            )
+            .await?;
             purged += 1;
         }
     }
@@ -1046,15 +1064,20 @@ async fn list_deployments(
 ) -> ApiResult<ResourcePage<Deployment>> {
     let (limit, offset, search) = params.bounds()?;
     let confirmed = cicd_infra::workspace_spaces::CONFIRMED_DEPLOYMENT;
-    let filter = &format!("d.environment_id = $1
+    let filter = &format!(
+        "d.environment_id = $1
          AND strpos(lower(d.git_ref), lower($2)) > 0
-         AND (NOT $3 OR ({confirmed}))");
+         AND (NOT $3 OR ({confirmed}))"
+    );
     read_resource_page(
         pool(&state)?,
-        &format!("FROM deployments d JOIN environments e ON e.id = d.environment_id WHERE {filter}"),
+        &format!(
+            "FROM deployments d JOIN environments e ON e.id = d.environment_id WHERE {filter}"
+        ),
         &deployment_select(filter, "ORDER BY d.created_at DESC, d.id DESC"),
         resource_arguments![environment_id, search, query.confirmed.unwrap_or(false)],
-        limit, offset,
+        limit,
+        offset,
     )
     .await
 }
@@ -2250,7 +2273,11 @@ pub(crate) async fn list_outbox_deliveries(
         pool(&state)?,
         filter,
         &format!("SELECT * {filter} ORDER BY created_at DESC, id DESC"),
-        resource_arguments!(project_id, params.channel.as_deref(), params.status.as_deref()),
+        resource_arguments!(
+            project_id,
+            params.channel.as_deref(),
+            params.status.as_deref()
+        ),
         i64::from(params.limit),
         i64::from(params.offset),
     )

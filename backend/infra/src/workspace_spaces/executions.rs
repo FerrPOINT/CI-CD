@@ -1,8 +1,8 @@
 //! PostgreSQL execution history and its exact resource constraints.
 
-use time::OffsetDateTime;
 use serde_json::Value;
 use sqlx::{PgConnection, PgExecutor};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::project_access::{candidate_space_predicate, view_repository_predicate};
@@ -70,7 +70,10 @@ impl ExecutionFilters<'_> {
     fn projection(&self) -> (String, &'static str, String) {
         let (from, extra, deployment_filter) = if self.deployment {
             (
-                format!("deployments x JOIN environments e ON e.id=x.environment_id JOIN projects p ON p.id=e.project_id JOIN LATERAL ({}) approval ON true", crate::deployments::deployment_select("d.id=x.id", "")),
+                format!(
+                    "deployments x JOIN environments e ON e.id=x.environment_id JOIN projects p ON p.id=e.project_id JOIN LATERAL ({}) approval ON true",
+                    crate::deployments::deployment_select("d.id=x.id", "")
+                ),
                 "'environment_id',e.id,'environment_name',e.name,'approval_state',approval.approval_state,'pipeline_id',x.pipeline_id",
                 " AND ($8::uuid IS NULL OR e.id=$8) AND ($9::text IS NULL OR approval.approval_state=$9)",
             )

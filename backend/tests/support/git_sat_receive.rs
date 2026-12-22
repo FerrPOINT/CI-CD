@@ -561,7 +561,8 @@ impl ReceiveRace {
             )
             .route(
                 "/api/v2/spaces/{registry}/{space}/owner-state",
-                axum::routing::put(cicd::space_owner::apply).layer(axum::Extension(space_fixture::authority())),
+                axum::routing::put(cicd::space_owner::apply)
+                    .layer(axum::Extension(space_fixture::authority())),
             )
             .with_state(state);
         Self {
@@ -747,9 +748,9 @@ async fn concurrent_bootstrap_and_receive_finish_around_waiting_namespace_archiv
         "/api/v2/spaces/{}/{}/owner-state",
         command.space.registry_instance_id, command.space.space_id,
     ))
-        .header("content-type", "application/json")
-        .body(Body::from(serde_json::to_vec(&command).unwrap()))
-        .unwrap();
+    .header("content-type", "application/json")
+    .body(Body::from(serde_json::to_vec(&command).unwrap()))
+    .unwrap();
     let archive_app = fixture.app.clone();
     let archive = tokio::spawn(async move { archive_app.oneshot(request).await.unwrap() });
     tokio::time::timeout(std::time::Duration::from_secs(10), async {

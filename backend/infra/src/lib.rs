@@ -14,8 +14,8 @@ pub mod pull_merge;
 pub mod releases;
 pub mod reports;
 pub mod repository_sync;
-pub mod runner_inventory;
 mod repository_sync_schedule;
+pub mod runner_inventory;
 pub mod sdlc_workspace;
 pub mod secrets;
 pub mod sync_git;
@@ -37,10 +37,15 @@ fn literal_search_pattern(value: &str) -> String {
 #[cfg(test)]
 #[test]
 fn literal_search_escapes_wildcards_and_backslash() {
-    assert_eq!(literal_search_pattern(r"100%_ok\done"), r"%100\%\_ok\\done%");
+    assert_eq!(
+        literal_search_pattern(r"100%_ok\done"),
+        r"%100\%\_ok\\done%"
+    );
 }
 
-pub async fn read_snapshot(pool: &PgPool) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, sqlx::Error> {
+pub async fn read_snapshot(
+    pool: &PgPool,
+) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)

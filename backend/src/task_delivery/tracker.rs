@@ -75,7 +75,9 @@ fn validate(
             && policy.tracker_project_id == b.tracker_project_id
             && b.task_id == b.root_task_id
             && task["task_id"] == json!(b.task_id)
-            && task["stage"].as_str().is_some_and(|stage| !stage.is_empty())
+            && task["stage"]
+                .as_str()
+                .is_some_and(|stage| !stage.is_empty())
             && task["status"] == "InProgress"
             && task["runtime"] == "running"
             && value["runtime_state"] == "running"
@@ -164,7 +166,9 @@ fn validate_source(
             && accepted["output"]["role"] == "developer"
             && accepted["output"]["commit_sha"] == original.request.source_commit
             && accepted["next_status"] == "Ready"
-            && accepted["next_stage"].as_str().is_some_and(|stage| !stage.is_empty()),
+            && accepted["next_stage"]
+                .as_str()
+                .is_some_and(|stage| !stage.is_empty()),
         "accepted Developer result does not bind this build"
     );
     match original.request.role {
@@ -342,8 +346,8 @@ pub(super) async fn read_bound(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use time::OffsetDateTime;
     use cicd_domain::sdlc_workspace::*;
+    use time::OffsetDateTime;
     use uuid::Uuid;
 
     fn fixture() -> (
@@ -691,7 +695,10 @@ mod tests {
         use axum::{Json, Router, routing::get};
         let (mut value, policy, original, fence) = fixture();
         let now = OffsetDateTime::now_utc();
-        value["observed_at"] = json!(now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"));
+        value["observed_at"] = json!(
+            now.format(&time::format_description::well_known::Rfc3339)
+                .expect("UTC timestamp")
+        );
         value["receipt"]["lease"]["expires_at"] = Value::Null;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());

@@ -1,8 +1,10 @@
 //! Exact Tracker owner reads for task metadata and workspace assignment.
 use crate::{api::ApiError, config::TrackerOwnerConfig};
 use pdlc_shared::{
-    project_spaces::{ProjectContextSelector, ProjectSpaceContextBatch, ProjectSpaceContextQuery,
-        ProjectSpaceOwnerQuery, ProjectSpaceOwnerReadback, ProjectSpaceOwnerSelector},
+    project_spaces::{
+        ProjectContextSelector, ProjectSpaceContextBatch, ProjectSpaceContextQuery,
+        ProjectSpaceOwnerQuery, ProjectSpaceOwnerReadback, ProjectSpaceOwnerSelector,
+    },
     resource_context::{NamespaceRef, TaskRef},
     space_access::{ProjectRef, SpaceReadDelegation, SpaceRef},
     view_selection::{ViewRepositories, ViewRepositoryPage, ViewRepositoryQuery, ViewSelection},
@@ -44,7 +46,8 @@ pub(crate) async fn read_task(
     project: Uuid,
     identifier: &str,
 ) -> Result<(Uuid, String), TrackerReadError> {
-    let (client, base, token) = reader(config, space.registry_instance_id, tracker_instance).await?;
+    let (client, base, token) =
+        reader(config, space.registry_instance_id, tracker_instance).await?;
     tokio::time::timeout(
         Duration::from_secs(3),
         resolve(
@@ -115,7 +118,8 @@ pub(crate) async fn read_namespace_task(
         registry_instance_id: namespace.registry_instance_id,
         space_id: namespace.namespace_id,
     };
-    let (client, base, token) = reader(&owner_config(), space.registry_instance_id, tracker).await?;
+    let (client, base, token) =
+        reader(&owner_config(), space.registry_instance_id, tracker).await?;
     tokio::time::timeout(
         Duration::from_secs(3),
         resolve(&client, &base, &token, &space, tracker, None, identifier),
@@ -139,7 +143,12 @@ pub(super) async fn read_assignment(
     ),
     ApiError,
 > {
-    let (client, base, token) = reader(&owner_config(), space.registry_instance_id, workspace.tracker_instance_id).await?;
+    let (client, base, token) = reader(
+        &owner_config(),
+        space.registry_instance_id,
+        workspace.tracker_instance_id,
+    )
+    .await?;
     let url = base
         .join("api/v2/project-contexts/execution")
         .map_err(|_| unavailable())?;
@@ -172,14 +181,16 @@ pub(super) async fn read_assignment(
         workspace.id,
         access,
     )?;
-    let tested_pull_requests = serde_json::from_value(
-        context["execution"]["tested_pull_requests"].clone(),
-    )
-    .map_err(|_| unavailable())?;
+    let tested_pull_requests =
+        serde_json::from_value(context["execution"]["tested_pull_requests"].clone())
+            .map_err(|_| unavailable())?;
     Ok((assignment, preparation, tested_pull_requests))
 }
 
-async fn read_reply(request: reqwest::RequestBuilder, token: &str) -> Result<Value, TrackerReadError> {
+async fn read_reply(
+    request: reqwest::RequestBuilder,
+    token: &str,
+) -> Result<Value, TrackerReadError> {
     read_bounded_reply(request, token, 262144)
         .await
         .map_err(|error| match error {
@@ -211,7 +222,9 @@ async fn read_bounded_reply(
             .headers()
             .get("content-encoding")
             .is_some_and(|v| v != "identity")
-        || response.content_length().is_some_and(|v| v > max_bytes as u64)
+        || response
+            .content_length()
+            .is_some_and(|v| v > max_bytes as u64)
     {
         return Err(TrackerReadError::Unavailable);
     }
@@ -297,9 +310,18 @@ pub(crate) async fn view_repositories(
         if matched.spaces != result.spaces {
             return Err(TrackerReadError::Unavailable);
         }
-        result.validity.valid_until = result.validity.valid_until.min(matched.validity.valid_until);
-        result.validity.observed_at = result.validity.observed_at.min(matched.validity.observed_at);
-        if !result.validity.valid_at(time::OffsetDateTime::now_utc().unix_timestamp(), query.actor.validity.valid_until) {
+        result.validity.valid_until = result
+            .validity
+            .valid_until
+            .min(matched.validity.valid_until);
+        result.validity.observed_at = result
+            .validity
+            .observed_at
+            .min(matched.validity.observed_at);
+        if !result.validity.valid_at(
+            time::OffsetDateTime::now_utc().unix_timestamp(),
+            query.actor.validity.valid_until,
+        ) {
             return Err(TrackerReadError::Denied);
         }
         result.has_more = matched.has_more;
@@ -321,7 +343,8 @@ pub(crate) async fn view_repositories(
 
 pub(crate) async fn require_project(space: &SpaceRef, project: ProjectRef) -> Result<(), ApiError> {
     let tracker = project.tracker_instance_id;
-    let (client, base, token) = reader(&owner_config(), space.registry_instance_id, tracker).await?;
+    let (client, base, token) =
+        reader(&owner_config(), space.registry_instance_id, tracker).await?;
     let query = ProjectSpaceOwnerQuery {
         space: space.clone(),
         selector: ProjectSpaceOwnerSelector::Project { project },
@@ -341,13 +364,21 @@ pub(super) async fn registration_projects(
     limit: u32,
     offset: u32,
 ) -> Result<ProjectSpaceContextBatch, ApiError> {
-    project_contexts(ProjectContextSelector::Catalog {
-        selection: ViewSelection { spaces: Some(vec![space]), projects },
-        limit,
-        offset,
-        all_matching_spaces: false,
-        q: None,
-    }, actor, policy_revision).await
+    project_contexts(
+        ProjectContextSelector::Catalog {
+            selection: ViewSelection {
+                spaces: Some(vec![space]),
+                projects,
+            },
+            limit,
+            offset,
+            all_matching_spaces: false,
+            q: None,
+        },
+        actor,
+        policy_revision,
+    )
+    .await
 }
 
 pub(crate) async fn project_contexts(
@@ -360,10 +391,21 @@ pub(crate) async fn project_contexts(
     let registry = config.registry_instance_id.ok_or_else(unavailable)?;
     match &selector {
         ProjectContextSelector::Catalog { selection, .. }
-            if selection.spaces.as_ref().is_some_and(|spaces| spaces.iter().any(|space| space.registry_instance_id != registry)) =>
-            return Err(ApiError::forbidden()),
-        ProjectContextSelector::Projects { projects } if projects.iter().any(|project| project.tracker_instance_id != tracker) =>
-            return Err(ApiError::forbidden()),
+            if selection.spaces.as_ref().is_some_and(|spaces| {
+                spaces
+                    .iter()
+                    .any(|space| space.registry_instance_id != registry)
+            }) =>
+        {
+            return Err(ApiError::forbidden());
+        }
+        ProjectContextSelector::Projects { projects }
+            if projects
+                .iter()
+                .any(|project| project.tracker_instance_id != tracker) =>
+        {
+            return Err(ApiError::forbidden());
+        }
         _ => (),
     }
     let (client, base, token) = reader(&config, registry, tracker).await?;
@@ -402,7 +444,10 @@ async fn resolve(
 ) -> Result<(Uuid, String), TrackerReadError> {
     let selector = match identifier.parse::<Uuid>() {
         Ok(task_id) => ProjectSpaceOwnerSelector::Task {
-            task: TaskRef { tracker_instance_id: tracker_instance, task_id },
+            task: TaskRef {
+                tracker_instance_id: tracker_instance,
+                task_id,
+            },
         },
         Err(_) => ProjectSpaceOwnerSelector::TaskKey {
             tracker_instance_id: tracker_instance,
@@ -415,7 +460,9 @@ async fn resolve(
     };
     let proof = owner_readback(client, base, token, &query).await?;
     if project.is_some_and(|expected| expected != proof.project.project_id) {
-        return Err(TrackerReadError::ContextChanged("workspace_task_context_changed"));
+        return Err(TrackerReadError::ContextChanged(
+            "workspace_task_context_changed",
+        ));
     }
     match (proof.task, proof.task_key) {
         (Some(task), Some(key)) => Ok((task.task_id, key)),
@@ -439,8 +486,14 @@ async fn owner_readback(
     let value = read_reply(client.post(url).json(query), token).await?;
     let proof: ProjectSpaceOwnerReadback =
         serde_json::from_value(value).map_err(|_| TrackerReadError::Unavailable)?;
-    if !proof.valid_for(query, tracker, time::OffsetDateTime::now_utc().unix_timestamp()) {
-        return Err(TrackerReadError::ContextChanged("workspace_tracker_context_changed"));
+    if !proof.valid_for(
+        query,
+        tracker,
+        time::OffsetDateTime::now_utc().unix_timestamp(),
+    ) {
+        return Err(TrackerReadError::ContextChanged(
+            "workspace_tracker_context_changed",
+        ));
     }
     Ok(proof)
 }
@@ -524,8 +577,9 @@ mod tests {
                 "expired" => context["validity"]["valid_until"] = json!(now),
                 _ => {}
             }
-            let app = Router::new().route("/api/v2/project-contexts/readback", post(
-                move |headers: HeaderMap, Json(input): Json<Value>| {
+            let app = Router::new().route(
+                "/api/v2/project-contexts/readback",
+                post(move |headers: HeaderMap, Json(input): Json<Value>| {
                     let context = context.clone();
                     let expected = expected.clone();
                     async move {
@@ -533,8 +587,8 @@ mod tests {
                         assert_eq!(input, expected);
                         Json(context)
                     }
-                },
-            ));
+                }),
+            );
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let private = tempfile::tempdir().unwrap();
             let token_file = private.path().join("tracker-reader");

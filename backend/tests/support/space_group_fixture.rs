@@ -1,5 +1,11 @@
-use axum::{Extension, Json, extract::{Path, State}};
-use cicd::{api::AppState, space_owner::{self, GitGroupAttachment}};
+use axum::{
+    Extension, Json,
+    extract::{Path, State},
+};
+use cicd::{
+    api::AppState,
+    space_owner::{self, GitGroupAttachment},
+};
 use pdlc_shared::{
     space_access::{AdmissionValidity, CentralIdentity, SpaceRef},
     space_lifecycle::{
@@ -41,9 +47,14 @@ pub(crate) async fn apply(
     command: SpaceOwnerCommandV2,
 ) -> SpaceOwnerReadbackV2 {
     let path = (command.space.registry_instance_id, command.space.space_id);
-    let Json(receipt) = space_owner::apply(State(state), Extension(authority()), Path(path), Json(command))
-        .await
-        .unwrap_or_else(|error| panic!("current space owner apply failed: {error:?}"));
+    let Json(receipt) = space_owner::apply(
+        State(state),
+        Extension(authority()),
+        Path(path),
+        Json(command),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("current space owner apply failed: {error:?}"));
     receipt
 }
 
@@ -64,11 +75,15 @@ pub(crate) async fn attach(
         schema_version: 2,
         space: SpaceRef {
             registry_instance_id: std::env::var("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")
-                .unwrap().parse().unwrap(),
+                .unwrap()
+                .parse()
+                .unwrap(),
             space_id: space,
         },
         participant_instance_id: std::env::var("CICD_NAMESPACE__INSTANCE_ID")
-            .unwrap().parse().unwrap(),
+            .unwrap()
+            .parse()
+            .unwrap(),
         operation_id: Uuid::new_v4(),
         revision: 1,
         desired_state: DesiredSpaceState::Active,
@@ -79,7 +94,11 @@ pub(crate) async fn attach(
             responsible_subject: "forge-test-owner".into(),
         },
     };
-    assert!(apply(state.clone(), command.clone()).await.matches(&command));
+    assert!(
+        apply(state.clone(), command.clone())
+            .await
+            .matches(&command)
+    );
     let input = GitGroupAttachment {
         group_id: group,
         slug: slug.into(),

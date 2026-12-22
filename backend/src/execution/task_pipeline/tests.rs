@@ -1,12 +1,12 @@
 use super::*;
 use axum::Json;
-use time::OffsetDateTime;
 use cicd_app::workspace_receipt::{matches_original_request, request_hash};
 use cicd_domain::sdlc_workspace::{
     WorkspaceAccess, WorkspaceOperationReceipt, WorkspaceOperationStatus, WorkspaceTaskBinding,
 };
 use sha2::{Digest, Sha256};
 use std::time::Duration;
+use time::OffsetDateTime;
 
 #[test]
 fn receipt_requires_the_exact_original_request_and_its_persisted_hash() {
@@ -82,7 +82,12 @@ async fn delegated_authority_deadline_is_minimum_of_child_and_owner() {
             .unwrap(),
         soon
     );
-    assert_eq!(bound_child_authority(soon, async { Ok(None) }).await.unwrap(), soon);
+    assert_eq!(
+        bound_child_authority(soon, async { Ok(None) })
+            .await
+            .unwrap(),
+        soon
+    );
 }
 
 #[tokio::test]
@@ -352,6 +357,11 @@ async fn tracker_transport_is_readonly_bounded_and_has_no_task_expiry() {
         }),
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    assert!(tracker_bound(&config, &intent, None).await.unwrap().is_none());
+    assert!(
+        tracker_bound(&config, &intent, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
     server.abort();
 }

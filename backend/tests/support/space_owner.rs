@@ -1,6 +1,10 @@
 //! Real owner routes and full schema: no implicit group, durable replay and confirmed drain.
 use super::{Profile, ProfileRole, group_drain};
-use pdlc_shared::{resource_context::{ResourceKind, ResourceRef}, space_access::SpaceRef, space_lifecycle::*};
+use pdlc_shared::{
+    resource_context::{ResourceKind, ResourceRef},
+    space_access::SpaceRef,
+    space_lifecycle::*,
+};
 use sqlx::PgPool;
 use std::sync::{Arc, RwLock};
 use tower::ServiceExt;
@@ -86,36 +90,70 @@ async fn catalog_projection(
         "{origin}/api/v2/spaces/{}/{}/repositories",
         space.registry_instance_id, space.space_id
     );
-    let response = http.get(&protected_catalog).bearer_auth(TOKEN).send().await.unwrap();
+    let response = http
+        .get(&protected_catalog)
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
     let mut machine = owner.clone();
     machine.role = ProfileRole::Service;
     machine.scopes = vec!["ci-cd:read"];
     *profile.write().unwrap() = machine;
-    let response = http.get(&protected_catalog).bearer_auth(TOKEN).send().await.unwrap();
+    let response = http
+        .get(&protected_catalog)
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap();
     if state == "active" {
         let status = response.status();
         let body = response.text().await.unwrap();
-        assert_eq!(status, reqwest::StatusCode::OK, "{protected_catalog}: {body}");
-        let page: pdlc_shared::resource_context::SpaceRepositoryPage = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            status,
+            reqwest::StatusCode::OK,
+            "{protected_catalog}: {body}"
+        );
+        let page: pdlc_shared::resource_context::SpaceRepositoryPage =
+            serde_json::from_str(&body).unwrap();
         assert_eq!(page.space, space);
         assert_eq!(page.repositories.len(), 1);
         assert_eq!(page.repositories[0].repository_id, repository);
-        let response = http.get(format!("{protected_catalog}?offset=50"))
-            .bearer_auth(TOKEN).send().await.unwrap();
+        let response = http
+            .get(format!("{protected_catalog}?offset=50"))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);
-        let empty: pdlc_shared::resource_context::SpaceRepositoryPage = response.json().await.unwrap();
+        let empty: pdlc_shared::resource_context::SpaceRepositoryPage =
+            response.json().await.unwrap();
         assert_eq!(empty.space, space);
         assert!(empty.repositories.is_empty());
-        let response = http.get(format!(
-            "{origin}/api/v2/spaces/{}/{}/repositories",
-            space.registry_instance_id, Uuid::new_v4()
-        )).bearer_auth(TOKEN).send().await.unwrap();
+        let response = http
+            .get(format!(
+                "{origin}/api/v2/spaces/{}/{}/repositories",
+                space.registry_instance_id,
+                Uuid::new_v4()
+            ))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
-        let response = http.get(format!(
-            "{origin}/api/v2/spaces/{}/{}/task-evidence/{}/{}",
-            space.registry_instance_id, space.space_id, Uuid::new_v4(), Uuid::new_v4()
-        )).bearer_auth(TOKEN).send().await.unwrap();
+        let response = http
+            .get(format!(
+                "{origin}/api/v2/spaces/{}/{}/task-evidence/{}/{}",
+                space.registry_instance_id,
+                space.space_id,
+                Uuid::new_v4(),
+                Uuid::new_v4()
+            ))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);
         let empty: serde_json::Value = response.json().await.unwrap();
         assert_eq!(empty, serde_json::json!({"items": [], "total": 0}));
@@ -197,7 +235,14 @@ async fn attached(response: reqwest::Response, group: Uuid, instance: Uuid) {
     let body = response.text().await.unwrap();
     assert_eq!(status, reqwest::StatusCode::OK, "group attachment: {body}");
     let attached: ResourceRef = serde_json::from_str(&body).unwrap();
-    assert_eq!(attached, ResourceRef { kind: ResourceKind::GitGroup, instance_id: instance, resource_id: group });
+    assert_eq!(
+        attached,
+        ResourceRef {
+            kind: ResourceKind::GitGroup,
+            instance_id: instance,
+            resource_id: group
+        }
+    );
 }
 
 pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_owner: Uuid) {
@@ -320,17 +365,28 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
     );
     let stale = Uuid::new_v4();
     assert_eq!(
-        send_attachment(&http, &origin, &empty, stale, "must-not-create").await.status(),
+        send_attachment(&http, &origin, &empty, stale, "must-not-create")
+            .await
+            .status(),
         reqwest::StatusCode::CONFLICT
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM git_groups WHERE id=$1")
-            .bind(stale).fetch_one(pool).await.unwrap(), 0
+            .bind(stale)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        0
     );
 
     // The first exact attachment owns the only group slot of a confirmed space.
     let racing = command(registry, instance, Uuid::new_v4());
-    assert!(ack(send(&http, &origin, &racing).await, &racing).await.local_resource.is_none());
+    assert!(
+        ack(send(&http, &origin, &racing).await, &racing)
+            .await
+            .local_resource
+            .is_none()
+    );
     let a = Uuid::new_v4();
     let b = Uuid::new_v4();
     let (first, second) = tokio::join!(
@@ -344,13 +400,22 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
     };
     assert_eq!(
         sqlx::query_scalar::<_, Option<Uuid>>(
-            "SELECT group_id FROM forge_space_catalog WHERE registry_instance_id=$1 AND space_id=$2")
-            .bind(registry).bind(racing.space.space_id).fetch_one(pool).await.unwrap(),
+            "SELECT group_id FROM forge_space_catalog WHERE registry_instance_id=$1 AND space_id=$2"
+        )
+        .bind(registry)
+        .bind(racing.space.space_id)
+        .fetch_one(pool)
+        .await
+        .unwrap(),
         Some(attached_group)
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM git_groups WHERE id=ANY($1)")
-            .bind([a,b]).fetch_one(pool).await.unwrap(), 1
+            .bind([a, b])
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        1
     );
 
     let runner = Uuid::new_v4();
@@ -368,14 +433,25 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
     crate::runner_dispatch_grant::grant(pool, runner, restored_work.project, true, &[], &[]).await;
     restored_work.prepare_execution(pool, runner_owner).await;
     let restored_group = restored_work.group;
-    assert!(ack(send(&http, &origin, &restored_space).await, &restored_space)
-        .await.local_resource.is_none());
+    assert!(
+        ack(send(&http, &origin, &restored_space).await, &restored_space)
+            .await
+            .local_resource
+            .is_none()
+    );
     attached(
-        send_attachment(&http, &origin, &restored_space, restored_group,
-            &format!("drain-{}",restored_group.simple())).await,
+        send_attachment(
+            &http,
+            &origin,
+            &restored_space,
+            restored_group,
+            &format!("drain-{}", restored_group.simple()),
+        )
+        .await,
         restored_group,
         instance,
-    ).await;
+    )
+    .await;
     let restored_repo = sqlx::query_scalar("SELECT repository_id FROM projects WHERE id=$1")
         .bind(restored_work.project)
         .fetch_one(pool)
@@ -395,11 +471,22 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
     )
     .await;
     let pull = super::pull_fixture::insert(
-        pool, &restored_work.storage, 1, "Retained PR evidence", ("topic", "main"), "closed", "fixture",
-    ).await;
+        pool,
+        &restored_work.storage,
+        1,
+        "Retained PR evidence",
+        ("topic", "main"),
+        "closed",
+        "fixture",
+    )
+    .await;
     let (tracker, task): (Uuid, Uuid) = sqlx::query_as(
         "SELECT tracker_instance_id,task_id FROM pull_task_links WHERE pull_request_id=$1",
-    ).bind(pull).fetch_one(pool).await.unwrap();
+    )
+    .bind(pull)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     let mut rename_archived = next(&restored_space, DesiredSpaceState::Archived);
     rename_archived.metadata.name = "Архив знаний".into();
     assert!(
@@ -433,10 +520,15 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
     )
     .await;
     profile.write().unwrap().scopes = vec!["ci-cd:read"];
-    let response = http.get(format!(
-        "{origin}/api/v2/spaces/{registry}/{}/task-evidence/{tracker}/{task}",
-        restored_space.space.space_id
-    )).bearer_auth(TOKEN).send().await.unwrap();
+    let response = http
+        .get(format!(
+            "{origin}/api/v2/spaces/{registry}/{}/task-evidence/{tracker}/{task}",
+            restored_space.space.space_id
+        ))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     let page: serde_json::Value = response.json().await.unwrap();
     assert_eq!(page["total"], 1);
@@ -457,9 +549,16 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
             }))
             .send()
     };
-    assert_eq!(poll().await.unwrap().status(), reqwest::StatusCode::NO_CONTENT);
+    assert_eq!(
+        poll().await.unwrap().status(),
+        reqwest::StatusCode::NO_CONTENT
+    );
     let resume = next(&rename_archived, DesiredSpaceState::Active);
-    assert!(ack(send(&http, &origin, &resume).await, &resume).await.drained);
+    assert!(
+        ack(send(&http, &origin, &resume).await, &resume)
+            .await
+            .drained
+    );
     let offered = poll().await.unwrap();
     let status = offered.status();
     let payload = offered.text().await.unwrap();
@@ -471,10 +570,14 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
     let active = command(registry, instance, Uuid::new_v4());
     let original_receipt = ack(send(&http, &origin, &active).await, &active).await;
     assert!(original_receipt.local_resource.is_none());
-    let work_slug = format!("drain-{}",work.group.simple());
+    let work_slug = format!("drain-{}", work.group.simple());
     for _ in 0..2 {
-        attached(send_attachment(&http, &origin, &active, work.group, &work_slug).await,
-            work.group, instance).await;
+        attached(
+            send_attachment(&http, &origin, &active, work.group, &work_slug).await,
+            work.group,
+            instance,
+        )
+        .await;
     }
     assert_eq!(
         ack(send(&http, &origin, &active).await, &active).await,
@@ -482,15 +585,29 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
         "attachment preserves the original Admin operation receipt"
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM audit_log WHERE action='space.group_attached' AND resource_id=$1")
-            .bind(work.group).fetch_one(pool).await.unwrap(), 1
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM audit_log WHERE action='space.group_attached' AND resource_id=$1"
+        )
+        .bind(work.group)
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        1
     );
-    let work_repository: Uuid = sqlx::query_scalar("SELECT repository_id FROM projects WHERE id=$1")
-        .bind(work.project).fetch_one(pool).await.unwrap();
+    let work_repository: Uuid =
+        sqlx::query_scalar("SELECT repository_id FROM projects WHERE id=$1")
+            .bind(work.project)
+            .fetch_one(pool)
+            .await
+            .unwrap();
     catalog_projection(
-        &http, &origin, &profile, &original,
+        &http,
+        &origin,
+        &profile,
+        &original,
         (work.group, work_repository, active.space.clone(), "active"),
-    ).await;
+    )
+    .await;
     let role_write = sqlx::query("UPDATE git_groups SET name='Unauthorized rename' WHERE id=$1")
         .bind(work.group)
         .execute(pool)

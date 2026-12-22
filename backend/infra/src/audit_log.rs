@@ -1,13 +1,13 @@
 //! PostgreSQL reads and writes for the Forge audit log.
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use time::OffsetDateTime;
 use serde::{Deserialize, Serialize};
 use sqlx::encode::IsNull;
 use sqlx::error::BoxDynError;
 use sqlx::postgres::{PgArgumentBuffer, PgTypeInfo};
 use sqlx::{Encode, FromRow, PgPool, Postgres, Type};
 use std::str::FromStr;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Deserialize, Serialize, FromRow, utoipa::ToSchema)]
@@ -94,8 +94,10 @@ impl AuditSnapshot {
         let (active, trailing) = active.as_chunks::<8>();
         let xmin = u64::from_be_bytes(*xmin);
         let xmax = u64::from_be_bytes(*xmax);
-        if !trailing.is_empty() || active.len() != u32::from_be_bytes(*count) as usize
-            || xmin == 0 || xmin > xmax
+        if !trailing.is_empty()
+            || active.len() != u32::from_be_bytes(*count) as usize
+            || xmin == 0
+            || xmin > xmax
         {
             return Err(());
         }

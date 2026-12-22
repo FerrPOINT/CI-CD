@@ -1,8 +1,8 @@
 //! PostgreSQL access for the runner inventory.
 
-use time::OffsetDateTime;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, PgPool};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
@@ -96,7 +96,8 @@ pub async fn list(
 ) -> Result<(Vec<Runner>, i64), sqlx::Error> {
     let mut tx = db.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx).await?;
+        .execute(&mut *tx)
+        .await?;
     let filter = "FROM runners
          WHERE strpos(lower(name || ' ' || array_to_string(tags, ' ')), lower($1)) > 0
          AND ($2::text IS NULL OR status = $2)";

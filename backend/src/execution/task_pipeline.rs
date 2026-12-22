@@ -92,8 +92,7 @@ pub(crate) async fn task_project_matches(
     project: Uuid,
     intent: &TaskWorkspaceIntent,
 ) -> Result<bool, TaskPipelineError> {
-    let repository = ledger::matching_repository_on(conn, project, intent.repository_id)
-        .await?;
+    let repository = ledger::matching_repository_on(conn, project, intent.repository_id).await?;
     let Some(repository) = repository else {
         return Ok(false);
     };
@@ -217,9 +216,12 @@ pub(crate) async fn tracker_bound(
     intent: &TaskWorkspaceIntent,
     context: Option<&TaskCredentialContext>,
 ) -> Result<Option<Instant>, TaskPipelineError> {
-    let value = crate::task_delivery::tracker::read_lifecycle(config, intent.binding.task_id).await?;
+    let value =
+        crate::task_delivery::tracker::read_lifecycle(config, intent.binding.task_id).await?;
     if context.is_some_and(|context| !context.native_matches(&value)) {
-        return Err(TaskPipelineError::Conflict("Original native task run changed"));
+        return Err(TaskPipelineError::Conflict(
+            "Original native task run changed",
+        ));
     }
     current(&value, intent)
         .map_err(|_| TaskPipelineError::Conflict("Текущее назначение Tracker не совпадает"))?;
@@ -257,7 +259,9 @@ pub(crate) async fn authorize_saved(
     authorize_keys(
         conn,
         config,
-        record.service_account_id.ok_or(TaskPipelineError::Forbidden)?,
+        record
+            .service_account_id
+            .ok_or(TaskPipelineError::Forbidden)?,
         record.api_token_id.ok_or(TaskPipelineError::Forbidden)?,
         record.project_id,
         &record.intent,
@@ -288,7 +292,10 @@ pub(crate) async fn authorize_child(
     .map(Some)
 }
 
-async fn bound_child_authority<F>(child_until: Instant, tracker: F) -> Result<Instant, TaskPipelineError>
+async fn bound_child_authority<F>(
+    child_until: Instant,
+    tracker: F,
+) -> Result<Instant, TaskPipelineError>
 where
     F: std::future::Future<Output = Result<Option<Instant>, TaskPipelineError>>,
 {
@@ -351,8 +358,8 @@ async fn authorize_keys(
     if config.operation_subject != Some(subject) {
         return Err(TaskPipelineError::Forbidden);
     }
-    let valid = ledger::lock_machine_token(conn, Some(token), subject, project, "api:write")
-        .await?;
+    let valid =
+        ledger::lock_machine_token(conn, Some(token), subject, project, "api:write").await?;
     if valid.is_none() {
         return Err(TaskPipelineError::Forbidden);
     }

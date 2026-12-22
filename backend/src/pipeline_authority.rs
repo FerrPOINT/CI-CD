@@ -250,7 +250,9 @@ pub(crate) async fn authorize_retry(
     .fetch_one(&mut **tx)
     .await?
     {
-        return Err(AuthorityError::Conflict("start a new architecture scan to retry"));
+        return Err(AuthorityError::Conflict(
+            "start a new architecture scan to retry",
+        ));
     }
     // Keep the deployment decision stable until retry publication commits.
     if store::lock_deployment_cancellation(tx, pipeline).await? {
@@ -350,7 +352,12 @@ mod tests {
                 assert_eq!(origin.subject(), subject);
                 assert_eq!(origin.admin, role == HumanRole::Admin);
                 assert_eq!(
-                    origin.clock.valid_until().unwrap().unwrap().unix_timestamp(),
+                    origin
+                        .clock
+                        .valid_until()
+                        .unwrap()
+                        .unwrap()
+                        .unix_timestamp(),
                     expires_at.unix_timestamp()
                 );
             } else {

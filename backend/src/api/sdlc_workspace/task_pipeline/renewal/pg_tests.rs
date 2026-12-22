@@ -51,7 +51,10 @@ async fn wire(response: Response) -> Value {
 }
 
 pub(crate) async fn seed(pool: &PgPool, original: &StoredCredential, pipeline: Uuid) {
-    let space = SpaceRef { registry_instance_id: Uuid::new_v4(), space_id: Uuid::new_v4() };
+    let space = SpaceRef {
+        registry_instance_id: Uuid::new_v4(),
+        space_id: Uuid::new_v4(),
+    };
     seed_with_owner(pool, original, pipeline, &space, Uuid::new_v4()).await;
 }
 
@@ -157,8 +160,12 @@ async fn pipeline_detail_readback_checks(
     let foreign_pipeline = Uuid::new_v4();
     seed(pool, &foreign, foreign_pipeline).await;
     let before = business(pool, pipeline).await;
-    let expected =
-        serde_json::to_value(cicd_infra::pipelines::fetch_detail(pool, pipeline).await.unwrap()).unwrap();
+    let expected = serde_json::to_value(
+        cicd_infra::pipelines::fetch_detail(pool, pipeline)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     let app = Router::new()
         .route(
             "/api/v1/pipelines/{pipeline_id}",
@@ -244,7 +251,9 @@ async fn run_child() {
         delegated_subject: Some(original.subject),
         tracker_read_url: Some(std::env::var("FORGE_RENEWAL_PEER").unwrap()),
         tracker_read_token: Some("synthetic-tracker-reader".into()),
-        tracker_owner: crate::config::TrackerOwnerConfig::from_source(|key| std::env::var(key).ok()),
+        tracker_owner: crate::config::TrackerOwnerConfig::from_source(|key| {
+            std::env::var(key).ok()
+        }),
         ..Default::default()
     };
     let state = Arc::new(AppState {
@@ -434,7 +443,10 @@ async fn renewal_pg_http_handoff_racing_keys_and_lost_ack() {
     let schema = format!("it_renewal_{}", Uuid::new_v4().simple());
     let (original, _, _, _, live) = super::tests::fixture();
     let auth_original = original.clone();
-    let space = SpaceRef { registry_instance_id: Uuid::new_v4(), space_id: Uuid::new_v4() };
+    let space = SpaceRef {
+        registry_instance_id: Uuid::new_v4(),
+        space_id: Uuid::new_v4(),
+    };
     let binding = &original.context.intent.binding;
     let tracker = Uuid::parse_str(&binding.tracker_instance_id).unwrap();
     let project = binding.tracker_project_id;
@@ -492,7 +504,10 @@ async fn renewal_pg_http_handoff_racing_keys_and_lost_ack() {
             json!({"original":original.value().unwrap(),"space":space}).to_string(),
         )
         .env("FORGE_RENEWAL_PEER", &peer)
-        .env("CICD_NAMESPACE__REGISTRY_INSTANCE_ID", space.registry_instance_id.to_string())
+        .env(
+            "CICD_NAMESPACE__REGISTRY_INSTANCE_ID",
+            space.registry_instance_id.to_string(),
+        )
         .env("CICD_NAMESPACE__TRACKER_INSTANCE_ID", tracker.to_string())
         .env("CICD_NAMESPACE__TRACKER_URL", &peer)
         .env("CICD_NAMESPACE__TRACKER_TOKEN_FILE", tracker_token)

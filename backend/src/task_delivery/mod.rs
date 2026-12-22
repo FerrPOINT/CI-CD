@@ -20,7 +20,6 @@ use axum::{
     Extension, Json,
     extract::{Path as ApiPath, Query, State},
 };
-use time::OffsetDateTime;
 use cicd_app::workspace_receipt::request_hash;
 use cicd_domain::{sdlc_workspace::*, task_delivery::*};
 use files::*;
@@ -30,6 +29,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -812,13 +812,25 @@ pub async fn local_command(
         .map_err(|_| anyhow::anyhow!("owner credential rejected"))?
         .claims;
     let mut tx = db.begin().await?;
-    authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:read")
-        .await
-        .map_err(|_| anyhow::anyhow!("owner read authorization rejected"))?;
+    authorize_machine(
+        &mut tx,
+        &state.config.sdlc_workspace,
+        &claims,
+        project,
+        "api:read",
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("owner read authorization rejected"))?;
     if !read_only {
-        authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:write")
-            .await
-            .map_err(|_| anyhow::anyhow!("owner write authorization rejected"))?;
+        authorize_machine(
+            &mut tx,
+            &state.config.sdlc_workspace,
+            &claims,
+            project,
+            "api:write",
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("owner write authorization rejected"))?;
     }
     let original = ledger::find_receipt(
         &mut tx,
@@ -849,9 +861,15 @@ pub async fn local_command(
         } else {
             None
         };
-        authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:write")
-            .await
-            .map_err(|_| anyhow::anyhow!("fresh owner write authorization rejected"))?;
+        authorize_machine(
+            &mut tx,
+            &state.config.sdlc_workspace,
+            &claims,
+            project,
+            "api:write",
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("fresh owner write authorization rejected"))?;
         target
             .execute(&command, original, candidate, reconcile, None, None)
             .await?
@@ -888,14 +906,26 @@ pub(crate) async fn execute_task_delivery(
         .begin()
         .await
         .map_err(ApiError::internal)?;
-    authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:write")
+    authorize_machine(
+        &mut tx,
+        &state.config.sdlc_workspace,
+        &claims,
+        project,
+        "api:write",
+    )
     .await?;
     let original = ledger::find_receipt(&mut tx, project, claims.sub, &key)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::not_found_named("workspace operation"))?;
     command.original.verify(&original)?;
-    authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:read")
+    authorize_machine(
+        &mut tx,
+        &state.config.sdlc_workspace,
+        &claims,
+        project,
+        "api:read",
+    )
     .await?;
     let fence = command
         .task_fence
@@ -947,7 +977,13 @@ pub(crate) async fn execute_task_delivery(
         None
     };
     let permit = tracker::read(&state, policy, &original, fence, existing).await?;
-    authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:write")
+    authorize_machine(
+        &mut tx,
+        &state.config.sdlc_workspace,
+        &claims,
+        project,
+        "api:write",
+    )
     .await?;
     let result = target
         .execute(
@@ -990,7 +1026,13 @@ pub(crate) async fn get_local_delivery(
         .begin()
         .await
         .map_err(ApiError::internal)?;
-    authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:read")
+    authorize_machine(
+        &mut tx,
+        &state.config.sdlc_workspace,
+        &claims,
+        project,
+        "api:read",
+    )
     .await?;
     let original = ledger::find_receipt(&mut tx, project, claims.sub, &key)
         .await

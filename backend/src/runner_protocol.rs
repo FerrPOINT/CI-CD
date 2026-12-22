@@ -12,11 +12,11 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use time::{OffsetDateTime, Duration};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgPool};
 use subtle::ConstantTimeEq;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -873,7 +873,11 @@ pub(crate) async fn resolve_runner_lease_secrets(
             .flatten()
             .map_or(
                 OffsetDateTime::now_utc() + Duration::seconds(SECRET_BUNDLE_TTL_SECONDS),
-                |until| until.min(OffsetDateTime::now_utc() + Duration::seconds(SECRET_BUNDLE_TTL_SECONDS)),
+                |until| {
+                    until.min(
+                        OffsetDateTime::now_utc() + Duration::seconds(SECRET_BUNDLE_TTL_SECONDS),
+                    )
+                },
             ),
         items: pairs
             .into_iter()
@@ -1506,7 +1510,9 @@ async fn claim_next_work(
                 .clone()
                 .ok_or_else(|| ApiError::service_unavailable("invalid_repository_catalog"))?,
             Some("hosted") => {
-                let slug = row.catalog_slug.as_deref()
+                let slug = row
+                    .catalog_slug
+                    .as_deref()
                     .ok_or_else(|| ApiError::service_unavailable("invalid_repository_catalog"))?;
                 match row.catalog_group_slug.as_deref() {
                     Some(group) => format!("/git/{group}/{slug}.git"),
@@ -1699,7 +1705,8 @@ pub(crate) async fn git_checkout_authority(
     repository: Uuid,
 ) -> Result<Option<crate::git_host::GitDeadline>, ApiError> {
     let runner = authenticate_runner(db, headers).await?;
-    let lease_id = required_uuid_header(headers, "x-runner-lease-id", "runner lease id is required")?;
+    let lease_id =
+        required_uuid_header(headers, "x-runner-lease-id", "runner lease id is required")?;
     let token = required_text_header(headers, "x-lease-token", "lease token is required")?;
     let generation = required_i64_header(headers, "x-fencing-token", "lease fence is required")?;
     let mut connection = db.acquire().await.map_err(ApiError::internal)?;
@@ -1975,11 +1982,14 @@ fn validate_capabilities(value: &serde_json::Value) -> Result<(), ApiError> {
         ));
     }
 
-    if object.get("imagePublishRegistryPrefix").is_some_and(|value| {
-        !value
-            .as_str()
-            .is_some_and(cicd_domain::published_image::valid_registry_prefix)
-    }) {
+    if object
+        .get("imagePublishRegistryPrefix")
+        .is_some_and(|value| {
+            !value
+                .as_str()
+                .is_some_and(cicd_domain::published_image::valid_registry_prefix)
+        })
+    {
         return Err(ApiError::bad_request(
             "capabilities.imagePublishRegistryPrefix must be a canonical registry prefix",
         ));
@@ -2133,8 +2143,7 @@ fn validated_image_publish(
         raw_config,
         resolved_commit,
         config_source,
-    )
-        || row.command != "forge:image-publish"
+    ) || row.command != "forge:image-publish"
         || entry["command"] != row.command
         || row.image != "forge:runner-image-publish"
         || entry["image"] != row.image
@@ -2181,8 +2190,7 @@ fn validated_helm_deploy(
         raw_config,
         resolved_commit,
         config_source,
-    )
-        || row.command != "forge:helm-deploy"
+    ) || row.command != "forge:helm-deploy"
         || entry["command"] != row.command
         || row.image != "forge:runner-helm-deploy"
         || entry["image"] != row.image

@@ -9,11 +9,14 @@ mod git_space_admission;
 mod group_drain;
 #[path = "support/pull_fixture.rs"]
 mod pull_fixture;
-#[path = "support/space_owner.rs"]
-mod space_owner;
 #[path = "support/runner_dispatch_grant.rs"]
 mod runner_dispatch_grant;
-use axum::{Json, Router, routing::{get, post}};
+#[path = "support/space_owner.rs"]
+mod space_owner;
+use axum::{
+    Json, Router,
+    routing::{get, post},
+};
 use cicd::central_auth::{link_central_user, try_verified_central};
 use pdlc_auth_core::application_access::{
     ApplicationAccessBatchV1, ApplicationAccessDecisionsV1, ApplicationAccessV1, HumanRole,
@@ -192,11 +195,16 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
         std::env::set_var("CICD_AUTH__CENTRAL_JWKS_URI", format!("{origin}/oidc/jwks"));
         std::env::set_var("CICD_AUTH__CENTRAL_ISSUER", &origin);
         std::env::set_var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_REQUIRED", "true");
-        std::env::set_var("CICD_AUTH__CENTRAL_APPLICATION_ACCESS_READER_TOKEN", OWNER_READER_TOKEN);
+        std::env::set_var(
+            "CICD_AUTH__CENTRAL_APPLICATION_ACCESS_READER_TOKEN",
+            OWNER_READER_TOKEN,
+        );
     }
     profile.write().unwrap().role = ProfileRole::Human("member");
     assert!(
-        try_verified_central("pdlc_pat_fixture_product_roles").await.is_err(),
+        try_verified_central("pdlc_pat_fixture_product_roles")
+            .await
+            .is_err(),
         "retired owner role must not authenticate as a current human"
     );
     profile.write().unwrap().role = ProfileRole::Human("user");

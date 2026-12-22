@@ -202,8 +202,12 @@ async fn image_build_terminal_pg_atomic_success_expiry_cancel_and_reconcile() {
             "ACK replay is immutable"
         );
         let persistent = Case::new(&pool, project).await;
-        assert!(finish_image_build_success(&pool, persistent.job, &persistent.lease, Some(0), None)
-            .await.unwrap(), "current task ownership needs no artificial deadline");
+        assert!(
+            finish_image_build_success(&pool, persistent.job, &persistent.lease, Some(0), None)
+                .await
+                .unwrap(),
+            "current task ownership needs no artificial deadline"
+        );
 
         // Force the finisher to wait at lease UPDATE, then expire that exact row.
         // The actual reconciler competes with its resumed UPDATE, not a mock writer.
@@ -243,8 +247,12 @@ async fn image_build_terminal_pg_atomic_success_expiry_cancel_and_reconcile() {
             .bind(expired.lease.id).execute(&pool).await.unwrap();
         let before = expired.snapshot(&pool).await;
         assert!(!expired.finish(&pool, live()).await);
-        assert!(!finish_image_build_success(&pool, expired.job, &expired.lease, Some(0), None)
-            .await.unwrap(), "persistent Tracker ownership cannot revive an expired CI lease");
+        assert!(
+            !finish_image_build_success(&pool, expired.job, &expired.lease, Some(0), None)
+                .await
+                .unwrap(),
+            "persistent Tracker ownership cannot revive an expired CI lease"
+        );
         assert_eq!(expired.snapshot(&pool).await, before);
 
         let cancelled = Case::new(&pool, project).await;

@@ -6,10 +6,13 @@ use std::{
 };
 
 use anyhow::{Context, bail, ensure};
-use time::{OffsetDateTime, format_description::well_known::{Rfc2822, Rfc3339}};
 use clap::Parser;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use time::{
+    OffsetDateTime,
+    format_description::well_known::{Rfc2822, Rfc3339},
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
     process::Command,
@@ -1099,7 +1102,9 @@ async fn execute_attempt(
             .collect::<Vec<_>>(),
     )
     .map_err(anyhow::Error::msg)?;
-    let credential = log_context.as_ref().map(|context| context.credential.as_str());
+    let credential = log_context
+        .as_ref()
+        .map(|context| context.credential.as_str());
     let owned_workspace = prepare_workspace(cli, offer, credential).await?;
     let workspace = owned_workspace.checkout();
     if kubernetes_mode() {
@@ -1249,7 +1254,8 @@ async fn prepare_workspace(
         let snapshot = offer.attempt.image_publish.is_some() || offer.attempt.helm_deploy.is_some();
         if url.starts_with("/git/") {
             let url = hosted_checkout_url(&cli.api_url, url)?;
-            let credential = credential.context("hosted checkout requires runner authentication")?;
+            let credential =
+                credential.context("hosted checkout requires runner authentication")?;
             let headers = [
                 format!("Authorization: Bearer {credential}"),
                 format!("X-Runner-Lease-Id: {}", offer.lease_id),
@@ -2461,20 +2467,31 @@ mod tests {
         .await
         .unwrap();
         assert!(polls.load(Ordering::SeqCst) >= 2);
-        assert!(cicd::runner_workspace::OwnedWorkspace::inventory(root.path()).unwrap().is_empty());
+        assert!(
+            cicd::runner_workspace::OwnedWorkspace::inventory(root.path())
+                .unwrap()
+                .is_empty()
+        );
         server.abort();
     }
 
     #[tokio::test]
     async fn startup_polls_only_after_the_original_workspace_is_confirmed() {
-        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
 
         for acknowledged in [false, true] {
             let root = tempfile::tempdir().unwrap();
             let offer = test_offer("this-must-never-run", 5);
             let workspace = cicd::runner_workspace::OwnedWorkspace::create(
-                root.path(), offer.attempt.id, offer.lease_id, offer.fencing_token,
-            ).unwrap();
+                root.path(),
+                offer.attempt.id,
+                offer.lease_id,
+                offer.fencing_token,
+            )
+            .unwrap();
             workspace.create_empty_checkout().unwrap();
             workspace.record_completion("success").unwrap();
             drop(workspace);
@@ -2489,14 +2506,22 @@ mod tests {
                     &format!("/api/v1/runner/leases/{}/receipt", offer.lease_id),
                     axum::routing::get(move || async { axum::Json(receipt) }),
                 )
-                .route("/api/v1/runner/heartbeat", axum::routing::post(|| async {
-                    axum::http::StatusCode::NO_CONTENT
-                }))
-                .route("/api/v1/runner/work:poll", axum::routing::post(move || async move {
-                    assert!(cicd::runner_workspace::OwnedWorkspace::inventory(&owner).unwrap().is_empty());
-                    observed.store(true, Ordering::SeqCst);
-                    axum::http::StatusCode::NO_CONTENT
-                }));
+                .route(
+                    "/api/v1/runner/heartbeat",
+                    axum::routing::post(|| async { axum::http::StatusCode::NO_CONTENT }),
+                )
+                .route(
+                    "/api/v1/runner/work:poll",
+                    axum::routing::post(move || async move {
+                        assert!(
+                            cicd::runner_workspace::OwnedWorkspace::inventory(&owner)
+                                .unwrap()
+                                .is_empty()
+                        );
+                        observed.store(true, Ordering::SeqCst);
+                        axum::http::StatusCode::NO_CONTENT
+                    }),
+                );
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let mut cli = test_cli(root.path().to_owned());
             cli.api_url = format!("http://{}", listener.local_addr().unwrap());
@@ -2504,7 +2529,9 @@ mod tests {
             assert_eq!(run(cli).await.is_ok(), acknowledged);
             assert_eq!(polled.load(Ordering::SeqCst), acknowledged);
             assert_eq!(
-                cicd::runner_workspace::OwnedWorkspace::inventory(root.path()).unwrap().is_empty(),
+                cicd::runner_workspace::OwnedWorkspace::inventory(root.path())
+                    .unwrap()
+                    .is_empty(),
                 acknowledged,
             );
             server.abort();
@@ -2955,7 +2982,9 @@ mod tests {
     fn hosted_checkout_does_not_change_origin_or_escape_git() {
         let api = "http://forge.internal:22801/api/v1/";
         assert_eq!(
-            hosted_checkout_url(api, "/git/marketplace/store.git").unwrap().as_str(),
+            hosted_checkout_url(api, "/git/marketplace/store.git")
+                .unwrap()
+                .as_str(),
             "http://forge.internal:22801/git/marketplace/store.git",
         );
         for path in [

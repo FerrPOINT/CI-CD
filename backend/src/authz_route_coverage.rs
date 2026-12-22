@@ -141,7 +141,11 @@ fn git_and_repository_operations_have_explicit_object_contracts() {
         "#/components/schemas/VerifiedSource"
     );
     let parameters = source["parameters"].as_array().unwrap();
-    assert!(parameters.iter().any(|p| p["name"] == "base_ref" && p["required"] == true));
+    assert!(
+        parameters
+            .iter()
+            .any(|p| p["name"] == "base_ref" && p["required"] == true)
+    );
     assert!(parameters.iter().all(|p| p["name"] != "base_commit"));
     let task = &paths["/api/v1/internal/development-workspace-git-check"]["post"];
     assert_eq!(

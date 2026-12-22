@@ -5,10 +5,10 @@ use axum::{
     Extension, Json,
     extract::{Path, Query, State},
 };
-use time::OffsetDateTime;
 use pdlc_shared::resource_context::*;
 use sqlx::Row;
 use std::sync::Arc;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub(crate) async fn verify_task(
@@ -19,8 +19,11 @@ pub(crate) async fn verify_task(
         return Err(ApiError::bad_request("unregistered_task_ref"));
     }
     let (_, key) = crate::development_workspaces::tracker::read_namespace_task(
-        namespace, task.tracker_instance_id, &task.task_id.to_string(),
-    ).await?;
+        namespace,
+        task.tracker_instance_id,
+        &task.task_id.to_string(),
+    )
+    .await?;
     Ok(key)
 }
 
@@ -511,11 +514,18 @@ pub async fn deployment_evidence(
     let offset = page.offset.unwrap_or_default();
     let mut tx = pool.begin().await.map_err(ApiError::internal)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx).await.map_err(ApiError::internal)?;
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
     let owner = sqlx::query_scalar(
         "SELECT command->>'participant_instance_id' FROM forge_space_catalog
          WHERE registry_instance_id=$1 AND space_id=$2 AND state='active'",
-    ).bind(registry).bind(space).fetch_one(&mut *tx).await.map_err(|error| match error {
+    )
+    .bind(registry)
+    .bind(space)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| match error {
         sqlx::Error::RowNotFound => ApiError::forbidden(),
         other => ApiError::internal(other),
     })?;
@@ -558,12 +568,19 @@ pub async fn deployment_evidence(
     }))
 }
 
-fn deployment_namespace(result: &serde_json::Value, operation: Uuid, commit: &str) -> Option<(Uuid, String)> {
+fn deployment_namespace(
+    result: &serde_json::Value,
+    operation: Uuid,
+    commit: &str,
+) -> Option<(Uuid, String)> {
     if !cicd_domain::image_build::valid_commit(commit) {
         return None;
     }
     // Both receipts come from Forge's immutable operation result after owner verification.
-    let (uid, namespace) = match (result.get("deploymentObservation"), result.get("baseOperationObservation")) {
+    let (uid, namespace) = match (
+        result.get("deploymentObservation"),
+        result.get("baseOperationObservation"),
+    ) {
         (Some(observed), None) => {
             let observed: cicd_domain::helm_deploy::DeploymentObservation =
                 serde_json::from_value(observed.clone()).ok()?;
@@ -611,7 +628,12 @@ mod deployment_evidence_tests {
         std::fs::create_dir(&repository).unwrap();
         let git = |args: &[&str]| {
             let result = std::process::Command::new("git")
-                .args(["-c", "user.name=Forge tests", "-c", "user.email=forge@example.invalid"])
+                .args([
+                    "-c",
+                    "user.name=Forge tests",
+                    "-c",
+                    "user.email=forge@example.invalid",
+                ])
                 .args(args)
                 .current_dir(&repository)
                 .output()
@@ -627,13 +649,15 @@ mod deployment_evidence_tests {
         let original_id = Uuid::new_v4();
         let stand = Uuid::new_v4();
         let repository_id = Uuid::new_v4();
-        let observation = |id, commit: &str| json!({"baseOperationObservation": {
-            "schema": "forge/base-operation-observation/v1", "workspaceOperationId": id,
-            "sourceCommit": commit, "target": {"namespaceUid": stand, "namespace": "integration"},
-            "deliveryReceipt": {"receipt": {
-                "phase": "complete", "component": {"namespaceUid": stand, "namespace": "integration"}
-            }}
-        }});
+        let observation = |id, commit: &str| {
+            json!({"baseOperationObservation": {
+                "schema": "forge/base-operation-observation/v1", "workspaceOperationId": id,
+                "sourceCommit": commit, "target": {"namespaceUid": stand, "namespace": "integration"},
+                "deliveryReceipt": {"receipt": {
+                    "phase": "complete", "component": {"namespaceUid": stand, "namespace": "integration"}
+                }}
+            }})
+        };
         for (replacement, expected) in [(cumulative, true), (unrelated, false)] {
             let current_id = Uuid::new_v4();
             let check = TaskDeploymentCheck {
@@ -654,13 +678,18 @@ mod deployment_evidence_tests {
                 .covered_deployment(
                     directory.path(),
                     Uuid::new_v4(),
-                    TaskRef { tracker_instance_id: Uuid::new_v4(), task_id: Uuid::new_v4() },
+                    TaskRef {
+                        tracker_instance_id: Uuid::new_v4(),
+                        task_id: Uuid::new_v4(),
+                    },
                 )
                 .await
                 .unwrap();
             assert_eq!(namespace_uid, stand);
-            assert_eq!(covered.map(|evidence| (evidence.operation_id, evidence.source_commit)),
-                       expected.then_some((current_id, replacement)));
+            assert_eq!(
+                covered.map(|evidence| (evidence.operation_id, evidence.source_commit)),
+                expected.then_some((current_id, replacement))
+            );
         }
     }
 
@@ -679,16 +708,25 @@ mod deployment_evidence_tests {
                 "component":{"namespaceUid":namespace,"namespace":"integration"}
             }}
         }});
-        assert_eq!(deployment_namespace(&result, operation, &commit), Some((namespace, "integration".into())));
+        assert_eq!(
+            deployment_namespace(&result, operation, &commit),
+            Some((namespace, "integration".into()))
+        );
         assert_eq!(deployment_namespace(&result, Uuid::new_v4(), &commit), None);
-        assert_eq!(deployment_namespace(&result, operation, &"b".repeat(40)), None);
+        assert_eq!(
+            deployment_namespace(&result, operation, &"b".repeat(40)),
+            None
+        );
         let mut wrong_stand = result.clone();
         wrong_stand["baseOperationObservation"]["deliveryReceipt"]["receipt"]["component"]["namespaceUid"] =
             json!(Uuid::new_v4());
         assert_eq!(deployment_namespace(&wrong_stand, operation, &commit), None);
         result["deploymentObservation"] = json!({});
         assert_eq!(deployment_namespace(&result, operation, &commit), None);
-        assert_eq!(deployment_namespace(&json!({"state":"succeeded"}), operation, &commit), None);
+        assert_eq!(
+            deployment_namespace(&json!({"state":"succeeded"}), operation, &commit),
+            None
+        );
     }
 
     #[test]
@@ -765,7 +803,10 @@ pub async fn evidence(
         return Err(ApiError::forbidden());
     }
     crate::namespace::confirm_space_owner(registry_instance_id, space_id, owner.clone())?;
-    let space = pdlc_shared::space_access::SpaceRef { registry_instance_id, space_id };
+    let space = pdlc_shared::space_access::SpaceRef {
+        registry_instance_id,
+        space_id,
+    };
     const SCOPE: &str =
         "FROM pull_task_links l JOIN pull_requests p ON p.id=l.pull_request_id
          JOIN repository_catalog r ON r.id=l.repository_id
@@ -776,10 +817,17 @@ pub async fn evidence(
         "SELECT count(*),count(*) FILTER (WHERE c.registry_instance_id IS DISTINCT FROM $3
           OR c.space_id IS DISTINCT FROM $4) {SCOPE}"
     ))
-    .bind(tracker).bind(task).bind(registry_instance_id).bind(space_id)
-    .fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
+    .bind(tracker)
+    .bind(task)
+    .bind(registry_instance_id)
+    .bind(space_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
     if invalid != 0 {
-        return Err(ApiError::service_unavailable("invalid_task_link_projection"));
+        return Err(ApiError::service_unavailable(
+            "invalid_task_link_projection",
+        ));
     }
     let total = u64::try_from(count)
         .map_err(|_| ApiError::service_unavailable("invalid_task_link_count"))?;
@@ -799,7 +847,9 @@ pub async fn evidence(
     let mut items = Vec::new();
     for row in rows {
         crate::namespace::confirm_space_owner(
-            registry_instance_id, space_id, row.get("participant_instance_id"),
+            registry_instance_id,
+            space_id,
+            row.get("participant_instance_id"),
         )?;
         let repository: Uuid = row.get("repository_id");
         let mut commits = vec![row.get::<String, _>("source_commit_sha")];

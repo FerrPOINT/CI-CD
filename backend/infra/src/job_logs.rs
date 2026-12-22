@@ -1,8 +1,8 @@
 //! SQL projections for attempt history, log pages and live log tails.
 
-use time::OffsetDateTime;
 use serde::Serialize;
 use sqlx::{FromRow, PgPool};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
@@ -66,7 +66,9 @@ pub async fn list_attempts(
 ) -> Result<JobAttemptPage, sqlx::Error> {
     super::active_or_latest_attempt_id(pool, job_id).await?;
     let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *tx).await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
     let fields = "id, job_id, attempt_no, status, trigger, exit_code, error_tail, \
                   created_at, started_at, finished_at";
     let scope = "FROM execution_attempts WHERE job_id=$1 AND strpos(attempt_no::text,$2)>0";
@@ -74,7 +76,7 @@ pub async fn list_attempts(
         .bind(job_id)
         .bind(search)
         .fetch_one(&mut *tx)
-         .await?;
+        .await?;
     let items = sqlx::query_as::<_, JobAttempt>(&format!(
         "SELECT {fields} {scope} ORDER BY attempt_no DESC LIMIT $3 OFFSET $4",
     ))
@@ -83,22 +85,27 @@ pub async fn list_attempts(
     .bind(limit)
     .bind(offset)
     .fetch_all(&mut *tx)
-     .await?;
+    .await?;
     let latest = sqlx::query_as::<_, JobAttempt>(&format!(
         "SELECT {fields} FROM execution_attempts WHERE job_id=$1 ORDER BY attempt_no DESC LIMIT 1",
     ))
     .bind(job_id)
     .fetch_optional(&mut *tx)
-     .await?;
+    .await?;
     let latest_diagnostic = sqlx::query_scalar(
         "SELECT error_tail FROM execution_attempts \
          WHERE job_id=$1 AND error_tail<>'' ORDER BY attempt_no DESC LIMIT 1",
     )
     .bind(job_id)
     .fetch_optional(&mut *tx)
-     .await?;
-    tx.commit() .await?;
-    Ok(JobAttemptPage { items, total, latest, latest_diagnostic })
+    .await?;
+    tx.commit().await?;
+    Ok(JobAttemptPage {
+        items,
+        total,
+        latest,
+        latest_diagnostic,
+    })
 }
 
 pub async fn attempt_status(

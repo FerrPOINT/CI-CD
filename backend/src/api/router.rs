@@ -24,12 +24,12 @@ use crate::git_host::{
     list_repositories,
 };
 use crate::pulls::{
-    CompareFilesCache, compare_files, compare_refs, create_pull_request, get_pull_request, list_commits,
-    list_pull_requests, list_refs, pr_action,
+    CompareFilesCache, compare_files, compare_refs, create_pull_request, get_pull_request,
+    list_commits, list_pull_requests, list_refs, pr_action,
 };
-use axum::{Extension, Router};
 use axum::http::{HeaderName, HeaderValue, Method, Uri, header};
 use axum::routing::{delete, get, post};
+use axum::{Extension, Router};
 use sqlx::PgPool;
 use std::sync::Arc;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -163,7 +163,10 @@ pub(crate) fn build_router_with_cors(
             "/api/v1/workspace-spaces",
             get(crate::workspace_spaces::list),
         )
-        .route("/api/v1/view-spaces", get(crate::workspace_spaces::view_spaces))
+        .route(
+            "/api/v1/view-spaces",
+            get(crate::workspace_spaces::view_spaces),
+        )
         .route(
             "/api/v1/view-projects",
             get(crate::workspace_spaces::view_projects),
@@ -214,7 +217,8 @@ pub(crate) fn build_router_with_cors(
         )
         .route(
             "/api/v1/catalog/repositories/{id}/push-config",
-            get(super::delivery_config_routes::push_get).put(super::delivery_config_routes::push_put),
+            get(super::delivery_config_routes::push_get)
+                .put(super::delivery_config_routes::push_put),
         )
         .route(
             "/api/v1/workspace-pipelines",
@@ -408,13 +412,22 @@ pub(crate) fn build_router_with_cors(
             get(crate::api::pipelines_routes::pipeline_variables),
         )
         .route("/api/v1/repos/{repo}/commits", get(list_commits))
-        .route("/api/v1/repos/{repo}/revision", get(crate::pulls::browser::revision_info))
-        .route("/api/v1/repos/{repo}/compare/commits", get(crate::pulls::browser::compare_commits))
+        .route(
+            "/api/v1/repos/{repo}/revision",
+            get(crate::pulls::browser::revision_info),
+        )
+        .route(
+            "/api/v1/repos/{repo}/compare/commits",
+            get(crate::pulls::browser::compare_commits),
+        )
         .merge(
             Router::new()
                 .route("/api/v1/repos/{repo}/compare", get(compare_refs))
                 .route("/api/v1/repos/{repo}/compare/files", get(compare_files))
-                .route("/api/v1/repos/{repo}/commits/{sha}", get(crate::pulls::browser::commit_detail))
+                .route(
+                    "/api/v1/repos/{repo}/commits/{sha}",
+                    get(crate::pulls::browser::commit_detail),
+                )
                 .layer(Extension(Arc::new(CompareFilesCache::default()))),
         )
         .route(

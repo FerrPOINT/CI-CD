@@ -61,8 +61,13 @@ pub(super) async fn scope(pool: &PgPool, storage: &str) -> (Uuid, Uuid, Uuid) {
             id
         }
     };
-    let binding: Option<(Uuid,Uuid)> = sqlx::query_as("SELECT registry_instance_id,space_id FROM forge_space_catalog WHERE group_id=$1")
-        .bind(group).fetch_optional(pool).await.unwrap();
+    let binding: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT registry_instance_id,space_id FROM forge_space_catalog WHERE group_id=$1",
+    )
+    .bind(group)
+    .fetch_optional(pool)
+    .await
+    .unwrap();
     let (registry, namespace) = if let Some(binding) = binding {
         binding
     } else {
@@ -77,7 +82,10 @@ pub(super) async fn scope(pool: &PgPool, storage: &str) -> (Uuid, Uuid, Uuid) {
         let namespace = Uuid::new_v4();
         let operation = Uuid::new_v4();
         let slug: String = sqlx::query_scalar("SELECT slug FROM git_groups WHERE id=$1")
-            .bind(group).fetch_one(pool).await.unwrap();
+            .bind(group)
+            .fetch_one(pool)
+            .await
+            .unwrap();
         let space = serde_json::json!({"registry_instance_id":registry,"space_id":namespace});
         let command = serde_json::json!({"schema_version":2,"space":space,
             "participant_instance_id":instance,"operation_id":operation,"revision":1,"desired_state":"active",

@@ -36,7 +36,9 @@ struct Ticket {
 
 // Required nullable field: explicit null carries the same persistent root;
 // an absent field is corrupt custody, never an unbounded default.
-fn required_bound<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
+fn required_bound<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<i64>, D::Error> {
     Option::<i64>::deserialize(deserializer)
 }
 
@@ -116,10 +118,16 @@ pub(crate) async fn admit(
         .map_err(super::error)?
         .filter(|s| s.actor_id == identity.claims.sub && s.owner_subject == subject)
         .ok_or_else(ApiError::forbidden)?;
-    let assignment: WorkspaceAssignment =
-        serde_json::from_value(session.machine_assignment.clone().ok_or_else(ApiError::forbidden)?)
-            .map_err(|_| ApiError::forbidden())?;
-    if !assignment.is_developer() { return Err(ApiError::forbidden()); }
+    let assignment: WorkspaceAssignment = serde_json::from_value(
+        session
+            .machine_assignment
+            .clone()
+            .ok_or_else(ApiError::forbidden)?,
+    )
+    .map_err(|_| ApiError::forbidden())?;
+    if !assignment.is_developer() {
+        return Err(ApiError::forbidden());
+    }
     let verified = identity.central.ok_or_else(ApiError::forbidden)?;
     let issuer = verified.issuer.clone();
     let proof = machine::confirm_identity(
@@ -164,7 +172,10 @@ pub(crate) async fn admit(
             issuer,
             assignment: proof.assignment.clone(),
             token: token.into(),
-            until: proof.clock.valid_until()?.map(|until| until.unix_timestamp()),
+            until: proof
+                .clock
+                .valid_until()?
+                .map(|until| until.unix_timestamp()),
         };
         let plain = serde_json::to_string(&ticket).map_err(|_| ApiError::forbidden())?;
         Some(
@@ -194,8 +205,14 @@ fn prepared_source<'a>(
     if workspace.preparation != "prepared" || session.sources != workspace.sources {
         return Err(ApiError::forbidden());
     }
-    session.sources.as_array()
-        .and_then(|sources| sources.iter().find(|source| source["repository_id"] == repository.to_string()))
+    session
+        .sources
+        .as_array()
+        .and_then(|sources| {
+            sources
+                .iter()
+                .find(|source| source["repository_id"] == repository.to_string())
+        })
         .and_then(|source| source["commit"].as_str())
         .filter(|commit| commit.len() == 40 && commit.bytes().all(|c| c.is_ascii_hexdigit()))
         .ok_or_else(ApiError::forbidden)
@@ -237,7 +254,11 @@ async fn check_callback(
         crate::platform::decrypt_secret(&request.developer_workspace, &state.config.secrets)
             .map_err(|_| ApiError::forbidden())?;
     let ticket: Ticket = serde_json::from_str(&plain).map_err(|_| ApiError::forbidden())?;
-    if ticket.purpose != PURPOSE || ticket.until.is_some_and(|until| time::OffsetDateTime::now_utc().unix_timestamp() >= until) {
+    if ticket.purpose != PURPOSE
+        || ticket
+            .until
+            .is_some_and(|until| time::OffsetDateTime::now_utc().unix_timestamp() >= until)
+    {
         return Err(ApiError::forbidden());
     }
     let pool = super::pool(state)?;
@@ -249,10 +270,16 @@ async fn check_callback(
         .map_err(super::error)?
         .filter(|s| s.actor_id == ticket.actor && s.owner_subject == ticket.subject)
         .ok_or_else(ApiError::forbidden)?;
-    let current: WorkspaceAssignment =
-        serde_json::from_value(session.machine_assignment.clone().ok_or_else(ApiError::forbidden)?)
-            .map_err(|_| ApiError::forbidden())?;
-    if !current.is_developer() { return Err(ApiError::forbidden()); }
+    let current: WorkspaceAssignment = serde_json::from_value(
+        session
+            .machine_assignment
+            .clone()
+            .ok_or_else(ApiError::forbidden)?,
+    )
+    .map_err(|_| ApiError::forbidden())?;
+    if !current.is_developer() {
+        return Err(ApiError::forbidden());
+    }
     ticket.assignment.require_same(&current)?;
     let verified = crate::central_auth::try_verified_central(&ticket.token)
         .await?
@@ -506,9 +533,19 @@ pub(crate) mod tests {
             until: None,
         };
         let mut wire = serde_json::to_value(ticket).unwrap();
-        assert_eq!(serde_json::from_value::<Ticket>(wire.clone()).unwrap().until, None);
+        assert_eq!(
+            serde_json::from_value::<Ticket>(wire.clone())
+                .unwrap()
+                .until,
+            None
+        );
         wire["until"] = serde_json::json!(123);
-        assert_eq!(serde_json::from_value::<Ticket>(wire.clone()).unwrap().until, Some(123));
+        assert_eq!(
+            serde_json::from_value::<Ticket>(wire.clone())
+                .unwrap()
+                .until,
+            Some(123)
+        );
         wire["until"] = serde_json::json!("never");
         assert!(serde_json::from_value::<Ticket>(wire.clone()).is_err());
         wire.as_object_mut().unwrap().remove("until");

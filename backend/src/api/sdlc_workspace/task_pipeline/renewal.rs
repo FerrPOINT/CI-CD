@@ -4,15 +4,19 @@ use crate::{
     config::{SdlcWorkspaceConfig, SecretsConfig},
     delegated_credentials::{Identity, StoredCredential, TaskCredentialContext},
     execution::task_pipeline::{task_project_matches, tracker_bound},
-    store::sdlc_workspace::{self as ledger, credentials::{RenewalReadback, find_renewal}},
+    store::sdlc_workspace::{
+        self as ledger,
+        credentials::{RenewalReadback, find_renewal},
+    },
 };
-use axum::{Json, Router, extract::{DefaultBodyLimit, Path, State}};
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Path, State},
+};
 use serde_json::json;
 use std::{sync::Arc, time::Instant};
 use uuid::Uuid;
 
-#[cfg(test)]
-use {serde_json::Value, std::time::Duration, time::OffsetDateTime};
 use crate::delegated_credentials::{custody, digest};
 use axum::{
     http::HeaderMap,
@@ -20,6 +24,8 @@ use axum::{
 };
 use pdlc_auth_core::AuthContext;
 use serde::Deserialize;
+#[cfg(test)]
+use {serde_json::Value, std::time::Duration, time::OffsetDateTime};
 
 // Deliberately no Debug/Serialize: replacement bearer never enters a receipt/log.
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -175,7 +181,13 @@ async fn live_context(
     record: &ledger::TaskPipelineJournal,
     stored: &StoredCredential,
 ) -> Result<Option<Instant>, ApiError> {
-    if !task_project_matches(conn, &state.config.sdlc_workspace, record.project_id, &record.intent).await?
+    if !task_project_matches(
+        conn,
+        &state.config.sdlc_workspace,
+        record.project_id,
+        &record.intent,
+    )
+    .await?
     {
         return Err(ApiError::forbidden());
     }

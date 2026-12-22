@@ -93,8 +93,7 @@ pub(crate) fn rate_limit_rule(method: &Method, path: &str) -> Option<RateLimitRu
     }
     if matches!(
         path,
-        "/api/v1/internal/git-push"
-            | "/api/v1/internal/development-workspace-git-check"
+        "/api/v1/internal/git-push" | "/api/v1/internal/development-workspace-git-check"
     ) {
         return Some(RateLimitRule {
             class: "internal-git-push",
@@ -374,15 +373,13 @@ pub(crate) async fn require_auth(
         // Confirmed common visibility replaces legacy read membership, not
         // credential assignment. An explicitly project-bound token stays bound.
         match claims.token_project_id {
-            Some(project) => {
-                repository_linked_to_project(
-                    pool,
-                    read_storage.as_deref().ok_or_else(ApiError::forbidden)?,
-                    project,
-                )
-                .await
-                .map_err(ApiError::internal)?
-            }
+            Some(project) => repository_linked_to_project(
+                pool,
+                read_storage.as_deref().ok_or_else(ApiError::forbidden)?,
+                project,
+            )
+            .await
+            .map_err(ApiError::internal)?,
             None => true,
         }
     } else {

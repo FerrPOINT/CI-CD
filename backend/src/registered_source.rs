@@ -1,10 +1,13 @@
 //! Source observations behind the existing namespace repository reader, never Git authority.
 use crate::api::{ApiError, AppState};
-use time::OffsetDateTime;
-use pdlc_shared::{resource_context::NamespaceRef, space_access::{ProjectRef, SpaceRef}};
+use pdlc_shared::{
+    resource_context::NamespaceRef,
+    space_access::{ProjectRef, SpaceRef},
+};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use std::{collections::BTreeSet, path::Path, process::Stdio, time::Duration};
+use time::OffsetDateTime;
 use tokio::{io::AsyncReadExt, process::Command};
 use uuid::Uuid;
 
@@ -28,7 +31,9 @@ impl RepositoryQuery {
             self.project_id,
         ) {
             (None, None, None) => None,
-            (Some(workspace), Some(tracker_instance_id), Some(project_id)) if !workspace.is_nil() => {
+            (Some(workspace), Some(tracker_instance_id), Some(project_id))
+                if !workspace.is_nil() =>
+            {
                 let project = ProjectRef {
                     tracker_instance_id,
                     project_id,
@@ -59,9 +64,7 @@ impl RepositoryQuery {
                 reference: self.base_ref.clone(),
             })
         } else {
-            Err(ApiError::bad_request(
-                "Нужна полная ветка base_ref",
-            ))
+            Err(ApiError::bad_request("Нужна полная ветка base_ref"))
         }
     }
     pub fn namespace(&self) -> NamespaceRef {
@@ -78,7 +81,10 @@ pub struct ExpectedSource {
     reference: String,
 }
 
-fn require_workspace_project(expected: &ExpectedSource, project: ProjectRef) -> Result<(), ApiError> {
+fn require_workspace_project(
+    expected: &ExpectedSource,
+    project: ProjectRef,
+) -> Result<(), ApiError> {
     if expected.project.as_ref() != Some(&project) {
         return Err(ApiError::forbidden());
     }
@@ -228,10 +234,7 @@ async fn git_line(path: &Path, args: &[&str]) -> Result<String, ApiError> {
     result
 }
 
-async fn native_source(
-    path: &Path,
-    expected: &ExpectedSource,
-) -> Result<String, ApiError> {
+async fn native_source(path: &Path, expected: &ExpectedSource) -> Result<String, ApiError> {
     if !full_branch(&expected.reference) {
         return Err(ApiError::bad_request("Недопустимый источник Git"));
     }
@@ -294,19 +297,33 @@ pub(crate) async fn registered_repository(
     if !space.valid() || space.registry_instance_id != registry {
         return Err(ApiError::forbidden());
     }
-    let row = sqlx::query("SELECT r.kind,r.ready,r.storage_name,g.slug||'/'||r.slug AS public_name,
+    let row = sqlx::query(
+        "SELECT r.kind,r.ready,r.storage_name,g.slug||'/'||r.slug AS public_name,
         c.command->>'participant_instance_id' AS participant
         FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id
         JOIN forge_space_catalog c ON c.group_id=g.id
         WHERE r.id=$1 AND c.registry_instance_id=$2 AND c.space_id=$3 AND c.state='active'
-        FOR SHARE OF c")
-        .bind(repository).bind(space.registry_instance_id).bind(space.space_id)
-        .fetch_optional(&mut *connection).await.map_err(ApiError::internal)?
-        .ok_or_else(ApiError::forbidden)?;
-    if row.try_get::<Option<String>, _>("participant").map_err(ApiError::internal)?.as_deref()
+        FOR SHARE OF c",
+    )
+    .bind(repository)
+    .bind(space.registry_instance_id)
+    .bind(space.space_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(ApiError::forbidden)?;
+    if row
+        .try_get::<Option<String>, _>("participant")
+        .map_err(ApiError::internal)?
+        .as_deref()
         != Some(forge_instance_id.to_string().as_str())
-        || row.try_get::<String, _>("kind").map_err(ApiError::internal)? != "hosted"
-        || !row.try_get::<bool, _>("ready").map_err(ApiError::internal)?
+        || row
+            .try_get::<String, _>("kind")
+            .map_err(ApiError::internal)?
+            != "hosted"
+        || !row
+            .try_get::<bool, _>("ready")
+            .map_err(ApiError::internal)?
     {
         return Err(unavailable());
     }

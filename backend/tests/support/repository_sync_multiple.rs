@@ -221,18 +221,39 @@ async fn multiple_sync_connections_isolate_credentials_cas_history_and_replays()
         Err(app::Error::Conflict("idempotency_conflict"))
     ));
     let (list, total) = store
-        .list(&mut *pool.acquire().await.unwrap(), access,
-            &cicd_infra::repository_sync::SyncListFilter { repository: Some(repository), ..Default::default() },
-            1, 0, None, None, (None, None))
+        .list(
+            &mut *pool.acquire().await.unwrap(),
+            access,
+            &cicd_infra::repository_sync::SyncListFilter {
+                repository: Some(repository),
+                ..Default::default()
+            },
+            1,
+            0,
+            None,
+            None,
+            (None, None),
+        )
         .await
         .unwrap();
     assert_eq!(total, 2);
     assert_eq!(list.len(), 1);
     assert_eq!(
         store
-            .list(&mut *pool.acquire().await.unwrap(), access,
-                &cicd_infra::repository_sync::SyncListFilter { repository: Some(repository), provider: "gitlab", ..Default::default() },
-                20, 0, None, None, (None, None))
+            .list(
+                &mut *pool.acquire().await.unwrap(),
+                access,
+                &cicd_infra::repository_sync::SyncListFilter {
+                    repository: Some(repository),
+                    provider: "gitlab",
+                    ..Default::default()
+                },
+                20,
+                0,
+                None,
+                None,
+                (None, None)
+            )
             .await
             .unwrap()
             .0[0]
@@ -266,7 +287,11 @@ async fn multiple_sync_connections_isolate_credentials_cas_history_and_replays()
         Err(app::Error::Conflict("idempotency_conflict"))
     ));
     assert_eq!(
-        PgSyncStore::runs_at(&store.pool, repository, other, 20, 0).await.unwrap().0[0].id,
+        PgSyncStore::runs_at(&store.pool, repository, other, 20, 0)
+            .await
+            .unwrap()
+            .0[0]
+            .id,
         b.id
     );
     assert_eq!(store.runs(repository, 20, 0).await.unwrap().0[0].id, a.id);
@@ -326,7 +351,10 @@ async fn multiple_sync_connections_isolate_credentials_cas_history_and_replays()
     )
     .await
     .unwrap();
-    let history = PgSyncStore::runs_at(&store.pool, repository, other, 20, 0).await.unwrap().0;
+    let history = PgSyncStore::runs_at(&store.pool, repository, other, 20, 0)
+        .await
+        .unwrap()
+        .0;
     assert_eq!(history[0].settings.repository_path, "fixture/service");
     assert_eq!(history[0].connection_id, other);
     pool.close().await;
@@ -353,8 +381,14 @@ async fn multiple_sync_connections_schedule_independently_and_serialize_claims()
     let (s1, s2) = tokio::join!(store.schedule(true), store.schedule(true));
     s1.unwrap();
     s2.unwrap();
-    let a = PgSyncStore::runs_at(&store.pool, repository, ids[0], 20, 0).await.unwrap().0;
-    let b = PgSyncStore::runs_at(&store.pool, repository, ids[1], 20, 0).await.unwrap().0;
+    let a = PgSyncStore::runs_at(&store.pool, repository, ids[0], 20, 0)
+        .await
+        .unwrap()
+        .0;
+    let b = PgSyncStore::runs_at(&store.pool, repository, ids[1], 20, 0)
+        .await
+        .unwrap()
+        .0;
     assert_eq!(a.len(), 1);
     assert_eq!(b.len(), 1);
     assert!(
@@ -399,7 +433,13 @@ async fn multiple_sync_connections_schedule_independently_and_serialize_claims()
     store.signal(repository).await.unwrap();
     store.schedule(true).await.unwrap();
     // Repeated signals during a run do not create another active run per connection.
-    assert_eq!(PgSyncStore::runs_at(&store.pool, repository, ids[0], 20, 0).await.unwrap().1, 1);
+    assert_eq!(
+        PgSyncStore::runs_at(&store.pool, repository, ids[0], 20, 0)
+            .await
+            .unwrap()
+            .1,
+        1
+    );
     store
         .finish(running.id, next_owner, next_generation, "success", None)
         .await
@@ -898,8 +938,13 @@ async fn multiple_sync_archived_v2_space_does_not_block_healthy_schedule() {
         .unwrap();
     let state = space_fixture::state(&pool);
     let mut owner = space_fixture::attach(
-        state.clone(), Uuid::new_v4(), group, &format!("review-{group}"), "Review archived Space",
-    ).await;
+        state.clone(),
+        Uuid::new_v4(),
+        group,
+        &format!("review-{group}"),
+        "Review archived Space",
+    )
+    .await;
     sqlx::query("UPDATE repository_catalog SET group_id=$2 WHERE id=$1")
         .bind(repository)
         .bind(group)
@@ -1355,21 +1400,47 @@ async fn multiple_sync_common_group_filter_precedes_count_and_page_even_for_admi
         .unwrap();
     }
     let (none, total) = store
-        .list(&mut *pool.acquire().await.unwrap(), access, &Default::default(), 1, 0, Some(&[]), None, (None, None))
+        .list(
+            &mut *pool.acquire().await.unwrap(),
+            access,
+            &Default::default(),
+            1,
+            0,
+            Some(&[]),
+            None,
+            (None, None),
+        )
         .await
         .unwrap();
     assert_eq!(total, 0);
     assert!(none.is_empty());
     let (one, total) = store
-        .list(&mut *pool.acquire().await.unwrap(), access, &Default::default(), 1, 1, Some(&[group]), None, (None, None))
+        .list(
+            &mut *pool.acquire().await.unwrap(),
+            access,
+            &Default::default(),
+            1,
+            1,
+            Some(&[group]),
+            None,
+            (None, None),
+        )
         .await
         .unwrap();
     assert_eq!(total, 2);
     assert_eq!(one.len(), 1);
     assert_eq!(one[0].repository_id, repository);
     let (_, total) = store
-        .list(&mut *pool.acquire().await.unwrap(), access, &Default::default(),
-            1, 0, Some(&[Uuid::new_v4()]), None, (None, None))
+        .list(
+            &mut *pool.acquire().await.unwrap(),
+            access,
+            &Default::default(),
+            1,
+            0,
+            Some(&[Uuid::new_v4()]),
+            None,
+            (None, None),
+        )
         .await
         .unwrap();
     assert_eq!(total, 0);

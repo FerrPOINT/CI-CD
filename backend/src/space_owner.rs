@@ -53,7 +53,10 @@ fn parse<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Result<T, 
 }
 async fn lock_space(connection: &mut PgConnection, space: &SpaceRef) -> Result<(), ApiError> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(format!("shared-space:{}:{}", space.registry_instance_id, space.space_id))
+        .bind(format!(
+            "shared-space:{}:{}",
+            space.registry_instance_id, space.space_id
+        ))
         .execute(connection)
         .await
         .map_err(database)?;
@@ -93,7 +96,9 @@ async fn owner_auth(mut req: Request, next: Next) -> Result<Response, ApiError> 
     {
         return Err(ApiError::forbidden());
     }
-    let validity = verified.confirmation_validity().map_err(|_| ApiError::unauthorized())?;
+    let validity = verified
+        .confirmation_validity()
+        .map_err(|_| ApiError::unauthorized())?;
     let mut proof = SpaceOwnerAuthority::confirmed(
         CentralIdentity {
             issuer: verified.issuer,
@@ -177,7 +182,8 @@ async fn apply_on(
         .bind(registry).bind(command.space.space_id).fetch_optional(&mut *tx).await.map_err(database)?;
     if let Some(row) = existing {
         let previous: SpaceOwnerCommandV2 = parse(row.try_get("command").map_err(database)?)?;
-        if !command.follows(&previous) || (replay && previous.operation_id != command.operation_id) {
+        if !command.follows(&previous) || (replay && previous.operation_id != command.operation_id)
+        {
             return Err(ApiError::conflict("space_owner_revision_conflict"));
         }
         if previous.operation_id != command.operation_id {
@@ -333,25 +339,39 @@ pub async fn attach_group(
     Path((registry, space_id)): Path<(Uuid, Uuid)>,
     Json(input): Json<GitGroupAttachment>,
 ) -> Result<Json<ResourceRef>, ApiError> {
-    let space = SpaceRef { registry_instance_id: registry, space_id };
-    if !space.valid() || registry != configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?
-        || input.group_id.is_nil() || !crate::namespace::valid_slug(&input.slug)
+    let space = SpaceRef {
+        registry_instance_id: registry,
+        space_id,
+    };
+    if !space.valid()
+        || registry != configured("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")?
+        || input.group_id.is_nil()
+        || !crate::namespace::valid_slug(&input.slug)
         || input.expected_space_revision <= 0
     {
         return Err(ApiError::bad_request("invalid_git_group_attachment"));
     }
     let instance = configured("CICD_NAMESPACE__INSTANCE_ID")?;
     current(&authority)?;
-    let pool = state.namespace_admission_pool.as_ref().ok_or_else(ApiError::unavailable)?;
+    let pool = state
+        .namespace_admission_pool
+        .as_ref()
+        .ok_or_else(ApiError::unavailable)?;
     let mut tx = pool.begin().await.map_err(database)?;
     lock_space(&mut tx, &space).await?;
     lock_group(&mut tx, input.group_id).await?;
     current(&authority)?;
     let (group, revision, status, command): (Option<Uuid>, i64, String, serde_json::Value) =
-        sqlx::query_as("SELECT group_id,revision,state,command FROM forge_space_catalog
-                        WHERE registry_instance_id=$1 AND space_id=$2 FOR UPDATE")
-            .bind(registry).bind(space_id).fetch_optional(&mut *tx).await.map_err(database)?
-            .ok_or_else(ApiError::not_found)?;
+        sqlx::query_as(
+            "SELECT group_id,revision,state,command FROM forge_space_catalog
+                        WHERE registry_instance_id=$1 AND space_id=$2 FOR UPDATE",
+        )
+        .bind(registry)
+        .bind(space_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(database)?
+        .ok_or_else(ApiError::not_found)?;
     let command: SpaceOwnerCommandV2 = parse(command)?;
     if !command.valid_for(registry, instance) || command.space != space {
         return Err(ApiError::service_unavailable("invalid_space_owner_receipt"));
@@ -360,34 +380,58 @@ pub async fn attach_group(
         return Err(ApiError::conflict("space_git_group_already_attached"));
     }
     if group.is_none() {
-        if revision != input.expected_space_revision || status != "active"
+        if revision != input.expected_space_revision
+            || status != "active"
             || command.desired_state != DesiredSpaceState::Active
         {
-            return Err(ApiError::conflict("space_git_group_requires_current_active_space"));
+            return Err(ApiError::conflict(
+                "space_git_group_requires_current_active_space",
+            ));
         }
         let receipt: serde_json::Value = sqlx::query_scalar(
             "SELECT readback FROM forge_space_owner_operations WHERE operation_id=$1",
-        ).bind(command.operation_id).fetch_one(&mut *tx).await.map_err(database)?;
+        )
+        .bind(command.operation_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(database)?;
         let receipt: SpaceOwnerReadbackV2 = parse(receipt)?;
         if !receipt.matches(&command) || receipt.local_resource.is_some() {
-            return Err(ApiError::conflict("space_git_group_requires_confirmed_owner"));
+            return Err(ApiError::conflict(
+                "space_git_group_requires_confirmed_owner",
+            ));
         }
-        sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,$2,$3) ON CONFLICT(id) DO NOTHING")
-            .bind(input.group_id).bind(&input.slug).bind(&command.metadata.name)
-            .execute(&mut *tx).await.map_err(database)?;
+        sqlx::query(
+            "INSERT INTO git_groups(id,slug,name) VALUES($1,$2,$3) ON CONFLICT(id) DO NOTHING",
+        )
+        .bind(input.group_id)
+        .bind(&input.slug)
+        .bind(&command.metadata.name)
+        .execute(&mut *tx)
+        .await
+        .map_err(database)?;
     }
-    let (slug, managed): (String, bool) = sqlx::query_as(
-        "SELECT slug,namespace_managed FROM git_groups WHERE id=$1 FOR UPDATE",
-    ).bind(input.group_id).fetch_one(&mut *tx).await.map_err(database)?;
+    let (slug, managed): (String, bool) =
+        sqlx::query_as("SELECT slug,namespace_managed FROM git_groups WHERE id=$1 FOR UPDATE")
+            .bind(input.group_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(database)?;
     if slug != input.slug || managed != group.is_some() {
         return Err(ApiError::conflict("git_group_attachment_identity_conflict"));
     }
     current(&authority)?;
     if group.is_none() {
         sqlx::query("UPDATE git_groups SET name=$2 WHERE id=$1")
-            .bind(input.group_id).bind(&command.metadata.name).execute(&mut *tx).await.map_err(database)?;
+            .bind(input.group_id)
+            .bind(&command.metadata.name)
+            .execute(&mut *tx)
+            .await
+            .map_err(database)?;
         sqlx::query("SET LOCAL pdlc.forge.space_owner='git_group_attach'")
-            .execute(&mut *tx).await.map_err(database)?;
+            .execute(&mut *tx)
+            .await
+            .map_err(database)?;
         sqlx::query("UPDATE forge_space_catalog SET group_id=$3 WHERE registry_instance_id=$1 AND space_id=$2")
             .bind(registry).bind(space_id).bind(input.group_id).execute(&mut *tx).await.map_err(database)?;
         cicd_infra::audit_log::record_group_attachment(
@@ -402,7 +446,11 @@ pub async fn attach_group(
     }
     current(&authority)?;
     tx.commit().await.map_err(database)?;
-    Ok(Json(ResourceRef { kind: ResourceKind::GitGroup, instance_id: instance, resource_id: input.group_id }))
+    Ok(Json(ResourceRef {
+        kind: ResourceKind::GitGroup,
+        instance_id: instance,
+        resource_id: input.group_id,
+    }))
 }
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
@@ -411,6 +459,9 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
             "/api/v2/spaces/{registry}/{space}/owner-state",
             axum::routing::get(readback).put(apply),
         )
-        .route("/api/v2/spaces/{registry}/{space}/git-group", axum::routing::put(attach_group))
+        .route(
+            "/api/v2/spaces/{registry}/{space}/git-group",
+            axum::routing::put(attach_group),
+        )
         .route_layer(axum::middleware::from_fn(owner_auth))
 }
