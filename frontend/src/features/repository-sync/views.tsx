@@ -81,6 +81,14 @@ const modes = [
     icon: ArrowLeftRight,
   },
 ] as const;
+const launchModes = [
+  { automatic: false, title: "Вручную", detail: "По кнопке «Синхронизировать сейчас»." },
+  {
+    automatic: true,
+    title: "Автоматически",
+    detail: "По расписанию сервера; запуск после изменений зависит от настроек сервера.",
+  },
+] as const;
 const states: Record<string, string> = {
   queued: "В очереди",
   running: "Выполняется",
@@ -891,6 +899,7 @@ export function RepositorySyncEditor({
                     key={mode.value}
                     appearance="card"
                     name="direction"
+                    aria-label={`${mode.title} ${mode.detail}`}
                     disabled={
                       !!connection.active_run && mode.value !== "disabled"
                     }
@@ -938,23 +947,18 @@ export function RepositorySyncEditor({
               legend={"Способ запуска"}
             >
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {[false, true].map((automatic) => (
+                {launchModes.map(({ automatic, title, detail }) => (
                   <Radio
                     key={String(automatic)}
                     appearance="card"
                     name="automatic"
+                    aria-label={`${title} ${detail}`}
                     checked={draft.automatic === automatic}
                     onCheckedChange={() => patch({ automatic })}
                   >
                     <span>
-                      <strong className="block text-sm">
-                        {automatic ? "Автоматически" : "Вручную"}
-                      </strong>
-                      <span className="text-xs text-text-secondary">
-                        {automatic
-                          ? "По расписанию сервера; запуск после изменений зависит от настроек сервера."
-                          : "По кнопке «Синхронизировать сейчас»."}
-                      </span>
+                      <strong className="block text-sm">{title}</strong>
+                      <span className="text-xs text-text-secondary">{detail}</span>
                     </span>
                   </Radio>
                 ))}
