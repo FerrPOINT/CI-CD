@@ -767,14 +767,16 @@ pub(super) async fn verify(
         http.get(format!(
             "{origin}/git/{public_name}/info/refs?service=git-upload-pack"
         ))
-        .bearer_auth("pdlc_pat_fixture_product_roles")
-        .header("x-forge-task-git-context", "{}")
+        .basic_auth(
+            format!("workspace-{}", Uuid::new_v4()),
+            Some("pdlc_pat_fixture_product_roles"),
+        )
         .send()
         .await
         .unwrap()
         .status(),
         403,
-        "V1 task context cannot borrow human admission"
+        "workspace Git authentication cannot borrow human admission"
     );
     let page = catalog(&http, origin, "?limit=1").await;
     assert_eq!(
