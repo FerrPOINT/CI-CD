@@ -705,8 +705,20 @@ pub(crate) async fn workspace_observation(
     }
     let raw = serde_json::to_string(recipe).map_err(|_| unavailable())?;
     let hash = format!("{:x}", Sha256::digest(raw.as_bytes()));
-    let rows: Vec<(Uuid, Uuid, Uuid, Uuid, Value, Value, Value, String)> = sqlx::query_as(
-        "SELECT d.id,d.environment_id,a.id,j.id,d.runtime_input,d.runtime_receipt,pp.plan,pp.plan_sha256
+    #[derive(sqlx::FromRow)]
+    struct WorkspaceObservationRow {
+        deployment_id: Uuid,
+        environment_id: Uuid,
+        attempt_id: Uuid,
+        job_id: Uuid,
+        runtime_input: Value,
+        runtime_receipt: Value,
+        plan: Value,
+        plan_sha256: String,
+    }
+    let rows = sqlx::query_as::<_, WorkspaceObservationRow>(
+        "SELECT d.id AS deployment_id,d.environment_id,a.id AS attempt_id,j.id AS job_id,
+                d.runtime_input,d.runtime_receipt,pp.plan,pp.plan_sha256
          FROM development_workspace_operations o
          JOIN development_workspaces w ON w.id=o.workspace_id
          JOIN pipelines p ON p.id=o.pipeline_id AND p.project_id=w.project_id
@@ -727,7 +739,16 @@ pub(crate) async fn workspace_observation(
     if rows.len() != 1 {
         return Err(unavailable());
     }
-    let (id, environment, attempt, job_id, input, observed, plan, plan_hash) = &rows[0];
+    let WorkspaceObservationRow {
+        deployment_id: id,
+        environment_id: environment,
+        attempt_id: attempt,
+        job_id,
+        runtime_input: input,
+        runtime_receipt: observed,
+        plan,
+        plan_sha256: plan_hash,
+    } = &rows[0];
     require_immutable_plan(
         plan,
         plan_hash,

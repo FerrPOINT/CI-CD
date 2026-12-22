@@ -939,7 +939,7 @@ pub(crate) async fn get_for_repository(
                  WHERE NOT avatar.unresolved) AS creator_avatar_subject \
          FROM pull_requests WHERE repository_name = $1 AND number = $2",
     )
-    .bind(&repo)
+    .bind(repo)
     .bind(number)
     .fetch_optional(pool)
     .await
