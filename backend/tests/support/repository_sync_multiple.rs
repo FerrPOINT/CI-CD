@@ -222,7 +222,7 @@ async fn multiple_sync_connections_isolate_credentials_cas_history_and_replays()
     ));
     let (list, total) = store
         .list(
-            &mut *pool.acquire().await.unwrap(),
+            &mut pool.acquire().await.unwrap(),
             access,
             &cicd_infra::repository_sync::SyncListFilter {
                 repository: Some(repository),
@@ -241,7 +241,7 @@ async fn multiple_sync_connections_isolate_credentials_cas_history_and_replays()
     assert_eq!(
         store
             .list(
-                &mut *pool.acquire().await.unwrap(),
+                &mut pool.acquire().await.unwrap(),
                 access,
                 &cicd_infra::repository_sync::SyncListFilter {
                     repository: Some(repository),
@@ -1401,7 +1401,7 @@ async fn multiple_sync_common_group_filter_precedes_count_and_page_even_for_admi
     }
     let (none, total) = store
         .list(
-            &mut *pool.acquire().await.unwrap(),
+            &mut pool.acquire().await.unwrap(),
             access,
             &Default::default(),
             1,
@@ -1416,7 +1416,7 @@ async fn multiple_sync_common_group_filter_precedes_count_and_page_even_for_admi
     assert!(none.is_empty());
     let (one, total) = store
         .list(
-            &mut *pool.acquire().await.unwrap(),
+            &mut pool.acquire().await.unwrap(),
             access,
             &Default::default(),
             1,
@@ -1432,7 +1432,7 @@ async fn multiple_sync_common_group_filter_precedes_count_and_page_even_for_admi
     assert_eq!(one[0].repository_id, repository);
     let (_, total) = store
         .list(
-            &mut *pool.acquire().await.unwrap(),
+            &mut pool.acquire().await.unwrap(),
             access,
             &Default::default(),
             1,

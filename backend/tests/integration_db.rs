@@ -11516,8 +11516,7 @@ async fn catalog_write_lease_requires_an_active_confirmed_group() {
                 .unwrap();
         } else {
             let error = lease
-                .err()
-                .expect("closed lifecycle must reject admission before any effect");
+                .expect_err("closed lifecycle must reject admission before any effect");
             let response = axum::response::IntoResponse::into_response(error);
             assert_eq!(response.status(), StatusCode::CONFLICT, "{lifecycle}");
             assert_eq!(
@@ -11556,8 +11555,7 @@ async fn catalog_write_lease_requires_an_active_confirmed_group() {
         .unwrap();
     let error = cicd::repository_catalog::catalog_write_lease(&state, standalone)
         .await
-        .err()
-        .expect("an unconfirmed group must not inherit standalone write admission");
+        .expect_err("an unconfirmed group must not inherit standalone write admission");
     let response = axum::response::IntoResponse::into_response(error);
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
