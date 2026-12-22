@@ -1116,6 +1116,12 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
         Action::Write,
         Role::Developer,
     ),
+    work(
+        GET,
+        "/api/v1/repos/{repo}/revision",
+        Action::Read,
+        Role::Viewer,
+    ),
     work(GET, "/api/v1/repos/{repo}/refs", Action::Read, Role::Viewer),
     work(GET, "/api/v1/repos/{repo}/tree", Action::Read, Role::Viewer),
     work(GET, "/api/v1/repos/{repo}/blob", Action::Read, Role::Viewer),
@@ -1128,7 +1134,19 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     ),
     work(
         GET,
+        "/api/v1/repos/{repo}/commits/{sha}",
+        Action::Read,
+        Role::Viewer,
+    ),
+    work(
+        GET,
         "/api/v1/repos/{repo}/compare",
+        Action::Read,
+        Role::Viewer,
+    ),
+    work(
+        GET,
+        "/api/v1/repos/{repo}/compare/commits",
         Action::Read,
         Role::Viewer,
     ),
