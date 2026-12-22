@@ -658,7 +658,13 @@ async fn cli_exercises_real_http_api_and_postgres_stack() {
     assert_eq!(approvals[0]["actor"], fixture_user_id.to_string());
     assert_eq!(approvals[0]["decision"], "approved");
 
-    assert_eq!(pipeline["stages"][0]["jobs"][0]["manual"], true);
+    assert_eq!(pipeline["plan"]["plan"]["jobs"][0]["manual"], true);
+    let manual: bool = sqlx::query_scalar("SELECT manual FROM jobs WHERE id=$1")
+        .bind(Uuid::parse_str(&first_job_id).unwrap())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(manual);
     cli_json_with_token(
         &server.base_url,
         &fixture_access,

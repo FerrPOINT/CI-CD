@@ -31,9 +31,16 @@ async fn populated_catalog_retires_aliases_without_changing_identity_or_history(
             .await
             .unwrap();
     }
-    let registry = Uuid::new_v4();
+    pull_fixture::configure_fixture_environment();
+    let registry = std::env::var("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")
+        .unwrap()
+        .parse::<Uuid>()
+        .unwrap();
     let space = Uuid::new_v4();
-    let instance = Uuid::new_v4();
+    let instance = std::env::var("CICD_NAMESPACE__INSTANCE_ID")
+        .unwrap()
+        .parse::<Uuid>()
+        .unwrap();
     let resource = serde_json::json!({
         "kind":"git_group", "instance_id":instance, "resource_id":group
     });
