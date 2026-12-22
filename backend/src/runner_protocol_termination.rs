@@ -30,24 +30,9 @@ pub(super) async fn complete(
         .ok_or_else(|| ApiError::conflict("Stopped proof required"))?;
     let hash = cicd_app::auth::hash_token(input.lease_token.trim());
     let row=sqlx::query_as::<_,(Uuid,bool)>("SELECT l.job_id,l.completion_received_at IS NOT NULL FROM job_leases l WHERE l.id=$1 AND l.runner_id=$2 AND l.lease_token_hash=$3 AND l.attempt_id=$4 AND l.generation=$5 AND l.lease_expires_at<=now() AND l.acknowledged_at IS NOT NULL").bind(lease).bind(runner.id).bind(&hash).bind(input.attempt_id).bind(input.fencing_token).fetch_optional(db).await.map_err(ApiError::internal)?.ok_or_else(||ApiError::conflict("Original expired lease unavailable"))?;
-    // No caller boolean is accepted: read the exact shared protected custody and actual API object.
-    let execution = Execution::reopen(
-        Path::new("/workspaces"),
-        input.attempt_id,
-        input.fencing_token,
-    )
-    .map_err(|_| ApiError::conflict("Original Kubernetes custody unavailable"))?;
+    let execution = retained_execution(input, lease, row.0)?;
     let scope = execution.scope();
-    let config = execution.config();
-    if scope.lease_id != lease
-        || scope.job_id != row.0
-        || config.cluster_ca_sha256 != proof.cluster_ca_sha256
-        || config.namespace_uid != proof.namespace_uid
-        || config.workspace_claim_uid != proof.workspace_claim_uid
-    {
-        return Err(ApiError::conflict("Termination proof identity mismatch"));
-    }
-    if let Some(pod_uid) = &proof.pod_uid {
+    let unsubmitted_observation = if let Some(pod_uid) = &proof.pod_uid {
         let terminal = if row.1 {
             execution
                 .terminal_record()
@@ -62,7 +47,70 @@ pub(super) async fn complete(
         if &terminal.pod_uid != pod_uid || Some(terminal.exit_code) != input.exit_code {
             return Err(ApiError::conflict("Termination observation mismatch"));
         }
-    } else if input.exit_code.is_some()
+        None
+    } else {
+        verified_unsubmitted_observation(&execution, input).await?
+    };
+    let terminal_status = terminal_status_for_outcome(&input.outcome)?;
+    if !acknowledge_with_observation(
+        db,
+        runner.id,
+        lease,
+        &hash,
+        scope,
+        terminal_status,
+        unsubmitted_observation
+            .as_ref()
+            .or(input.deployment_observation.as_ref()),
+    )
+    .await?
+    {
+        return Err(ApiError::conflict(
+            "Expired termination no longer owns this attempt",
+        ));
+    }
+    Ok(Json(RunnerCompleteResponse {
+        protocol_version: PROTOCOL_VERSION,
+        accepted: true,
+        terminal_status: terminal_status.into(),
+    }))
+}
+
+// Only the owner can derive a no-effect observation from an unsubmitted execution.
+fn retained_execution(
+    input: &RunnerCompleteRequest,
+    lease: Uuid,
+    job: Uuid,
+) -> Result<Execution, ApiError> {
+    let proof = input
+        .termination_proof
+        .as_ref()
+        .ok_or_else(|| ApiError::conflict("Stopped proof required"))?;
+    let execution = Execution::reopen(
+        Path::new("/workspaces"),
+        input.attempt_id,
+        input.fencing_token,
+    )
+    .map_err(|_| ApiError::conflict("Original Kubernetes custody unavailable"))?;
+    let scope = execution.scope();
+    let config = execution.config();
+    if scope.lease_id != lease
+        || scope.job_id != job
+        || config.cluster_ca_sha256 != proof.cluster_ca_sha256
+        || config.namespace_uid != proof.namespace_uid
+        || config.workspace_claim_uid != proof.workspace_claim_uid
+    {
+        return Err(ApiError::conflict("Termination proof identity mismatch"));
+    }
+    Ok(execution)
+}
+
+async fn verified_unsubmitted_observation(
+    execution: &Execution,
+    input: &RunnerCompleteRequest,
+) -> Result<Option<cicd_domain::helm_deploy::DeploymentObservation>, ApiError> {
+    if !matches!(input.outcome.as_str(), "failed" | "failure" | "canceled")
+        || input.exit_code.is_some()
         || input.deployment_observation.is_some()
         || !execution
             .not_submitted()
@@ -76,27 +124,24 @@ pub(super) async fn complete(
             "Original non-submission evidence required",
         ));
     }
-    let terminal_status = terminal_status_for_outcome(&input.outcome)?;
-    if !acknowledge_with_observation(
-        db,
-        runner.id,
-        lease,
-        &hash,
-        scope,
-        terminal_status,
-        input.deployment_observation.as_ref(),
-    )
-    .await?
+    crate::execution::helm::unsubmitted_observation(execution)
+        .map_err(|_| ApiError::conflict("Original Helm observation unavailable"))
+}
+
+pub(super) async fn active_unsubmitted_observation(
+    input: &RunnerCompleteRequest,
+    lease: Uuid,
+    job: Uuid,
+) -> Result<Option<cicd_domain::helm_deploy::DeploymentObservation>, ApiError> {
+    if input
+        .termination_proof
+        .as_ref()
+        .is_some_and(|proof| proof.pod_uid.is_none())
     {
-        return Err(ApiError::conflict(
-            "Expired termination no longer owns this attempt",
-        ));
+        let execution = retained_execution(input, lease, job)?;
+        return verified_unsubmitted_observation(&execution, input).await;
     }
-    Ok(Json(RunnerCompleteResponse {
-        protocol_version: PROTOCOL_VERSION,
-        accepted: true,
-        terminal_status: terminal_status.into(),
-    }))
+    Ok(None)
 }
 
 /// Caller supplies only a stop observation verified from exact retained custody/API identity.

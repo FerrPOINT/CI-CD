@@ -77,6 +77,88 @@ async fn workspace_list_filters_tracker_project_pairs_before_pagination() {
     f.close().await;
 }
 
+#[tokio::test]
+async fn task_helm_evidence_requires_an_available_environment() {
+    use sqlx::Row;
+
+    let f = Fixture::new().await;
+    let workspace = store::workspace(&f.pool, f.workspace).await.unwrap();
+    let registry = Uuid::new_v4();
+    let space = Uuid::new_v4();
+    let group = Uuid::new_v4();
+    let owner_operation = Uuid::new_v4();
+    sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,'delivery','Delivery')")
+        .bind(group)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let command = json!({"schema_version":2,"space":{"registry_instance_id":registry,"space_id":space},
+        "operation_id":owner_operation,"revision":1});
+    sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command) VALUES($1,$2,$3,1,'active',$4,$5)")
+        .bind(registry).bind(space).bind(group).bind(owner_operation).bind(command)
+        .execute(&f.pool).await.unwrap();
+    sqlx::query("UPDATE repository_catalog SET group_id=$2 WHERE id=$1")
+        .bind(workspace.repository_id)
+        .bind(group)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let task = Uuid::new_v4();
+    let deployment = Uuid::new_v4();
+    let namespace = Uuid::new_v4();
+    let commit = "a".repeat(40);
+    let observation = json!({"phase":"deployed","deploymentId":deployment,"namespaceUid":namespace,
+        "sourceCommit":commit,"receipt":{"release":"product"}});
+    sqlx::query("INSERT INTO deployments(id,environment_id,git_ref,status,runtime_phase,runtime_input,runtime_receipt) VALUES($1,$2,'main','success','finished',$3,$4)")
+        .bind(deployment).bind(f.environment).bind(json!({"pipelineOrder":1})).bind(&observation)
+        .execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO development_workspace_sessions(id,workspace_id,actor_id,owner_subject,task_id,task_ref) VALUES($1,$2,$3,$3,$4,'DEV-1')")
+        .bind(Uuid::new_v4()).bind(f.workspace).bind(f.actor).bind(task).execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO development_workspace_operations(id,workspace_id,actor_id,owner_subject,request_hash,request,expected_version,state,result,finished_at) VALUES($1,$2,$3,$3,$4,$5,1,'succeeded',$6,now())")
+        .bind(Uuid::new_v4()).bind(f.workspace).bind(f.actor).bind("b".repeat(64))
+        .bind(json!({"action":"check","source_commit":commit}))
+        .bind(json!({"state":"succeeded","deploymentObservation":observation}))
+        .execute(&f.pool).await.unwrap();
+
+    for (status, expected) in [
+        ("available", Some(commit.as_str())),
+        ("stopped", None),
+        ("degraded", None),
+    ] {
+        sqlx::query("UPDATE environments SET status=$2 WHERE id=$1")
+            .bind(f.environment)
+            .bind(status)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        let rows = sqlx::query(include_str!("../src/task_deployments.sql"))
+            .bind(workspace.tracker_instance_id)
+            .bind(registry)
+            .bind(space)
+            .bind(task)
+            .bind(50_i64)
+            .bind(0_i64)
+            .fetch_all(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.len(),
+            1,
+            "historical observation must survive {status}"
+        );
+        assert_eq!(rows[0].get::<Uuid, _>("current_id"), deployment);
+        assert_eq!(
+            rows[0]
+                .get::<Option<String>, _>("current_commit")
+                .as_deref(),
+            expected,
+            "{status}"
+        );
+    }
+    f.close().await;
+}
+
+
 async fn http(
     app: &axum::Router,
     method: &str,

@@ -30,8 +30,9 @@ async fn continuous_runner_retries_an_interrupted_poll_before_lease_ack() {
             "/api/v1/runner/work:poll",
             post(move || async move {
                 if requests.fetch_add(1, Ordering::SeqCst) != 0 {
+                    // A 401 ends polling; a 403 is a retryable admission denial.
                     return Response::builder()
-                        .status(StatusCode::FORBIDDEN)
+                        .status(StatusCode::UNAUTHORIZED)
                         .body(Body::empty())
                         .unwrap();
                 }
@@ -69,7 +70,7 @@ async fn continuous_runner_retries_an_interrupted_poll_before_lease_ack() {
     let output = output.unwrap().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
-    assert!(stderr.contains("403 Forbidden"), "{stderr}");
+    assert!(stderr.contains("401 Unauthorized"), "{stderr}");
     assert_eq!(polls.load(Ordering::SeqCst), 2);
     assert!(started.elapsed() >= Duration::from_secs(1));
 }
@@ -119,7 +120,7 @@ async fn continuous_runner_retries_idle_heartbeat_before_polling() {
                 post(move || async move {
                     assert_eq!(heartbeats_before_poll.load(Ordering::SeqCst), 1);
                     accepted_polls.fetch_add(1, Ordering::SeqCst);
-                    StatusCode::FORBIDDEN
+                    StatusCode::UNAUTHORIZED
                 }),
             );
         axum::serve(listener, app).await.unwrap();
@@ -149,7 +150,7 @@ async fn continuous_runner_retries_idle_heartbeat_before_polling() {
     let output = output.unwrap().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
-    assert!(stderr.contains("403 Forbidden"), "{stderr}");
+    assert!(stderr.contains("401 Unauthorized"), "{stderr}");
     assert_eq!(
         stderr
             .matches("idle heartbeat interrupted, retrying")
