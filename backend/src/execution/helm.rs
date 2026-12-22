@@ -67,6 +67,25 @@ fn observation(
     );
     Ok(result)
 }
+/// A protected non-submission receipt proves that no Helm command could run.
+pub(crate) fn unsubmitted_observation(
+    execution: &Execution,
+) -> anyhow::Result<Option<DeploymentObservation>> {
+    ensure!(
+        execution.not_submitted()?,
+        "Original Helm non-submission is unconfirmed"
+    );
+    let Some(offer) = execution.helm_offer()? else {
+        return Ok(None);
+    };
+    let grant = execution.helm_grant()?.context("Helm grant missing")?;
+    Ok(Some(observation(
+        &offer,
+        &grant,
+        &serde_json::json!({"phase": "no-effect"}),
+    )?))
+}
+
 pub async fn finalize(
     execution: &Execution,
     workspace: &Path,
