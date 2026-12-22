@@ -414,7 +414,7 @@ describe('repository synchronization leave safety', () => {
       await screen.findByRole('heading', { name: 'Список синхронизаций' }),
     ).toBeVisible()
     await act(async () => {
-      resolveCheck({ read: true, write: 'preliminary', message: 'Проверено' })
+      resolveCheck({ read: true, write: 'preliminary', message: 'Проверено', refs: {} })
     })
     expect(fixture.save).not.toHaveBeenCalled()
     expect(fixture.start).not.toHaveBeenCalled()
