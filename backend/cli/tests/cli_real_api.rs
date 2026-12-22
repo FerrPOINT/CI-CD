@@ -12,8 +12,12 @@ use serde_json::json;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use uuid::Uuid;
 
+#[path = "../../tests/support/pipeline_recipe_fixture.rs"]
+mod pipeline_recipe_fixture;
 #[path = "../../tests/support/pull_fixture.rs"]
 mod pull_fixture;
+
+const PIPELINE_RECIPE: &str = "version: 1\njobs:\n  build:\n    commands: [echo build]\n    manual: true\n  test:\n    needs: [build]\n    commands: [echo test]\n  deploy:\n    needs: [test]\n    commands: [echo deploy]\n";
 
 struct ApiServer {
     base_url: String,
@@ -74,6 +78,7 @@ impl TestDatabase {
 }
 
 async fn test_pool() -> TestDatabase {
+    pull_fixture::configure_fixture_environment();
     let url = std::env::var("CICD_TEST_DATABASE_URL")
         .expect("CICD_TEST_DATABASE_URL must point at the integration PostgreSQL");
     let options = PgConnectOptions::from_str(&url).expect("parse integration PostgreSQL URL");
@@ -268,8 +273,6 @@ async fn cli_exercises_real_http_api_and_postgres_stack() {
         login_access_token(&server.base_url, &fixture_user, "fixture-password").await;
     let namespace = Uuid::new_v4();
     let project_name = format!("cli-real-api-{}", namespace.simple());
-    let repo_url = format!("https://example.invalid/{project_name}.git");
-
     cli_json_with_token(
         &server.base_url,
         &fixture_access,
@@ -300,6 +303,7 @@ async fn cli_exercises_real_http_api_and_postgres_stack() {
     git(&["config", "user.name", "CLI Fixture"]);
     git(&["config", "user.email", "fixture@example.invalid"]);
     std::fs::write(checkout.path().join("README.md"), "CLI fixture").unwrap();
+    std::fs::write(checkout.path().join(".forge-ci.yml"), PIPELINE_RECIPE).unwrap();
     git(&["add", "."]);
     git(&["commit", "-m", "fixture main"]);
     git(&["push", &bare, "main"]);
@@ -355,6 +359,14 @@ async fn cli_exercises_real_http_api_and_postgres_stack() {
     );
     let (primary_task, task_reader, _task_token) =
         pull_fixture::task_reader(&pool, &project_name).await;
+    let (repository_id, repository_name): (Uuid, String) = sqlx::query_as(
+        "SELECT r.id,g.slug||'/'||r.slug FROM repository_catalog r JOIN git_groups g ON g.id=r.group_id WHERE r.storage_name=$1",
+    )
+    .bind(&project_name)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let repo_url = format!("{}/git/{repository_name}.git", server.base_url);
     let pr = cli_json_with_token(
         &server.base_url,
         &fixture_access,
@@ -362,7 +374,7 @@ async fn cli_exercises_real_http_api_and_postgres_stack() {
             "pr",
             "create",
             "--repo",
-            &project_name,
+            &repository_name,
             "--tracker-instance-id",
             primary_task["tracker_instance_id"].as_str().unwrap(),
             "--task-id",
@@ -390,7 +402,7 @@ async fn cli_exercises_real_http_api_and_postgres_stack() {
             "pr",
             "list",
             "--repo",
-            &project_name,
+            &repository_name,
             "--limit",
             "10",
             "--offset",
@@ -400,13 +412,20 @@ async fn cli_exercises_real_http_api_and_postgres_stack() {
     cli_json_with_token(
         &server.base_url,
         &fixture_access,
-        &["pr", "get", "--repo", &project_name, "--number", &number],
+        &["pr", "get", "--repo", &repository_name, "--number", &number],
     );
     for action in ["close", "reopen", "merge"] {
         cli_json_with_token(
             &server.base_url,
             &fixture_access,
-            &["pr", action, "--repo", &project_name, "--number", &number],
+            &[
+                "pr",
+                action,
+                "--repo",
+                &repository_name,
+                "--number",
+                &number,
+            ],
         );
     }
 
@@ -427,6 +446,12 @@ async fn cli_exercises_real_http_api_and_postgres_stack() {
     assert_eq!(project["name"], project_name);
     assert_eq!(project["repository_url"], repo_url);
     let project_id = project["id"].as_str().expect("project id").to_owned();
+    sqlx::query("UPDATE projects SET repository_id=$2 WHERE id=$1")
+        .bind(Uuid::parse_str(&project_id).unwrap())
+        .bind(repository_id)
+        .execute(&pool)
+        .await
+        .unwrap();
 
     let projects = cli_json_from_env(
         &server.base_url,
@@ -633,11 +658,7 @@ async fn cli_exercises_real_http_api_and_postgres_stack() {
     assert_eq!(approvals[0]["actor"], fixture_user_id.to_string());
     assert_eq!(approvals[0]["decision"], "approved");
 
-    sqlx::query("UPDATE jobs SET manual = true WHERE id = $1")
-        .bind(Uuid::parse_str(&first_job_id).unwrap())
-        .execute(&pool)
-        .await
-        .unwrap();
+    assert_eq!(pipeline["stages"][0]["jobs"][0]["manual"], true);
     cli_json_with_token(
         &server.base_url,
         &fixture_access,
@@ -777,7 +798,7 @@ async fn cli_exercises_real_http_api_and_postgres_stack() {
             "repository",
             "delete",
             "--name",
-            &project_name,
+            &repository_name,
         ])
         .output()
         .unwrap();
@@ -789,7 +810,7 @@ async fn cli_exercises_real_http_api_and_postgres_stack() {
     let retained_pr = cli_json_with_token(
         &server.base_url,
         &fixture_access,
-        &["pr", "get", "--repo", &project_name, "--number", &number],
+        &["pr", "get", "--repo", &repository_name, "--number", &number],
     );
     assert_eq!(retained_pr["id"], pr["id"]);
     assert_eq!(retained_pr["number"], pr["number"]);
@@ -839,23 +860,11 @@ async fn cli_exercises_auth_rbac_and_token_redaction_against_real_api() {
         "CLI should surface missing bearer as unauthorized, got stderr:\n{unauthenticated}"
     );
 
-    let project_name = format!("cli-auth-api-{}", namespace.simple());
-    let repo_url = format!("https://example.invalid/{project_name}.git");
-    let project = cli_json_with_token(
-        &server.base_url,
-        &admin_access,
-        &[
-            "project",
-            "create",
-            "--name",
-            &project_name,
-            "--repository-url",
-            &repo_url,
-            "--branch",
-            "main",
-        ],
-    );
-    let project_id = project["id"].as_str().expect("project id").to_owned();
+    let git_root = server.files.path().join("repos");
+    std::fs::create_dir_all(&git_root).unwrap();
+    let (project_id, _, _) =
+        pipeline_recipe_fixture::project(&pool, &git_root, PIPELINE_RECIPE).await;
+    let project_id = project_id.to_string();
 
     let developer_username = format!("cli-developer-{}", namespace.simple());
     let developer_password = format!("DeveloperPass-{}", namespace.simple());

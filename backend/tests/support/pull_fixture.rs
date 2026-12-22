@@ -2,6 +2,27 @@
 use sqlx::PgPool;
 use uuid::Uuid;
 
+const REGISTRY: Uuid = Uuid::from_u128(0x10000000000040008000000000000001);
+const INSTANCE: Uuid = Uuid::from_u128(0x10000000000040008000000000000002);
+
+/// The integration binaries run serially against disposable databases.
+#[allow(dead_code)]
+pub fn configure_fixture_environment() {
+    for (name, value) in [
+        ("CICD_NAMESPACE__REGISTRY_INSTANCE_ID", REGISTRY.to_string()),
+        ("CICD_NAMESPACE__INSTANCE_ID", INSTANCE.to_string()),
+        (
+            "CICD_NAMESPACE__PUBLIC_GIT_ORIGIN",
+            "https://forge.fixture.invalid".into(),
+        ),
+    ] {
+        if std::env::var_os(name).is_none() {
+            // SAFETY: called by the serial real-DB test harness before starting the API.
+            unsafe { std::env::set_var(name, value) };
+        }
+    }
+}
+
 #[allow(dead_code)]
 pub async fn insert(
     pool: &PgPool,
@@ -74,11 +95,11 @@ pub(super) async fn scope(pool: &PgPool, storage: &str) -> (Uuid, Uuid, Uuid) {
         let registry = std::env::var("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")
             .ok()
             .map(|v| v.parse::<Uuid>().unwrap())
-            .unwrap_or(Uuid::from_u128(0x10000000000040008000000000000001));
+            .unwrap_or(REGISTRY);
         let instance = std::env::var("CICD_NAMESPACE__INSTANCE_ID")
             .ok()
             .map(|v| v.parse::<Uuid>().unwrap())
-            .unwrap_or(Uuid::from_u128(0x10000000000040008000000000000002));
+            .unwrap_or(INSTANCE);
         let namespace = Uuid::new_v4();
         let operation = Uuid::new_v4();
         let slug: String = sqlx::query_scalar("SELECT slug FROM git_groups WHERE id=$1")

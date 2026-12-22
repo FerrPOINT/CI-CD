@@ -52,7 +52,7 @@ fn origins() -> Vec<String> {
 async fn multiple_sync_populated_migration_preserves_legacy_journal_and_readbacks() {
     let catalog = cicd::migrations().await.unwrap();
     let (pool, admin, schema) = migration_catalog_empty_pool().await;
-    migration_catalog_subset(&catalog, 105)
+    migration_catalog_subset(&catalog, 109)
         .run(&pool)
         .await
         .unwrap();
@@ -95,16 +95,25 @@ async fn multiple_sync_populated_migration_preserves_legacy_journal_and_readback
     // This prior schema already supported a current Space projection.
     let registry = Uuid::new_v4();
     let space = Uuid::new_v4();
-    let operation = Uuid::new_v4();
+    let instance = Uuid::new_v4();
+    let resource =
+        serde_json::json!({"kind":"git_group","instance_id":instance,"resource_id":group});
+    let binding = serde_json::json!({"schema_version":1,"namespace":{"registry_instance_id":registry,"namespace_id":space},"resource":resource,"operation_id":Uuid::new_v4(),"generation":1,"state":"archived","create_spec":null});
+    sqlx::query("INSERT INTO forge_namespace_bindings(resource_id,registry_instance_id,namespace_id,generation,state,command) VALUES($1,$2,$3,1,'archived',$4)")
+        .bind(group).bind(registry).bind(space).bind(binding).execute(&pool).await.unwrap();
+    let space_operation = Uuid::new_v4();
     let command = serde_json::json!({
         "schema_version":2, "space":{"registry_instance_id":registry,"space_id":space},
-        "participant_instance_id":Uuid::new_v4(), "operation_id":operation,
+        "participant_instance_id":instance, "operation_id":space_operation,
         "revision":1, "desired_state":"archived",
         "metadata":{"slug":"migration-space","name":"Archived migration fixture",
                     "description":"","responsible_subject":"migration-owner"}
     });
+    let receipt = serde_json::json!({"schema_version":2,"space":command["space"],"participant_instance_id":instance,"operation_id":space_operation,"revision":1,"state":"archived","drained":true,"local_resource":resource});
     sqlx::query("INSERT INTO forge_space_catalog(registry_instance_id,space_id,group_id,revision,state,operation_id,command) VALUES($1,$2,$3,1,'archived',$4,$5)")
-        .bind(registry).bind(space).bind(group).bind(operation).bind(command).execute(&pool).await.unwrap();
+        .bind(registry).bind(space).bind(group).bind(space_operation).bind(&command).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO forge_space_owner_operations(operation_id,registry_instance_id,space_id,revision,command,readback,owner_issuer,owner_subject) VALUES($1,$2,$3,1,$4,$5,'https://owner.fixture.invalid','migration-owner')")
+        .bind(space_operation).bind(registry).bind(space).bind(command).bind(receipt).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO identity_deletion_operations(operation_id,issuer,subject,inventory_revision,request,state,fence,revision,reference_count) VALUES($1,'https://auth.example.test','frozen-fixture',$2,'{}','frozen',$3,1,1)").bind(Uuid::new_v4()).bind(Uuid::new_v4()).bind(Uuid::new_v4()).execute(&pool).await.unwrap();
     catalog.run(&pool).await.unwrap();
     let preserved:(Uuid,i64,String,bool)=sqlx::query_as("SELECT id,version,encrypted_credential,dirty FROM repository_sync_connections WHERE repository_id=$1").bind(repository).fetch_one(&pool).await.unwrap();

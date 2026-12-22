@@ -249,6 +249,15 @@ impl ActualDelivery {
         let runner_id = Uuid::new_v4();
         let credential = format!("cicd_runner_{}", runner_id.simple());
         sqlx::query("INSERT INTO runners(id,name,tags,status,last_seen_at,credential_hash,credential_expires_at,capabilities) VALUES($1,$2,$3,'online',now(),$4,now()+interval '1 hour','{}')").bind(runner_id).bind(format!("delivery-{runner_id}")).bind(vec![self.tag.clone()]).bind(cicd_app::auth::hash_token(&credential)).execute(&self.f.pool).await.unwrap();
+        crate::runner_dispatch_grant::grant(
+            &self.f.pool,
+            runner_id,
+            self.f.project,
+            true,
+            &[],
+            &[],
+        )
+        .await;
         let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_forge-runner"))
             .kill_on_drop(true)
             .args([

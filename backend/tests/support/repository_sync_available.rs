@@ -223,8 +223,9 @@ async fn available_hosted_catalog_pages_filter_exclusions_and_save_by_exact_uuid
     let response = router.clone().oneshot(Request::put(format!("/api/v1/catalog/repositories/{selected}/sync"))
         .header("content-type", "application/json").header("Idempotency-Key", Uuid::new_v4().to_string())
         .body(Body::from(serde_json::json!({"expected_version":0,"settings":{"provider":"github","instance_url":"https://github.com","repository_path":"fixture/new-selection","direction":"disabled","automatic":false},"token":"fixture-available-credential"}).to_string())).unwrap()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    let status = response.status();
     let saved = response_json(response).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
     assert_eq!(saved["repository_id"], selected.to_string());
     assert_eq!(saved["version"], 1);
     assert_eq!(page(&router, "limit=100").await["total"], 46);

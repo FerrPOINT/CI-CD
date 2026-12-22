@@ -351,10 +351,12 @@ async fn sync_guard_serializes_concurrent_pr_merge_without_duplicate_commit() {
         running_jobs: None,
         rate_limiter: std::sync::Arc::new(cicd::rate_limit::RateLimiter::default()),
     });
+    let public_name: String = sqlx::query_scalar("SELECT g.slug||'/'||r.slug FROM repository_catalog r JOIN git_groups g ON r.group_id=g.id WHERE r.id=$1")
+        .bind(repository).fetch_one(&pool).await.unwrap();
     let merge = || {
         cicd::pulls::pr_action(
             axum::extract::State(state.clone()),
-            axum::extract::Path((name.clone(), 1)),
+            axum::extract::Path((public_name.clone(), 1)),
             axum::http::Extensions::new(),
             axum::Json(cicd::pulls::PrAction {
                 action: "merge".into(),
@@ -766,7 +768,33 @@ async fn incoming_event_ci_uses_exact_sha_and_shared_push_receipt() {
         assert!(out.status.success());
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
-    let tree = git(&local, &["hash-object", "-t", "tree", "-w", "--stdin"]).await;
+    let recipe = root.join(".forge-ci.yml");
+    std::fs::write(
+        &recipe,
+        "version: 1\njobs:\n  build:\n    commands: [echo ok]\n",
+    )
+    .unwrap();
+    let blob = git(&local, &["hash-object", "-w", recipe.to_str().unwrap()]).await;
+    let mut mktree = tokio::process::Command::new("git")
+        .arg(format!("--git-dir={}", local.display()))
+        .arg("mktree")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use tokio::io::AsyncWriteExt;
+        mktree
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("100644 blob {blob}\t.forge-ci.yml\n").as_bytes())
+            .await
+            .unwrap();
+    }
+    let output = mktree.wait_with_output().await.unwrap();
+    assert!(output.status.success());
+    let tree = String::from_utf8(output.stdout).unwrap().trim().to_owned();
     let a = git(
         &local,
         &[

@@ -6,7 +6,7 @@
 //! Every test gets its own PostgreSQL schema: `test_pool()` creates a
 //! UUID-named schema, runs the full migration chain inside it and pins the
 //! pool `search_path` to it, so tests are fully isolated and can run in
-//! parallel. Schemas are dropped on pool close.
+//! parallel. The disposable test database is removed after the suite.
 
 #![cfg(feature = "integration")]
 
@@ -116,12 +116,13 @@ type NotificationPolicyState = (
 );
 
 async fn test_pool() -> sqlx::PgPool {
+    pull_fixture::configure_fixture_environment();
     test_pool_in_schema(&format!("it_{}", Uuid::new_v4().simple())).await
 }
 
 /// Connects with `search_path` pinned to a fresh per-test schema and runs the
-/// full migration chain inside it. The schema is dropped when the pool closes,
-/// leaving nothing behind for the next test.
+/// full migration chain inside it. Each test is isolated; the test database
+/// owner removes the database after the suite.
 async fn test_pool_in_schema(schema: &str) -> sqlx::PgPool {
     let url = std::env::var("CICD_TEST_DATABASE_URL")
         .expect("CICD_TEST_DATABASE_URL must point at the test-compose PostgreSQL");
@@ -159,16 +160,6 @@ async fn test_pool_in_schema(schema: &str) -> sqlx::PgPool {
         .run(&pool)
         .await
         .expect("run migrations");
-
-    // Register a drop hook so the schema is cleaned up when the test ends.
-    let schema_owned = schema.to_string();
-    let cleanup_url = url.clone();
-    tokio::spawn(async move {
-        // Best-effort: drop the schema when the pool is dropped.  We rely on
-        // the test harness dropping the pool; for tests that leak the pool the
-        // CREATE/DROP at the start of the next run handles it.
-        drop((schema_owned, cleanup_url));
-    });
 
     pool
 }
@@ -1459,6 +1450,7 @@ async fn scoped_api_tokens_limit_project_routes_and_soft_revoke() {
         ("GET", releases.as_str(), StatusCode::OK),
         ("GET", tag.as_str(), StatusCode::NOT_FOUND),
         ("POST", releases.as_str(), StatusCode::FORBIDDEN),
+        ("PUT", tag.as_str(), StatusCode::FORBIDDEN),
         ("DELETE", tag.as_str(), StatusCode::FORBIDDEN),
     ] {
         let response = app
@@ -1500,13 +1492,16 @@ async fn scoped_api_tokens_limit_project_routes_and_soft_revoke() {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
     let mut versions = Vec::new();
-    for (name, prerelease) in [("Initial", true), ("Updated", false)] {
+    for (method, uri, name, prerelease) in [
+        ("POST", &releases, "Initial", true),
+        ("PUT", &tag, "Updated", false),
+    ] {
         let input = serde_json::json!({"tag_name":" v1 ","name":format!(" {name} "),"prerelease":prerelease});
         let response = app
             .clone()
             .oneshot(release_request(
-                "POST",
-                &releases,
+                method,
+                uri,
                 &admin_access,
                 Body::from(input.to_string()),
             ))
@@ -1530,7 +1525,7 @@ async fn scoped_api_tokens_limit_project_routes_and_soft_revoke() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response_json(response).await,
-        serde_json::json!([versions[1]])
+        serde_json::json!({"items": [versions[1]], "total": 1})
     );
     let response = app
         .clone()
@@ -4060,10 +4055,10 @@ jobs:
     );
     assert_eq!(stages[1]["jobs"][0]["name"], "test");
 
-    let persisted_jobs = sqlx::query_as::<_, (String, Option<i32>, bool, String, Vec<String>, Vec<String>, Vec<String>, Vec<String>, bool)>(
+    let persisted_jobs = sqlx::query_as::<_, (String, Option<i32>, bool, String, Vec<String>, Vec<String>, Vec<String>, Option<Vec<String>>, bool)>(
         "SELECT j.name, j.timeout_seconds, j.allow_failure, j.command, j.required_tags, j.required_secrets, j.artifact_paths, q.required_tags, j.manual \
          FROM jobs j JOIN stages s ON s.id = j.stage_id \
-         JOIN job_queue q ON q.job_id = j.id \
+         LEFT JOIN job_queue q ON q.job_id = j.id \
          WHERE s.pipeline_id = $1 ORDER BY s.position, j.position",
     )
     .bind(pipeline_id)
@@ -4082,11 +4077,12 @@ jobs:
     assert_eq!(persisted_jobs[0].6, Vec::<String>::new());
     assert_eq!(
         persisted_jobs[0].7,
-        vec!["docker".to_string(), "linux".to_string()]
+        Some(vec!["docker".to_string(), "linux".to_string()])
     );
     assert_eq!(persisted_jobs[1].0, "lint");
     assert!(persisted_jobs[1].2);
     assert!(persisted_jobs[1].8);
+    assert_eq!(persisted_jobs[1].7, None);
     assert_eq!(
         persisted_jobs[1].4,
         vec!["docker".to_string(), "linux".to_string()]
@@ -4102,7 +4098,7 @@ jobs:
             "target/release/app.tar.gz".to_string()
         ]
     );
-    assert_eq!(persisted_jobs[2].7, vec!["linux".to_string()]);
+    assert_eq!(persisted_jobs[2].7, Some(vec!["linux".to_string()]));
     assert_eq!(
         persisted_jobs[2].3,
         "set -e\ncargo test\ncargo clippy --all-targets"
@@ -5958,6 +5954,7 @@ async fn embedded_runner_closes_lease_when_prepare_fails() {
     .execute(&pool)
     .await
     .expect("insert attempt");
+    seed_current_execution_plan(&pool, pipeline_id, "compile").await;
 
     let runtime = cicd::config::RuntimeConfig::test_default();
     cicd::runner::run_job_with_config(
@@ -6102,6 +6099,7 @@ async fn embedded_workspace_uses_pin_and_retains_failed_attempt_without_deleting
         .execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO execution_attempts (id, job_id, attempt_no, status, trigger) VALUES ($1, $2, 1, 'queued', 'initial')")
         .bind(attempt_id).bind(job_id).execute(&pool).await.unwrap();
+    seed_current_execution_plan(&pool, pipeline_id, "pinned-check").await;
     let old_directory = std::env::temp_dir().join(format!("forge-runner-{job_id}"));
     std::fs::create_dir(&old_directory).unwrap();
     std::fs::write(
@@ -7169,21 +7167,16 @@ async fn list_attempts_returns_not_found_for_unknown_job() {
 #[tokio::test]
 async fn cron_schedule_materializes_unique_fire_slots() {
     let pool = test_pool().await;
-    let project_id = Uuid::new_v4();
-    let project_name = format!("it-schedule-{}", project_id.simple());
+    let (root, project_id, _, _) = pipeline_recipe_project(
+        &pool,
+        "version: 1\njobs:\n  build:\n    commands: [echo ok]\n",
+    )
+    .await;
     let due_slot = (OffsetDateTime::now_utc() - Duration::minutes(1))
         .replace_second(0)
         .and_then(|value| value.replace_nanosecond(0))
         .unwrap();
     let cron = format!("{:02} {:02} * * *", due_slot.minute(), due_slot.hour());
-
-    sqlx::query("INSERT INTO projects (id, name, repository_url) VALUES ($1, $2, $3)")
-        .bind(project_id)
-        .bind(&project_name)
-        .bind("https://example.invalid/schedule.git")
-        .execute(&pool)
-        .await
-        .expect("insert project");
 
     let app = authenticated_app(pool.clone()).await;
     let response = app
@@ -7204,7 +7197,7 @@ async fn cron_schedule_materializes_unique_fire_slots() {
     assert!(schedule["last_fire_error"].is_null());
     let schedule_id = Uuid::parse_str(schedule["id"].as_str().unwrap()).unwrap();
 
-    let _ = cicd::outbox::fire_due_schedules(&pool).await;
+    let _ = cicd::outbox::fire_due_schedules_with_git_root(&pool, root.path()).await;
     let (pipeline_count_before_due,): (i64,) =
         sqlx::query_as("SELECT count(*) FROM pipelines WHERE project_id = $1")
             .bind(project_id)
@@ -7220,7 +7213,7 @@ async fn cron_schedule_materializes_unique_fire_slots() {
         .await
         .expect("force due schedule slot");
 
-    let _ = cicd::outbox::fire_due_schedules(&pool).await;
+    let _ = cicd::outbox::fire_due_schedules_with_git_root(&pool, root.path()).await;
 
     let (fire_count,): (i64,) =
         sqlx::query_as("SELECT count(*) FROM schedule_fires WHERE schedule_id = $1")
@@ -7261,7 +7254,7 @@ async fn cron_schedule_materializes_unique_fire_slots() {
     assert_eq!(last_fired_at, due_slot);
     assert!(next_fire_at > due_slot);
 
-    let _ = cicd::outbox::fire_due_schedules(&pool).await;
+    let _ = cicd::outbox::fire_due_schedules_with_git_root(&pool, root.path()).await;
 
     let (pipeline_count,): (i64,) =
         sqlx::query_as("SELECT count(*) FROM pipelines WHERE project_id = $1")
@@ -8536,16 +8529,19 @@ async fn failed_outbox_delivery_records_attempt_and_can_be_requeued() {
 #[tokio::test]
 async fn protected_environment_deployment_requires_approval_before_pipeline() {
     let pool = test_pool().await;
-    let namespace = Uuid::new_v4();
-    let project_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO projects (id, name, repository_url) VALUES ($1, $2, $3)")
-        .bind(project_id)
-        .bind(format!("it-env-approval-{}", namespace.simple()))
-        .bind("https://example.invalid/env-approval.git")
-        .execute(&pool)
-        .await
-        .expect("insert project");
-    let app = authenticated_app(pool.clone()).await;
+    let (root, project_id, _, _) = pipeline_recipe_project(
+        &pool,
+        "version: 1\njobs:\n  deploy:\n    commands: [echo deploy]\n",
+    )
+    .await;
+    let app = authenticated_app_with_git(
+        pool.clone(),
+        cicd::git_host::GitConfig {
+            root: root.path().to_owned(),
+            ..Default::default()
+        },
+    )
+    .await;
 
     let environment_response = app
         .clone()
@@ -10633,6 +10629,9 @@ async fn pull_requests_are_paged_filtered_and_readable_by_number() {
         .await;
     }
 
+    let repository_name: String = sqlx::query_scalar("SELECT g.slug||'/'||r.slug FROM repository_catalog r JOIN git_groups g ON r.group_id=g.id WHERE r.storage_name=$1")
+        .bind(&repository_name).fetch_one(&pool).await.unwrap();
+    let repository_name = repository_name.replace('/', "%2F");
     let app = authenticated_app(pool).await;
     let default_page = app
         .clone()
@@ -10813,7 +10812,7 @@ async fn migration_catalog_contains_exact_historical_36_and_37() {
     let released = sqlx::migrate::Migrator::new(path.as_path()).await.unwrap();
     assert_eq!(
         catalog.iter().map(|m| m.version).collect::<Vec<_>>(),
-        (1..=40).chain(90..=118).collect::<Vec<_>>()
+        (1..=40).chain(90..=133).collect::<Vec<_>>()
     );
     for (version, description, sql, checksum) in HISTORICAL_DEPLOYMENT_MIGRATIONS {
         let migration = catalog
@@ -10850,7 +10849,7 @@ async fn migration_catalog_fresh_and_prior_35_or_37_upgrade() {
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-        assert_eq!(versions, (1..=40).chain(90..=118).collect::<Vec<_>>());
+        assert_eq!(versions, (1..=40).chain(90..=133).collect::<Vec<_>>());
         let history = migration_catalog_history(&pool).await;
         catalog.run(&pool).await.unwrap();
         assert_eq!(migration_catalog_history(&pool).await, history);
@@ -11148,7 +11147,7 @@ async fn migration_catalog_39_does_not_backfill_historical_terminal_authority() 
     catalog.run(&pool).await.unwrap();
     catalog.run(&pool).await.unwrap();
     let preserved: serde_json::Value = sqlx::query_scalar(
-        "SELECT to_jsonb(l) - 'completion_received_at' FROM job_leases l WHERE id=$1",
+        "SELECT to_jsonb(l) - ARRAY['completion_received_at','embedded_dispatch','host_process'] FROM job_leases l WHERE id=$1",
     )
     .bind(lease)
     .fetch_one(&pool)
@@ -11157,7 +11156,7 @@ async fn migration_catalog_39_does_not_backfill_historical_terminal_authority() 
     assert_eq!(preserved, original);
     assert!(
         sqlx::query_scalar::<_, bool>(
-            "SELECT completion_received_at IS NULL FROM job_leases WHERE id=$1"
+            "SELECT completion_received_at IS NULL AND embedded_dispatch IS NULL AND host_process IS NULL FROM job_leases WHERE id=$1"
         )
         .bind(lease)
         .fetch_one(&pool)

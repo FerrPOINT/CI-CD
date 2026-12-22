@@ -182,10 +182,30 @@ async fn deployment_projection_preserves_legacy_create_list_and_rollback_respons
     use serde_json::json;
 
     let pool = test_pool().await;
-    let project = Uuid::new_v4();
-    sqlx::query("INSERT INTO projects(id,name,repository_url) VALUES($1,$2,'https://example.invalid/projection.git')")
-        .bind(project).bind(format!("projection-{project}")).execute(&pool).await.unwrap();
-    let app = authenticated_app(pool.clone()).await;
+    let (root, project, _, bare) = pipeline_recipe_project(
+        &pool,
+        "version: 1\njobs:\n  rollback:\n    commands: [echo rollback]\n",
+    )
+    .await;
+    run_git(
+        &[
+            "--git-dir",
+            bare.to_str().unwrap(),
+            "update-ref",
+            "refs/heads/legacy-release",
+            "refs/heads/main",
+        ],
+        None,
+    )
+    .await;
+    let app = authenticated_app_with_git(
+        pool.clone(),
+        cicd::git_host::GitConfig {
+            root: root.path().to_owned(),
+            ..Default::default()
+        },
+    )
+    .await;
     let environment = deployment_projection_request(
         &app,
         Method::POST,
@@ -210,7 +230,7 @@ async fn deployment_projection_preserves_legacy_create_list_and_rollback_respons
     assert!(source.get("runtime_receipt").is_none());
 
     let listed = deployment_projection_request(&app, Method::GET, &path, None).await;
-    assert_eq!(listed.as_array().unwrap(), &vec![source.clone()]);
+    assert_eq!(listed, json!({"items": [source], "total": 1}));
     let source_id = source["id"].as_str().unwrap();
 
     // This exercises the actual rollback HTTP response after its pipeline is
@@ -241,7 +261,8 @@ async fn deployment_projection_preserves_legacy_create_list_and_rollback_respons
     assert_eq!(variables["rollback_of_deployment_id"], source["id"]);
 
     let listed = deployment_projection_request(&app, Method::GET, &path, None).await;
-    let rows = listed.as_array().unwrap();
+    assert_eq!(listed["total"], 2);
+    let rows = listed["items"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
     assert!(rows.contains(&source));
     assert!(rows.contains(&rollback));
@@ -301,13 +322,14 @@ async fn deployment_projection_preserves_kubernetes_runtime_on_list_and_fetch_re
         .await
         .unwrap();
     let listed = deployment_projection_request(&app, Method::GET, &path, None).await;
-    assert_eq!(listed.as_array().unwrap().len(), 1);
-    assert_eq!(listed[0]["id"], pending["id"]);
-    assert_eq!(listed[0]["runtime_phase"], "prepared");
-    assert_eq!(listed[0]["runtime_receipt"], receipt);
-    assert_eq!(listed[0]["status"], "pending");
-    assert_eq!(listed[0]["approval_state"], "pending");
-    assert_eq!(listed[0]["required_approvals"], 1);
+    assert_eq!(listed["total"], 1);
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["items"][0]["id"], pending["id"]);
+    assert_eq!(listed["items"][0]["runtime_phase"], "prepared");
+    assert_eq!(listed["items"][0]["runtime_receipt"], receipt);
+    assert_eq!(listed["items"][0]["status"], "pending");
+    assert_eq!(listed["items"][0]["approval_state"], "pending");
+    assert_eq!(listed["items"][0]["required_approvals"], 1);
 
     // Rejection invokes the shared fetch_deployment projection without starting
     // a pipeline, a Kubernetes client or an external execution.
@@ -331,6 +353,6 @@ async fn deployment_projection_preserves_kubernetes_runtime_on_list_and_fetch_re
         .unwrap();
     assert_eq!(pipelines, 0);
     let listed = deployment_projection_request(&app, Method::GET, &path, None).await;
-    assert_eq!(listed.as_array().unwrap(), &vec![rejected]);
+    assert_eq!(listed, json!({"items": [rejected], "total": 1}));
     pool.close().await;
 }
