@@ -115,14 +115,14 @@ const routeCases = [
   { entry: `/delivery-configs/${projectId}/pipelines`, marker: "feature/route-smoke" },
   { entry: `/pipelines/${pipelineId}`, marker: "build-linux" },
   { entry: "/repositories", marker: "forge-api" },
-  { entry: `/repositories/${repoName}`, marker: "main.rs" },
+  { entry: `/catalog/repositories/${repositoryId}`, marker: "main.rs" },
   {
-    entry: `/repositories/${repoName}/compare?from=main&to=feature/route-smoke`,
+    entry: `/catalog/repositories/${repositoryId}?tab=compare&compareView=files&from=main&to=feature/route-smoke`,
     marker: "src/main.rs",
   },
-  { entry: `/repositories/${repoName}/pulls`, marker: "Add route smoke" },
+  { entry: `/catalog/repositories/${repositoryId}?tab=pulls`, marker: "Add route smoke" },
   {
-    entry: `/repositories/${repoName}/pulls/7`,
+    entry: `/catalog/repositories/${repositoryId}/pulls/7`,
     marker: "Exercise every dashboard route in CI.",
   },
   { entry: "/settings", marker: "CICD_RUNNER_REGISTRATION_TOKEN" },
@@ -159,25 +159,25 @@ describe("app router smoke", () => {
       search: "?view_spaces=all&view_projects=none",
       selection: { view_spaces: "all", view_projects: "none" },
     },
-  ])("keeps the public PR route and selection through the diff ($search)", async ({ search, selection }) => {
-    const path = `/repositories/${repoName}/pulls/7`;
+  ])("keeps the catalog PR route and selection through the diff ($search)", async ({ search, selection }) => {
+    const path = `/catalog/repositories/${repositoryId}/pulls/7`;
     const router = renderRoute(path + search);
-    const diffLink = await screen.findByRole("link", { name: "pulls.viewDiff" });
+    const diffLink = await screen.findByRole("link", { name: "Изменённые файлы" });
     const target = new URL(diffLink.getAttribute("href")!, window.location.origin);
     expect(target.pathname).toBe(path);
-    expect(Object.fromEntries(target.searchParams)).toEqual({ ...selection, view: "diff" });
+    expect(Object.fromEntries(target.searchParams)).toEqual({ ...selection, view: "files" });
 
     fireEvent.click(diffLink);
     expect(await screen.findByText(comparison.merge_base)).toBeVisible();
     expect(router.state.location.pathname).toBe(path);
     expect(Object.fromEntries(new URLSearchParams(router.state.location.search)))
-      .toEqual({ ...selection, view: "diff" });
+      .toEqual({ ...selection, view: "files" });
     expect(fetch).toHaveBeenCalledWith(
       expect.stringContaining(`/repos/${repoName}/compare?from=${reviewContext.base_sha}&to=${reviewContext.head_sha}`),
       expect.anything(),
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+    fireEvent.click(screen.getByRole("link", { name: "Обзор" }));
     expect(await screen.findByText(pullRequest.description)).toBeVisible();
     expect(router.state.location.pathname).toBe(path);
     expect(Object.fromEntries(new URLSearchParams(router.state.location.search))).toEqual(selection);
@@ -381,8 +381,8 @@ function mockFetch(
 
   if (path.startsWith("/delivery-configurations/"))
     return json({ ...project, repository_id: architectureSnapshot ? repositoryId : null });
-  if (architectureSnapshot && path === `/catalog/repositories/${repositoryId}`) {
-    return json({ id: repositoryId, public_name: repoName, namespace: null });
+  if (path === `/catalog/repositories/${repositoryId}`) {
+    return json({ id: repositoryId, public_name: repoName, storage_name: "private-storage-id", kind: "hosted", ready: true, state: "active", availability: null, namespace: null });
   }
   if (path === "/workspace-spaces")
     return json({
@@ -547,15 +547,17 @@ function mockFetch(
       total: 1,
     });
   }
-  if (path === `/repos/${repoName}/pulls`) {
+  if (path === `/catalog/repositories/${repositoryId}/pulls`) {
     return json({ items: [pullRequest], total: 1 });
   }
-  if (path === `/repos/${repoName}/pulls/7`) return json(pullRequest);
+  if (path === `/catalog/repositories/${repositoryId}/pulls/7`) return json(pullRequest);
   if (path === `/catalog/repositories/${repositoryId}/pulls/7/review-context`) return json(reviewContext);
   if (
     path === `/catalog/repositories/${repositoryId}/pulls/7/comments` ||
     path === `/catalog/repositories/${repositoryId}/pulls/7/checks`
   ) return json({ items: [], total: 0 });
+  if (path === `/catalog/repositories/${repositoryId}/pulls/7/tasks`) return json([]);
+  if (path === `/repos/${repoName}/revision`) return json({ default_branch: "main", commit: { sha: "b".repeat(40), short_sha: "bbbbbbb", author: "admin", email: "admin@example.com", message: "Latest commit", date: now } });
   if (path === `/repos/${repoName}/tree`) {
     return json({ items: [
       {

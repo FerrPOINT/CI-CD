@@ -22,6 +22,8 @@ use crate::platform::{ResourcePage, read_resource_page, resource_arguments};
 pub use crate::space_admission::RepositoryWrite;
 use crate::space_admission::require_write;
 
+pub(crate) mod browser;
+
 // ─── refs & commits ───
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -277,9 +279,18 @@ async fn read_commits(
     let commit = resolve_revision(source, &format!("{ref_spec}^{{commit}}"))
         .await?
         .ok_or_else(|| ApiError::bad_request("commit not found"))?;
+    read_commit_history(source, &commit, limit as usize, offset as usize).await
+}
+
+async fn read_commit_history(
+    source: GitRead<'_>,
+    revision: &str,
+    limit: usize,
+    offset: usize,
+) -> Result<GitPage<CommitInfo>, ApiError> {
     let count = source
         .command()
-        .args(["rev-list", "--count", &commit, "--"])
+        .args(["rev-list", "--count", revision, "--"])
         .output()
         .await
         .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
@@ -290,7 +301,7 @@ async fn read_commits(
         .trim()
         .parse::<usize>()
         .map_err(|e| ApiError::internal(sqlx::Error::Protocol(format!("invalid commit count: {e}"))))?;
-    let size = total.saturating_sub(offset as usize).min(limit as usize);
+    let size = total.saturating_sub(offset).min(limit);
     if size == 0 {
         return Ok(GitPage { items: Vec::new(), total });
     }
@@ -303,7 +314,7 @@ async fn read_commits(
             &max_count,
             &skip,
             "--format=%H%n%an%n%ae%n%s%n%ci",
-            &commit,
+            revision,
             "--",
         ])
         .output()
@@ -534,27 +545,35 @@ async fn read_patch(
     merge_base: &str,
     to: &str,
 ) -> Result<(String, bool), ApiError> {
-    let mut child = GitRead::Pinned(path)
-        .command()
-        .args(["diff", "--no-renames", "--no-ext-diff", merge_base, to, "--"])
+    let mut command = GitRead::Pinned(path).command();
+    command.args(["diff", "--no-renames", "--no-ext-diff", "--no-textconv", merge_base, to, "--"]);
+    read_bounded_git_output(command, MAX_PATCH_LEN, "git diff --patch failed").await
+}
+
+async fn read_bounded_git_output(
+    mut command: tokio::process::Command,
+    limit: usize,
+    failure: &'static str,
+) -> Result<(String, bool), ApiError> {
+    let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
     let stdout = child.stdout.take().ok_or_else(|| {
         ApiError::internal(sqlx::Error::Io(std::io::Error::other(
-            "git diff stdout is unavailable",
+            "git stdout is unavailable",
         )))
     })?;
-    let mut bytes = Vec::with_capacity(MAX_PATCH_LEN + 1);
-    let mut bounded = stdout.take((MAX_PATCH_LEN + 1) as u64);
+    let mut bytes = Vec::with_capacity(limit + 1);
+    let mut bounded = stdout.take((limit + 1) as u64);
     bounded
         .read_to_end(&mut bytes)
         .await
         .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
-    let truncated = bytes.len() > MAX_PATCH_LEN;
+    let truncated = bytes.len() > limit;
     if truncated {
-        bytes.truncate(MAX_PATCH_LEN);
+        bytes.truncate(limit);
         let _ = child.start_kill();
     }
     let status = child
@@ -562,7 +581,7 @@ async fn read_patch(
         .await
         .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
     if !truncated && !status.success() {
-        return Err(ApiError::bad_request("git diff --patch failed"));
+        return Err(ApiError::bad_request(failure));
     }
     Ok((String::from_utf8_lossy(&bytes).into_owned(), truncated))
 }
@@ -595,13 +614,22 @@ pub(crate) async fn compare_refs(
     }
     let merge_base = String::from_utf8_lossy(&output.stdout).trim().to_owned();
 
+    Ok(Json(read_diff_result(&path, &comparisons, merge_base, head).await?))
+}
+
+async fn read_diff_result(
+    path: &Path,
+    comparisons: &CompareFilesCache,
+    merge_base: String,
+    head: String,
+) -> Result<DiffResult, ApiError> {
     let (files, (patch, patch_truncated)) = tokio::try_join!(
-        comparisons.read_or_insert(&path, &merge_base, &head, async {
-            read_diff_files(git, &merge_base, &head).await
+        comparisons.read_or_insert(path, &merge_base, &head, async {
+            read_diff_files(GitRead::Pinned(path), &merge_base, &head).await
         }),
-        read_patch(&path, &merge_base, &head),
+        read_patch(path, &merge_base, &head),
     )?;
-    Ok(Json(DiffResult {
+    Ok(DiffResult {
         head,
         merge_base,
         total: files.len(),
@@ -610,7 +638,7 @@ pub(crate) async fn compare_refs(
         has_text: files.iter().any(|file| !file.binary),
         patch,
         patch_truncated,
-    }))
+    })
 }
 
 async fn comparison_commit(git: GitRead<'_>, revision: &str) -> Result<String, ApiError> {
@@ -626,7 +654,7 @@ async fn read_diff_files(
 ) -> Result<Vec<DiffFile>, ApiError> {
     let read = |format| async move {
         git.command()
-            .args(["diff", format, "--no-renames", "--no-ext-diff", "-z", base, head, "--"])
+            .args(["diff", format, "--no-renames", "--no-ext-diff", "--no-textconv", "-z", base, head, "--"])
             .output()
             .await
             .map_err(|error| ApiError::internal(sqlx::Error::Io(error)))
@@ -658,10 +686,8 @@ pub(crate) async fn compare_files(
 ) -> Result<Json<GitPage<DiffFile>>, ApiError> {
     let path = resolve_repo_path(&state, &repo).await?;
     let git = GitRead::Pinned(&path);
-    let (base, head) = tokio::try_join!(
-        comparison_commit(git, &params.base),
-        comparison_commit(git, &params.head),
-    )?;
+    let head = comparison_commit(git, &params.head).await?;
+    let base = browser::diff_base(git, &params.base, &head).await?;
     if base != params.base || head != params.head {
         return Err(ApiError::bad_request("Compare files requires full commit IDs"));
     }

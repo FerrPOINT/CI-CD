@@ -408,10 +408,13 @@ pub(crate) fn build_router_with_cors(
             get(crate::api::pipelines_routes::pipeline_variables),
         )
         .route("/api/v1/repos/{repo}/commits", get(list_commits))
+        .route("/api/v1/repos/{repo}/revision", get(crate::pulls::browser::revision_info))
+        .route("/api/v1/repos/{repo}/compare/commits", get(crate::pulls::browser::compare_commits))
         .merge(
             Router::new()
                 .route("/api/v1/repos/{repo}/compare", get(compare_refs))
                 .route("/api/v1/repos/{repo}/compare/files", get(compare_files))
+                .route("/api/v1/repos/{repo}/commits/{sha}", get(crate::pulls::browser::commit_detail))
                 .layer(Extension(Arc::new(CompareFilesCache::default()))),
         )
         .route(

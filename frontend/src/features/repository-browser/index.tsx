@@ -1,7 +1,4 @@
 import {
-  ActionGroup,
-  Prose,
-  ResourceStateView,
   AutocompleteInput,
   Breadcrumbs,
   BreadcrumbItem,
@@ -11,60 +8,59 @@ import {
   CardContent,
   CardHeader,
   Card,
-  PageHeader,
-  CodeBlock,
   AdaptivePageNavigation,
   Button,
   NamespaceLink as Link,
   ResourceList,
   ResourceListRow,
   Label,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
   SearchInput,
   Notice,
   TextLink,
+  Badge,
+  LoadingState,
 } from "@pdlc/ui/ui";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 
-import { useParams, useSearchParams } from "react-router";
+import { useLocation, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import {
-  ArrowLeft,
   Check,
-  ChevronRight,
   FileText,
   Folder,
   GitBranch,
-  GitCompareArrows,
-  GitPullRequest,
   Search,
   Tag,
   X,
 } from "lucide-react";
 
 import {
-  listRepositoryCommits,
   useRepositoryRefs,
   listRepositoryRefs,
   listRepositoryTree,
-  useRepositoryBlob,
   listRepositoryTags,
+  useRepositoryRevision,
 } from "@/api/hooks";
 
-import { useOffsetResults } from "@/shared/lib/offset-results";
+import { parseOffset, useOffsetResults } from "@/shared/lib/offset-results";
 import { QueryState } from "@/shared/ui/query-state";
-import { formatBytes, useDebouncedValue } from "@pdlc/ui/lib";
+import { useDebouncedValue } from "@pdlc/ui/lib";
 import type { RepositoryRef } from "@/api/types";
-import { formatDate } from "@/shared/lib/format";
 import { ReleasesList } from "./releases-panel";
+import { CommitDetail } from "./commit-detail";
+import { CommitHistory } from "./commit-history";
+import { CompareView } from "./compare-view";
+const FilePreview = lazy(() =>
+  import("./file-preview").then((m) => ({ default: m.FilePreview })),
+);
+export { CommitHistory } from "./commit-history";
+export { RepositoryComparison } from "./repository-comparison";
 
 const browserTabs = [
   "code",
   "commits",
   "branches",
+  "compare",
   "tags",
   "releases",
 ] as const;
@@ -72,13 +68,6 @@ const refSuggestionLimit = 50;
 
 function parentPath(path: string): string {
   return path.slice(0, path.lastIndexOf("/"));
-}
-
-function parseOffset(value: string | null) {
-  const offset = Number(value);
-  return Number.isSafeInteger(offset) && offset >= 0 && offset <= 0xffffffff
-    ? offset
-    : 0;
 }
 
 function keyedPage<T>(
@@ -91,333 +80,305 @@ function keyedPage<T>(
   };
 }
 
-export function RepositoryBrowserPage({
-  repositoryName,
-  embedded = false,
-}: { repositoryName?: string; embedded?: boolean } = {}) {
-  const { t, i18n } = useTranslation();
-  const { repo: routeRepository } = useParams<{ repo: string }>();
-  const repo = repositoryName ?? routeRepository;
+export function RepositoryBrowser({
+  repositoryName: repo,
+}: {
+  repositoryName: string;
+}) {
+  const { t } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
-  const tabParam = searchParams.get(embedded ? "git_tab" : "tab");
-  const tab = browserTabs.find((value) => value === tabParam) ?? "code";
+  const { pathname } = useLocation();
+  const tab =
+    browserTabs.find((value) => value === searchParams.get("tab")) ?? "code";
   const gitRef = searchParams.get("ref") || "HEAD";
-  const commitPage = parseOffset(searchParams.get("commitOffset"));
-  const filePath = searchParams.get("file") || null;
+  const commit = searchParams.get("commit");
+  const filePath = searchParams.get("file");
   const fileLine = parseOffset(searchParams.get("line"));
   const dirPath =
     searchParams.get("dir") ?? (filePath ? parentPath(filePath) : "");
-  const refPage = parseOffset(searchParams.get("refOffset"));
-  const refSearch = searchParams.get("refSearch")?.trim() ?? "";
-  const treePage = parseOffset(searchParams.get("treeOffset"));
-  const treeSearch = searchParams.get("treeSearch")?.trim() ?? "";
-
-  if (!repo)
-    return (
-      <ResourceStateView
-        scope="local"
-        state={{
-          kind: "not-found",
-          title: t("repositories.notFound"),
-          headingLevel: embedded ? 2 : 1,
-        }}
-      />
-    );
+  const needsRevision =
+    tab === "code" || tab === "branches" || (tab === "commits" && !commit);
+  const revision = useRepositoryRevision(
+    needsRevision ? repo : undefined,
+    tab === "branches" ? "HEAD" : gitRef,
+  );
+  const revisionSha = revision.data?.commit?.sha;
 
   function updateParams(
     changes: Record<string, string | null>,
     options?: { replace?: boolean },
   ) {
-    const next = new URLSearchParams(searchParams);
-    if ("file" in changes || "ref" in changes) next.delete("line");
-    for (const [key, value] of Object.entries(changes)) {
-      const target = embedded && key === "tab" ? "git_tab" : key;
-      if (value) next.set(target, value);
-      else next.delete(target);
-    }
-    setSearchParams(next, options);
+    setSearchParams((current) => changedParams(current, changes), options);
   }
+  function href(changes: Record<string, string | null>) {
+    const next = changedParams(searchParams, changes);
+    return `${pathname}?${next}`;
+  }
+  const commitHref = (sha: string) =>
+    href({ tab: "commits", commit: sha, file: null, line: null });
+  const codeHref = (sha: string, file?: string) =>
+    href({
+      tab: null,
+      ref: sha,
+      commit: null,
+      file: file ?? null,
+      dir: null,
+      line: null,
+      treeOffset: null,
+      treeSearch: null,
+    });
+  const refChange = (ref: string) =>
+    updateParams({
+      ref: ref === "HEAD" ? null : ref,
+      commit: null,
+      dir: null,
+      file: null,
+      line: null,
+      commitOffset: null,
+      treeOffset: null,
+      treeSearch: null,
+    });
 
   return (
-    <div className="space-y-6">
-      {!embedded && (
-        <>
-          <div className="flex items-center gap-2 text-sm text-text-muted">
-            <TextLink asChild>
-              <Link
-                to="/repositories"
-                className="inline-flex min-h-10 items-center"
-              >
-                {t("navigation.repositories")}
-              </Link>
-            </TextLink>
-            <ChevronRight className="h-3 w-3" />
-            <span className="min-w-0 break-all">{repo}</span>
-          </div>
-          <PageHeader
-            title={repo}
-            leading={
-              <>
-                <GitBranch className="h-6 w-6 text-accent" />
-              </>
-            }
-            actions={
-              <>
-                <ActionGroup align="start">
-                  <Button asChild variant="outline" size="sm">
-                    <Link
-                      to={`/repositories/${encodeURIComponent(repo)}/compare`}
-                    >
-                      <GitCompareArrows className="h-4 w-4" />{" "}
-                      {t("repositoryBrowser.compareChanges")}
-                    </Link>
-                  </Button>
-                  <Button asChild size="sm">
-                    <Link
-                      to={`/repositories/${encodeURIComponent(repo)}/pulls`}
-                    >
-                      <GitPullRequest className="h-4 w-4" />{" "}
-                      {t("repositoryBrowser.createPullRequest")}
-                    </Link>
-                  </Button>
-                </ActionGroup>
-              </>
-            }
-          />
-        </>
+    <div className="space-y-4">
+      {(tab === "code" || (tab === "commits" && !commit)) && (
+        <RevisionPicker repo={repo} gitRef={gitRef} onSelect={refChange} />
       )}
-
-      <Tabs
-        value={tab}
-        onValueChange={(value) =>
-          updateParams({
-            tab: value === "code" ? null : value,
-            refOffset: null,
-            refSearch: null,
-          })
-        }
-      >
-        <TabsList className="grid h-auto w-full grid-cols-3 gap-1 sm:inline-flex sm:w-auto">
-          <TabsTrigger value="code" className="min-w-0">
-            {t("repositoryBrowser.code", "Код")}
-          </TabsTrigger>
-          <TabsTrigger value="commits" className="min-w-0">
-            {t("repositoryBrowser.commits")}
-          </TabsTrigger>
-          <TabsTrigger value="branches" className="min-w-0">
-            {t("repositoryBrowser.branches")}
-          </TabsTrigger>
-          <TabsTrigger value="tags" className="min-w-0">
-            {t("repositoryBrowser.tags", "Теги")}
-          </TabsTrigger>
-          <TabsTrigger value="releases" className="min-w-0">
-            {t("repositoryBrowser.releases", "Релизы")}
-          </TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="code" className="mt-4">
-          <CodeBrowser
+      {tab === "code" && (
+        <QueryState
+          data={revision.data}
+          isLoading={revision.isLoading}
+          error={revision.error}
+          errorMessage={t(
+            "repositoryBrowser.revisionUnavailable",
+            "Ревизия недоступна",
+          )}
+          onRetry={() => revision.refetch()}
+        >
+          {(data) =>
+            !data.commit ? (
+              <Notice tone="neutral">
+                {t("repositoryBrowser.emptyRepository", "Репозиторий пуст.")}
+              </Notice>
+            ) : (
+              <>
+                <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
+                  <TextLink asChild>
+                    <Link
+                      className="font-mono"
+                      to={commitHref(data.commit.sha)}
+                    >
+                      {data.commit.short_sha}
+                    </Link>
+                  </TextLink>
+                  <span className="min-w-0 break-words">
+                    {data.commit.message}
+                  </span>
+                  <TextLink asChild>
+                    <Link
+                      to={href({
+                        tab: "commits",
+                        commit: null,
+                        commitOffset: null,
+                      })}
+                    >
+                      {t("repositoryBrowser.commits")}
+                    </Link>
+                  </TextLink>
+                </div>
+                {filePath ? (
+                  <Suspense
+                    fallback={<LoadingState message={t("common.loading")} />}
+                  >
+                    <FilePreview
+                      repo={repo}
+                      revision={data.commit.sha}
+                      filePath={filePath}
+                      line={fileLine}
+                      sourceView={searchParams.get("preview") === "source"}
+                      onBack={() =>
+                        updateParams({
+                          file: null,
+                          dir: parentPath(filePath),
+                          line: null,
+                          preview: null,
+                        })
+                      }
+                      onLine={(line) =>
+                        updateParams({ line: String(line), preview: "source" })
+                      }
+                      onSourceView={(source) =>
+                        updateParams({
+                          preview: source ? "source" : null,
+                          line: null,
+                        })
+                      }
+                      permalink={(line) => {
+                        const url = new URL(window.location.href);
+                        url.search = changedParams(searchParams, {
+                          ref: data.commit!.sha,
+                          line: line ? String(line) : null,
+                        }).toString();
+                        return url.toString();
+                      }}
+                      fileHref={(path) => codeHref(data.commit!.sha, path)}
+                      directoryHref={(path) =>
+                        href({
+                          tab: null,
+                          ref: data.commit!.sha,
+                          dir: path || null,
+                          file: null,
+                          line: null,
+                          treeSearch: null,
+                          treeOffset: null,
+                        })
+                      }
+                    />
+                  </Suspense>
+                ) : (
+                  <TreeView
+                    repo={repo}
+                    gitRef={data.commit.sha}
+                    dirPath={dirPath}
+                    page={parseOffset(searchParams.get("treeOffset"))}
+                    search={searchParams.get("treeSearch")?.trim() ?? ""}
+                    onNavigate={updateParams}
+                  />
+                )}
+              </>
+            )
+          }
+        </QueryState>
+      )}
+      {tab === "commits" &&
+        (commit ? (
+          <CommitDetail
             repo={repo}
-            gitRef={gitRef}
-            dirPath={dirPath}
-            filePath={filePath}
-            fileLine={fileLine}
-            treePage={treePage}
-            treeSearch={treeSearch}
-            onNavigate={updateParams}
+            sha={commit}
+            commitHref={commitHref}
+            fileHref={codeHref}
+            codeHref={codeHref}
+            historyHref={href({ commit: null })}
           />
-        </TabsContent>
-        <TabsContent value="commits" className="mt-4">
-          <CommitsList
-            repo={repo}
-            gitRef={gitRef}
-            locale={i18n.language}
-            page={commitPage}
-            onPageChange={(page, replace) =>
-              updateParams(
-                { commitOffset: page === 0 ? null : String(page) },
-                { replace },
+        ) : (
+          <QueryState
+            data={revision.data}
+            isLoading={revision.isLoading}
+            error={revision.error}
+            errorMessage={t("repositoryBrowser.commitsLoadError")}
+            onRetry={() => revision.refetch()}
+          >
+            {() =>
+              revisionSha ? (
+                <CommitHistory
+                  repo={repo}
+                  revision={revisionSha}
+                  page={parseOffset(searchParams.get("commitOffset"))}
+                  onPageChange={(offset, replace) =>
+                    updateParams(
+                      { commitOffset: offset ? String(offset) : null },
+                      { replace },
+                    )
+                  }
+                  commitHref={commitHref}
+                />
+              ) : (
+                <Notice tone="neutral">
+                  {t("repositoryBrowser.noCommits")}
+                </Notice>
               )
             }
-          />
-        </TabsContent>
-        <TabsContent value="branches" className="mt-4">
-          <BranchesList
-            repo={repo}
-            page={refPage}
-            search={refSearch}
-            onNavigate={updateParams}
-            onSelect={(ref) =>
-              updateParams({
-                tab: null,
-                ref: `refs/heads/${ref.name}`,
-                dir: null,
-                file: null,
-                refOffset: null,
-                refSearch: null,
-                treeOffset: null,
-                treeSearch: null,
-              })
-            }
-          />
-        </TabsContent>
-        <TabsContent value="tags" className="mt-4">
-          <TagsList
-            repo={repo}
-            page={refPage}
-            search={refSearch}
-            onNavigate={updateParams}
-            onSelect={(tag) =>
-              updateParams({
-                tab: null,
-                ref: `refs/tags/${tag.name}`,
-                dir: null,
-                file: null,
-                refOffset: null,
-                refSearch: null,
-                treeOffset: null,
-                treeSearch: null,
-              })
-            }
-          />
-        </TabsContent>
-        <TabsContent value="releases" className="mt-4">
-          <ReleasesList key={repo} repo={repo} suggestionLimit={refSuggestionLimit} />
-        </TabsContent>
-      </Tabs>
-    </div>
-  );
-}
-
-function CommitsList({
-  repo,
-  gitRef,
-  locale,
-  page,
-  onPageChange,
-}: {
-  repo: string;
-  gitRef: string;
-  locale: string;
-  page: number;
-  onPageChange: (page: number, replace?: boolean) => void;
-}) {
-  const { t } = useTranslation();
-  const { ref, minHeight, ...results } = useOffsetResults({
-    key: ["repository-commits", repo, gitRef],
-    anchor: page,
-    rowHeight: 64,
-    load: async (limit, offset, signal) =>
-      keyedPage(
-        await listRepositoryCommits(repo, gitRef, limit, offset, signal),
-        (row) => row.sha,
-      ),
-    onOffsetChange: onPageChange,
-  });
-
-  if (results.error && results.offset > 0) {
-    return (
-      <Notice
-        role="alert"
-        tone="warning"
-        appearance="panel"
-        actions={
-          <>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-
-              onClick={() => results.retry()}
-            >
-              {t("common.retry")}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-
-              onClick={() =>
-                onPageChange(Math.max(0, results.offset - results.size))
-              }
-            >
-              {t("repositoryBrowser.previousCommits")}
-            </Button>
-          </>
-        }
-      >
-        <span>{t("repositoryBrowser.commitsLoadError")}</span>
-      </Notice>
-    );
-  }
-
-  return (
-    <div ref={ref} className="flex flex-col" style={{ height: minHeight }}>
-      <div data-page-viewport className="min-h-0 sm:flex-1 sm:overflow-auto">
-        <QueryState
-          data={results.pending ? undefined : results.items}
-          isLoading={results.pending}
-          error={results.error}
-          errorMessage={t("repositoryBrowser.commitsLoadError")}
-          onRetry={results.retry}
-          isEmpty={(items) => items.length === 0}
-          empty={{ title: t("repositoryBrowser.noCommits") }}
-        >
-          {(items) => (
-            <section
-              className="flex grow flex-col gap-3"
-              aria-busy={results.navigation.pending}
-            >
-              <ResourceList asChild variant="bordered">
-                <ul data-page-rows>
-                  {items.map((commit) => (
-                    <ResourceListRow asChild key={commit.sha}>
-                      <li className="flex min-w-0 flex-col gap-1 text-sm sm:flex-row sm:items-center sm:gap-4">
-                        <ResourceListDescription asChild technical tone="accent">
-                          <code className="shrink-0">{commit.short_sha}</code>
-                        </ResourceListDescription>
-                        <ResourceListTitle
-                          asChild
-                          className="min-w-0 flex-1 break-words"
-                        >
-                          <span>{commit.message}</span>
-                        </ResourceListTitle>
-                        <ResourceListDescription
-                          asChild
-                          className="min-w-0 break-words"
-                        >
-                          <span>{commit.author}</span>
-                        </ResourceListDescription>
-                        <time
-                          className="shrink-0 text-xs text-text-muted"
-                          dateTime={commit.date}
-                        >
-                          {formatDate(commit.date, locale)}
-                        </time>
-                      </li>
-                    </ResourceListRow>
-                  ))}
-                </ul>
-              </ResourceList>
-            </section>
-          )}
-        </QueryState>
-      </div>
-      {results.total > 0 && (
-        <AdaptivePageNavigation
-          className="mt-auto pt-3"
-          {...results.navigation}
-          compact
-          label={t("repositoryBrowser.commitPages")}
-          previousLabel={t("repositoryBrowser.previousCommits")}
-          nextLabel={t("repositoryBrowser.nextCommits")}
+          </QueryState>
+        ))}
+      {tab === "branches" && (
+        <BranchesList
+          repo={repo}
+          page={parseOffset(searchParams.get("refOffset"))}
+          search={searchParams.get("refSearch")?.trim() ?? ""}
+          defaultBranch={revision.data?.default_branch ?? null}
+          onNavigate={updateParams}
+          onSelect={(ref) =>
+            updateParams({
+              tab: null,
+              ref: `refs/heads/${ref.name}`,
+              commit: null,
+              dir: null,
+              file: null,
+              line: null,
+              refOffset: null,
+              refSearch: null,
+              treeOffset: null,
+              treeSearch: null,
+            })
+          }
+          historyHref={(ref) =>
+            href({
+              tab: "commits",
+              ref: `refs/heads/${ref.name}`,
+              commit: null,
+              commitOffset: null,
+            })
+          }
+          compareHref={(ref) =>
+            href({ tab: "compare", from: "HEAD", to: `refs/heads/${ref.name}` })
+          }
+        />
+      )}
+      {tab === "tags" && (
+        <TagsList
+          repo={repo}
+          page={parseOffset(searchParams.get("refOffset"))}
+          search={searchParams.get("refSearch")?.trim() ?? ""}
+          onNavigate={updateParams}
+          onSelect={(tag) =>
+            updateParams({
+              tab: null,
+              ref: `refs/tags/${tag.name}`,
+              dir: null,
+              file: null,
+              line: null,
+              refOffset: null,
+              refSearch: null,
+              treeOffset: null,
+              treeSearch: null,
+            })
+          }
+        />
+      )}
+      {tab === "compare" && (
+        <CompareView repo={repo} fileHref={codeHref} commitHref={commitHref} />
+      )}
+      {tab === "releases" && (
+        <ReleasesList
+          key={repo}
+          repo={repo}
+          suggestionLimit={refSuggestionLimit}
         />
       )}
     </div>
   );
 }
 
-type NavigateParams = (changes: Record<string, string | null>, options?: { replace?: boolean }) => void;
+function changedParams(
+  current: URLSearchParams,
+  changes: Record<string, string | null>,
+) {
+  const next = new URLSearchParams(current);
+  if (("file" in changes || "ref" in changes) && !("line" in changes))
+    next.delete("line");
+  if (("file" in changes || "ref" in changes) && !("preview" in changes))
+    next.delete("preview");
+  for (const [key, value] of Object.entries(changes)) {
+    if (value) next.set(key, value);
+    else next.delete(key);
+  }
+  return next;
+}
+
+type NavigateParams = (
+  changes: Record<string, string | null>,
+  options?: { replace?: boolean },
+) => void;
 
 function RefListSearch({
   search,
@@ -484,12 +445,18 @@ function BranchesList({
   search,
   onNavigate,
   onSelect,
+  defaultBranch,
+  historyHref,
+  compareHref,
 }: {
   repo: string;
   page: number;
   search: string;
   onNavigate: NavigateParams;
   onSelect: (ref: RepositoryRef) => void;
+  defaultBranch: string | null;
+  historyHref: (ref: RepositoryRef) => string;
+  compareHref: (ref: RepositoryRef) => string;
 }) {
   const { t } = useTranslation();
   const { ref, minHeight, ...results } = useOffsetResults({
@@ -549,10 +516,27 @@ function BranchesList({
                             aria-hidden
                           />
                           <span className="break-all">{ref.name}</span>
+                          {ref.name === defaultBranch && (
+                            <Badge>
+                              {t("repositoryBrowser.defaultBranch", "Основная")}
+                            </Badge>
+                          )}
                         </Button>
                         <ResourceListDescription asChild technical>
                           <code>{ref.sha.slice(0, 7)}</code>
                         </ResourceListDescription>
+                        <TextLink asChild>
+                          <Link to={historyHref(ref)}>
+                            {t("repositoryBrowser.commits")}
+                          </Link>
+                        </TextLink>
+                        {ref.name !== defaultBranch && (
+                          <TextLink asChild>
+                            <Link to={compareHref(ref)}>
+                              {t("repositoryBrowser.compare")}
+                            </Link>
+                          </TextLink>
+                        )}
                         {ref.target && (
                           <ResourceListDescription
                             asChild
@@ -582,24 +566,14 @@ function BranchesList({
   );
 }
 
-function CodeBrowser({
+function RevisionPicker({
   repo,
   gitRef,
-  dirPath,
-  filePath,
-  fileLine,
-  treePage,
-  treeSearch,
-  onNavigate,
+  onSelect,
 }: {
   repo: string;
   gitRef: string;
-  dirPath: string;
-  filePath: string | null;
-  fileLine: number;
-  treePage: number;
-  treeSearch: string;
-  onNavigate: NavigateParams;
+  onSelect: (ref: string) => void;
 }) {
   const { t } = useTranslation();
   const [draftRef, setDraftRef] = useState(gitRef === "HEAD" ? "" : gitRef);
@@ -611,7 +585,9 @@ function CodeBrowser({
     search: deferredRef,
   });
   const refs =
-    refsQuery.data?.items.filter((ref) => ref.kind === "branch" || ref.kind === "tag") ?? [];
+    refsQuery.data?.items.filter(
+      (ref) => ref.kind === "branch" || ref.kind === "tag",
+    ) ?? [];
   const refOptions = refs.map((ref) => ({
     value: `refs/${ref.kind === "branch" ? "heads" : "tags"}/${ref.name}`,
     label: `${ref.kind === "branch" ? t("repositoryBrowser.branches") : t("repositoryBrowser.tags")} / ${ref.name}`,
@@ -622,13 +598,7 @@ function CodeBrowser({
   function applyRef(event: React.FormEvent) {
     event.preventDefault();
     const value = draftRef.trim();
-    onNavigate({
-      ref: value && value !== "HEAD" ? value : null,
-      dir: null,
-      file: null,
-      treeOffset: null,
-      treeSearch: null,
-    });
+    onSelect(value || "HEAD");
   }
 
   return (
@@ -701,131 +671,7 @@ function CodeBrowser({
           <span>{t("repositoryBrowser.refsUnavailable")}</span>
         </Notice>
       )}
-      {filePath ? (
-        <FilePreview
-          repo={repo}
-          gitRef={gitRef}
-          filePath={filePath}
-          line={fileLine}
-          onBack={() => onNavigate({ file: null, dir: parentPath(filePath) })}
-        />
-      ) : (
-        <TreeView
-          repo={repo}
-          gitRef={gitRef}
-          dirPath={dirPath}
-          page={treePage}
-          search={treeSearch}
-          onNavigate={onNavigate}
-        />
-      )}
     </div>
-  );
-}
-
-function FilePreview({
-  repo,
-  gitRef,
-  filePath,
-  line,
-  onBack,
-}: {
-  repo: string;
-  gitRef: string;
-  filePath: string;
-  line: number;
-  onBack: () => void;
-}) {
-  const { t, i18n } = useTranslation();
-  const query = useRepositoryBlob(repo, gitRef, filePath);
-  return (
-    <Card>
-      <CardHeader className="min-w-0 flex-row flex-wrap items-center gap-2 text-sm">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label={t("repositoryBrowser.backToTree")}
-          title={t("repositoryBrowser.backToTree")}
-          onClick={onBack}
-        >
-          <ArrowLeft className="h-4 w-4" aria-hidden />
-        </Button>
-        <FileText className="h-4 w-4 shrink-0 text-accent" aria-hidden />
-        <ResourceListTitle asChild className="min-w-0 flex-1 break-all">
-          <span>{filePath}</span>
-        </ResourceListTitle>
-        {query.data && (
-          <ResourceListDescription asChild>
-            <span>
-              {formatBytes(query.data.size, { locale: i18n.language })} ·{" "}
-              {query.data.sha.slice(0, 7)}
-            </span>
-          </ResourceListDescription>
-        )}
-      </CardHeader>
-      <CardContent>
-        <QueryState
-          data={query.data}
-          isLoading={query.isLoading}
-          error={query.error}
-          errorMessage={t("repositoryBrowser.fileLoadError")}
-          onRetry={() => void query.refetch()}
-        >
-          {(blob) =>
-            blob.binary ? (
-              <Prose asChild>
-                <p>{t("repositoryBrowser.binaryFile")}</p>
-              </Prose>
-            ) : blob.content.length === 0 ? (
-              <Prose asChild>
-                <p>{t("repositoryBrowser.emptyFile")}</p>
-              </Prose>
-            ) : (
-              <div>
-                {blob.truncated && (
-                  <Notice
-                    role="status"
-                    className="mb-3"
-                    tone="warning"
-                    appearance="inline"
-                  >
-                    {t("repositoryBrowser.truncatedFile")}
-                  </Notice>
-                )}
-                <CodeBlock
-                  tabIndex={0}
-                  aria-label={t("repositoryBrowser.filePreview", {
-                    path: filePath,
-                  })}
-                  className="max-h-[70vh]"
-                  wrap={false}
-                >
-                  <code>{line > 0 ? <HighlightedLine content={blob.content} line={line} /> : blob.content}</code>
-                </CodeBlock>
-              </div>
-            )
-          }
-        </QueryState>
-      </CardContent>
-    </Card>
-  );
-}
-
-function HighlightedLine({ content, line }: { content: string; line: number }) {
-  const lines = content.split("\n");
-  if (line > lines.length) return content;
-  return (
-    <>
-      {line > 1 && lines.slice(0, line - 1).join("\n") + "\n"}
-      <mark
-        className="bg-warning/15 text-text-primary"
-        ref={(element) => element?.scrollIntoView?.({ block: "center" })}
-      >
-        {lines[line - 1]}
-      </mark>
-      {line < lines.length && "\n" + lines.slice(line).join("\n")}
-    </>
   );
 }
 
@@ -954,7 +800,10 @@ function TreeView({
           )}
         </form>
         <div ref={ref} className="flex flex-col" style={{ height: minHeight }}>
-          <div data-page-viewport className="min-h-0 sm:flex-1 sm:overflow-auto">
+          <div
+            data-page-viewport
+            className="min-h-0 sm:flex-1 sm:overflow-auto"
+          >
             <QueryState
               data={results.pending ? undefined : results.items}
               isLoading={results.pending}
@@ -1063,11 +912,7 @@ function TagsList({
     rowHeight: 52,
     load: async (limit, offset, signal) =>
       keyedPage(
-        await listRepositoryTags(
-          repo,
-          { limit, offset, search },
-          signal,
-        ),
+        await listRepositoryTags(repo, { limit, offset, search }, signal),
         (row) => row.name,
       ),
     onOffsetChange: (offset, replace) =>

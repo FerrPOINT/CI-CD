@@ -36,24 +36,6 @@ const PipelineDetailPage = lazy(() =>
 const RepositoriesPage = lazy(() =>
   import("@/pages/repositories").then((m) => ({ default: m.RepositoriesPage })),
 );
-const RepositoryBrowserPage = lazy(() =>
-  import("@/features/repository-browser").then((m) => ({
-    default: m.RepositoryBrowserPage,
-  })),
-);
-const ComparePage = lazy(() =>
-  import("@/pages/compare").then((m) => ({ default: m.ComparePage })),
-);
-const PullRequestsPage = lazy(() =>
-  import("@/pages/pull-requests").then((m) => ({
-    default: m.PullRequestsPage,
-  })),
-);
-const PullRequestDetailPage = lazy(() =>
-  import("@/pages/pull-request-detail").then((m) => ({
-    default: m.PullRequestDetailPage,
-  })),
-);
 const SettingsPage = lazy(() =>
   import("@/pages/settings").then((m) => ({ default: m.SettingsPage })),
 );
@@ -179,22 +161,6 @@ export const appRoutes = [
               {
                 path: "/repositories",
                 element: withSuspense(<RepositoriesPage />),
-              },
-              {
-                path: "/repositories/:repo",
-                element: withSuspense(<RepositoryBrowserPage />),
-              },
-              {
-                path: "/repositories/:repo/compare",
-                element: withSuspense(<ComparePage />),
-              },
-              {
-                path: "/repositories/:repo/pulls",
-                element: withSuspense(<PullRequestsPage />),
-              },
-              {
-                path: "/repositories/:repo/pulls/:number",
-                element: withSuspense(<PullRequestDetailPage />),
               },
               {
                 path: "/settings",

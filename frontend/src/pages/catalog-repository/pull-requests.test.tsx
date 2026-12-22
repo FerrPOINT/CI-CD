@@ -11,8 +11,8 @@ import {
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toast } from "@pdlc/ui/ui";
-import { PullRequestsPage } from "./index";
-import { PullRequestDetailPage } from "@/pages/pull-request-detail";
+import { CatalogRepositoryPage } from "./index";
+import { CatalogPullPage } from "@/pages/catalog-pull";
 import type { ChangedFile, PullRequest } from "@/api/types";
 
 const mocks = vi.hoisted(() => ({
@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   refs: vi.fn(),
   comparison: vi.fn(),
   files: vi.fn(),
+  commits: vi.fn().mockResolvedValue({items:[],total:0}),
   create: vi.fn(),
   action: vi.fn(),
   refetchList: vi.fn(),
@@ -54,7 +55,8 @@ vi.mock("@/api/hooks", () => ({
   useRepositoryRefs: mocks.refs,
   useRepositoryComparison: mocks.comparison,
   readComparisonFiles: mocks.files,
-  usePullReviewContext: () => ({ data: { base_sha: "a".repeat(40), head_sha: "b".repeat(40) } }),
+  listComparisonCommits: mocks.commits,
+  usePullReviewContext: () => ({ data: { base_sha: "a".repeat(40), head_sha: "b".repeat(40), merge_base: "a".repeat(40) } }),
 }));
 vi.mock("@/features/pull-request/queries", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/features/pull-request/queries")>()),
@@ -62,11 +64,13 @@ vi.mock("@/features/pull-request/queries", async (importOriginal) => ({
   usePullRequest: mocks.detail,
   useCreatePullRequest: () => ({ mutate: mocks.create, isPending: false }),
   usePullRequestAction: () => ({ mutate: mocks.action, isPending: false }),
-  usePullReviewContext: () => ({ data: { base_sha: "a".repeat(40), head_sha: "b".repeat(40) } }),
+  usePullReviewContext: () => ({ data: { base_sha: "a".repeat(40), head_sha: "b".repeat(40), merge_base: "a".repeat(40) } }),
 }));
+const repository = {id:"platform-id", public_name:"platform", storage_name:"private-storage-id", kind:"hosted", ready:true, state:"active", namespace:null};
+function makeClient() {const client = new QueryClient({defaultOptions:{queries:{retry:false}}}); client.setQueryData(["catalog-repository",undefined,undefined,"platform-id"], repository); return client;}
 vi.mock("@/api/client", async (original) => ({
   ...await original<typeof import("@/api/client")>(),
-  api: vi.fn(async () => ({ task: { tracker_instance_id: "tracker-id", task_id: "task-id" } })),
+  api: vi.fn(async (path: string) => path === "/catalog/repositories/platform-id" ? repository : path.endsWith("/tasks") ? [] : ({ task: { tracker_instance_id: "tracker-id", task_id: "task-id" } })),
 }));
 vi.mock("@/api/auth", () => ({
   sessionRevision: () => 0,
@@ -74,6 +78,7 @@ vi.mock("@/api/auth", () => ({
 }));
 vi.mock("@pdlc/ui/ui", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@pdlc/ui/ui")>()),
+  usePlatformServices: () => ({services:[]}),
   ...(await (() => ({ toast: { success: vi.fn(), error: vi.fn() } }))()),
 }));
 
@@ -100,7 +105,7 @@ function pullRequest(
 
 function setup(
   pullRequests: PullRequest[],
-  path = "/repositories/platform/pulls",
+  path = "/catalog/repositories/platform-id?tab=pulls",
   options: {
     list?: Error;
     detail?: Error;
@@ -147,6 +152,8 @@ function setup(
     },
   );
   mocks.detail.mockImplementation((_repo: string, number: number) => ({
+    isPending: false,
+    isError: Boolean(options.detail),
     data: options.detail
       ? undefined
       : pullRequests.find((pr) => pr.number === number),
@@ -176,17 +183,17 @@ function setup(
     refetch: mocks.refetchDiff,
   });
   render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={makeClient()}>
     <MemoryRouter initialEntries={[path]}>
       <LocationProbe />
       <Routes>
         <Route
-          path="/repositories/:repo/pulls"
-          element={<PullRequestsPage />}
+          path="/catalog/repositories/:id"
+          element={<CatalogRepositoryPage />}
         />
         <Route
-          path="/repositories/:repo/pulls/:number"
-          element={<PullRequestDetailPage />}
+          path="/catalog/repositories/:id/pulls/:number"
+          element={<CatalogPullPage />}
         />
       </Routes>
     </MemoryRouter>
@@ -215,9 +222,9 @@ describe("pull request workflow", () => {
     fireEvent.click(screen.getByRole("button", { name: "pulls.next" }));
     expect(await screen.findByRole("link", { name: "#1 Change 1" })).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: /^#\d+ Change/ })).toHaveLength(1);
-    expect(screen.getByTestId("location")).toHaveTextContent("?offset=20");
+    expect(screen.getByTestId("location")).toHaveTextContent("pull_offset=20");
     expect(mocks.list).toHaveBeenLastCalledWith(
-      "platform",
+      "platform-id",
       expect.objectContaining({ limit: 20, offset: 20 }),
       expect.any(AbortSignal),
     );
@@ -227,7 +234,7 @@ describe("pull request workflow", () => {
     expect(
       await screen.findByRole("link", { name: "#7 Change 7" }),
     ).toBeInTheDocument();
-    expect(screen.getByTestId("location")).toHaveTextContent("?q=feature%2F7");
+    expect(screen.getByTestId("location")).toHaveTextContent("pull_search=feature%2F7");
     expect(screen.getByText("Page 1 of 1")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "pulls.next" })).toBeDisabled();
     fireEvent.change(screen.getByRole("searchbox", { name: "pulls.search" }), {
@@ -242,15 +249,15 @@ describe("pull request workflow", () => {
         ...Array.from({ length: 20 }, (_, index) => pullRequest(index + 1)),
         pullRequest(21, "closed"),
       ],
-      "/repositories/platform/pulls?offset=20",
+      "/catalog/repositories/platform-id?tab=pulls&pull_offset=20",
     );
     await chooseValue(screen.getByLabelText("pulls.statusFilter"), "closed");
     expect(
       await screen.findByRole("link", { name: "#21 Change 21" }),
     ).toBeInTheDocument();
-    expect(screen.getByTestId("location")).toHaveTextContent("?status=closed");
+    expect(screen.getByTestId("location")).toHaveTextContent("pull_status=closed");
     expect(mocks.list).toHaveBeenLastCalledWith(
-      "platform",
+      "platform-id",
       expect.objectContaining({ offset: 0, status: "closed" }),
       expect.any(AbortSignal),
     );
@@ -372,15 +379,13 @@ describe("pull request workflow", () => {
   });
 
   it("places PR actions in a named shared rail after the primary", () => {
-    setup([pullRequest(1)], "/repositories/platform/pulls/1");
-    const rail = screen.getByRole("complementary", { name: "pulls.actions" });
+    setup([pullRequest(1)], "/catalog/repositories/platform-id/pulls/1");
+    const rail = screen.getByRole("complementary", { name: "Действия PR" });
     const split = rail.parentElement!;
     expect(split).toHaveClass("page-split", "items-start");
     expect(split.lastElementChild).toBe(rail);
     expect(
-      within(split.firstElementChild as HTMLElement).getByText(
-        "pulls.sourceBranch",
-      ),
+      screen.getByRole("link", {name: "feature/1"}),
     ).toBeInTheDocument();
     expect(
       within(rail).getByRole("button", { name: "pulls.close" }),
@@ -388,7 +393,7 @@ describe("pull request workflow", () => {
   });
 
   it("keeps the inline diff a full working area without an actions rail", () => {
-    setup([pullRequest(1)], "/repositories/platform/pulls/1?view=diff");
+    setup([pullRequest(1)], "/catalog/repositories/platform-id/pulls/1?view=files");
     expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
     expect(document.querySelector(".page-split")).not.toBeInTheDocument();
   });
@@ -396,7 +401,7 @@ describe("pull request workflow", () => {
   it.each(["pulls.close", "pulls.merge"])(
     "returns focus after dismissing %s without mutation",
     async (label) => {
-      setup([pullRequest(1)], "/repositories/platform/pulls/1");
+      setup([pullRequest(1)], "/catalog/repositories/platform-id/pulls/1");
       const trigger = screen.getByRole("button", { name: label });
       expect(trigger).toHaveAttribute("data-size", "default");
       trigger.focus();
@@ -412,7 +417,7 @@ describe("pull request workflow", () => {
   );
 
   it("requires confirmation before closing from the detail page", () => {
-    setup([pullRequest(1)], "/repositories/platform/pulls/1");
+    setup([pullRequest(1)], "/catalog/repositories/platform-id/pulls/1");
     fireEvent.click(screen.getByRole("button", { name: "pulls.close" }));
     expect(mocks.action).not.toHaveBeenCalled();
     expect(
@@ -437,14 +442,7 @@ describe("pull request workflow", () => {
   });
 
   it("keeps manual branch entry available when ref suggestions fail", () => {
-    mocks.list.mockReturnValue({
-      data: { items: [], total: 0, limit: 20, offset: 0 },
-      isLoading: false,
-      isFetching: false,
-      isPlaceholderData: false,
-      error: null,
-      refetch: mocks.refetchList,
-    });
+    mocks.list.mockResolvedValue({items: [], total: 0});
     mocks.refs.mockReturnValue({
       data: undefined,
       isLoading: false,
@@ -452,12 +450,12 @@ describe("pull request workflow", () => {
       refetch: mocks.refetchRefs,
     });
     render(
-      <QueryClientProvider client={new QueryClient()}>
-      <MemoryRouter initialEntries={["/repositories/platform/pulls"]}>
+      <QueryClientProvider client={makeClient()}>
+      <MemoryRouter initialEntries={["/catalog/repositories/platform-id?tab=pulls"]}>
         <Routes>
           <Route
-            path="/repositories/:repo/pulls"
-            element={<PullRequestsPage />}
+            path="/catalog/repositories/:id"
+            element={<CatalogRepositoryPage />}
           />
         </Routes>
       </MemoryRouter>
@@ -475,7 +473,7 @@ describe("pull request workflow", () => {
   });
 
   it("distinguishes a detail load error from a missing pull request and retries", () => {
-    setup([], "/repositories/platform/pulls/1", {
+    setup([], "/catalog/repositories/platform-id/pulls/1", {
       detail: new Error("Unavailable"),
     });
     expect(screen.getByRole("alert")).toHaveTextContent("Could not load data.");
@@ -486,26 +484,28 @@ describe("pull request workflow", () => {
   });
 
   it("retries a failed diff request without losing the pull request context", () => {
-    setup([pullRequest(1)], "/repositories/platform/pulls/1?view=diff", {
+    setup([pullRequest(1)], "/catalog/repositories/platform-id/pulls/1?view=files", {
       diff: new Error("Diff unavailable"),
     });
     expect(screen.getByRole("alert")).toHaveTextContent("Diff unavailable");
-    fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(mocks.refetchDiff).toHaveBeenCalled();
-    expect(screen.getByRole("link", { name: "#1" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Pull requests · platform" })).toHaveAttribute(
       "href",
-      "/repositories/platform/pulls/1",
+      "/catalog/repositories/platform-id?tab=pulls",
     );
   });
 
-  it("loads the PR diff using branch refs when a tag has the same short name", async () => {
-    setup([pullRequest(1)], "/repositories/platform/pulls/1?view=diff", {
+  it.each(["open", "merged"] as const)("loads the %s PR diff using the exact review SHA", async (status) => {
+    const pr = pullRequest(1, status);
+    if (status === "merged") pr.merge_commit_sha = "c".repeat(40);
+    setup([pr], "/catalog/repositories/platform-id/pulls/1?view=files", {
       comparison: {
         head: "b".repeat(40),
         merge_base: "a".repeat(40),
         patch: "+actual branch change",
         patch_truncated: false,
-        total: 1,
+        total: 2,
         additions: 1,
         deletions: 0,
         has_text: true,
@@ -518,6 +518,13 @@ describe("pull request workflow", () => {
           deletions: 0,
           binary: false,
         },
+        {
+          path: "removed.txt",
+          status: "deleted",
+          additions: 0,
+          deletions: 1,
+          binary: false,
+        },
       ],
     });
     expect(mocks.comparison).toHaveBeenCalledWith(
@@ -525,14 +532,15 @@ describe("pull request workflow", () => {
       "a".repeat(40),
       "b".repeat(40),
     );
-    expect(await screen.findByText("source.txt")).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "source.txt" })).toHaveAttribute("href", `/catalog/repositories/platform-id?ref=${"b".repeat(40)}&file=source.txt`);
+    expect(screen.getByRole("link", { name: "removed.txt" })).toHaveAttribute("href", `/catalog/repositories/platform-id?ref=${"a".repeat(40)}&file=removed.txt`);
     expect(screen.getByLabelText("compare.patch")).toHaveTextContent(
       "+actual branch change",
     );
   });
 
   it("labels binary changes instead of presenting invented line counts", async () => {
-    setup([pullRequest(1)], "/repositories/platform/pulls/1?view=diff", {
+    setup([pullRequest(1)], "/catalog/repositories/platform-id/pulls/1?view=files", {
       comparison: {
         head: "b".repeat(40),
         merge_base: "a".repeat(40),

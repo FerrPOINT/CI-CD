@@ -258,18 +258,22 @@ Worker ведёт lease, журнал Git-действий и восстанов
 
 ### Ревью pull request
 
-Маршрут `/repositories/:repo/pulls/:number` передаёт публичное имя репозитория
-в `frontend/src/pages/pull-request-detail`. Страница использует его для ссылок
-и сравнения. `NamespaceLink` из Base сохраняет выбор пространств и проектов.
-Параметр `view=diff` переключает режим просмотра.
+Единая страница Git — `/catalog/repositories/:id`. Параметр `tab` выбирает код,
+коммиты, ветки, PR, сравнение, теги и релизы. `ref`, `file`, `line` и `commit`
+задают ревизию, путь, строку и детальный коммит. Переходы к коду из diff и
+копирование ссылки используют полный SHA. История и дерево имеют постраничное
+чтение, просмотр кода и Markdown не исполняет содержимое репозитория.
+Страница `/catalog/repositories/:id/pulls/:number` показывает обзор,
+обсуждение, коммиты, изменённые файлы и проверки по параметру `view`.
+`NamespaceLink` и `projectViewPath` сохраняют пространство и проект.
 
-`frontend/src/features/pull-request/queries.ts` владеет списком, карточкой,
+`frontend/src/features/pull-request/queries.ts` владеет запросом списка,
 командами и контекстом ревью PR. У списка и карточки общий префикс кеша
-репозитория. После успешной команды он обновляется. Детали и комментарии
+UUID репозитория. После успешной команды он и контекст ревью обновляются. Детали и комментарии
 используют общий запрос контекста по UUID репозитория и номеру PR.
 Типы запросов и ответов опираются на OpenAPI. Сценарии кеша проверяет
 `frontend/src/features/pull-request/queries.test.tsx`. `frontend/src/app/router.test.tsx` проверяет
-переход к diff, запрос сравнения по SHA и возврат с тем же выбором.
+переход к изменённым файлам, запрос сравнения по SHA и возврат с тем же выбором.
 
 ### Чтение pipeline
 
@@ -794,7 +798,7 @@ Runners (registry + heartbeat), execution attempts/retry history, secrets (AES-2
 
 ## 7. Frontend архитектура
 
-- **pages/** — 20 рабочих экранов + login: dashboard, projects/project-members, repositories/browser/compare/pulls, pipelines/detail, runners, secrets, artifacts, environments, schedules, webhooks, reports, audit-log, users, settings, login.
+- **pages/** — рабочие экраны и login. Просмотр Git и PR сосредоточен в `catalog-repository` и `catalog-pull`, предметные компоненты — в `features/repository-browser` и `features/pull-request`.
 - **shared/** — ui-kit (shadcn), i18n (ru/en), theme (dark/gray/light).
 - **widgets/** — AppShell (responsive sidebar/rail + header + Outlet); контракт геометрии и доступности описан в `docs/UI_SHELL.md`.
 - **api/** — типизированный клиент/wrappers + generated OpenAPI schema `schema.d.ts`.

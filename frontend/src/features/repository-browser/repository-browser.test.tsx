@@ -11,10 +11,14 @@ import {
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "@pdlc/ui/ui";
-import { RepositoryBrowserPage } from "./index";
+import { CatalogRepositoryPage } from "@/pages/catalog-repository";
+const revisionSha = "a".repeat(40);
+const catalogRepository = (id: string, name = "demo") => ({id, public_name: name, kind: "hosted", storage_name: "storage", ready: true, state: "active", availability: null, namespace: null});
 
 const mocks = vi.hoisted(() => ({
   refs: vi.fn(),
+  revision: vi.fn(),
+  commit: vi.fn(),
   commits: vi.fn(),
   tree: vi.fn(),
   blob: vi.fn(),
@@ -36,6 +40,8 @@ vi.mock("react-i18next", () => ({
 }));
 vi.mock("@/api/hooks", () => ({
   useRepositoryRefs: mocks.refs,
+  useRepositoryRevision: mocks.revision,
+  useRepositoryCommit: mocks.commit,
   listRepositoryCommits: (...args: unknown[]) => readMock(mocks.commits, args),
   listRepositoryTree: (...args: unknown[]) => readPageMock(mocks.tree, args, args[3]),
   listRepositoryRefs: (...args: unknown[]) =>
@@ -65,6 +71,7 @@ vi.mock('./releases-query', async () => {
 vi.mock("@/api/client", async (original) => ({
   ...(await original<typeof import("@/api/client")>()),
   apiRetry: () => false,
+  api: vi.fn(async (path: string) => path === "/catalog/repositories/repository-id" ? catalogRepository("repository-id", "immutable-storage-name") : path === "/catalog/repositories/demo-id" ? catalogRepository("demo-id") : {items: [], total: 0}),
 }));
 vi.mock("@pdlc/ui/ui", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@pdlc/ui/ui")>()),
@@ -99,8 +106,11 @@ async function readPageMock(mock: typeof mocks.tree, args: unknown[], params = a
 }
 
 function renderWithQueries(element: React.ReactNode) {
+  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  client.setQueryData(["catalog-repository", undefined, undefined, "demo-id"], catalogRepository("demo-id"));
+  client.setQueryData(["catalog-repository", undefined, undefined, "repository-id"], catalogRepository("repository-id", "immutable-storage-name"));
   return render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       {element}
     </QueryClientProvider>,
   );
@@ -116,15 +126,15 @@ function Location() {
   );
 }
 
-function setup(path = "/repositories/demo") {
+function setup(path = "/catalog/repositories/demo-id") {
   renderWithQueries(
     <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route
-          path="/repositories/:repo"
+          path="/catalog/repositories/:id"
           element={
             <>
-              <RepositoryBrowserPage />
+              <CatalogRepositoryPage />
               <Location />
             </>
           }
@@ -149,6 +159,7 @@ function release() {
 
 beforeEach(() => {
   vi.stubGlobal("innerHeight", 5280);
+  mocks.revision.mockImplementation(() => result({default_branch: "main", commit: {sha: revisionSha, short_sha: revisionSha.slice(0,7), message: "Latest commit", author: "Test", date: "2026-09-19T00:00:00Z"}}));
   mocks.refs.mockReturnValue(
     result(
       {
@@ -195,26 +206,22 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("RepositoryBrowserPage", () => {
+describe("Repository browser", () => {
   it("keeps the catalog tab and stable storage identity when browsing embedded history", async () => {
     vi.stubGlobal("innerHeight", 1680);
     renderWithQueries(
       <MemoryRouter
         initialEntries={[
-          "/catalog/repositories/repository-id?tab=files&view_projects=none",
+          "/catalog/repositories/repository-id?view_projects=none",
         ]}
       >
-        <RepositoryBrowserPage
-          repositoryName="immutable-storage-name"
-          embedded
-        />
-        <Location />
+        <Routes><Route path="/catalog/repositories/:id" element={<><CatalogRepositoryPage /><Location /></>} /></Routes>
       </MemoryRouter>,
     );
     await waitFor(() =>
       expect(mocks.tree).toHaveBeenCalledWith(
         "immutable-storage-name",
-        "HEAD",
+        revisionSha,
         "",
         { limit: 20, offset: 0, search: "" },
         expect.any(AbortSignal),
@@ -223,19 +230,19 @@ describe("RepositoryBrowserPage", () => {
     expect(
       screen.queryByRole("link", { name: "navigation.repositories" }),
     ).not.toBeInTheDocument();
-    fireEvent.mouseDown(
-      screen.getByRole("tab", { name: "repositoryBrowser.commits" }),
+    fireEvent.click(
+      screen.getByRole("link", { name: "Коммиты" }),
       { button: 0, ctrlKey: false },
     );
-    expect(screen.getByTestId("location")).toHaveTextContent("tab=files");
-    expect(screen.getByTestId("location")).toHaveTextContent("git_tab=commits");
+    expect(screen.getByTestId("location")).toHaveTextContent("tab=commits");
+    expect(screen.getByTestId("location")).not.toHaveTextContent("git_tab");
     expect(screen.getByTestId("location")).toHaveTextContent(
       "view_projects=none",
     );
     await waitFor(() =>
       expect(mocks.commits).toHaveBeenCalledWith(
         "immutable-storage-name",
-        "HEAD",
+        revisionSha,
         20,
         0,
         expect.any(AbortSignal),
@@ -269,17 +276,11 @@ describe("RepositoryBrowserPage", () => {
     setup();
 
     expect(
-      screen.getByRole("tab", { name: "repositoryBrowser.code" }),
-    ).toHaveAttribute("data-state", "active");
-    expect(
-      screen.getByRole("link", { name: "navigation.repositories" }),
-    ).toHaveClass("min-h-10");
-    expect(
-      screen.getByRole("link", { name: "repositoryBrowser.compareChanges" }),
-    ).toHaveClass("h-10");
-    expect(
-      screen.getByRole("link", { name: "repositoryBrowser.createPullRequest" }),
-    ).toHaveClass("h-10");
+      screen.getByRole("link", { name: "Код" }),
+    ).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", {name: "Репозитории проекта"})).toBeInTheDocument();
+    expect(screen.getByRole("link", {name: "Сравнение"})).toBeInTheDocument();
+    expect(screen.getByRole("link", {name: "Pull requests"})).toBeInTheDocument();
     const root = screen.getByRole("button", {
       name: "repositoryBrowser.rootDirectory",
     });
@@ -291,7 +292,7 @@ describe("RepositoryBrowserPage", () => {
     await waitFor(() =>
       expect(mocks.tree).toHaveBeenLastCalledWith(
         "demo",
-        "HEAD",
+        revisionSha,
         "src",
         { limit: 20, offset: 0, search: "" },
         expect.any(AbortSignal),
@@ -301,7 +302,8 @@ describe("RepositoryBrowserPage", () => {
     expect(screen.getByTestId("location")).toHaveTextContent(
       "file=src%2Findex.tsx",
     );
-    expect(mocks.blob).toHaveBeenCalledWith("demo", "HEAD", "src/index.tsx");
+    await screen.findByRole("button", { name: "repositoryBrowser.backToTree" }, { timeout: 5000 });
+    expect(mocks.blob).toHaveBeenCalledWith("demo", revisionSha, "src/index.tsx");
     expect(
       screen.getByRole("button", { name: "repositoryBrowser.backToTree" }),
     ).toBeInTheDocument();
@@ -320,12 +322,12 @@ describe("RepositoryBrowserPage", () => {
         total: 41,
       }),
     );
-    setup("/repositories/demo?dir=src&treeOffset=20&treeSearch=release");
+    setup("/catalog/repositories/demo-id?dir=src&treeOffset=20&treeSearch=release");
 
     await waitFor(() =>
       expect(mocks.tree).toHaveBeenLastCalledWith(
         "demo",
-        "HEAD",
+        revisionSha,
         "src",
         { limit: 20, offset: 20, search: "release" },
         expect.any(AbortSignal),
@@ -344,7 +346,7 @@ describe("RepositoryBrowserPage", () => {
     await waitFor(() =>
       expect(mocks.tree).toHaveBeenLastCalledWith(
         "demo",
-        "HEAD",
+        revisionSha,
         "src",
         { limit: 20, offset: 40, search: "release" },
         expect.any(AbortSignal),
@@ -366,7 +368,7 @@ describe("RepositoryBrowserPage", () => {
     await waitFor(() =>
       expect(mocks.tree).toHaveBeenLastCalledWith(
         "demo",
-        "HEAD",
+        revisionSha,
         "src",
         { limit: 20, offset: 0, search: "hotfix" },
         expect.any(AbortSignal),
@@ -376,7 +378,7 @@ describe("RepositoryBrowserPage", () => {
 
   it("keeps repeated directory names distinct and resets only tree state on explicit breadcrumb actions", async () => {
     setup(
-      "/repositories/demo?dir=shared%2Fshared&ref=release&treeOffset=40&treeSearch=needle&source=keep",
+      "/catalog/repositories/demo-id?dir=shared%2Fshared&ref=release&treeOffset=40&treeSearch=needle&source=keep",
     );
     const navigation = screen.getByRole("navigation", {
       name: "repositoryBrowser.code",
@@ -406,7 +408,7 @@ describe("RepositoryBrowserPage", () => {
     await waitFor(() =>
       expect(mocks.tree).toHaveBeenLastCalledWith(
         "demo",
-        "release",
+        revisionSha,
         "shared",
         { limit: 20, offset: 0, search: "" },
         expect.any(AbortSignal),
@@ -420,7 +422,7 @@ describe("RepositoryBrowserPage", () => {
     await waitFor(() =>
       expect(mocks.tree).toHaveBeenLastCalledWith(
         "demo",
-        "release",
+        revisionSha,
         "",
         { limit: 20, offset: 0, search: "" },
         expect.any(AbortSignal),
@@ -431,13 +433,14 @@ describe("RepositoryBrowserPage", () => {
     expect(screen.getByTestId("location")).not.toHaveTextContent("dir=");
   });
 
-  it("opens a deep-linked empty file without a tree request or endless loading state", () => {
-    setup("/repositories/demo?file=src%2Fempty.txt&ref=refs%2Fheads%2Fmain");
+  it("opens a deep-linked empty file without a tree request or endless loading state", async () => {
+    setup("/catalog/repositories/demo-id?file=src%2Fempty.txt&ref=refs%2Fheads%2Fmain");
 
+    await screen.findByText("repositoryBrowser.emptyFile");
     expect(mocks.tree).not.toHaveBeenCalled();
     expect(mocks.blob).toHaveBeenCalledWith(
       "demo",
-      "refs/heads/main",
+      revisionSha,
       "src/empty.txt",
     );
     expect(screen.getByText("repositoryBrowser.emptyFile")).toBeInTheDocument();
@@ -449,7 +452,7 @@ describe("RepositoryBrowserPage", () => {
     expect(screen.getByTestId("location")).not.toHaveTextContent("file=");
   });
 
-  it("keeps code usable when refs fail, and retries a file error in place", () => {
+  it("keeps code usable when refs fail, and retries a file error in place", async () => {
     mocks.refs.mockReturnValue({
       ...result(undefined, mocks.refetchRefs),
       error: new Error("offline"),
@@ -458,8 +461,9 @@ describe("RepositoryBrowserPage", () => {
       ...result(undefined, mocks.refetchBlob),
       error: new Error("missing"),
     });
-    setup("/repositories/demo?file=README.md");
+    setup("/catalog/repositories/demo-id?file=README.md");
 
+    await screen.findByText("repositoryBrowser.fileLoadError");
     expect(screen.getAllByRole("alert")[0]).toHaveTextContent(
       "repositoryBrowser.refsUnavailable",
     );
@@ -470,7 +474,7 @@ describe("RepositoryBrowserPage", () => {
     expect(mocks.refetchBlob).toHaveBeenCalledOnce();
   });
 
-  it("distinguishes binary and truncated file previews", () => {
+  it("distinguishes binary and truncated file previews", async () => {
     mocks.blob.mockReturnValue(
       result({
         path: "image.png",
@@ -481,13 +485,66 @@ describe("RepositoryBrowserPage", () => {
         truncated: false,
       }),
     );
-    setup("/repositories/demo?file=image.png");
+    setup("/catalog/repositories/demo-id?file=image.png");
     expect(
-      screen.getByText("repositoryBrowser.binaryFile"),
+      await screen.findByText("repositoryBrowser.binaryFile"),
     ).toBeInTheDocument();
   });
 
-  it("warns when the displayed text is truncated", () => {
+  it("opens a commit with its exact code link and parent history", () => {
+    const parent = "b".repeat(40);
+    mocks.commit.mockReturnValue(result({
+      metadata: {
+        commit: { sha: revisionSha, short_sha: revisionSha.slice(0, 7), message: "Merge feature", author: "Test", email: "test@example.test", date: "2026-09-19T00:00:00Z" },
+        parents: [parent, "c".repeat(40)],
+        body: "Detailed commit message",
+        body_truncated: false,
+      },
+      diff: { head: revisionSha, merge_base: parent, total: 0, patch: "", patch_truncated: false, additions: 0, deletions: 0, has_text: false },
+    }));
+    setup(`/catalog/repositories/demo-id?tab=commits&commit=${revisionSha}`);
+    expect(screen.getByText("Detailed commit message")).toBeVisible();
+    expect(screen.getByRole("link", { name: "repositoryBrowser.browseCommit" })).toHaveAttribute("href", `/catalog/repositories/demo-id?ref=${revisionSha}`);
+    expect(screen.getByRole("link", { name: "bbbbbbb" })).toHaveAttribute("href", `/catalog/repositories/demo-id?tab=commits&commit=${parent}`);
+    expect(mocks.commit).toHaveBeenCalledWith("demo", revisionSha);
+  });
+
+  it("renders Markdown safely and pins relative links to the resolved commit", async () => {
+    mocks.blob.mockReturnValue(result({
+      path: "docs/README.md",
+      sha: revisionSha,
+      size: 130,
+      content: "# Guide\n\n[Read instructions](../guide.md)\n\n<img src=x onerror=alert(1)>\n\n![Remote image](https://example.com/image.png)",
+      binary: false,
+      truncated: false,
+    }));
+    setup("/catalog/repositories/demo-id?ref=main&file=docs%2FREADME.md");
+    expect(await screen.findByRole("heading", { name: "Guide" }, { timeout: 5000 })).toBeVisible();
+    const link = screen.getByRole("link", { name: "Read instructions" });
+    expect(link.getAttribute("href")).toContain(`ref=${revisionSha}`);
+    expect(link.getAttribute("href")).toContain("file=guide.md");
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Remote image" })).toHaveAttribute("href", "https://example.com/image.png");
+    expect(mocks.blob).toHaveBeenCalledWith("demo", revisionSha, "docs/README.md");
+  });
+
+  it("opens a source line directly and keeps the selected line in the URL", async () => {
+    mocks.blob.mockReturnValue(result({
+      path: "example.txt",
+      sha: revisionSha,
+      size: 20,
+      content: "first\nsecond\nthird",
+      binary: false,
+      truncated: false,
+    }));
+    setup("/catalog/repositories/demo-id?ref=main&file=example.txt&line=2");
+    const second = await screen.findByRole("button", { name: "repositoryBrowser.line 2" });
+    expect(second).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "repositoryBrowser.line 3" }));
+    expect(screen.getByTestId("location")).toHaveTextContent("line=3");
+  });
+
+  it("warns when the displayed text is truncated", async () => {
     mocks.blob.mockReturnValue(
       result({
         path: "large.txt",
@@ -498,10 +555,9 @@ describe("RepositoryBrowserPage", () => {
         truncated: true,
       }),
     );
-    setup("/repositories/demo?file=large.txt");
+    setup("/catalog/repositories/demo-id?file=large.txt");
     expect(
-      screen
-        .getByText("repositoryBrowser.truncatedFile")
+      (await screen.findByText("repositoryBrowser.truncatedFile"))
         .closest('[role="status"]'),
     ).toBeVisible();
     expect(screen.getByText("partial text")).toBeInTheDocument();
@@ -523,12 +579,12 @@ describe("RepositoryBrowserPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
     await waitFor(() => expect(mocks.tree).toHaveBeenCalledTimes(2));
     expect(
-      screen.getByRole("tab", { name: "repositoryBrowser.branches" }),
+      screen.getByRole("link", { name: "Ветки" }),
     ).toBeInTheDocument();
   });
 
   it("shows only branches in the branch tab and opens the selected ref", async () => {
-    setup("/repositories/demo?tab=branches");
+    setup("/catalog/repositories/demo-id?tab=branches");
 
     await waitFor(() =>
       expect(mocks.refs).toHaveBeenLastCalledWith(
@@ -538,22 +594,22 @@ describe("RepositoryBrowserPage", () => {
       ),
     );
     expect(
-      await screen.findByRole("button", { name: "main" }),
+      await screen.findByRole("button", { name: /^main\b/ }),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "v1" }),
     ).not.toBeInTheDocument();
-    fireEvent.click(await screen.findByRole("button", { name: "main" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^main\b/ }));
     expect(screen.getByTestId("location")).toHaveTextContent(
       "ref=refs%2Fheads%2Fmain",
     );
     expect(
-      screen.getByRole("tab", { name: "repositoryBrowser.code" }),
-    ).toHaveAttribute("data-state", "active");
+      screen.getByRole("link", { name: "Код" }),
+    ).toHaveAttribute("aria-current", "page");
     await waitFor(() =>
       expect(mocks.tree).toHaveBeenLastCalledWith(
         "demo",
-        "refs/heads/main",
+        revisionSha,
         "",
         { limit: 20, offset: 0, search: "" },
         expect.any(AbortSignal),
@@ -573,7 +629,7 @@ describe("RepositoryBrowserPage", () => {
         total: 41,
       }),
     );
-    setup("/repositories/demo?tab=branches&refOffset=20&refSearch=release");
+    setup("/catalog/repositories/demo-id?tab=branches&refOffset=20&refSearch=release");
 
     await waitFor(() =>
       expect(mocks.refs).toHaveBeenLastCalledWith(
@@ -637,7 +693,7 @@ describe("RepositoryBrowserPage", () => {
     mocks.tags.mockReturnValue(
       result({ items: [{ name: "v2.0.0", sha: "abc123456", message: "Version 2" }], total: 1 }),
     );
-    setup("/repositories/demo?tab=tags");
+    setup("/catalog/repositories/demo-id?tab=tags");
     await waitFor(() =>
       expect(mocks.tags).toHaveBeenLastCalledWith(
         "demo",
@@ -650,8 +706,8 @@ describe("RepositoryBrowserPage", () => {
       "ref=refs%2Ftags%2Fv2.0.0",
     );
     expect(
-      screen.getByRole("tab", { name: "repositoryBrowser.code" }),
-    ).toHaveAttribute("data-state", "active");
+      screen.getByRole("link", { name: "Код" }),
+    ).toHaveAttribute("aria-current", "page");
   });
 
   it("isolates commits and tags errors from the code tab", async () => {
@@ -666,35 +722,35 @@ describe("RepositoryBrowserPage", () => {
     });
     setup();
 
-    fireEvent.mouseDown(
-      screen.getByRole("tab", { name: "repositoryBrowser.commits" }),
+    fireEvent.click(
+      screen.getByRole("link", { name: "Коммиты" }),
       { button: 0 },
     );
     expect(screen.getByTestId("location")).toHaveTextContent("tab=commits");
     expect(
-      screen.getByRole("tab", { name: "repositoryBrowser.commits" }),
-    ).toHaveAttribute("data-state", "active");
+      screen.getByRole("link", { name: "Коммиты" }),
+    ).toHaveAttribute("aria-current", "page");
     expect(
       await screen.findByText("repositoryBrowser.commitsLoadError"),
     ).toBeInTheDocument();
     await waitFor(() =>
       expect(mocks.commits).toHaveBeenCalledWith(
         "demo",
-        "HEAD",
+        revisionSha,
         20,
         0,
         expect.any(AbortSignal),
       ),
     );
-    fireEvent.mouseDown(
-      screen.getByRole("tab", { name: "repositoryBrowser.tags" }),
+    fireEvent.click(
+      screen.getByRole("link", { name: "Теги" }),
       { button: 0 },
     );
     expect(
       await screen.findByText("repositoryBrowser.tagsLoadError"),
     ).toBeInTheDocument();
-    fireEvent.mouseDown(
-      screen.getByRole("tab", { name: "repositoryBrowser.code" }),
+    fireEvent.click(
+      screen.getByRole("link", { name: "Код" }),
       { button: 0 },
     );
     expect(
@@ -705,12 +761,12 @@ describe("RepositoryBrowserPage", () => {
   it("falls back to the first commit page when the URL offset exceeds the API range", async () => {
     vi.stubGlobal("innerHeight", 1680);
     mocks.commits.mockReturnValue(result({ items: [], total: 0 }, mocks.refetchCommits));
-    setup("/repositories/demo?tab=commits&commitOffset=9007199254740991");
+    setup("/catalog/repositories/demo-id?tab=commits&commitOffset=9007199254740991");
 
     await waitFor(() =>
       expect(mocks.commits).toHaveBeenLastCalledWith(
         "demo",
-        "HEAD",
+        revisionSha,
         20,
         0,
         expect.any(AbortSignal),
@@ -732,7 +788,7 @@ describe("RepositoryBrowserPage", () => {
       (_repo: string, _ref: string, limit: number, offset: number) =>
         result({ items: commits.slice(offset, offset + limit), total: commits.length }, mocks.refetchCommits),
     );
-    setup("/repositories/demo?tab=commits");
+    setup("/catalog/repositories/demo-id?tab=commits");
 
     expect(await screen.findByText("Commit 1")).toBeInTheDocument();
     expect(screen.queryByText("Commit 41")).not.toBeInTheDocument();
@@ -747,7 +803,7 @@ describe("RepositoryBrowserPage", () => {
     await waitFor(() =>
       expect(mocks.commits).toHaveBeenLastCalledWith(
         "demo",
-        "HEAD",
+        revisionSha,
         20,
         20,
         expect.any(AbortSignal),
@@ -765,7 +821,7 @@ describe("RepositoryBrowserPage", () => {
     await waitFor(() =>
       expect(mocks.commits).toHaveBeenLastCalledWith(
         "demo",
-        "HEAD",
+        revisionSha,
         20,
         40,
         expect.any(AbortSignal),
@@ -788,7 +844,7 @@ describe("RepositoryBrowserPage", () => {
       ...result(undefined, mocks.refetchCommits),
       error: new Error("offline"),
     });
-    setup("/repositories/demo?tab=commits&commitOffset=20");
+    setup("/catalog/repositories/demo-id?tab=commits&commitOffset=20");
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "repositoryBrowser.commitsLoadError",
@@ -812,7 +868,7 @@ describe("RepositoryBrowserPage", () => {
       tag_name: "v" + index,
       name: "Release " + index,
     }))));
-    setup("/repositories/demo?tab=releases");
+    setup("/catalog/repositories/demo-id?tab=releases");
     expect(await screen.findByText("Release 0")).toBeInTheDocument();
     const navigation = screen.getByRole("navigation", { name: "releases.pages" });
     fireEvent.click(within(navigation).getByRole("button", { name: "baseUi.page 3" }));
@@ -826,7 +882,7 @@ describe("RepositoryBrowserPage", () => {
     mocks.tags.mockReturnValue(
       result({ items: [{ name: "v1.0.0", sha: "abc123456", message: "" }], total: 1 }),
     );
-    setup("/repositories/demo?tab=releases");
+    setup("/catalog/repositories/demo-id?tab=releases");
     expect(mocks.tags).toHaveBeenLastCalledWith("demo", {
       limit: 50,
       search: "",
@@ -871,7 +927,7 @@ describe("RepositoryBrowserPage", () => {
 
   it("edits existing release metadata without changing its tag", async () => {
     mocks.releases.mockReturnValue(result([release()]));
-    setup("/repositories/demo?tab=releases");
+    setup("/catalog/repositories/demo-id?tab=releases");
     fireEvent.click(
       await screen.findByRole("button", { name: "releases.edit v1.0.0" }),
     );
@@ -898,7 +954,7 @@ describe("RepositoryBrowserPage", () => {
 
   it("keeps delete confirmation open on failure and closes it after success", async () => {
     mocks.releases.mockReturnValue(result([release()]));
-    setup("/repositories/demo?tab=releases");
+    setup("/catalog/repositories/demo-id?tab=releases");
     fireEvent.click(
       await screen.findByRole("button", { name: "releases.deleteAction v1.0.0" }),
     );
@@ -922,7 +978,7 @@ describe("RepositoryBrowserPage", () => {
       isLoading: false,
       error: new Error("offline"),
     });
-    setup("/repositories/demo?tab=releases");
+    setup("/catalog/repositories/demo-id?tab=releases");
     expect(
       screen.getByRole("button", { name: "releases.create" }),
     ).toBeDisabled();

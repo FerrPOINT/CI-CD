@@ -10,12 +10,12 @@ const actor = vi.hoisted(() => ({ subject: "reviewer-one" }));
 vi.mock("@/shared/auth/auth-provider", () => ({ useAuth: () => ({ session: actor }) }));
 vi.mock("@/api/client", async (original) => ({ ...await original<typeof import("@/api/client")>(), api: request, downloadPullPatch: downloadPatch, saveDownloadedArtifact: savePatch }));
 const base = "a".repeat(40), head = "b".repeat(40);
-function show(repositoryId = "repo-id", number = 3) {
+function show(repositoryId = "repo-id", number = 3, section: "comments" | "checks" = "comments") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter basename="/forge" initialEntries={["/forge/"]}>
-        <PullComments repositoryId={repositoryId} number={number} repo="group/repo" />
+        <PullComments repositoryId={repositoryId} number={number} section={section} compareHref={(base, head) => `/catalog/repositories/${repositoryId}?tab=compare&from=${base}&to=${head}&compareView=files`} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -189,7 +189,7 @@ describe("PR comments", () => {
     show();
     expect(await screen.findByText("Предыдущая версия")).toBeVisible();
     expect(screen.getByRole("link", { name: "src/auth.rs:17 · до изменения" }))
-      .toHaveAttribute("href", `/forge/repositories/group%2Frepo/compare?from=${base}&to=${"c".repeat(40)}`);
+      .toHaveAttribute("href", `/forge/catalog/repositories/repo-id?tab=compare&from=${base}&to=${"c".repeat(40)}&compareView=files`);
   });
   it("downloads the complete patch for the pinned source through the protected client", async () => {
     const patch = { blob: new Blob(["full diff"]), filename: "review.patch" };
@@ -216,8 +216,7 @@ describe("PR comments", () => {
       }
       return normal(url, init);
     });
-    show();
-    fireEvent.mouseDown(screen.getByRole("tab", { name: "Проверки" }), { button: 0, ctrlKey: false });
+    show("repo-id", 3, "checks");
     const pagination = await screen.findByRole("navigation", { name: "Страницы проверок" });
     const pageButtons = within(pagination).getAllByRole("button", { name: /^(Page|Страница) \d+$/ });
     expect(pageButtons.length).toBeGreaterThan(1);

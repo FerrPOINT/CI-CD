@@ -10,16 +10,16 @@ import type { PullRequest } from "@/api/types";
 type ConfirmedAction = "merge" | "close";
 
 export function PullRequestActions({
-  repo,
+  repositoryId,
   pullRequest,
   compact = false,
 }: {
-  repo: string;
+  repositoryId: string;
   pullRequest: PullRequest;
   compact?: boolean;
 }) {
   const { t } = useTranslation();
-  const action = usePullRequestAction(repo);
+  const action = usePullRequestAction(repositoryId);
   const [pendingAction, setPendingAction] = useState<ConfirmedAction | null>(
     null,
   );

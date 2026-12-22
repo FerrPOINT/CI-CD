@@ -40,10 +40,13 @@ const platformPipes = await getJson(`/projects/${platform.id}/pipelines`)
 const pipeline = platformPipes.find(p => p.status === 'success') ?? platformPipes[0]
 const pipeDetail = await getJson(`/pipelines/${pipeline.id}`)
 const jobId = pipeDetail.stages.flatMap(s => s.jobs)[0]?.id
-const pullRequests = await getJson('/repos/platform-core/pulls')
+const repository = (await getJson('/catalog/repositories?search=platform-core&limit=100')).items.find(item => item.public_name === 'platform-core')
+if (!repository) throw new Error('Evidence seed is missing platform-core catalog repository')
+const repositoryPath = `/catalog/repositories/${repository.id}`
+const pullRequests = (await getJson(`${repositoryPath}/pulls`)).items
 const pullRequest = pullRequests.find(pr => pr.title === 'Add cache layer for registry lookups') ?? pullRequests[0]
 if (!pullRequest) throw new Error('Evidence seed is missing a platform-core pull request')
-const pullRequestPath = `/repositories/platform-core/pulls/${pullRequest.number}`
+const pullRequestPath = `${repositoryPath}/pulls/${pullRequest.number}`
 
 const shots = [
   { name: '02-dashboard.png', path: '/', desktop: true, wait: 1200 },
@@ -52,9 +55,9 @@ const shots = [
   { name: '05-pipelines.png', path: `/projects/${platform.id}/pipelines`, desktop: true },
   { name: '06-pipeline-detail.png', path: `/pipelines/${pipeline.id}`, desktop: true, wait: 1500 },
   { name: '07-settings.png', path: '/settings', desktop: true },
-  { name: '09-repository-browser.png', path: '/repositories/platform-core', desktop: true, wait: 1200, settle: 500 },
-  { name: '10-compare.png', path: '/repositories/platform-core/compare?from=main&to=feature%2Fcache-layer', desktop: true, wait: 1200 },
-  { name: '11-pull-requests.png', path: '/repositories/platform-core/pulls', desktop: true, wait: 1200 },
+  { name: '09-repository-browser.png', path: repositoryPath, desktop: true, wait: 1200, settle: 500 },
+  { name: '10-compare.png', path: `${repositoryPath}?tab=compare&compareView=files&from=main&to=feature%2Fcache-layer`, desktop: true, wait: 1200 },
+  { name: '11-pull-requests.png', path: `${repositoryPath}?tab=pulls`, desktop: true, wait: 1200 },
   { name: '12-pull-request-detail.png', path: pullRequestPath, desktop: true, wait: 1200 },
   { name: '13-runners.png', path: '/runners', desktop: true },
   { name: '14-secrets.png', path: `/projects/${platform.id}/secrets`, desktop: true },
@@ -66,7 +69,7 @@ const shots = [
   { name: '20-users.png', path: '/users', desktop: true },
   { name: '21-artifacts.png', path: `/jobs/${jobId}/artifacts`, desktop: true, wait: 800 },
   // --- Состояния действий: диалоги, диффы, логи, формы ---
-  { name: '22-pr-diff.png', path: pullRequestPath, desktop: true, wait: 1200, click: 'a[href*="view=diff"]', settle: 1500 },
+  { name: '22-pr-diff.png', path: pullRequestPath, desktop: true, wait: 1200, click: 'a[href*="view=files"]', settle: 1500 },
   { name: '23-project-create.png', path: '/projects', desktop: true, click: 'button:has-text("Создать проект")' },
   {
     name: '24-project-delete-confirm.png',
@@ -82,15 +85,15 @@ const shots = [
   { name: '28-env-create.png', path: `/projects/${platform.id}/environments`, desktop: true, wait: 800, click: 'button:has-text("Создать окружение")' },
   { name: '29-schedule-create.png', path: `/projects/${platform.id}/schedules`, desktop: true, click: 'button:has-text("Создать расписание")' },
   { name: '30-webhook-add.png', path: `/projects/${platform.id}/webhooks`, desktop: true, click: 'button:has-text("Добавить webhook")' },
-  { name: '31-pr-create.png', path: '/repositories/platform-core/pulls', desktop: true, wait: 1000, click: 'button:has-text("Создать pull-запрос")' },
+  { name: '31-pr-create.png', path: `${repositoryPath}?tab=pulls`, desktop: true, wait: 1000, click: 'button:has-text("Создать pull-запрос")' },
   { name: '33-job-logs.png', path: `/pipelines/${pipeline.id}`, desktop: true, wait: 1500, click: 'button:has-text("Логи")', settle: 1200 },
   { name: '34-pipeline-run-form.png', path: `/projects/${platform.id}/pipelines`, desktop: true, wait: 800, click: 'button:has-text("Запустить пайплайн")', settle: 400 },
   // --- Git-server/CI parity: code, tags, releases, JUnit results ---
-  { name: '35-releases-list.png', path: '/repositories/platform-core', desktop: true, wait: 1200, click: 'button:has-text("Релизы")', settle: 500 },
-  { name: '36-repo-code-blob.png', path: '/repositories/platform-core', desktop: true, wait: 1200, click: 'button:has-text("Код")', click2: 'button:has-text(".forge-ci.yml")', settle: 700 },
-  { name: '37-repo-tags.png', path: '/repositories/platform-core', desktop: true, wait: 1200, click: 'button:has-text("Теги")', settle: 500 },
-  { name: '38-releases-create.png', path: '/repositories/platform-core', desktop: true, wait: 1200, click: 'button:has-text("Релизы")', click2: 'button:has-text("Создать релиз")', settle: 500 },
-  { name: '39-repo-code-src.png', path: '/repositories/platform-core', desktop: true, wait: 1200, click: 'button:has-text("Код")', click2: 'button:has-text("src")', settle: 500 },
+  { name: '35-releases-list.png', path: repositoryPath, desktop: true, wait: 1200, click: 'a:has-text("Релизы")', settle: 500 },
+  { name: '36-repo-code-blob.png', path: repositoryPath, desktop: true, wait: 1200, click: 'a:has-text("Код")', click2: 'button:has-text(".forge-ci.yml")', settle: 700 },
+  { name: '37-repo-tags.png', path: repositoryPath, desktop: true, wait: 1200, click: 'a:has-text("Теги")', settle: 500 },
+  { name: '38-releases-create.png', path: repositoryPath, desktop: true, wait: 1200, click: 'a:has-text("Релизы")', click2: 'button:has-text("Создать релиз")', settle: 500 },
+  { name: '39-repo-code-src.png', path: repositoryPath, desktop: true, wait: 1200, click: 'a:has-text("Код")', click2: 'button:has-text("src")', settle: 500 },
 ]
 
 const responsiveShots = [

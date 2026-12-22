@@ -1,33 +1,37 @@
 import { ContentSection } from "@pdlc/ui/ui";
 import { useEffect, useState } from "react";
-import {
-  ResourceStateView,
-  AutocompleteInput,
-  PageHeader,
-  NamespaceLink as Link,
-  Button,
-  Label,
-  Notice,
-  TextLink,
-} from "@pdlc/ui/ui";
-import { useParams, useSearchParams } from "react-router";
+import { AutocompleteInput, Button, Label, Notice } from "@pdlc/ui/ui";
+import { useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
-import { ChevronRight, GitCompareArrows } from "lucide-react";
+import { GitCompareArrows } from "lucide-react";
 import { useRepositoryComparison, useRepositoryRefs } from "@/api/hooks";
-import { RepositoryComparison } from "@/widgets/repository-comparison";
+import { RepositoryComparison } from "./repository-comparison";
+import { CommitHistory } from "./commit-history";
 import { QueryState } from "@/shared/ui/query-state";
+import { parseOffset } from "@/shared/lib/offset-results";
 import { useDebouncedValue } from "@pdlc/ui/lib";
 
-export function ComparePage() {
+export function CompareView({
+  repo,
+  fileHref,
+  commitHref,
+}: {
+  repo: string;
+  fileHref: (revision: string, path: string) => string;
+  commitHref: (sha: string) => string;
+}) {
   const { t } = useTranslation();
-  const { repo } = useParams<{ repo: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const fromParam = searchParams.get("from")?.trim() ?? "";
   const toParam = searchParams.get("to")?.trim() ?? "";
   const [from, setFrom] = useState(fromParam);
   const [to, setTo] = useState(toParam);
-  const deferredFrom = useDebouncedValue(from.trim());
-  const deferredTo = useDebouncedValue(to.trim());
+  const deferredFrom = useDebouncedValue(
+    from.trim().replace(/^refs\/(?:heads|tags)\//, ""),
+  );
+  const deferredTo = useDebouncedValue(
+    to.trim().replace(/^refs\/(?:heads|tags)\//, ""),
+  );
   const sameRef = Boolean(from.trim() && from.trim() === to.trim());
   const canCompare = Boolean(fromParam && toParam && fromParam !== toParam);
   const fromRefs = useRepositoryRefs(repo, { limit: 50, search: deferredFrom });
@@ -44,67 +48,25 @@ export function ComparePage() {
     setTo(toParam);
   }, [fromParam, toParam]);
 
-  if (!repo)
-    return (
-      <ResourceStateView
-        scope="local"
-        state={{
-          kind: "not-found",
-          title: t("repositories.notFound"),
-          headingLevel: 1,
-        }}
-      />
-    );
-
   function applyComparison(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const base = from.trim();
     const head = to.trim();
     if (!base || !head || base === head) return;
-    setSearchParams((current) => {
-      const next = new URLSearchParams(current);
-      next.set("from", base);
-      next.set("to", head);
-      return next;
-    }, { replace: true });
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.set("from", base);
+        next.set("to", head);
+        next.delete("compareOffset");
+        return next;
+      },
+      { replace: true },
+    );
   }
 
   return (
     <div className="space-y-5">
-      <div>
-        <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm text-text-muted">
-          <TextLink asChild>
-            <Link
-              to="/repositories"
-              className="inline-flex min-h-10 items-center"
-            >
-              {t("navigation.repositories")}
-            </Link>
-          </TextLink>
-          <ChevronRight className="h-3 w-3" aria-hidden />
-          <TextLink asChild>
-            <Link
-              to={`/repositories/${encodeURIComponent(repo)}`}
-              className="inline-flex min-h-10 items-center break-all"
-            >
-              {repo}
-            </Link>
-          </TextLink>
-          <ChevronRight className="h-3 w-3" aria-hidden />
-          <span>{t("repositoryBrowser.compare")}</span>
-        </div>
-        <div className="mt-2">
-          <PageHeader
-            title={t("compare.title")}
-            leading={
-              <>
-                <GitCompareArrows className="h-6 w-6 text-accent" aria-hidden />
-              </>
-            }
-          />
-        </div>
-      </div>
-
       <ContentSection asChild dividers="both">
         <form
           aria-label={t("compare.title")}
@@ -117,7 +79,12 @@ export function ComparePage() {
               id="compare-from"
               required
               options={
-                fromRefs.data?.items.map((ref) => ({ value: ref.name, label: ref.name })) ?? []
+                fromRefs.data?.items
+                  .filter((ref) => ref.kind === "branch" || ref.kind === "tag")
+                  .map((ref) => ({
+                    value: `refs/${ref.kind === "branch" ? "heads" : "tags"}/${ref.name}`,
+                    label: ref.name,
+                  })) ?? []
               }
               className="font-mono"
               value={from}
@@ -134,7 +101,12 @@ export function ComparePage() {
               id="compare-to"
               required
               options={
-                toRefs.data?.items.map((ref) => ({ value: ref.name, label: ref.name })) ?? []
+                toRefs.data?.items
+                  .filter((ref) => ref.kind === "branch" || ref.kind === "tag")
+                  .map((ref) => ({
+                    value: `refs/${ref.kind === "branch" ? "heads" : "tags"}/${ref.name}`,
+                    label: ref.name,
+                  })) ?? []
               }
               className="font-mono"
               value={to}
@@ -215,7 +187,85 @@ export function ComparePage() {
           error={error}
           onRetry={() => refetch()}
         >
-          {(result) => <RepositoryComparison repository={repo} comparison={result} />}
+          {(result) => (
+            <>
+              <div className="space-y-2">
+                <div
+                  className="flex gap-2"
+                  role="group"
+                  aria-label={t("compare.title")}
+                >
+                  <Button
+                    size="sm"
+                    variant={
+                      searchParams.get("compareView") !== "files"
+                        ? "default"
+                        : "outline"
+                    }
+                    onClick={() =>
+                      setSearchParams((current) => {
+                        const next = new URLSearchParams(current);
+                        next.delete("compareView");
+                        return next;
+                      })
+                    }
+                  >
+                    {t("repositoryBrowser.commits")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={
+                      searchParams.get("compareView") === "files"
+                        ? "default"
+                        : "outline"
+                    }
+                    onClick={() =>
+                      setSearchParams((current) => {
+                        const next = new URLSearchParams(current);
+                        next.set("compareView", "files");
+                        return next;
+                      })
+                    }
+                  >
+                    {t("compare.filesChanged")} ({result.total})
+                  </Button>
+                </div>
+                {searchParams.get("compareView") === "files" ? (
+                  <RepositoryComparison
+                    repository={repo}
+                    comparison={result}
+                    fileHref={fileHref}
+                  />
+                ) : (
+                  <>
+                    <p className="break-all text-sm text-text-muted">
+                      {t("compare.mergeBase")}: {result.merge_base} · SHA:{" "}
+                      {result.head}
+                    </p>
+                    <CommitHistory
+                      repo={repo}
+                      revision={result.head}
+                      base={result.merge_base}
+                      commitHref={commitHref}
+                      page={parseOffset(searchParams.get("compareOffset"))}
+                      onPageChange={(offset, replace) =>
+                        setSearchParams(
+                          (current) => {
+                            const next = new URLSearchParams(current);
+                            if (offset)
+                              next.set("compareOffset", String(offset));
+                            else next.delete("compareOffset");
+                            return next;
+                          },
+                          { replace },
+                        )
+                      }
+                    />
+                  </>
+                )}
+              </div>
+            </>
+          )}
         </QueryState>
       )}
     </div>
