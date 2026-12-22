@@ -303,6 +303,31 @@ async fn verify_repository_reads(
         .await;
         assert!(!commits["items"].as_array().unwrap().is_empty());
         assert!(commits["total"].as_u64().unwrap() > 0);
+        let head = commits["items"][0]["sha"].as_str().unwrap();
+        let revision = repository_read(
+            http,
+            origin,
+            &format!("{prefix}/revision?ref=task/current"),
+            200,
+        )
+        .await;
+        assert_eq!(revision["commit"]["sha"], head);
+        let commit = repository_read(
+            http,
+            origin,
+            &format!("{prefix}/commits/{head}"),
+            200,
+        )
+        .await;
+        assert_eq!(commit["metadata"]["commit"]["sha"], head);
+        let range = repository_read(
+            http,
+            origin,
+            &format!("{prefix}/compare/commits?base={head}&head={head}"),
+            200,
+        )
+        .await;
+        assert_eq!(range["total"], 0);
         repository_read(
             http,
             origin,
@@ -359,6 +384,9 @@ async fn verify_repository_reads(
             "blob?ref=task/current&path=data",
             "tags",
             "commits",
+            "revision?ref=task/current",
+            "commits/0000000000000000000000000000000000000000",
+            "compare/commits?base=0000000000000000000000000000000000000000&head=0000000000000000000000000000000000000000",
             "compare?from=task/current&to=task/current",
             "pulls",
             "pulls/page?limit=1",

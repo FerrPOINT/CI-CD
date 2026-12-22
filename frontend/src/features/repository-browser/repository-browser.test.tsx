@@ -452,6 +452,17 @@ describe("Repository browser", () => {
     expect(screen.getByTestId("location")).not.toHaveTextContent("file=");
   });
 
+  it("shows the access denial and does not request repository contents", async () => {
+    mocks.revision.mockReturnValue({
+      ...result(undefined),
+      error: new ApiError({ kind: "api", status: 403, message: "Forbidden" }),
+    });
+    setup();
+    expect(await screen.findByRole("heading", { name: "errors.forbidden.title" })).toBeVisible();
+    expect(mocks.tree).not.toHaveBeenCalled();
+    expect(mocks.blob).not.toHaveBeenCalled();
+  });
+
   it("keeps code usable when refs fail, and retries a file error in place", async () => {
     mocks.refs.mockReturnValue({
       ...result(undefined, mocks.refetchRefs),
