@@ -25,8 +25,8 @@ use crate::repository_catalog::{HostedRepository, catalog_write_lease, resolve_h
 mod body;
 mod deadline;
 pub(crate) use deadline::{DeadlineError, GitDeadline};
-mod receive_hooks;
 pub(crate) mod proposals;
+mod receive_hooks;
 
 pub(crate) async fn notify_repository_change(pool: &PgPool, repository: Uuid) {
     if cicd_infra::repository_sync::mark_repository_dirty(pool, repository)
@@ -193,6 +193,325 @@ pub(crate) async fn ensure_owned_bare_repository(
         tokio::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755))
             .await
             .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
+    }
+    Ok(())
+}
+
+/// Copy the complete branch and tag history into an unpublished catalog-owned
+/// repository. The caller holds both repository identities and their owner clock.
+pub(crate) async fn import_owned_repository_history(
+    config: &GitConfig,
+    source: &str,
+    destination: &str,
+    git_ref: &str,
+    commit: &str,
+    clock: GitDeadline,
+) -> Result<(), ApiError> {
+    let source = repo_path(
+        &config.root,
+        &validate_repo_name(source).map_err(ApiError::bad_request)?,
+    );
+    let destination = repo_path(
+        &config.root,
+        &validate_repo_name(destination).map_err(ApiError::bad_request)?,
+    );
+    if source == destination
+        || !git_ref.starts_with("refs/heads/")
+        || !cicd_domain::image_build::valid_commit(commit)
+    {
+        return Err(ApiError::bad_request("invalid_hosted_import_source"));
+    }
+    let mut check = Command::new("git");
+    check.args(["check-ref-format", git_ref]);
+    if !deadline::output(&mut check, Bytes::new(), Some(clock))
+        .await?
+        .status
+        .success()
+    {
+        return Err(ApiError::bad_request("invalid_hosted_import_ref"));
+    }
+    let source_refs = import_refs(&source, clock).await?;
+    let expected = format!("{git_ref} {commit}");
+    if !source_refs.lines().any(|entry| entry == expected) {
+        return Err(ApiError::conflict("hosted_import_source_changed"));
+    }
+    let source = tokio::fs::canonicalize(source)
+        .await
+        .map_err(|error| ApiError::internal(sqlx::Error::Io(error)))?;
+    let mut fetch = Command::new("git");
+    fetch
+        .arg("--git-dir")
+        .arg(&destination)
+        .args([
+            "-c",
+            "protocol.file.allow=always",
+            "fetch",
+            "--atomic",
+            "--prune",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+        ])
+        .arg(&source)
+        .args(["+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"]);
+    if !deadline::output(&mut fetch, Bytes::new(), Some(clock))
+        .await?
+        .status
+        .success()
+    {
+        return Err(ApiError::service_unavailable(
+            "hosted_import_fetch_unconfirmed",
+        ));
+    }
+    let mut head = Command::new("git");
+    head.arg("--git-dir")
+        .arg(&destination)
+        .args(["symbolic-ref", "HEAD", git_ref]);
+    if !deadline::output(&mut head, Bytes::new(), Some(clock))
+        .await?
+        .status
+        .success()
+    {
+        return Err(ApiError::conflict("hosted_import_head_unconfirmed"));
+    }
+    if import_refs(&destination, clock).await? != source_refs
+        || import_refs(&source, clock).await? != source_refs
+    {
+        return Err(ApiError::conflict("hosted_import_ref_readback_differs"));
+    }
+    clock.require()?;
+    Ok(())
+}
+
+async fn import_refs(path: &Path, clock: GitDeadline) -> Result<String, ApiError> {
+    let mut command = Command::new("git");
+    command.arg("--git-dir").arg(path).args([
+        "for-each-ref",
+        "--sort=refname",
+        "--format=%(refname) %(objectname)",
+        "refs/heads",
+        "refs/tags",
+    ]);
+    let output = deadline::output(&mut command, Bytes::new(), Some(clock)).await?;
+    if !output.status.success() {
+        return Err(ApiError::conflict("hosted_import_refs_unavailable"));
+    }
+    String::from_utf8(output.stdout).map_err(|_| ApiError::conflict("hosted_import_refs_invalid"))
+}
+
+pub(crate) async fn verify_owned_reference(
+    config: &GitConfig,
+    storage: &str,
+    git_ref: &str,
+    commit: &str,
+    clock: GitDeadline,
+) -> Result<(), ApiError> {
+    let path = repo_path(
+        &config.root,
+        &validate_repo_name(storage).map_err(ApiError::bad_request)?,
+    );
+    if !import_refs(&path, clock)
+        .await?
+        .lines()
+        .any(|entry| entry == format!("{git_ref} {commit}"))
+    {
+        return Err(ApiError::conflict("approved_repository_source_changed"));
+    }
+    clock.require()?;
+    Ok(())
+}
+
+/// The catalog keeps this repository unpublished until its original document
+/// commit is confirmed. Deterministic objects make interrupted creation replayable.
+pub(crate) async fn initialize_project_document(
+    config: &GitConfig,
+    storage: &str,
+    id: Uuid,
+    input: &crate::repository_catalog::InitialProjectDocument,
+    clock: GitDeadline,
+) -> Result<(), ApiError> {
+    let path = repo_path(
+        &config.root,
+        &validate_repo_name(storage).map_err(ApiError::bad_request)?,
+    );
+    let blob = initial_git(
+        &path,
+        &["hash-object", "-w", "--stdin"],
+        Bytes::copy_from_slice(input.markdown.as_bytes()),
+        clock,
+    )
+    .await?;
+    let tree = initial_git(
+        &path,
+        &["mktree"],
+        Bytes::from(format!("100644 blob {blob}\tREADME.md\n")),
+        clock,
+    )
+    .await?;
+    let author = format!(
+        "PDLC Project Creation <project-creation@pdlc.invalid> {} +0000",
+        input.approved_unix_seconds
+    );
+    let object =
+        format!("tree {tree}\nauthor {author}\ncommitter {author}\n\nInitialize project {id}\n");
+    let commit = initial_git(
+        &path,
+        &["hash-object", "-t", "commit", "-w", "--stdin"],
+        Bytes::from(object),
+        clock,
+    )
+    .await?;
+    let reference = format!("refs/heads/main {commit}\n");
+    let existing = import_refs(&path, clock).await?;
+    if existing.is_empty() {
+        initial_git(
+            &path,
+            &[
+                "update-ref",
+                "refs/heads/main",
+                &commit,
+                "0000000000000000000000000000000000000000",
+            ],
+            Bytes::new(),
+            clock,
+        )
+        .await?;
+    } else if existing != reference {
+        return Err(ApiError::conflict(
+            "initial_project_document_source_changed",
+        ));
+    }
+    if import_refs(&path, clock).await? != reference
+        || initial_git(&path, &["rev-parse", "HEAD:README.md"], Bytes::new(), clock).await? != blob
+    {
+        return Err(ApiError::conflict(
+            "initial_project_document_readback_differs",
+        ));
+    }
+    clock.require()?;
+    Ok(())
+}
+
+async fn initial_git(
+    path: &Path,
+    args: &[&str],
+    input: Bytes,
+    clock: GitDeadline,
+) -> Result<String, ApiError> {
+    let mut command = Command::new("git");
+    command.arg("--git-dir").arg(path).args(args);
+    let output = deadline::output(&mut command, input, Some(clock)).await?;
+    if !output.status.success() {
+        return Err(ApiError::conflict(
+            "initial_project_document_git_unconfirmed",
+        ));
+    }
+    String::from_utf8(output.stdout)
+        .map(|value| value.trim_end().to_owned())
+        .map_err(|_| ApiError::conflict("initial_project_document_git_invalid"))
+}
+
+/// A pending imported repository is still private to the catalog owner. The
+/// original source remains untouched, and the initial document is one child
+/// commit of the approved source head in the new repository.
+pub(crate) async fn append_imported_project_document(
+    config: &GitConfig,
+    storage: &str,
+    id: Uuid,
+    input: &crate::repository_catalog::InitialProjectDocument,
+    reference: &str,
+    parent: &str,
+    clock: GitDeadline,
+) -> Result<(), ApiError> {
+    let path = repo_path(
+        &config.root,
+        &validate_repo_name(storage).map_err(ApiError::bad_request)?,
+    );
+    let filename = "docs/pdlc-project.md";
+    let collision = initial_git(
+        &path,
+        &["ls-tree", parent, "--", filename],
+        Bytes::new(),
+        clock,
+    )
+    .await?;
+    if !collision.is_empty() {
+        return Err(ApiError::conflict(
+            "approved_project_document_path_already_exists",
+        ));
+    }
+    verify_owned_reference(config, storage, reference, parent, clock).await?;
+    let directory =
+        tempfile::tempdir_in(&path).map_err(|error| ApiError::internal(sqlx::Error::Io(error)))?;
+    let index = directory.path().join("index");
+    let run = |args: &[&str]| {
+        let mut command = Command::new("git");
+        command
+            .arg("--git-dir")
+            .arg(&path)
+            .env("GIT_INDEX_FILE", &index)
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .args(args);
+        command
+    };
+    let output =
+        deadline::output(&mut run(&["read-tree", parent]), Bytes::new(), Some(clock)).await?;
+    if !output.status.success() {
+        return Err(ApiError::conflict("imported_project_tree_missing"));
+    }
+    let blob = initial_git(
+        &path,
+        &["hash-object", "-w", "--stdin"],
+        Bytes::copy_from_slice(input.markdown.as_bytes()),
+        clock,
+    )
+    .await?;
+    let cacheinfo = format!("100644,{blob},{filename}");
+    if !deadline::output(
+        &mut run(&["update-index", "--add", "--cacheinfo", &cacheinfo]),
+        Bytes::new(),
+        Some(clock),
+    )
+    .await?
+    .status
+    .success()
+    {
+        return Err(ApiError::conflict(
+            "imported_project_document_path_conflict",
+        ));
+    }
+    let tree = deadline::output(&mut run(&["write-tree"]), Bytes::new(), Some(clock)).await?;
+    if !tree.status.success() {
+        return Err(ApiError::conflict("imported_project_tree_unconfirmed"));
+    }
+    let tree = String::from_utf8_lossy(&tree.stdout).trim().to_owned();
+    let author = format!(
+        "PDLC Project Creation <project-creation@pdlc.invalid> {} +0000",
+        input.approved_unix_seconds
+    );
+    let object = format!(
+        "tree {tree}\nparent {parent}\nauthor {author}\ncommitter {author}\n\nDocument imported project {id}\n"
+    );
+    let commit = initial_git(
+        &path,
+        &["hash-object", "-t", "commit", "-w", "--stdin"],
+        Bytes::from(object),
+        clock,
+    )
+    .await?;
+    initial_git(
+        &path,
+        &["update-ref", reference, &commit, parent],
+        Bytes::new(),
+        clock,
+    )
+    .await?;
+    verify_owned_reference(config, storage, reference, &commit, clock).await?;
+    let spec = format!("{commit}:{filename}");
+    if initial_git(&path, &["rev-parse", &spec], Bytes::new(), clock).await? != blob {
+        return Err(ApiError::conflict(
+            "imported_project_document_readback_differs",
+        ));
     }
     Ok(())
 }
@@ -585,7 +904,14 @@ async fn admit_git_request(
     repo: &str,
     headers: &HeaderMap,
     operation: GitOperation,
-) -> Result<(HostedRepository, GitAccess, Option<crate::development_workspaces::machine_git::Authorization>), ApiError> {
+) -> Result<
+    (
+        HostedRepository,
+        GitAccess,
+        Option<crate::development_workspaces::machine_git::Authorization>,
+    ),
+    ApiError,
+> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     if headers.contains_key("x-runner-lease-id") {
         if operation != GitOperation::Read {
@@ -594,13 +920,24 @@ async fn admit_git_request(
         let repository = resolve_hosted(pool, repo).await?;
         let deadline =
             crate::runner_protocol::git_checkout_authority(pool, headers, repository.id).await?;
-        return Ok((repository, GitAccess { deadline, ..GitAccess::default() }, None));
+        return Ok((
+            repository,
+            GitAccess {
+                deadline,
+                ..GitAccess::default()
+            },
+            None,
+        ));
     }
     let admission_active = crate::space_admission::active(pool).await?;
     let application_active = crate::central_auth::application_policy_required()?;
     let task = crate::development_workspaces::machine_git::admit(
-        state, repo, headers, operation == GitOperation::Write,
-    ).await?;
+        state,
+        repo,
+        headers,
+        operation == GitOperation::Write,
+    )
+    .await?;
     if let Some((repository, task)) = task {
         let access = GitAccess {
             deadline: Some(task.deadline),
@@ -1129,7 +1466,8 @@ async fn process_git_push(
         Some(&idempotency_key),
         Some(ref_name),
     )
-    .await.map_err(ApiError::internal)?;
+    .await
+    .map_err(ApiError::internal)?;
     match project_id {
         Some(project_id) => {
             let outcome = crate::execution::pipeline_trigger::create_pipeline_at_commit(
@@ -1287,6 +1625,124 @@ async fn notify_human_push(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn project_creation_import_preserves_refs_and_replays_original_document() {
+        use crate::repository_catalog::InitialProjectDocument;
+        let directory = tempfile::tempdir().unwrap();
+        let config = GitConfig {
+            root: directory.path().into(),
+            internal_token: None,
+        };
+        let source = repo_path(&config.root, "source");
+        let destination = repo_path(&config.root, "destination");
+        init_bare_repository(&source).await.unwrap();
+        init_bare_repository(&destination).await.unwrap();
+        let clock =
+            GitDeadline::native(std::time::Instant::now() + std::time::Duration::from_secs(60))
+                .unwrap();
+        let original = InitialProjectDocument {
+            markdown: "# Existing product\n".into(),
+            approved_unix_seconds: 1797909000,
+        };
+        let source_id = Uuid::new_v4();
+        initialize_project_document(&config, "source", source_id, &original, clock)
+            .await
+            .unwrap();
+        let commit = initial_git(&source, &["rev-parse", "HEAD"], Bytes::new(), clock)
+            .await
+            .unwrap();
+        for reference in ["refs/heads/feature", "refs/tags/v1"] {
+            initial_git(
+                &source,
+                &["update-ref", reference, &commit],
+                Bytes::new(),
+                clock,
+            )
+            .await
+            .unwrap();
+        }
+        let refs = import_refs(&source, clock).await.unwrap();
+        let approved = InitialProjectDocument {
+            markdown: "# Accepted project baseline\n".into(),
+            approved_unix_seconds: 1797909001,
+        };
+        let id = Uuid::new_v4();
+        let mut published = None;
+        for _ in 0..2 {
+            import_owned_repository_history(
+                &config,
+                "source",
+                "destination",
+                "refs/heads/main",
+                &commit,
+                clock,
+            )
+            .await
+            .unwrap();
+            assert_eq!(import_refs(&destination, clock).await.unwrap(), refs);
+            append_imported_project_document(
+                &config,
+                "destination",
+                id,
+                &approved,
+                "refs/heads/main",
+                &commit,
+                clock,
+            )
+            .await
+            .unwrap();
+            let head = initial_git(&destination, &["rev-parse", "HEAD"], Bytes::new(), clock)
+                .await
+                .unwrap();
+            assert_ne!(head, commit);
+            if let Some(prior) = &published {
+                assert_eq!(prior, &head);
+            }
+            published = Some(head);
+            assert_eq!(
+                initial_git(&destination, &["rev-parse", "HEAD^"], Bytes::new(), clock)
+                    .await
+                    .unwrap(),
+                commit
+            );
+            assert_eq!(
+                initial_git(
+                    &destination,
+                    &["show", "HEAD:README.md"],
+                    Bytes::new(),
+                    clock
+                )
+                .await
+                .unwrap(),
+                original.markdown.trim_end()
+            );
+            assert_eq!(
+                initial_git(
+                    &destination,
+                    &["show", "HEAD:docs/pdlc-project.md"],
+                    Bytes::new(),
+                    clock
+                )
+                .await
+                .unwrap(),
+                approved.markdown.trim_end()
+            );
+            assert_eq!(import_refs(&source, clock).await.unwrap(), refs);
+        }
+        assert!(
+            import_owned_repository_history(
+                &config,
+                "source",
+                "destination",
+                "refs/heads/main",
+                &"a".repeat(40),
+                clock
+            )
+            .await
+            .is_err()
+        );
+    }
 
     #[tokio::test]
     async fn git_rpc_spools_native_output_and_streams_exact_bytes() {

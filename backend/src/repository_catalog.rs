@@ -38,6 +38,26 @@ pub struct CreateRepository {
     pub external_url: Option<String>,
     #[serde(default)]
     pub provider_refs: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_source: Option<HostedImportSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_document: Option<InitialProjectDocument>,
+}
+
+#[derive(Clone, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InitialProjectDocument {
+    pub markdown: String,
+    pub approved_unix_seconds: i64,
+}
+
+#[derive(Clone, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HostedImportSource {
+    pub repository: pdlc_shared::resource_context::RepositoryRef,
+    pub source_space: SpaceRef,
+    pub git_ref: String,
+    pub commit: String,
 }
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CatalogRepository {
@@ -108,45 +128,83 @@ async fn read_page(
     let (registries, spaces) = crate::space_admission::space_ref_columns(view.spaces.as_deref());
     let space_filter = cicd_infra::project_access::candidate_space_predicate("c", 5);
     let probe_sql = format!("SELECT r.id {filters} AND {space_filter} LIMIT $7");
-    let probe = || sqlx::query_scalar(&probe_sql)
-        .bind(page.group_id).bind(search).bind(managed).bind(sync_available)
-        .bind(registries.as_deref()).bind(spaces.as_deref())
-        .bind(crate::space_admission::REPOSITORY_CANDIDATE_PROBE);
-    let repository_ids = if view.projects.as_ref().is_some_and(|projects| !projects.is_empty())
+    let probe = || {
+        sqlx::query_scalar(&probe_sql)
+            .bind(page.group_id)
+            .bind(search)
+            .bind(managed)
+            .bind(sync_available)
+            .bind(registries.as_deref())
+            .bind(spaces.as_deref())
+            .bind(crate::space_admission::REPOSITORY_CANDIDATE_PROBE)
+    };
+    let repository_ids = if view
+        .projects
+        .as_ref()
+        .is_some_and(|projects| !projects.is_empty())
         && (page.group_id.is_some() || !search.is_empty() || managed || sync_available)
     {
-        let ids = probe().fetch_all(pool).await.map_err(catalog_database_error)?;
+        let ids = probe()
+            .fetch_all(pool)
+            .await
+            .map_err(catalog_database_error)?;
         crate::space_admission::bounded_repository_candidates(ids)
-    } else { None };
+    } else {
+        None
+    };
     let admission = if scoped {
         let identity = identity.as_ref().ok_or_else(ApiError::forbidden)?;
-        Some(crate::space_admission::view_catalog(pool, identity, view, repository_ids.clone()).await?)
+        Some(
+            crate::space_admission::view_catalog(pool, identity, view, repository_ids.clone())
+                .await?,
+        )
     } else {
         unfiltered
     };
     if let Some(group) = exact_group {
         if let Some(scope) = &admission {
             if !scope.groups.contains(&group) {
-                return admission.unwrap().response(Json(CatalogPage { items: Vec::new(), total: 0 }).into_response());
+                return admission.unwrap().response(
+                    Json(CatalogPage {
+                        items: Vec::new(),
+                        total: 0,
+                    })
+                    .into_response(),
+                );
             }
         }
     }
-    let mut tx = cicd_infra::read_snapshot(pool).await.map_err(ApiError::internal)?;
+    let mut tx = cicd_infra::read_snapshot(pool)
+        .await
+        .map_err(ApiError::internal)?;
     if let Some(expected) = repository_ids.as_deref() {
         crate::space_admission::check_repository_candidates(
-            expected, &probe().fetch_all(&mut *tx).await.map_err(catalog_database_error)?,
+            expected,
+            &probe()
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(catalog_database_error)?,
         )?;
     }
     let groups = admission.as_ref().map(|scope| scope.groups.as_slice());
-    let (view_groups, view_repositories) = admission.as_ref().map_or((None, None), |scope| scope.view_bindings());
+    let (view_groups, view_repositories) = admission
+        .as_ref()
+        .map_or((None, None), |scope| scope.view_bindings());
     let scope = format!(
         "{filters} AND ($5::uuid[] IS NULL OR r.group_id=ANY($5)) AND {}",
         cicd_infra::project_access::view_repository_predicate(6, 7),
     );
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {scope}"))
-        .bind(page.group_id).bind(search).bind(managed).bind(sync_available).bind(groups)
-        .bind(view_groups).bind(view_repositories)
-        .fetch_one(&mut *tx).await.map_err(catalog_database_error)?;
+        .bind(page.group_id)
+        .bind(search)
+        .bind(managed)
+        .bind(sync_available)
+        .bind(groups)
+        .bind(view_groups)
+        .bind(view_repositories)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(catalog_database_error)?;
     let rows: Vec<serde_json::Value> = sqlx::query_scalar(&format!(
         "SELECT jsonb_build_object('id',r.id,'group_id',r.group_id,'slug',r.slug,'kind',r.kind,'ready',r.ready,'external_url',r.external_url,'provider_refs',r.provider_refs,'public_name',COALESCE(g.slug||'/'||r.slug,r.slug),'storage_name',r.storage_name,'visibility',s.visibility,'namespace',CASE WHEN c.space_id IS NOT NULL THEN jsonb_build_object('registry_instance_id',c.registry_instance_id,'namespace_id',c.space_id) ELSE NULL END,'state',c.state) {scope}
          ORDER BY g.slug NULLS LAST,r.slug,r.id LIMIT $8 OFFSET $9"
@@ -181,6 +239,16 @@ pub struct AttachRepository {
     pub operation_id: Uuid,
     pub group_id: Uuid,
     pub slug: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_source: Option<AttachSource>,
+}
+
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AttachSource {
+    pub git_ref: String,
+    pub commit: String,
+    pub visibility: String,
 }
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct AttachReadback {
@@ -271,17 +339,24 @@ pub async fn verified_repositories(
     if owner.get::<String, _>("state") != "active" {
         return Err(ApiError::forbidden());
     }
-    let repositories = rows.into_iter().filter_map(|row| {
-        row.get::<Option<Uuid>, _>("id").map(|repository_id| SpaceRepositoryItem {
-            forge_instance_id,
-            repository_id,
-            public_name: row.get("public_name"),
-            kind: row.get("kind"),
+    let repositories = rows
+        .into_iter()
+        .filter_map(|row| {
+            row.get::<Option<Uuid>, _>("id")
+                .map(|repository_id| SpaceRepositoryItem {
+                    forge_instance_id,
+                    repository_id,
+                    public_name: row.get("public_name"),
+                    kind: row.get("kind"),
+                })
         })
-    }).collect();
+        .collect();
 
     Ok(Json(SpaceRepositoryPage {
-        space: SpaceRef { registry_instance_id, space_id },
+        space: SpaceRef {
+            registry_instance_id,
+            space_id,
+        },
         repositories,
     }))
 }
@@ -305,7 +380,9 @@ pub async fn verified_repository(
     .map_err(catalog_database_error)?
     .ok_or_else(ApiError::not_found)?;
     let namespace = crate::namespace::confirm_space_owner(
-        row.get("registry_instance_id"), row.get("space_id"), row.get("participant_instance_id"),
+        row.get("registry_instance_id"),
+        row.get("space_id"),
+        row.get("participant_instance_id"),
     )?;
     if row.get::<String, _>("state") != "active"
         || namespace.registry_instance_id != query.registry_instance_id
@@ -314,8 +391,11 @@ pub async fn verified_repository(
         return Err(ApiError::forbidden());
     }
     Ok(Json(VerifiedRepository {
-        namespace, forge_instance_id: crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?,
-        repository_id: id, public_name: row.get("public_name"), kind: row.get("kind"),
+        namespace,
+        forge_instance_id: crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")?,
+        repository_id: id,
+        public_name: row.get("public_name"),
+        kind: row.get("kind"),
     }))
 }
 
@@ -372,9 +452,16 @@ pub(crate) async fn resolve_hosted(pool: &PgPool, raw: &str) -> Result<HostedRep
     decode_hosted(row)
 }
 
-pub(crate) async fn resolve_hosted_id(pool: &PgPool, id: Uuid) -> Result<HostedRepository, ApiError> {
+pub(crate) async fn resolve_hosted_id(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<HostedRepository, ApiError> {
     let row = sqlx::query("SELECT id,storage_name,kind,ready FROM repository_catalog WHERE id=$1")
-        .bind(id).fetch_optional(pool).await.map_err(catalog_database_error)?.ok_or_else(ApiError::not_found)?;
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(catalog_database_error)?
+        .ok_or_else(ApiError::not_found)?;
     decode_hosted(row)
 }
 
@@ -562,12 +649,11 @@ pub(crate) async fn require_storage_writable(
     storage: &str,
 ) -> Result<(), RepositoryAccessError> {
     let mut connection = pool.acquire().await?;
-    let group =
-        sqlx::query_scalar("SELECT group_id FROM repository_catalog WHERE storage_name=$1")
-            .bind(storage)
-            .fetch_optional(&mut *connection)
-            .await?
-            .flatten();
+    let group = sqlx::query_scalar("SELECT group_id FROM repository_catalog WHERE storage_name=$1")
+        .bind(storage)
+        .fetch_optional(&mut *connection)
+        .await?
+        .flatten();
     require_namespace_writable(&mut connection, group).await
 }
 
@@ -692,6 +778,7 @@ pub async fn attach(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
     axum::Extension(actor): axum::Extension<cicd_app::auth::AccessClaims>,
+    identity: Option<axum::Extension<crate::request_identity::VerifiedRequestIdentity>>,
     Json(input): Json<AttachRepository>,
 ) -> Result<Json<AttachReadback>, ApiError> {
     if id.is_nil()
@@ -744,7 +831,7 @@ pub async fn attach(
         return Err(ApiError::conflict("namespace_resource_read_only"));
     }
     let repo = sqlx::query(
-        "SELECT group_id,kind,storage_name,ready FROM repository_catalog WHERE id=$1 FOR UPDATE",
+        "SELECT r.group_id,r.kind,r.storage_name,r.ready,s.visibility FROM repository_catalog r JOIN repositories s ON s.id=r.id WHERE r.id=$1 FOR UPDATE OF r,s",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
@@ -768,6 +855,58 @@ pub async fn attach(
         {
             return Err(ApiError::conflict("historical_repository_storage_missing"));
         }
+    }
+    if let Some(expected) = &input.expected_source {
+        let identity = identity
+            .as_ref()
+            .map(|value| &value.0)
+            .ok_or_else(ApiError::forbidden)?;
+        if !identity
+            .central
+            .as_ref()
+            .is_some_and(|actor| actor.is_human())
+            || actor.role != "admin"
+            || repo.get::<String, _>("kind") != "hosted"
+            || repo.get::<String, _>("visibility") != expected.visibility
+            || !crate::registered_source::full_branch(&expected.git_ref)
+            || !cicd_domain::image_build::valid_commit(&expected.commit)
+        {
+            return Err(ApiError::forbidden());
+        }
+        identity.require_scope("ci-cd:write")?;
+        let target:(Uuid,Uuid,i64)=sqlx::query_as("SELECT registry_instance_id,space_id,revision FROM forge_space_catalog WHERE group_id=$1 AND state='active'").bind(input.group_id).fetch_one(&mut *tx).await.map_err(catalog_database_error)?;
+        let space = SpaceRef {
+            registry_instance_id: target.0,
+            space_id: target.1,
+        };
+        let proof = identity
+            .confirm_spaces(
+                crate::space_admission::client().await?,
+                std::slice::from_ref(&space),
+            )
+            .await?;
+        crate::space_admission::validate_repository_proof(
+            &proof,
+            &identity.space_identity()?,
+            identity.claims.exp,
+            &space,
+            target.2,
+            "active",
+            true,
+        )?;
+        let clock = crate::git_host::GitDeadline::admission(&proof);
+        let storage: String = repo
+            .try_get("storage_name")
+            .map_err(catalog_database_error)?;
+        crate::git_host::verify_owned_reference(
+            &state.git,
+            &storage,
+            &expected.git_ref,
+            &expected.commit,
+            clock,
+        )
+        .await?;
+        clock.bind_commit_clock(&mut tx).await?;
     }
     let occupied: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM repository_catalog WHERE group_id=$1 AND slug=$2)",
@@ -802,6 +941,7 @@ pub async fn attach(
 pub async fn create(
     State(state): State<Arc<AppState>>,
     Path(group): Path<Uuid>,
+    axum::Extension(identity): axum::Extension<crate::request_identity::VerifiedRequestIdentity>,
     Json(input): Json<CreateRepository>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     if input.id.is_nil()
@@ -817,17 +957,49 @@ pub async fn create(
     if let Some(raw) = &input.external_url {
         cicd_domain::repository_url::validate_repository_url(raw).map_err(ApiError::bad_request)?;
     }
+    if let Some(document) = &input.initial_document {
+        if input.kind != "hosted"
+            || !identity
+                .central
+                .as_ref()
+                .is_some_and(|actor| actor.is_human())
+            || identity.claims.role != "admin"
+            || document.markdown.trim().is_empty()
+            || document.markdown.contains('\0')
+            || document.markdown.len() > crate::pulls::MAX_BLOB_LEN
+            || document.approved_unix_seconds <= 0
+        {
+            return Err(ApiError::bad_request("invalid_initial_project_document"));
+        }
+        identity.require_scope("ci-cd:write")?;
+    }
+    if let Some(source) = &input.import_source {
+        if input.kind != "hosted"
+            || source.repository.repository_id == input.id
+            || source.repository.repository_id.is_nil()
+            || !source.source_space.valid()
+            || !source.git_ref.starts_with("refs/heads/")
+            || !cicd_domain::image_build::valid_commit(&source.commit)
+            || !identity
+                .central
+                .as_ref()
+                .is_some_and(|actor| actor.is_human())
+            || identity.claims.role != "admin"
+        {
+            return Err(ApiError::bad_request("invalid_hosted_import_source"));
+        }
+        identity.require_scope("ci-cd:write")?;
+        let instance = std::env::var("CICD_NAMESPACE__INSTANCE_ID")
+            .ok()
+            .and_then(|value| value.parse::<Uuid>().ok())
+            .ok_or_else(ApiError::unavailable)?;
+        if source.repository.forge_instance_id != instance {
+            return Err(ApiError::forbidden());
+        }
+    }
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     let payload = serde_json::to_value(&input)
         .map_err(|_| ApiError::bad_request("invalid_repository_command"))?;
-    if let Some(old)=sqlx::query("SELECT r.group_id,r.create_command,r.ready,g.slug||'/'||r.slug AS public_name FROM repository_catalog r LEFT JOIN git_groups g ON g.id=r.group_id WHERE r.id=$1").bind(input.id).fetch_optional(pool).await.map_err(catalog_database_error)? {
-        if old.get::<Option<Uuid>,_>("group_id")!=Some(group) || old.get::<Option<serde_json::Value>,_>("create_command")!=Some(payload.clone()) {return Err(ApiError::conflict("repository_operation_payload_conflict"));}
-        // A confirmed resource is never initialized again, even if its storage
-        // is now missing. Recovery must restore the actual historical data.
-        if old.get::<bool,_>("ready") {
-            return Ok(Json(serde_json::json!({"id":input.id,"group_id":group,"slug":input.slug,"kind":input.kind,"ready":true,"public_name":old.get::<String,_>("public_name")})));
-        }
-    }
     let mut lease = state
         .namespace_admission_pool
         .as_ref()
@@ -851,6 +1023,91 @@ pub async fn create(
     let group_slug: Option<String> = sqlx::query_scalar("SELECT g.slug FROM git_groups g JOIN forge_space_catalog c ON c.group_id=g.id WHERE g.id=$1 AND c.state='active'").bind(group).fetch_optional(&mut *lease).await.map_err(catalog_database_error)?;
     let group_slug =
         group_slug.ok_or_else(|| ApiError::conflict("namespace_resource_read_only"))?;
+
+    let target_clock = if input.import_source.is_some() || input.initial_document.is_some() {
+        let target: (Uuid,Uuid,i64) = sqlx::query_as("SELECT registry_instance_id,space_id,revision FROM forge_space_catalog WHERE group_id=$1 AND state='active'")
+            .bind(group).fetch_one(&mut *lease).await.map_err(catalog_database_error)?;
+        let target_space = SpaceRef {
+            registry_instance_id: target.0,
+            space_id: target.1,
+        };
+        let proof = identity
+            .confirm_spaces(
+                crate::space_admission::client().await?,
+                std::slice::from_ref(&target_space),
+            )
+            .await?;
+        crate::space_admission::validate_repository_proof(
+            &proof,
+            &identity.space_identity()?,
+            identity.claims.exp,
+            &target_space,
+            target.2,
+            "active",
+            true,
+        )?;
+        Some(crate::git_host::GitDeadline::admission(&proof))
+    } else {
+        None
+    };
+
+    // A confirmed destination belongs to its current group. Reading the
+    // original operation does not require the source repository still to exist.
+    if let Some(row) =
+        sqlx::query("SELECT group_id,create_command,ready FROM repository_catalog WHERE id=$1")
+            .bind(input.id)
+            .fetch_optional(&mut *lease)
+            .await
+            .map_err(catalog_database_error)?
+    {
+        if row.get::<Option<Uuid>, _>("group_id") != Some(group)
+            || row.get::<Option<serde_json::Value>, _>("create_command") != Some(payload.clone())
+        {
+            return Err(ApiError::conflict("repository_operation_payload_conflict"));
+        }
+        if row.get::<bool, _>("ready") {
+            if let Some(clock) = target_clock {
+                clock.require()?;
+            }
+            lease.commit().await.map_err(catalog_database_error)?;
+            return Ok(Json(
+                serde_json::json!({"id":input.id,"group_id":group,"slug":input.slug,"kind":input.kind,"ready":true,"public_name":format!("{group_slug}/{}",input.slug)}),
+            ));
+        }
+    }
+
+    let import = if let Some(source) = &input.import_source {
+        // Existing repository writes take this same shared identity lock.
+        // Hold the exclusive source lock until its refs have been copied and verified.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,3))")
+            .bind(source.repository.repository_id.to_string())
+            .execute(&mut *lease)
+            .await
+            .map_err(catalog_database_error)?;
+        let existing = sqlx::query("SELECT r.storage_name,r.group_id,s.visibility FROM repository_catalog r
+             JOIN repositories s ON s.id=r.id JOIN forge_space_catalog c ON c.group_id=r.group_id
+             WHERE r.id=$1 AND r.kind='hosted' AND r.ready AND c.registry_instance_id=$2 AND c.space_id=$3")
+            .bind(source.repository.repository_id).bind(source.source_space.registry_instance_id).bind(source.source_space.space_id)
+            .fetch_optional(&mut *lease).await.map_err(catalog_database_error)?.ok_or_else(ApiError::not_found)?;
+        let source_group: Uuid = existing.get("group_id");
+        sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
+            .bind(source_group.to_string())
+            .execute(&mut *lease)
+            .await
+            .map_err(catalog_database_error)?;
+        let source_storage: String = existing.get("storage_name");
+        if existing.get::<String, _>("visibility") == "private" && input.visibility != "private" {
+            return Err(ApiError::forbidden());
+        }
+        let source_proof =
+            crate::space_admission::repository(pool, &source_storage, &identity, false).await?;
+        let clock = crate::git_host::GitDeadline::admission(&source_proof)
+            .intersect(target_clock.ok_or_else(ApiError::forbidden)?);
+        clock.require()?;
+        Some((source_storage, source, clock))
+    } else {
+        None
+    };
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,1))")
         .bind(input.id.to_string())
         .execute(&mut *lease)
@@ -858,6 +1115,9 @@ pub async fn create(
         .map_err(catalog_database_error)?;
     // Catalog intent commits before filesystem work; replays use the same opaque path.
     let mut tx = pool.begin().await.map_err(catalog_database_error)?;
+    if let Some(clock) = import.as_ref().map(|(_, _, clock)| *clock).or(target_clock) {
+        clock.bind_commit_clock(&mut tx).await?;
+    }
     let storage = format!("ns-{}", input.id.simple());
     if let Some(row) =
         sqlx::query("SELECT group_id,create_command,ready FROM repository_catalog WHERE id=$1")
@@ -892,11 +1152,57 @@ pub async fn create(
     tx.commit().await.map_err(catalog_database_error)?;
     if input.kind == "hosted" {
         crate::git_host::ensure_owned_bare_repository(&state.git, &storage, input.id).await?;
-        sqlx::query("UPDATE repository_catalog SET ready=true WHERE id=$1")
-            .bind(input.id)
-            .execute(pool)
-            .await
-            .map_err(catalog_database_error)?;
+        if let Some((source_storage, source, clock)) = import {
+            crate::git_host::import_owned_repository_history(
+                &state.git,
+                &source_storage,
+                &storage,
+                &source.git_ref,
+                &source.commit,
+                clock,
+            )
+            .await?;
+            if let Some(document) = &input.initial_document {
+                crate::git_host::append_imported_project_document(
+                    &state.git,
+                    &storage,
+                    input.id,
+                    document,
+                    &source.git_ref,
+                    &source.commit,
+                    clock,
+                )
+                .await?;
+            }
+            let mut ready = pool.begin().await.map_err(catalog_database_error)?;
+            clock.bind_commit_clock(&mut ready).await?;
+            sqlx::query("UPDATE repository_catalog SET ready=true WHERE id=$1")
+                .bind(input.id)
+                .execute(&mut *ready)
+                .await
+                .map_err(catalog_database_error)?;
+            ready.commit().await.map_err(catalog_database_error)?;
+        } else if let Some(document) = &input.initial_document {
+            let clock = target_clock.ok_or_else(ApiError::forbidden)?;
+            crate::git_host::initialize_project_document(
+                &state.git, &storage, input.id, document, clock,
+            )
+            .await?;
+            let mut ready = pool.begin().await.map_err(catalog_database_error)?;
+            clock.bind_commit_clock(&mut ready).await?;
+            sqlx::query("UPDATE repository_catalog SET ready=true WHERE id=$1")
+                .bind(input.id)
+                .execute(&mut *ready)
+                .await
+                .map_err(catalog_database_error)?;
+            ready.commit().await.map_err(catalog_database_error)?;
+        } else {
+            sqlx::query("UPDATE repository_catalog SET ready=true WHERE id=$1")
+                .bind(input.id)
+                .execute(pool)
+                .await
+                .map_err(catalog_database_error)?;
+        }
     }
     lease.commit().await.map_err(catalog_database_error)?;
     Ok(Json(
@@ -1116,12 +1422,5 @@ pub async fn pull_action(
     Json(input): Json<crate::pulls::PrAction>,
 ) -> Result<Json<crate::pulls::PullRequest>, ApiError> {
     let storage = storage_by_id(state.pool.as_ref().ok_or_else(ApiError::unavailable)?, id).await?;
-    crate::pulls::act_in_repository(
-        state,
-        storage,
-        number,
-        extensions,
-        input,
-    )
-    .await
+    crate::pulls::act_in_repository(state, storage, number, extensions, input).await
 }

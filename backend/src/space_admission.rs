@@ -95,7 +95,7 @@ async fn repository_projection<'e>(
     Ok((space, revision, state))
 }
 
-fn validate_repository_proof(
+pub(crate) fn validate_repository_proof(
     proof: &ConfirmedSpaceRead,
     identity: &pdlc_shared::space_access::CentralIdentity,
     expires_at: Option<i64>,

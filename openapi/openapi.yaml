@@ -8393,6 +8393,10 @@ components:
       - group_id
       - slug
       properties:
+        expected_source:
+          oneOf:
+          - type: 'null'
+          - $ref: '#/components/schemas/AttachSource'
         group_id:
           type: string
           format: uuid
@@ -8400,6 +8404,20 @@ components:
           type: string
           format: uuid
         slug:
+          type: string
+      additionalProperties: false
+    AttachSource:
+      type: object
+      required:
+      - git_ref
+      - commit
+      - visibility
+      properties:
+        commit:
+          type: string
+        git_ref:
+          type: string
+        visibility:
           type: string
       additionalProperties: false
     AuditEvent:
@@ -8960,6 +8978,14 @@ components:
       - kind
       - visibility
       properties:
+        import_source:
+          oneOf:
+          - type: 'null'
+          - $ref: '#/components/schemas/HostedImportSource'
+        initial_document:
+          oneOf:
+          - type: 'null'
+          - $ref: '#/components/schemas/InitialProjectDocument'
         external_url:
           type:
           - string
@@ -10380,6 +10406,23 @@ components:
           type: string
           format: uuid
       additionalProperties: false
+    HostedImportSource:
+      type: object
+      required:
+      - repository
+      - source_space
+      - git_ref
+      - commit
+      properties:
+        commit:
+          type: string
+        git_ref:
+          type: string
+        repository:
+          $ref: '#/components/schemas/RepositoryRef'
+        source_space:
+          $ref: '#/components/schemas/SpaceRef'
+      additionalProperties: false
     ImageBinding:
       type: object
       required:
@@ -10420,6 +10463,18 @@ components:
           type:
           - string
           - 'null'
+      additionalProperties: false
+    InitialProjectDocument:
+      type: object
+      required:
+      - markdown
+      - approved_unix_seconds
+      properties:
+        approved_unix_seconds:
+          type: integer
+          format: int64
+        markdown:
+          type: string
       additionalProperties: false
     IssueServiceAccountToken:
       type: object
@@ -12196,7 +12251,12 @@ components:
       - read
       - write
       - message
+      - refs
       properties:
+        refs:
+          type: object
+          additionalProperties:
+            type: string
         message:
           type: string
         read:
