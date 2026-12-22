@@ -413,6 +413,8 @@ pub struct TaskDeploymentEvidence {
     pub operation_id: Uuid,
     pub namespace_uid: Uuid,
     pub namespace: String,
+    /// Published request URL of the verified stand, when one is registered.
+    pub stand_url: Option<String>,
     pub source_commit: String,
     pub confirmed_at: DateTime<Utc>,
 }
@@ -437,6 +439,7 @@ struct TaskDeploymentCheck {
     current_commit: Option<String>,
     current_result: Option<serde_json::Value>,
     confirmed_at: Option<DateTime<Utc>>,
+    stand_url: Option<String>,
 }
 
 impl TaskDeploymentCheck {
@@ -488,6 +491,7 @@ impl TaskDeploymentCheck {
                 operation_id,
                 namespace_uid,
                 namespace,
+                stand_url: self.stand_url,
                 source_commit,
                 confirmed_at,
             }),
@@ -643,6 +647,7 @@ mod deployment_evidence_tests {
                 current_result: Some(observation(current_id, &replacement)),
                 current_commit: Some(replacement.clone()),
                 confirmed_at: Some(Utc::now()),
+                stand_url: None,
             };
             let (namespace_uid, covered) = check
                 .covered_deployment(

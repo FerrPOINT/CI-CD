@@ -38,7 +38,7 @@ SELECT page.id, page.repository_id, page.repository_name, page.storage_name,
        page.source_commit, page.result, live.id AS current_id,
        live.repository_id AS current_repository_id,
        live.source_commit AS current_commit, live.result AS current_result,
-       live.confirmed_at
+       live.confirmed_at, live.stand_url
 FROM page
 LEFT JOIN LATERAL (
     (
@@ -48,7 +48,8 @@ LEFT JOIN LATERAL (
                           AND d.runtime_receipt#>>'{receipt,release}' = page.component
                     THEN d.runtime_receipt->>'sourceCommit' END AS source_commit,
                jsonb_build_object('deploymentObservation', d.runtime_receipt) AS result,
-               a.finished_at AS confirmed_at
+               a.finished_at AS confirmed_at,
+               CASE WHEN environment.purpose='stand' THEN environment.url END AS stand_url
         FROM deployments original
         JOIN deployments d ON d.environment_id = original.environment_id
         JOIN environments environment ON environment.id = d.environment_id
@@ -60,7 +61,7 @@ LEFT JOIN LATERAL (
     )
     UNION ALL
     (
-        SELECT id, repository_id, source_commit, result, finished_at
+        SELECT id, repository_id, source_commit, result, finished_at, NULL::text
         FROM (
             SELECT DISTINCT ON (o.result#>>'{baseOperationObservation,target,deploymentUid}')
                    o.id, w.repository_id, o.request->>'source_commit' AS source_commit,
