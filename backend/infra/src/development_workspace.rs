@@ -117,6 +117,41 @@ pub struct Operation {
     pub finished_at: Option<OffsetDateTime>,
 }
 
+#[derive(sqlx::FromRow)]
+pub struct SessionCheck {
+    #[sqlx(flatten)]
+    pub operation: Operation,
+    pub execution_plan: Value,
+}
+
+/// Latest original operation for each exact check selection in the active session.
+/// The caller must validate its frozen plan against the current accepted inputs.
+pub async fn session_checks(
+    pool: &PgPool,
+    workspace: Uuid,
+    session: Uuid,
+    actor: Uuid,
+    owner: Uuid,
+) -> Result<Vec<SessionCheck>, Error> {
+    Ok(sqlx::query_as(
+        "SELECT DISTINCT ON (o.request->>'recipe', o.request->>'source_commit') o.*
+         FROM development_workspace_operations o
+         JOIN development_workspace_sessions s ON s.workspace_id=o.workspace_id
+         WHERE s.id=$1 AND s.workspace_id=$2 AND s.ended_at IS NULL
+           AND s.actor_id=$3 AND s.owner_subject=$4
+           AND o.actor_id=s.actor_id AND o.owner_subject=s.owner_subject
+           AND o.created_at>=s.started_at AND o.request->>'action'='check'
+           AND o.request->>'source_pipeline_id' IS NULL
+         ORDER BY o.request->>'recipe', o.request->>'source_commit', o.created_at DESC, o.id DESC",
+    )
+    .bind(session)
+    .bind(workspace)
+    .bind(actor)
+    .bind(owner)
+    .fetch_all(pool)
+    .await?)
+}
+
 pub async fn workspace(database: impl PgExecutor<'_>, id: Uuid) -> Result<Workspace, Error> {
     sqlx::query_as("SELECT w.*,u.username AS owner_name FROM development_workspaces w JOIN users u ON u.id=w.created_by WHERE w.id=$1")
         .bind(id)

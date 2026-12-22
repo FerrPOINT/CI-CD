@@ -90,6 +90,7 @@ function detail(overrides: Partial<WorkspaceDetail> = {}): WorkspaceDetail {
     busy: false,
     session: null,
     latest_operation: null,
+    current_session_checks: null,
     actions: [
       "observe",
       "start",

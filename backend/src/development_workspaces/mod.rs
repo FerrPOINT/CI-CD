@@ -3,6 +3,7 @@
 mod assignment;
 mod base_delivery;
 mod catalog;
+mod checks;
 pub(crate) mod machine;
 pub(crate) mod machine_git;
 mod native;
@@ -39,6 +40,7 @@ pub struct DevelopmentWorkspaceDetail {
     pub workspace: Workspace,
     pub session: Option<Session>,
     pub latest_operation: Option<Operation>,
+    pub current_session_checks: Option<checks::CurrentSessionChecks>,
     pub actor_id: Uuid,
     pub busy: bool,
     pub actions: Vec<ActionAvailability>,
@@ -239,20 +241,7 @@ async fn enqueue(
     if machine_authority.is_some() {
         machine::require_pipeline(action, &plan, &workspace.profile)?;
     }
-    if !plan.as_object().is_some_and(|value| value.is_empty()) {
-        let source_environment =
-            catalog::execution_target(&mut **tx, workspace.environment_id, workspace.project_id)
-                .await?;
-        if store::request_hash(&source_environment).map_err(error)? != workspace.environment_hash {
-            return Err(ApiError::conflict("workspace_environment_target_drift"));
-        }
-        let selected = catalog::delivery_environment(&plan)?.unwrap_or(workspace.environment_id);
-        let environment = if selected == workspace.environment_id { source_environment } else {
-            catalog::execution_target(&mut **tx, selected, workspace.project_id).await?
-        };
-        plan["environmentHash"] = serde_json::json!(store::request_hash(&environment).map_err(error)?);
-        plan["environment"] = environment;
-    }
+    catalog::bind_execution_environment(tx, workspace, &mut plan).await?;
     if let Some(authority) = machine_authority {
         // Keep the stored protocol key so original operation replay remains readable.
         plan["developerAuthority"] = authority;
@@ -469,10 +458,14 @@ pub(crate) async fn detail(
         }
     }
     let occupied = busy || jobs || session.is_some();
+    let current_session_checks =
+        checks::read(&state, &workspace, session.as_ref(), &identity).await?;
+    identity.original_deadline()?;
     Ok(Json(DevelopmentWorkspaceDetail {
         workspace,
         session,
         latest_operation,
+        current_session_checks,
         actor_id: identity.claims.sub,
         busy: occupied,
         actions,

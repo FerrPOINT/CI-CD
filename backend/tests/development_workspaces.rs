@@ -1441,6 +1441,167 @@ async fn concurrent_commands_keep_one_original_key_and_immutable_result() {
 }
 
 #[tokio::test]
+async fn current_session_checks_read_original_operations_and_isolate_attempts() {
+    let f = Fixture::new().await;
+    let session = Uuid::new_v4();
+    let previous = Uuid::new_v4();
+    let prior = Uuid::new_v4();
+    let check = |recipe: &str, commit: String| WorkspaceAction::Check {
+        recipe: recipe.into(),
+        source_commit: commit,
+        source_pipeline_id: None,
+    };
+    let commit = "a".repeat(40);
+    let foreign_commit = "b".repeat(40);
+    // Same actor, recipe and commit from a previous task/session.
+    sqlx::query("INSERT INTO development_workspace_sessions(id,workspace_id,actor_id,owner_subject,task_id,task_ref,started_at,ended_at) VALUES($1,$2,$3,$3,$4,'OLD-1',now()-interval '2 hours',now()-interval '1 hour')")
+        .bind(previous).bind(f.workspace).bind(f.actor).bind(Uuid::new_v4())
+        .execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO development_workspace_operations(id,workspace_id,actor_id,owner_subject,request_hash,request,expected_version,state,created_at,finished_at,result) VALUES($1,$2,$3,$3,$4,$5,1,'succeeded',now()-interval '90 minutes',now()-interval '80 minutes','{}')")
+        .bind(prior).bind(f.workspace).bind(f.actor).bind("a".repeat(64))
+        .bind(serde_json::to_value(check("publish",commit.clone())).unwrap())
+        .execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO development_workspace_sessions(id,workspace_id,actor_id,owner_subject,task_id,task_ref) VALUES($1,$2,$3,$3,$4,'DEV-1')")
+        .bind(session).bind(f.workspace).bind(f.actor).bind(Uuid::new_v4())
+        .execute(&f.pool).await.unwrap();
+    let neighboring_session = Uuid::new_v4();
+    let neighboring_check = Uuid::new_v4();
+    sqlx::query("INSERT INTO development_workspace_sessions(id,workspace_id,actor_id,owner_subject,task_id,task_ref) VALUES($1,$2,$3,$3,$4,'NEIGHBOR-1')")
+        .bind(neighboring_session).bind(f.other_workspace).bind(f.actor).bind(Uuid::new_v4())
+        .execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO development_workspace_operations(id,workspace_id,actor_id,owner_subject,request_hash,request,expected_version,state,finished_at,result) VALUES($1,$2,$3,$3,$4,$5,1,'succeeded',now(),'{}')")
+        .bind(neighboring_check).bind(f.other_workspace).bind(f.actor).bind("a".repeat(64))
+        .bind(serde_json::to_value(check("publish",commit.clone())).unwrap())
+        .execute(&f.pool).await.unwrap();
+
+    let original = Uuid::new_v4();
+    let selected = check("publish", commit.clone());
+    let version = f.version().await;
+    let other = Uuid::new_v4();
+    let (a, b) = tokio::join!(
+        f.enqueue(original, f.actor, version, selected.clone()),
+        f.enqueue(original, f.actor, version, selected.clone())
+    );
+    assert_eq!(a.unwrap().id, original);
+    assert_eq!(b.unwrap().id, original);
+    let pending = store::session_checks(&f.pool, f.workspace, session, f.actor, f.actor)
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].operation.id, original);
+    assert_eq!(pending[0].operation.state, "queued");
+    assert!(matches!(
+        f.enqueue(other, f.actor, f.version().await, selected.clone())
+            .await,
+        Err(store::Error::Conflict("workspace_operation_in_progress"))
+    ));
+    sqlx::query("UPDATE development_workspace_operations SET state='succeeded',finished_at=clock_timestamp(),result='{}' WHERE id=$1")
+        .bind(original).execute(&f.pool).await.unwrap();
+    let replay = f
+        .enqueue(original, f.actor, version, selected.clone())
+        .await
+        .unwrap();
+    assert_eq!(replay.id, original);
+    assert_eq!(replay.state, "succeeded");
+    let source = Uuid::new_v4();
+    let next = Uuid::new_v4();
+    for (id, command) in [
+        (source, check("source", commit.clone())),
+        (next, check("publish", foreign_commit)),
+    ] {
+        f.enqueue(id, f.actor, f.version().await, command)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE development_workspace_operations SET state='succeeded',finished_at=clock_timestamp(),result='{}' WHERE id=$1")
+            .bind(id).execute(&f.pool).await.unwrap();
+    }
+    let receipts = store::session_checks(&f.pool, f.workspace, session, f.actor, f.actor)
+        .await
+        .unwrap();
+    assert_eq!(receipts.len(), 3);
+    assert!(
+        receipts
+            .iter()
+            .any(|receipt| receipt.operation.id == original
+                && receipt.operation.state == "succeeded")
+    );
+    assert!(receipts.iter().all(|receipt| receipt.operation.id != prior));
+    assert!(
+        receipts
+            .iter()
+            .all(|receipt| receipt.operation.id != neighboring_check)
+    );
+    assert!(
+        store::session_checks(&f.pool, f.other_workspace, session, f.actor, f.actor)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store::session_checks(&f.pool, f.workspace, session, f.other_actor, f.actor)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store::session_checks(&f.pool, f.workspace, session, f.actor, f.other_actor)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store::session_checks(&f.pool, f.workspace, previous, f.actor, f.actor)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // An intentional new diagnostic uses a different UUID. Until its outcome is
+    // known, the newer attempt is the receipt to reconcile.
+    let diagnostic = Uuid::new_v4();
+    f.enqueue(diagnostic, f.actor, f.version().await, selected.clone())
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE development_workspace_operations SET state='unknown',result='{}' WHERE id=$1",
+    )
+    .bind(diagnostic)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let receipts = store::session_checks(&f.pool, f.workspace, session, f.actor, f.actor)
+        .await
+        .unwrap();
+    assert_eq!(receipts.len(), 3);
+    assert!(
+        receipts
+            .iter()
+            .any(|receipt| receipt.operation.id == diagnostic
+                && receipt.operation.state == "unknown")
+    );
+    assert!(
+        !receipts
+            .iter()
+            .any(|receipt| receipt.operation.id == original)
+    );
+    assert!(matches!(
+        f.enqueue(other, f.actor, f.version().await, selected.clone())
+            .await,
+        Err(store::Error::Conflict("workspace_operation_in_progress"))
+    ));
+    sqlx::query("UPDATE development_workspace_operations SET state='failed',finished_at=clock_timestamp(),result='{}' WHERE id=$1")
+        .bind(diagnostic).execute(&f.pool).await.unwrap();
+    assert_eq!(
+        f.enqueue(other, f.actor, f.version().await, selected)
+            .await
+            .unwrap()
+            .id,
+        other
+    );
+    f.close().await;
+}
+
+#[tokio::test]
 async fn session_writer_is_transactional_and_stop_never_ends_the_session() {
     let f = Fixture::new().await;
     let first = Uuid::new_v4();

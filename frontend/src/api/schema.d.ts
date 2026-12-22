@@ -3330,6 +3330,13 @@ export interface components {
         CreatedToken: components["schemas"]["ApiToken"] & {
             value: string;
         };
+        CurrentSessionChecks: {
+            /** @description Existing receipts cannot be selected until the accepted configuration is readable. */
+            configuration_error?: string | null;
+            operations: components["schemas"]["DevelopmentWorkspaceOperation"][];
+            /** Format: uuid */
+            session_id: string;
+        };
         DeletedRepository: {
             deleted: string;
         };
@@ -3597,6 +3604,7 @@ export interface components {
             /** Format: uuid */
             actor_id: string;
             busy: boolean;
+            current_session_checks?: null | components["schemas"]["CurrentSessionChecks"];
             latest_operation?: null | components["schemas"]["DevelopmentWorkspaceOperation"];
             session?: null | components["schemas"]["DevelopmentWorkspaceSession"];
             workspace: components["schemas"]["DevelopmentWorkspace"];
