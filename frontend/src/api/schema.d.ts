@@ -5409,6 +5409,8 @@ export interface components {
             repository: components["schemas"]["RepositoryRef"];
             repository_name: string;
             source_commit: string;
+            /** @description Published request URL of the verified stand, when one is registered. */
+            stand_url?: string | null;
             task: components["schemas"]["TaskRef"];
         };
         TaskDeploymentEvidencePage: {
