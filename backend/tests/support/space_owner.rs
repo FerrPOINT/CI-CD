@@ -1,5 +1,5 @@
 //! Real owner routes and full schema: no implicit group, durable replay and confirmed drain.
-use super::{Profile, group_drain};
+use super::{Profile, ProfileRole, group_drain};
 use pdlc_shared::{resource_context::{ResourceKind, ResourceRef}, space_access::SpaceRef, space_lifecycle::*};
 use sqlx::PgPool;
 use std::sync::{Arc, RwLock};
@@ -89,7 +89,7 @@ async fn catalog_projection(
     let response = http.get(&protected_catalog).bearer_auth(TOKEN).send().await.unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
     let mut machine = owner.clone();
-    machine.role = "service_account".into();
+    machine.role = ProfileRole::Service;
     machine.scopes = vec!["ci-cd:read"];
     *profile.write().unwrap() = machine;
     let response = http.get(&protected_catalog).bearer_auth(TOKEN).send().await.unwrap();
@@ -213,7 +213,7 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
     }
     *profile.write().unwrap() = Profile {
         subject: owner,
-        role: "user".into(),
+        role: ProfileRole::Human("user"),
         expires_in: 300,
         scopes: vec!["ci-cd:write"],
     };
@@ -241,10 +241,16 @@ pub(super) async fn verify(pool: &PgPool, profile: Arc<RwLock<Profile>>, runner_
         reqwest::StatusCode::FORBIDDEN,
         "allowlisted human is not a machine owner"
     );
-    profile.write().unwrap().role = "service_account".into();
+    profile.write().unwrap().role = ProfileRole::Agent;
+    assert_eq!(
+        send(&http, &origin, &empty).await.status(),
+        reqwest::StatusCode::FORBIDDEN,
+        "allowlisted agent is not a service owner"
+    );
+    profile.write().unwrap().role = ProfileRole::Service;
     let owner_profile = profile.read().unwrap().clone();
     *profile.write().unwrap() = Profile {
-        role: "service_account".into(),
+        role: ProfileRole::Service,
         scopes: vec!["ci-cd:read"],
         ..owner_profile.clone()
     };

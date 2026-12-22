@@ -1,5 +1,5 @@
 //! Isolated opt-in policy on actual Git routes, with the real timed SDK client.
-use super::Profile;
+use super::{Profile, ProfileRole};
 use axum::{Json, Router, routing::post};
 use pdlc_shared::{resource_context::*, space_access::*, space_lifecycle::*};
 use sqlx::PgPool;
@@ -25,7 +25,7 @@ async fn attach(
     let saved = owner.profile.read().unwrap().clone();
     *owner.profile.write().unwrap() = Profile {
         subject: owner.subject,
-        role: "service_account".into(),
+        role: ProfileRole::Service,
         expires_in: 300,
         scopes: vec!["ci-cd:write"],
     };
@@ -203,7 +203,10 @@ async fn verify_repository_reads(
     }
     let path = "/api/v1/delivery-configurations?managed=true";
     repository_read(http, origin, path, 403).await;
-    let human_role = std::mem::replace(&mut profile.write().unwrap().role, "admin".into());
+    let human_role = std::mem::replace(
+        &mut profile.write().unwrap().role,
+        ProfileRole::Human("admin"),
+    );
     let catalog = repository_read(http, origin, path, 200).await;
     profile.write().unwrap().role = human_role;
     let names = catalog["items"].as_array().unwrap();
@@ -411,7 +414,7 @@ async fn verify_repository_reads(
     )
     .await;
     *profile.write().unwrap() = saved.clone();
-    profile.write().unwrap().role = "service_account".into();
+    profile.write().unwrap().role = ProfileRole::Agent;
     repository_read(
         http,
         origin,
@@ -1017,7 +1020,7 @@ pub(super) async fn verify(
         0
     );
     *profile.write().unwrap() = human.clone();
-    profile.write().unwrap().role = "service_account".into();
+    profile.write().unwrap().role = ProfileRole::Agent;
     assert_eq!(
         read(public_name.clone()).await.unwrap().status(),
         403,
@@ -1099,7 +1102,7 @@ pub(super) async fn verify(
     }
     *profile.write().unwrap() = Profile {
         subject: owner,
-        role: "service_account".into(),
+        role: ProfileRole::Service,
         expires_in: 300,
         scopes: vec!["ci-cd:write"],
     };

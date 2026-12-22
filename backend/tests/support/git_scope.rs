@@ -1,12 +1,12 @@
 //! Real private Smart HTTP discovery: central PAT scopes stay independent of local token IDs.
-use super::Profile;
+use super::{Profile, ProfileRole};
 use std::sync::{Arc, RwLock};
 use uuid::Uuid;
 
 pub(super) async fn verify(pool: &sqlx::PgPool, profile: Arc<RwLock<Profile>>) {
     *profile.write().unwrap() = Profile {
         subject: Uuid::new_v4(),
-        role: "user".into(),
+        role: ProfileRole::Human("user"),
         expires_in: 300,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     };
