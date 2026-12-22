@@ -4,7 +4,7 @@
   "serialNumber": "urn:uuid:00000000-0000-0000-0000-000000000000",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-22T03:46:49Z",
+    "timestamp": "2026-12-22T04:12:06Z",
     "component": {
       "type": "application",
       "name": "forge-ci-cd",
@@ -2526,6 +2526,14 @@
     },
     {
       "type": "library",
+      "name": "prism-react-renderer",
+      "version": "2.4.1",
+      "purl": "pkg:npm/prism-react-renderer@2.4.1",
+      "license": "unknown",
+      "scope": "required"
+    },
+    {
+      "type": "library",
       "name": "react",
       "version": "19.1.0",
       "purl": "pkg:npm/react@19.1.0",
@@ -2550,9 +2558,25 @@
     },
     {
       "type": "library",
+      "name": "react-markdown",
+      "version": "10.1.0",
+      "purl": "pkg:npm/react-markdown@10.1.0",
+      "license": "unknown",
+      "scope": "required"
+    },
+    {
+      "type": "library",
       "name": "react-router",
       "version": "8.4.0",
       "purl": "pkg:npm/react-router@8.4.0",
+      "license": "unknown",
+      "scope": "required"
+    },
+    {
+      "type": "library",
+      "name": "remark-gfm",
+      "version": "4.0.1",
+      "purl": "pkg:npm/remark-gfm@4.0.1",
       "license": "unknown",
       "scope": "required"
     },
