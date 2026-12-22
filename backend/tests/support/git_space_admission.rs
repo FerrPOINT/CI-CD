@@ -470,8 +470,10 @@ async fn verify_workspace_pages(
     let success = repository_read(http, origin, &format!("{base}/pipelines?status=success&git_ref=release"), 200).await;
     assert_eq!(success["total"], 28);
     let latest = repository_read(http, origin, &format!("{base}/pipelines?latest=true"), 200).await;
-    assert_eq!(latest["total"], 1);
-    assert_eq!(latest["items"][0]["configuration_id"], configuration.to_string());
+    assert_eq!(latest["total"], 2);
+    let latest_release = repository_read(http, origin, &format!("{base}/pipelines?latest=true&git_ref=release"), 200).await;
+    assert_eq!(latest_release["total"], 1);
+    assert_eq!(latest_release["items"][0]["configuration_id"], configuration.to_string());
     let summary = repository_read(http, origin, &format!("{base}/summary"), 200).await;
     assert_eq!(summary["failed"], 27);
     assert_eq!(summary["repositories"], 1);
