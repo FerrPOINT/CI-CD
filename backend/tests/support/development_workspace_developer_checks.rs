@@ -225,7 +225,7 @@ pub(super) async fn exercise(
         .await;
         assert_eq!(status, StatusCode::OK, "{result}");
         let (status, result) = http(app,"POST",&format!("/api/v1/runner/leases/{lease}/complete"),Some(runner),
-            json!({"protocolVersion":1,"leaseToken":offer["leaseToken"],"fencingToken":offer["fencingToken"],"attemptId":offer["attempt"]["id"],"outcome":"success","exitCode":0,"finishedAt":chrono::Utc::now()})).await;
+            json!({"protocolVersion":1,"leaseToken":offer["leaseToken"],"fencingToken":offer["fencingToken"],"attemptId":offer["attempt"]["id"],"outcome":"success","exitCode":0,"finishedAt":time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")})).await;
         assert_eq!(status, StatusCode::OK, "{result}");
         tokio::time::timeout(std::time::Duration::from_secs(15), async {
             loop {
@@ -505,7 +505,7 @@ pub(super) async fn exercise_publication(app:&Router,pool:&PgPool,workspace:Uuid
     let neighbor_lease = neighbor_offer["leaseId"].as_str().unwrap();
     let neighbor_control = json!({"protocolVersion":1,"leaseToken":neighbor_offer["leaseToken"],"fencingToken":neighbor_offer["fencingToken"]});
     assert_eq!(http(app,"POST",&format!("/api/v1/runner/leases/{neighbor_lease}/ack"),Some(runner),neighbor_control).await.0,StatusCode::OK);
-    let (status, result) = http(app,"POST",&format!("/api/v1/runner/leases/{neighbor_lease}/complete"),Some(runner),json!({"protocolVersion":1,"leaseToken":neighbor_offer["leaseToken"],"fencingToken":neighbor_offer["fencingToken"],"attemptId":neighbor_attempt,"outcome":"failed","exitCode":1,"finishedAt":chrono::Utc::now()})).await;
+    let (status, result) = http(app,"POST",&format!("/api/v1/runner/leases/{neighbor_lease}/complete"),Some(runner),json!({"protocolVersion":1,"leaseToken":neighbor_offer["leaseToken"],"fencingToken":neighbor_offer["fencingToken"],"attemptId":neighbor_attempt,"outcome":"failed","exitCode":1,"finishedAt":time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")})).await;
     assert_eq!(status, StatusCode::OK, "{result}");
     assert_eq!(http(app,"POST","/api/v1/runner/work:poll",Some(runner),poll.clone()).await.0,StatusCode::FORBIDDEN);
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM job_leases l JOIN jobs j ON j.id=l.job_id JOIN stages s ON s.id=j.stage_id WHERE s.pipeline_id=$1").bind(pipeline).fetch_one(pool).await.unwrap(),0);
@@ -524,7 +524,7 @@ pub(super) async fn exercise_publication(app:&Router,pool:&PgPool,workspace:Uuid
     assert_eq!(http(app,"POST",&format!("/api/v1/runner/leases/{lease}/renew"),Some(runner),control.clone()).await.0,StatusCode::FORBIDDEN);
     client.post(&control_url).json("restore").send().await.unwrap().error_for_status().unwrap();
     assert_eq!(http(app,"POST",&format!("/api/v1/runner/leases/{lease}/renew"),Some(runner),control.clone()).await.0,StatusCode::OK);
-    let (status,result)=http(app,"POST",&format!("/api/v1/runner/leases/{lease}/complete"),Some(runner),json!({"protocolVersion":1,"leaseToken":offer["leaseToken"],"fencingToken":offer["fencingToken"],"attemptId":offer["attempt"]["id"],"outcome":"failed","exitCode":1,"finishedAt":chrono::Utc::now()})).await;
+    let (status,result)=http(app,"POST",&format!("/api/v1/runner/leases/{lease}/complete"),Some(runner),json!({"protocolVersion":1,"leaseToken":offer["leaseToken"],"fencingToken":offer["fencingToken"],"attemptId":offer["attempt"]["id"],"outcome":"failed","exitCode":1,"finishedAt":time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")})).await;
     assert_eq!(status,StatusCode::OK,"{result}");
     tokio::time::timeout(std::time::Duration::from_secs(10),async {loop {
         let row=store::operation(pool,workspace,operation).await.unwrap();

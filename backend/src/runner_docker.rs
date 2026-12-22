@@ -849,7 +849,7 @@ fn build_history_ended(
         Some("completed" | "failed" | "canceled")
     ) && value["CompletedAt"]
         .as_str()
-        .is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok()))
+        .is_some_and(|at| time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).is_ok()))
 }
 
 fn publish_prepared(directory: &Path, mut manifest: Value, journal: &Value) -> io::Result<()> {

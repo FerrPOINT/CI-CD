@@ -491,7 +491,7 @@ async fn global_schedule_preserves_archived_and_disabled_connections() {
     binding["operation_id"] = serde_json::json!(operation);
     sqlx::query("UPDATE forge_space_catalog SET state='archived',revision=2,operation_id=$2,command=$3 WHERE group_id=$1")
         .bind(group).bind(operation).bind(binding).execute(&pool).await.unwrap();
-    let before: Vec<(Uuid, Option<chrono::DateTime<chrono::Utc>>)> =
+    let before: Vec<(Uuid, Option<time::OffsetDateTime>)> =
         sqlx::query_as("SELECT id,next_check_at FROM repository_sync_connections ORDER BY id")
             .fetch_all(&pool)
             .await
@@ -519,12 +519,12 @@ async fn global_schedule_preserves_archived_and_disabled_connections() {
     .await
     .unwrap();
     assert_eq!(saved.version, 1);
-    let after: Vec<(Uuid, Option<chrono::DateTime<chrono::Utc>>)> =
+    let after: Vec<(Uuid, Option<time::OffsetDateTime>)> =
         sqlx::query_as("SELECT id,next_check_at FROM repository_sync_connections ORDER BY id")
             .fetch_all(&pool)
             .await
             .unwrap();
-    let time = |rows: &[(Uuid, Option<chrono::DateTime<chrono::Utc>>)], id| {
+    let time = |rows: &[(Uuid, Option<time::OffsetDateTime>)], id| {
         rows.iter().find(|row| row.0 == id).unwrap().1
     };
     assert_eq!(

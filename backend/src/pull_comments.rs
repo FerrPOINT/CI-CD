@@ -7,7 +7,7 @@ use axum::{
     extract::{Path as RoutePath, Query, State},
     response::Response,
 };
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, types::Json as SqlJson};
 use tokio::io::AsyncReadExt;
@@ -78,7 +78,8 @@ pub struct PullComment {
     pub severity: String,
     #[schema(value_type=Option<CommentAnchor>)]
     pub anchor: Option<SqlJson<CommentAnchor>>,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 fn valid_sha(value: &str) -> bool {

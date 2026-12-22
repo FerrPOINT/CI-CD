@@ -105,7 +105,7 @@ fn validate_repository_proof(
     write: bool,
 ) -> Result<(), ApiError> {
     let admission = proof.admission().map_err(ApiError::from)?;
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let expires_at =
         expires_at.map_or(proof.valid_until(), |expiry| expiry.min(proof.valid_until()));
     if !admission.can_read_space(identity, space, now, expires_at) {

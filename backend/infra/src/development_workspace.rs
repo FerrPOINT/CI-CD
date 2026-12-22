@@ -1,6 +1,6 @@
 //! Durable instance/session/operation storage. Resource admission belongs to ingress.
 
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use cicd_domain::development_workspace::WorkspaceAction;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -62,13 +62,16 @@ pub struct Workspace {
     pub runtime: String,
     pub desired_runtime: String,
     pub observation: Value,
-    pub observed_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub observed_at: Option<OffsetDateTime>,
     pub version: i64,
     pub created_by: Uuid,
     #[sqlx(default)]
     pub owner_name: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub retired_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub retired_at: Option<OffsetDateTime>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -86,8 +89,10 @@ pub struct Session {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[sqlx(default)]
     pub machine_assignment: Option<Value>,
-    pub started_at: DateTime<Utc>,
-    pub ended_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub started_at: OffsetDateTime,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub ended_at: Option<OffsetDateTime>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -99,13 +104,17 @@ pub struct Operation {
     pub request: Value,
     pub pipeline_id: Option<Uuid>,
     pub recovery_actor_id: Option<Uuid>,
-    pub recovery_requested_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub recovery_requested_at: Option<OffsetDateTime>,
     pub expected_version: i64,
     pub state: String,
     pub result: Option<Value>,
-    pub created_at: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub started_at: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
 }
 
 pub async fn workspace(database: impl PgExecutor<'_>, id: Uuid) -> Result<Workspace, Error> {
@@ -220,10 +229,10 @@ pub async fn enqueue(
     }
     type LockedWorkspace = (
         i64,
-        Option<DateTime<Utc>>,
+        Option<OffsetDateTime>,
         String,
         String,
-        Option<DateTime<Utc>>,
+        Option<OffsetDateTime>,
         Uuid,
     );
     let actual: Option<LockedWorkspace> =

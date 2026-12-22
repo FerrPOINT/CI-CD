@@ -34,7 +34,7 @@ async fn registered_reader_limits_preserve_delivery_scope() {
             assert_eq!(headers["authorization"], format!("Bearer {TOKEN}"));
             Json(serde_json::json!({
                 "sub": reader, "subject_kind": "service", "scopes": ["ci-cd:read"],
-                "observed_at": chrono::Utc::now(), "expires_at": null,
+                "observed_at": time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"), "expires_at": null,
             }))
         }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

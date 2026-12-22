@@ -276,7 +276,7 @@ pub(crate) async fn view_repositories(
         .await?;
         let matched: ViewRepositories =
             serde_json::from_value(value).map_err(|_| TrackerReadError::Unavailable)?;
-        if !matched.valid_for(query, chrono::Utc::now().timestamp()) {
+        if !matched.valid_for(query, time::OffsetDateTime::now_utc().unix_timestamp()) {
             return Err(TrackerReadError::Unavailable);
         }
         Ok(matched)
@@ -299,7 +299,7 @@ pub(crate) async fn view_repositories(
         }
         result.validity.valid_until = result.validity.valid_until.min(matched.validity.valid_until);
         result.validity.observed_at = result.validity.observed_at.min(matched.validity.observed_at);
-        if !result.validity.valid_at(chrono::Utc::now().timestamp(), query.actor.validity.valid_until) {
+        if !result.validity.valid_at(time::OffsetDateTime::now_utc().unix_timestamp(), query.actor.validity.valid_until) {
             return Err(TrackerReadError::Denied);
         }
         result.has_more = matched.has_more;
@@ -385,7 +385,7 @@ pub(crate) async fn project_contexts(
     .await?;
     let result: ProjectSpaceContextBatch =
         serde_json::from_value(value).map_err(|_| unavailable())?;
-    if !result.valid_for(&query, chrono::Utc::now().timestamp()) {
+    if !result.valid_for(&query, time::OffsetDateTime::now_utc().unix_timestamp()) {
         return Err(unavailable());
     }
     Ok(result)
@@ -439,7 +439,7 @@ async fn owner_readback(
     let value = read_reply(client.post(url).json(query), token).await?;
     let proof: ProjectSpaceOwnerReadback =
         serde_json::from_value(value).map_err(|_| TrackerReadError::Unavailable)?;
-    if !proof.valid_for(query, tracker, chrono::Utc::now().timestamp()) {
+    if !proof.valid_for(query, tracker, time::OffsetDateTime::now_utc().unix_timestamp()) {
         return Err(TrackerReadError::ContextChanged("workspace_tracker_context_changed"));
     }
     Ok(proof)
@@ -501,7 +501,7 @@ mod tests {
             let project = Uuid::new_v4();
             let task = Uuid::new_v4();
             let key = "PROJECT-17".to_owned();
-            let now = chrono::Utc::now().timestamp();
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
             let mut context = json!({
                 "space": space,
                 "project":{"tracker_instance_id":instance,"project_id":project},

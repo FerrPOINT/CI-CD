@@ -147,27 +147,27 @@ async fn unified_central_profile_keeps_local_roles_and_rejects_machine_or_expire
             async move {
                 assert!(uri.query().is_none(), "one current introspection contract");
                 assert_eq!(headers["authorization"], "Bearer pdlc_pat_fixture_product_roles");
-                let observed_at = chrono::Utc::now();
-                let expires_at = observed_at + chrono::Duration::seconds(profile.expires_in);
+                let observed_at = time::OffsetDateTime::now_utc();
+                let expires_at = observed_at + time::Duration::seconds(profile.expires_in);
                 Json(match profile.role {
                     ProfileRole::Human(role) => {
                         let human_role = if role == "admin" { HumanRole::Admin } else { HumanRole::User };
                         serde_json::json!({
                             "sub": profile.subject, "email": "fixture@example.test",
                             "subject_kind": "human", "subject_role": role, "scopes": profile.scopes,
-                            "observed_at": observed_at, "expires_at": expires_at,
+                            "observed_at": observed_at.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"), "expires_at": expires_at.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),
                             "application_access": application_access(issuer, profile.subject, human_role),
                         })
                     }
                     ProfileRole::Agent => serde_json::json!({
                         "sub": profile.subject, "email": "fixture@example.test",
                         "subject_kind": "agent", "subject_role": "service_account", "scopes": profile.scopes,
-                        "observed_at": observed_at, "expires_at": expires_at,
+                        "observed_at": observed_at.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"), "expires_at": expires_at.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),
                         "application_access": null,
                     }),
                     ProfileRole::Service => serde_json::json!({
                         "sub": profile.subject, "subject_kind": "service", "scopes": profile.scopes,
-                        "observed_at": observed_at, "expires_at": expires_at,
+                        "observed_at": observed_at.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"), "expires_at": expires_at.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),
                     }),
                 })
             }

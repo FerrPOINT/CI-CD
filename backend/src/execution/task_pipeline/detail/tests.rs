@@ -78,7 +78,7 @@ fn detail(record: &ledger::TaskPipelineJournal) -> PipelineDetail {
             project_id: record.project_id,
             git_ref: record.intent.source_commit.clone(),
             status: "failed".into(),
-            created_at: chrono::Utc::now(),
+            created_at: time::OffsetDateTime::now_utc(),
             started_at: None,
             finished_at: None,
         },
@@ -92,7 +92,7 @@ fn detail(record: &ledger::TaskPipelineJournal) -> PipelineDetail {
             plan_sha256: "c".repeat(64),
             raw_config: "fixture".into(),
             plan: json!({}),
-            created_at: chrono::Utc::now(),
+            created_at: time::OffsetDateTime::now_utc(),
         }),
         stages: vec![],
     }

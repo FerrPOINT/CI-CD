@@ -354,9 +354,9 @@ impl TaskPipeline {
             sha(&serde_json::to_vec(&canonical(assignment.clone())).unwrap());
         assignment["assignment_hash"] = serde_json::json!(intent.binding.assignment_hash);
         intent.validate().unwrap();
-        let now = Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         let tracker = Arc::new(Mutex::new(
-            serde_json::json!({"observed_at":now,"runtime_state":"running","receipt":{"task":{"task_id":task,"stage":"Development","status":"InProgress","runtime":"running","owner_subject":"qa-owner","cycle":0,"waiting_reason":null,"routing":routing},"assignment":assignment,"lease":{"lease_id":intent.tracker_lease_id,"version":2,"holder_subject":"qa-scheduler","claimed_at":now,"heartbeat_at":now,"expires_at":now+Duration::seconds(30)},"binding":{"run_id":Uuid::new_v4(),"chat_id":Uuid::new_v4(),"machine_subject":"qa-role"}}}),
+            serde_json::json!({"observed_at":now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"runtime_state":"running","receipt":{"task":{"task_id":task,"stage":"Development","status":"InProgress","runtime":"running","owner_subject":"qa-owner","cycle":0,"waiting_reason":null,"routing":routing},"assignment":assignment,"lease":{"lease_id":intent.tracker_lease_id,"version":2,"holder_subject":"qa-scheduler","claimed_at":now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"heartbeat_at":now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"expires_at":(now+Duration::seconds(30)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")},"binding":{"run_id":Uuid::new_v4(),"chat_id":Uuid::new_v4(),"machine_subject":"qa-role"}}}),
         ));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -372,13 +372,13 @@ impl TaskPipeline {
                 async move {
                     assert_eq!(headers["authorization"], "Bearer qa-tracker-reader");
                     let mut value = data.lock().await.clone();
-                    let now = Utc::now();
-                    value["observed_at"] = serde_json::json!(now);
+                    let now = time::OffsetDateTime::now_utc();
+                    value["observed_at"] = serde_json::json!(now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"));
                     if refresh_lease {
                         // Only native fixture: the controlled Tracker peer maintains its 30s lease.
-                        value["receipt"]["lease"]["heartbeat_at"] = serde_json::json!(now);
+                        value["receipt"]["lease"]["heartbeat_at"] = serde_json::json!(now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"));
                         value["receipt"]["lease"]["expires_at"] =
-                            serde_json::json!(now + Duration::seconds(30));
+                            serde_json::json!((now + Duration::seconds(30)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"));
                     }
                     value.as_object_mut().unwrap().remove("native_result");
                     axum::Json(value)
@@ -402,12 +402,12 @@ impl TaskPipeline {
                     let mut current = data.clone();
                     current.as_object_mut().unwrap().remove("git_source");
                     current.as_object_mut().unwrap().remove("git_reads");
-                    let now = Utc::now();
-                    current["observed_at"] = serde_json::json!(now);
+                    let now = time::OffsetDateTime::now_utc();
+                    current["observed_at"] = serde_json::json!(now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"));
                     if refresh_lease {
-                        current["receipt"]["lease"]["heartbeat_at"] = serde_json::json!(now);
+                        current["receipt"]["lease"]["heartbeat_at"] = serde_json::json!(now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"));
                         current["receipt"]["lease"]["expires_at"] =
-                            serde_json::json!(now + Duration::seconds(30));
+                            serde_json::json!((now + Duration::seconds(30)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"));
                     }
                     Ok::<_, StatusCode>(axum::Json(serde_json::json!({
                         "state":"bound", "binding":source, "current":current

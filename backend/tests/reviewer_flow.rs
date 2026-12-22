@@ -261,7 +261,7 @@ async fn reviewer_http_git_migration_paging_comments_and_restart() {
     assert!(sqlx::query("INSERT INTO pull_requests(id,repository_name,number,title,source_branch,target_branch) VALUES($1,'review',4,'Missing Task','task','main')")
         .bind(Uuid::new_v4()).execute(&pool).await.is_err());
 
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let readback = json!({
         "space":{"registry_instance_id":registry,"space_id":ns["namespace_id"]},
         "project":{"tracker_instance_id":tracker,"project_id":Uuid::new_v4()},
@@ -682,8 +682,8 @@ async fn reviewer_native_commands_reuse_project_membership_with_active_space_pol
                 get(|| async {
                     Json(json!({"sub":SUBJECT,"subject_kind":"agent","subject_role":"service_account",
                     "email":"reviewer@example.invalid","display_name":"Reviewer fixture",
-                    "scopes":["ci-cd:read","ci-cd:write"],"observed_at":chrono::Utc::now(),
-                    "expires_at":chrono::Utc::now()+chrono::Duration::seconds(300)}))
+                    "scopes":["ci-cd:read","ci-cd:write"],"observed_at":time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),
+                    "expires_at":(time::OffsetDateTime::now_utc()+time::Duration::seconds(300)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")}))
                 }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -12,7 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, patch, post},
 };
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use time::{OffsetDateTime, Duration as TimeDuration};
 use cicd_infra::deployments::deployment_select;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -266,8 +266,10 @@ pub(crate) struct SecretMetadata {
     id: Uuid,
     project_id: Uuid,
     key: String,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    updated_at: OffsetDateTime,
 }
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub(crate) struct CreateSecret {
@@ -363,9 +365,12 @@ pub(crate) struct Artifact {
     content_type: String,
     sha256: Option<String>,
     size_bytes: i64,
-    created_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
-    purged_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    expires_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    purged_at: Option<OffsetDateTime>,
 }
 
 #[utoipa::path(get, path = "/api/v1/jobs/{job_id}/artifacts", tag = "artifacts", params(("job_id" = Uuid, Path), ResourceListParams, ResourceStatusParam), responses((status = 200, body = ResourcePage<Artifact>), (status = 400)))]
@@ -691,8 +696,8 @@ pub fn artifact_retention_days_from_env(raw: Option<String>) -> Result<i64, std:
         .map_err(crate::config::ConfigError::into_io_error)
 }
 
-fn artifact_expires_at(artifacts: &ArtifactsConfig) -> DateTime<Utc> {
-    Utc::now() + ChronoDuration::days(artifacts.retention_days)
+fn artifact_expires_at(artifacts: &ArtifactsConfig) -> OffsetDateTime {
+    OffsetDateTime::now_utc() + TimeDuration::days(artifacts.retention_days)
 }
 
 #[derive(Debug, FromRow)]
@@ -809,7 +814,8 @@ pub(crate) struct Environment {
     purpose: String,
     protected: bool,
     required_approvals: i32,
-    created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
 }
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub(crate) struct CreateEnvironment {
@@ -986,7 +992,8 @@ pub(crate) struct Deployment {
     approval_state: String,
     approval_count: i64,
     required_approvals: i32,
-    created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
 }
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub(crate) struct CreateDeployment {
@@ -1083,7 +1090,7 @@ async fn cancel_deployment(
     let claims = claims.ok_or_else(ApiError::unauthorized)?.0;
     let db = pool(&state)?;
     let mut tx = db.begin().await.map_err(ApiError::internal)?;
-    let (status, pipeline, requested): (String, Option<Uuid>, Option<DateTime<Utc>>) =
+    let (status, pipeline, requested): (String, Option<Uuid>, Option<OffsetDateTime>) =
         sqlx::query_as(
             "SELECT status,pipeline_id,cancel_requested_at FROM deployments WHERE id=$1 FOR UPDATE",
         )
@@ -1302,7 +1309,8 @@ pub(crate) struct DeploymentApproval {
     decision: String,
     actor: String,
     comment: Option<String>,
-    created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -1944,10 +1952,13 @@ pub(crate) struct Schedule {
     cron: String,
     git_ref: String,
     enabled: bool,
-    next_fire_at: Option<DateTime<Utc>>,
-    last_fired_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    next_fire_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    last_fired_at: Option<OffsetDateTime>,
     last_fire_error: Option<String>,
-    created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
 }
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub(crate) struct ScheduleInput {
@@ -2053,7 +2064,8 @@ pub(crate) struct Webhook {
     url: String,
     events: Vec<String>,
     enabled: bool,
-    created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
 }
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub(crate) struct CreateWebhook {
@@ -2174,11 +2186,15 @@ pub(crate) struct OutboxDelivery {
     aggregate_id: Uuid,
     status: String,
     attempts: i32,
-    next_attempt_at: DateTime<Utc>,
-    delivered_at: Option<DateTime<Utc>>,
-    failed_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    next_attempt_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    delivered_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    failed_at: Option<OffsetDateTime>,
     last_error: Option<String>,
-    created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
@@ -2186,13 +2202,16 @@ pub(crate) struct OutboxDeliveryAttempt {
     id: i64,
     message_id: Uuid,
     attempt_number: i32,
-    started_at: DateTime<Utc>,
-    finished_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    started_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    finished_at: OffsetDateTime,
     outcome: String,
     http_status: Option<i32>,
     error_message: Option<String>,
     duration_ms: i32,
-    created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -2331,7 +2350,8 @@ pub(crate) struct Notification {
     channel: String,
     target: String,
     enabled: bool,
-    created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
     aggregation_window_secs: i32,
     quiet_start_min: i32,
     quiet_end_min: i32,
@@ -2383,9 +2403,11 @@ pub(crate) struct NotificationEvent {
     status: String,
     message: String,
     attempts: i32,
-    delivered_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    delivered_at: Option<OffsetDateTime>,
     last_error: Option<String>,
-    created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
 }
 // --- Notification rules / preferences / templates (stage 4 item 1) ---
 
@@ -2397,8 +2419,10 @@ pub(crate) struct NotificationRule {
     statuses: Vec<String>,
     channels: Vec<String>,
     enabled: bool,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    updated_at: OffsetDateTime,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -2419,8 +2443,10 @@ pub(crate) struct NotificationPreference {
     project_id: Uuid,
     muted_channels: Vec<String>,
     verbosity: String,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    updated_at: OffsetDateTime,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -2438,8 +2464,10 @@ pub(crate) struct NotificationTemplate {
     subject_template: String,
     body_template: String,
     enabled: bool,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    updated_at: OffsetDateTime,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -2477,8 +2505,10 @@ pub(crate) struct DestinationAlert {
     destination: String,
     last_error: String,
     state: String,
-    opened_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    opened_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    updated_at: OffsetDateTime,
 }
 
 #[utoipa::path(get, path = "/api/v1/projects/{project_id}/destination-alerts", tag = "notifications", params(("project_id" = Uuid, Path)), responses((status = 200, body = [DestinationAlert])))]
@@ -2933,7 +2963,8 @@ pub(crate) struct User {
     username: String,
     role: String,
     enabled: bool,
-    created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
 }
 #[derive(Debug, Deserialize)]
 struct CentralDirectoryUser {
@@ -3102,10 +3133,14 @@ pub(crate) struct ApiToken {
     service_account_id: Option<Uuid>,
     project_id: Option<Uuid>,
     scopes: Vec<String>,
-    expires_at: Option<DateTime<Utc>>,
-    revoked_at: Option<DateTime<Utc>>,
-    created_at: DateTime<Utc>,
-    last_used_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    expires_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    revoked_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    last_used_at: Option<OffsetDateTime>,
 }
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct CreatedToken {
@@ -3235,7 +3270,7 @@ fn normalize_token_scopes(scopes: Vec<String>) -> Result<Vec<String>, ApiError> 
 fn token_expires_at(
     expires_in_days: Option<i32>,
     auth_enabled: bool,
-) -> Result<Option<DateTime<Utc>>, ApiError> {
+) -> Result<Option<OffsetDateTime>, ApiError> {
     let Some(days) = expires_in_days.or(auth_enabled.then_some(DEFAULT_TOKEN_LIFETIME_DAYS)) else {
         return Ok(None);
     };
@@ -3245,7 +3280,7 @@ fn token_expires_at(
         ));
     }
     Ok(Some(
-        chrono::Utc::now() + chrono::Duration::days(days as i64),
+        time::OffsetDateTime::now_utc() + time::Duration::days(days as i64),
     ))
 }
 
@@ -3439,11 +3474,11 @@ pub(crate) async fn project_secret_pairs_for_names_with_config(
 fn valid_role(role: &str) -> bool {
     matches!(role, "admin" | "maintainer" | "developer" | "viewer")
 }
-fn schedule_next_fire_at(cron: &str, enabled: bool) -> Result<Option<DateTime<Utc>>, ApiError> {
+fn schedule_next_fire_at(cron: &str, enabled: bool) -> Result<Option<OffsetDateTime>, ApiError> {
     if !enabled {
         return Ok(None);
     }
-    crate::schedule::next_fire_after_expr(cron, Utc::now())
+    crate::schedule::next_fire_after_expr(cron, OffsetDateTime::now_utc())
         .map(Some)
         .map_err(ApiError::bad_request)
 }
@@ -3582,7 +3617,8 @@ pub(crate) struct ServiceAccount {
     description: String,
     enabled: bool,
     created_by: Option<Uuid>,
-    created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
@@ -3592,7 +3628,8 @@ pub(crate) struct Tenant {
     display_name: String,
     status: String,
     created_by: Option<Uuid>,
-    created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -3873,7 +3910,8 @@ pub(crate) struct IssuedServiceAccountToken {
     token_hint: String,
     project_id: Option<Uuid>,
     scopes: Vec<String>,
-    expires_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    expires_at: Option<OffsetDateTime>,
 }
 
 #[utoipa::path(post, path = "/api/v1/admin/service-accounts/{account_id}/tokens", tag = "service-accounts", request_body = IssueServiceAccountToken, params(("account_id" = Uuid, Path)), responses((status = 201, body = IssuedServiceAccountToken), (status = 404), (status = 403)))]
@@ -3925,7 +3963,7 @@ async fn issue_service_account_token(
             String,
             Option<Uuid>,
             Vec<String>,
-            Option<DateTime<Utc>>,
+            Option<OffsetDateTime>,
         ),
     >(
         "INSERT INTO api_tokens \

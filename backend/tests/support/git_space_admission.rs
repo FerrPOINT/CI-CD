@@ -608,7 +608,7 @@ pub(super) async fn verify(
                         headers["authorization"],
                         "Bearer fixture-narrow-admin-reader"
                     );
-                    let now = chrono::Utc::now().timestamp();
+                    let now = time::OffsetDateTime::now_utc().unix_timestamp();
                     Json(SpaceAdmission {
                         inheritance: None,
                         schema_version: 1,

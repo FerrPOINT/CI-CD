@@ -1,6 +1,6 @@
 //! Source observations behind the existing namespace repository reader, never Git authority.
 use crate::api::{ApiError, AppState};
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use pdlc_shared::{resource_context::NamespaceRef, space_access::{ProjectRef, SpaceRef}};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
@@ -97,7 +97,8 @@ pub struct VerifiedSource {
     pub base_ref: String,
     pub default_ref: String,
     pub protected_refs: Vec<String>,
-    pub observed_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub observed_at: OffsetDateTime,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_configuration: Option<DeliveryConfigurationReadback>,
 }
@@ -401,7 +402,7 @@ pub(crate) async fn observe_on(
         base_ref: expected.reference,
         default_ref: default,
         protected_refs,
-        observed_at: Utc::now(),
+        observed_at: OffsetDateTime::now_utc(),
         delivery_configuration,
     };
     Ok(observation)

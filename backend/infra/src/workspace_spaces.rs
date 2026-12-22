@@ -1,6 +1,6 @@
 //! PostgreSQL read projections for Forge spaces.
 
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use serde::Serialize;
 use sqlx::PgExecutor;
 use uuid::Uuid;
@@ -50,10 +50,12 @@ pub struct WorkspaceStand {
     pub configuration_name: String,
     pub repository_name: String,
     pub latest_status: Option<String>,
-    pub latest_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub latest_at: Option<OffsetDateTime>,
     pub latest_ref: Option<String>,
     pub confirmed_commit: Option<String>,
-    pub confirmed_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub confirmed_at: Option<OffsetDateTime>,
 }
 
 #[derive(Default, Serialize, utoipa::ToSchema)]
@@ -122,7 +124,8 @@ pub struct WorkspaceDevelopmentRow {
     pub repository_name: String,
     pub runtime: String,
     pub preparation: String,
-    pub retired_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub retired_at: Option<OffsetDateTime>,
     pub occupied: bool,
 }
 

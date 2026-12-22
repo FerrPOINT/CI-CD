@@ -15,7 +15,7 @@ fn documents(
     lease: Uuid,
     attempt: Uuid,
     generation: i64,
-    completed: chrono::DateTime<chrono::Utc>,
+    completed: time::OffsetDateTime,
     seen: &mut BTreeSet<(u64, u64)>,
 ) -> anyhow::Result<Option<File>> {
     let directory = root
@@ -71,7 +71,7 @@ fn validate(
     lease: Uuid,
     attempt: Uuid,
     generation: i64,
-    completed: chrono::DateTime<chrono::Utc>,
+    completed: time::OffsetDateTime,
 ) -> anyhow::Result<()> {
     let workspace = p["workspace"]
         .as_str()
@@ -110,7 +110,11 @@ fn validate(
             && r["terminalAcknowledged"] == false
             && r["completedAt"]
                 .as_str()
-                .and_then(|v| v.parse::<chrono::DateTime<chrono::Utc>>().ok())
+                .and_then(|v| time::OffsetDateTime::parse(
+                    v,
+                    &time::format_description::well_known::Rfc3339
+                )
+                .ok())
                 == Some(completed),
         "unprepared owner readback differs from the original failed lease"
     );
@@ -119,7 +123,7 @@ fn validate(
 
 /// The caller retains the exclusive product fence and all returned submission locks.
 pub(super) async fn verify(pool: &PgPool, expected: &[Identity]) -> anyhow::Result<Vec<File>> {
-    let rows: Vec<(Uuid,Uuid,i64,chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+    let rows: Vec<(Uuid,Uuid,i64,time::OffsetDateTime)> = sqlx::query_as(
         "SELECT l.id,l.attempt_id,l.generation,l.completed_at FROM job_leases l \
          JOIN jobs j ON j.id=l.job_id JOIN execution_attempts a ON a.id=l.attempt_id \
          WHERE l.runner_id IS NOT NULL AND l.completion_received_at IS NULL \
@@ -154,17 +158,17 @@ pub(super) async fn verify(pool: &PgPool, expected: &[Identity]) -> anyhow::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn fixture() -> (Value, Value, Uuid, Uuid, chrono::DateTime<chrono::Utc>) {
+    fn fixture() -> (Value, Value, Uuid, Uuid, time::OffsetDateTime) {
         let lease = Uuid::new_v4();
         let attempt = Uuid::new_v4();
-        let time = "2026-10-27T13:51:24.138127Z".parse().unwrap();
+        let time = time::macros::datetime!(2026-10-27 13:51:24.138127 UTC);
         (
             serde_json::json!({"schemaVersion":1,"kind":"forge/kubernetes-unprepared/v1",
             "leaseId":lease,"attemptId":attempt,"generation":1,"configSha256":"a".repeat(64),
             "workspace":format!("attempt-{attempt}-1-{}/workspace",Uuid::new_v4().simple())}),
             serde_json::json!({"protocolVersion":1,"leaseId":lease,"attemptId":attempt,
             "fencingToken":1,"leaseStatus":"expired","terminalStatus":"failed",
-            "completedAt":time,"terminalAcknowledged":false}),
+            "completedAt":time.format(&time::format_description::well_known::Rfc3339).unwrap(),"terminalAcknowledged":false}),
             lease,
             attempt,
             time,
@@ -188,7 +192,7 @@ mod tests {
         r["terminalStatus"] = "success".into();
         assert!(validate(&p, &r, l, a, 1, t).is_err());
         r["terminalStatus"] = "failed".into();
-        assert!(validate(&p, &r, l, a, 1, t + chrono::Duration::seconds(1)).is_err());
+        assert!(validate(&p, &r, l, a, 1, t + time::Duration::seconds(1)).is_err());
     }
     #[test]
     fn traversal_and_unknown_fields_fail_closed() {

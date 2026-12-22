@@ -26,7 +26,7 @@ use axum::{
     http::{HeaderMap, Request, StatusCode},
 };
 use base64::Engine;
-use chrono::{Duration, Timelike, Utc};
+use time::{Duration, OffsetDateTime};
 use pdlc_shared::space_lifecycle::DesiredSpaceState;
 use pipeline_recipe_fixture::{commit_pipeline_recipe, run_git};
 use sha2::{Digest, Sha256};
@@ -89,8 +89,8 @@ type CanceledExternalLeaseState = (
     String,
     String,
     Option<String>,
-    Option<chrono::DateTime<chrono::Utc>>,
-    Option<chrono::DateTime<chrono::Utc>>,
+    Option<time::OffsetDateTime>,
+    Option<time::OffsetDateTime>,
 );
 
 type RequeuedExternalLeaseState = (
@@ -98,7 +98,7 @@ type RequeuedExternalLeaseState = (
     String,
     String,
     Option<Uuid>,
-    Option<chrono::DateTime<chrono::Utc>>,
+    Option<time::OffsetDateTime>,
     String,
     Option<String>,
 );
@@ -2094,7 +2094,7 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
                         "fencingToken": 1,
                         "attemptId": attempt_id,
                         "outcome": "success",
-                        "finishedAt": chrono::Utc::now()
+                        "finishedAt": time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")
                     })
                     .to_string(),
                 ))
@@ -2399,7 +2399,7 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
         "attemptId": attempt_id,
         "outcome": "success",
         "exitCode": 0,
-        "finishedAt": Utc::now()
+        "finishedAt": OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")
     })
     .to_string();
     let complete_request = || {
@@ -2434,7 +2434,7 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
         Option<String>,
         String,
         String,
-        Option<chrono::DateTime<chrono::Utc>>,
+        Option<time::OffsetDateTime>,
     ) = sqlx::query_as(
         "SELECT j.status, a.status, l.lease_status, l.terminal_status, p.status, \
                 q.state, q.completed_at \
@@ -2616,7 +2616,7 @@ async fn runner_terminal_receipt_is_owned_durable_and_does_not_acknowledge_expir
                     serde_json::json!({
                         "protocolVersion": 1, "leaseToken": "receipt-lease-fixture",
                         "fencingToken": 1, "attemptId": attempt, "outcome": "success",
-                        "finishedAt": Utc::now()
+                        "finishedAt": OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")
                     })
                     .to_string(),
                 ))
@@ -4281,7 +4281,7 @@ async fn artifact_retention_expires_download_and_purges_file() {
     assert_eq!(purged, 1);
     assert!(!std::path::Path::new(&storage_path).exists());
 
-    let purged_at: Option<chrono::DateTime<chrono::Utc>> =
+    let purged_at: Option<time::OffsetDateTime> =
         sqlx::query_scalar("SELECT purged_at FROM artifacts WHERE id = $1")
             .bind(artifact_id)
             .fetch_one(&pool)
@@ -4864,7 +4864,7 @@ async fn manual_job_start_materializes_queue_row() {
     let (manual, queue_state, queue_completed_at): (
         bool,
         String,
-        Option<chrono::DateTime<chrono::Utc>>,
+        Option<time::OffsetDateTime>,
     ) = sqlx::query_as(
         "SELECT j.manual, q.state, q.completed_at \
          FROM jobs j \
@@ -5549,7 +5549,7 @@ async fn cancel_pipeline_signals_external_runner_until_confirmed() {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::CONFLICT);
-        let state: (String, Option<chrono::DateTime<Utc>>, i64) = sqlx::query_as(
+        let state: (String, Option<time::OffsetDateTime>, i64) = sqlx::query_as(
             "SELECT lease_status,completed_at,(SELECT count(*) FROM execution_attempts WHERE job_id=$2) FROM job_leases WHERE id=$1",
         )
         .bind(lease_id)
@@ -5592,7 +5592,7 @@ async fn cancel_pipeline_signals_external_runner_until_confirmed() {
                         "attemptId": attempt_id,
                         "outcome": "success",
                         "exitCode": 0,
-                        "finishedAt": Utc::now()
+                        "finishedAt": OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")
                     })
                     .to_string(),
                 ))
@@ -5615,7 +5615,7 @@ async fn cancel_pipeline_signals_external_runner_until_confirmed() {
                         "fencingToken": 1,
                         "attemptId": attempt_id,
                         "outcome": "canceled",
-                        "finishedAt": Utc::now(),
+                        "finishedAt": OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),
                         "diagnostic": "runner cancellation requested"
                     })
                     .to_string(),
@@ -5631,7 +5631,7 @@ async fn cancel_pipeline_signals_external_runner_until_confirmed() {
     let (lease_status, terminal_status, completed_at): (
         String,
         Option<String>,
-        Option<chrono::DateTime<chrono::Utc>>,
+        Option<time::OffsetDateTime>,
     ) = sqlx::query_as(
         "SELECT lease_status, terminal_status, completed_at FROM job_leases WHERE id = $1",
     )
@@ -5685,7 +5685,7 @@ async fn cancel_pipeline_signals_external_runner_until_confirmed() {
         Request::post(format!("/api/v1/runner/leases/{stale_lease_id}/complete"))
             .header("authorization",format!("Bearer {runner_credential}"))
             .header("content-type","application/json")
-            .body(Body::from(serde_json::json!({"protocolVersion":1,"leaseToken":format!("stale-{lease_token}"),"fencingToken":2,"attemptId":attempt_id,"outcome":"canceled","finishedAt":Utc::now()}).to_string())).unwrap()
+            .body(Body::from(serde_json::json!({"protocolVersion":1,"leaseToken":format!("stale-{lease_token}"),"fencingToken":2,"attemptId":attempt_id,"outcome":"canceled","finishedAt":OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")}).to_string())).unwrap()
     ).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let confirmed: bool =
@@ -5830,7 +5830,7 @@ async fn embedded_runner_closes_lease_when_prepare_fails() {
     )
     .await;
 
-    let (job_status, job_finished_at): (String, Option<chrono::DateTime<chrono::Utc>>) =
+    let (job_status, job_finished_at): (String, Option<time::OffsetDateTime>) =
         sqlx::query_as("SELECT status, finished_at FROM jobs WHERE id = $1")
             .bind(job_id)
             .fetch_one(&pool)
@@ -5841,7 +5841,7 @@ async fn embedded_runner_closes_lease_when_prepare_fails() {
 
     let (attempt_status, attempt_finished_at, attempt_error): (
         String,
-        Option<chrono::DateTime<chrono::Utc>>,
+        Option<time::OffsetDateTime>,
         Option<String>,
     ) = sqlx::query_as(
         "SELECT status, finished_at, error_tail FROM execution_attempts WHERE id = $1",
@@ -5861,7 +5861,7 @@ async fn embedded_runner_closes_lease_when_prepare_fails() {
     let (lease_status, terminal_status, completed_at, lease_error, generation): (
         String,
         Option<String>,
-        Option<chrono::DateTime<chrono::Utc>>,
+        Option<time::OffsetDateTime>,
         Option<String>,
         i64,
     ) = sqlx::query_as(
@@ -5892,7 +5892,7 @@ async fn embedded_runner_closes_lease_when_prepare_fails() {
     .expect("count active leases");
     assert_eq!(active_leases, 0);
 
-    let (queue_state, queue_completed_at): (String, Option<chrono::DateTime<chrono::Utc>>) =
+    let (queue_state, queue_completed_at): (String, Option<time::OffsetDateTime>) =
         sqlx::query_as("SELECT state, completed_at FROM job_queue WHERE attempt_id = $1")
             .bind(attempt_id)
             .fetch_one(&pool)
@@ -6180,7 +6180,7 @@ async fn expired_job_lease_is_reconciled_to_failed_attempt() {
         Option<String>,
         String,
         String,
-        Option<chrono::DateTime<chrono::Utc>>,
+        Option<time::OffsetDateTime>,
     ) = sqlx::query_as(
         "SELECT j.status, a.status, l.lease_status, l.terminal_status, p.status, \
                 q.state, q.completed_at \
@@ -6606,7 +6606,7 @@ async fn queue_repair_only_inserts_missing_rows_from_unlocked_active_pipelines()
     .fetch_one(&pool)
     .await
     .unwrap();
-    let closed: (Uuid, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+    let closed: (Uuid, time::OffsetDateTime) = sqlx::query_as(
         "UPDATE job_queue q SET state='canceled', completed_at=now() FROM jobs j \
          WHERE q.job_id=j.id AND q.pipeline_id=$1 AND j.name='closed' RETURNING q.id,q.completed_at",
     )
@@ -6649,7 +6649,7 @@ async fn queue_repair_only_inserts_missing_rows_from_unlocked_active_pipelines()
         .await
         .unwrap();
     assert_eq!(repaired, "queued");
-    let (closed_state, completed_at): (String, chrono::DateTime<chrono::Utc>) =
+    let (closed_state, completed_at): (String, time::OffsetDateTime) =
         sqlx::query_as("SELECT state,completed_at FROM job_queue WHERE id=$1")
             .bind(closed.0)
             .fetch_one(&pool)
@@ -7033,11 +7033,11 @@ async fn cron_schedule_materializes_unique_fire_slots() {
     let pool = test_pool().await;
     let project_id = Uuid::new_v4();
     let project_name = format!("it-schedule-{}", project_id.simple());
-    let due_slot = (Utc::now() - Duration::minutes(1))
-        .with_second(0)
-        .and_then(|value| value.with_nanosecond(0))
+    let due_slot = (OffsetDateTime::now_utc() - Duration::minutes(1))
+        .replace_second(0)
+        .and_then(|value| value.replace_nanosecond(0))
         .unwrap();
-    let cron = due_slot.format("%M %H * * *").to_string();
+    let cron = format!("{:02} {:02} * * *", due_slot.minute(), due_slot.hour());
 
     sqlx::query("INSERT INTO projects (id, name, repository_url) VALUES ($1, $2, $3)")
         .bind(project_id)
@@ -7092,7 +7092,7 @@ async fn cron_schedule_materializes_unique_fire_slots() {
             .expect("count schedule fires");
     assert_eq!(fire_count, 1);
 
-    let (scheduled_for, pipeline_id, status): (chrono::DateTime<Utc>, Uuid, String) =
+    let (scheduled_for, pipeline_id, status): (time::OffsetDateTime, Uuid, String) =
         sqlx::query_as(
             "SELECT scheduled_for, pipeline_id, status FROM schedule_fires WHERE schedule_id = $1",
         )
@@ -7114,7 +7114,7 @@ async fn cron_schedule_materializes_unique_fire_slots() {
     .expect("count schedule pipeline trigger");
     assert_eq!(trigger_count, 1);
 
-    let (last_fired_at, next_fire_at): (chrono::DateTime<Utc>, chrono::DateTime<Utc>) =
+    let (last_fired_at, next_fire_at): (time::OffsetDateTime, time::OffsetDateTime) =
         sqlx::query_as("SELECT last_fired_at, next_fire_at FROM schedules WHERE id = $1")
             .bind(schedule_id)
             .fetch_one(&pool)
@@ -7190,7 +7190,7 @@ async fn outbox_retention_sweeps_old_delivered_messages() {
         .expect("insert attempt row");
     }
 
-    let swept = cicd::outbox::retention_sweep(&pool, chrono::Duration::days(30)).await;
+    let swept = cicd::outbox::retention_sweep(&pool, time::Duration::days(30)).await;
 
     assert_eq!(swept, 1, "only the old message is swept");
     let remaining: i64 =
@@ -7258,7 +7258,7 @@ async fn egress_allowlist_blocks_disallowed_webhook_host() {
     .await;
     unsafe { std::env::remove_var("CICD_WEBHOOK_ALLOWLIST") };
 
-    let (last_error, delivered_at): (Option<String>, Option<chrono::DateTime<chrono::Utc>>) =
+    let (last_error, delivered_at): (Option<String>, Option<time::OffsetDateTime>) =
         sqlx::query_as("SELECT last_error, delivered_at FROM outbox_messages WHERE id = $1")
             .bind(message_id)
             .fetch_one(&pool)
@@ -7360,7 +7360,7 @@ async fn parallel_delivery_claims_message_exactly_once() {
     );
     let _ = (a, b);
 
-    let (attempts, delivered_at): (i32, Option<chrono::DateTime<chrono::Utc>>) =
+    let (attempts, delivered_at): (i32, Option<time::OffsetDateTime>) =
         sqlx::query_as("SELECT attempts, delivered_at FROM outbox_messages WHERE id = $1")
             .bind(message_id)
             .fetch_one(&pool)
@@ -7964,7 +7964,7 @@ async fn email_notification_channel_fans_out_and_delivers_when_smtp_disabled() {
     let smtp = cicd::config::SmtpConfig::default();
     assert!(!smtp.enabled);
     let _ = cicd::outbox::deliver_due(&pool, &reqwest::Client::new(), &smtp).await;
-    let delivered: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+    let delivered: Option<time::OffsetDateTime> = sqlx::query_scalar(
         "SELECT delivered_at FROM outbox_messages WHERE event_id = $1 AND channel = 'email'",
     )
     .bind(event_id)
@@ -8212,7 +8212,7 @@ async fn failed_outbox_delivery_records_attempt_and_can_be_requeued() {
 
     let (attempts, failed_at, last_error): (
         i32,
-        Option<chrono::DateTime<chrono::Utc>>,
+        Option<time::OffsetDateTime>,
         Option<String>,
     ) = sqlx::query_as("SELECT attempts, failed_at, last_error FROM outbox_messages WHERE id = $1")
         .bind(message_id)
@@ -8301,7 +8301,7 @@ async fn failed_outbox_delivery_records_attempt_and_can_be_requeued() {
         i32,
         Option<Uuid>,
         i32,
-        Option<chrono::DateTime<chrono::Utc>>,
+        Option<time::OffsetDateTime>,
     ) = sqlx::query_as(
         "SELECT generation, replay_of_id, attempts, failed_at FROM outbox_messages WHERE id = $1",
     )

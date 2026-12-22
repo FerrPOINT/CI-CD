@@ -308,7 +308,7 @@ pub(crate) async fn authenticate(
     if let Some(project) = project {
         project_access(pool, actor, project, method != "GET").await?;
     }
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let claims = AccessClaims {
         sub: actor,
         sid: None,
@@ -1242,7 +1242,7 @@ mod tests {
             std::time::Instant::now() + Duration::from_secs(365 * 24 * 60 * 60),
         )
         .unwrap();
-        let original_until = long.valid_until().unwrap().unwrap().to_rfc3339();
+        let original_until = long.valid_until().unwrap().unwrap().format(&time::format_description::well_known::Rfc3339).unwrap();
         let pool = crate::request_database::pool_options()
             .max_connections(1)
             .acquire_timeout(Duration::from_secs(3))
@@ -1264,14 +1264,14 @@ mod tests {
             (i64::from(i32::MAX), i64::from(i32::MAX))
         );
         // A second original clock is stamped by before_acquire on the same socket.
-        let later = long.cap_until(chrono::Utc::now().timestamp() + 40 * 24 * 60 * 60);
+        let later = long.cap_until(time::OffsetDateTime::now_utc().unix_timestamp() + 40 * 24 * 60 * 60);
         let reused = with_creation(operation, later, async {
             let mut connection = pool.acquire().await.unwrap();
             settings(&mut connection).await
         })
         .await;
         assert_eq!(reused.3, first.3);
-        assert_eq!(reused.0, later.valid_until().unwrap().unwrap().to_rfc3339());
+        assert_eq!(reused.0, later.valid_until().unwrap().unwrap().format(&time::format_description::well_known::Rfc3339).unwrap());
         assert_ne!(
             reused.0, original_until,
             "reused connection must be restamped"
@@ -1308,7 +1308,7 @@ mod tests {
         assert_eq!(short_settings.3, stricter.3);
         assert_eq!(
             short_settings.0,
-            short.valid_until().unwrap().unwrap().to_rfc3339()
+            short.valid_until().unwrap().unwrap().format(&time::format_description::well_known::Rfc3339).unwrap()
         );
         assert!(short_settings.1 > 0 && short_settings.1 <= 5000);
         assert_eq!(short_settings.1, short_settings.2);
@@ -1318,7 +1318,7 @@ mod tests {
         };
         assert_eq!(reset, (String::new(), 7000, 9000, stricter.3));
 
-        let expired = long.cap_until(chrono::Utc::now().timestamp() - 1);
+        let expired = long.cap_until(time::OffsetDateTime::now_utc().unix_timestamp() - 1);
         assert!(expired.require().is_err());
         let refused = with_creation(operation, expired, pool.acquire()).await;
         assert!(
@@ -1332,7 +1332,7 @@ mod tests {
         };
         assert_eq!((reset.0, reset.1, reset.2), (String::new(), 7000, 9000));
         assert_eq!(
-            long.valid_until().unwrap().unwrap().to_rfc3339(),
+            long.valid_until().unwrap().unwrap().format(&time::format_description::well_known::Rfc3339).unwrap(),
             original_until
         );
         pool.close().await;

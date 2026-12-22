@@ -10,7 +10,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::Engine;
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use serde::Deserialize;
 use sqlx::{FromRow, PgPool};
 use tokio::{
@@ -129,7 +129,8 @@ pub struct Repository {
     pub id: Uuid,
     pub name: String,
     pub visibility: String,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 /// Validates a repository name: ascii word chars, no leading dot, no `..`,

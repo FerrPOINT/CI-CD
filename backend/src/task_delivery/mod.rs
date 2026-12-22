@@ -20,7 +20,7 @@ use axum::{
     Extension, Json,
     extract::{Path as ApiPath, Query, State},
 };
-use chrono::Utc;
+use time::OffsetDateTime;
 use cicd_app::workspace_receipt::request_hash;
 use cicd_domain::{sdlc_workspace::*, task_delivery::*};
 use files::*;
@@ -407,7 +407,7 @@ impl Target {
         receipt.served_artifact = Some(served);
         receipt.health = Some(health);
         receipt.acceptance = Some(acceptance);
-        receipt.recorded_at = Utc::now();
+        receipt.recorded_at = OffsetDateTime::now_utc();
         receipt
     }
 
@@ -525,7 +525,7 @@ impl Target {
             served_artifact: None,
             health: None,
             acceptance: None,
-            recorded_at: Utc::now(),
+            recorded_at: OffsetDateTime::now_utc(),
             dispatch_allowed: command.task_fence.is_some(),
             sdlc_acceptance_verified: false,
         };

@@ -211,7 +211,7 @@ async fn seed_0094(pool: &sqlx::PgPool, delegated: bool) {
             Sha256::digest(serde_json::to_vec(&request).unwrap())
         ),
         request,
-        recorded_at: Utc::now(),
+        recorded_at: time::OffsetDateTime::now_utc(),
         status: WorkspaceOperationStatus::Blocked,
         blockers: vec![
             WorkspaceOperationBlocker::TrackerAdmissionUnavailable,

@@ -42,11 +42,11 @@ async fn decision(
     if state.unavailable {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    let now = chrono::Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     Json(json!({"schema_version":1,"decisions":[{
         "schema_version":1,"issuer":state.issuer,"subject":state.subject,"role":state.role,
         "applications":state.applications,"revision":1,"enforced":true,
-        "observed_at":now,"expires_at":now+chrono::Duration::milliseconds(state.expires_ms)
+        "observed_at":now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"expires_at":(now+time::Duration::milliseconds(state.expires_ms)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")
     }]}))
     .into_response()
 }
@@ -60,7 +60,7 @@ async fn space_decision(
     let state = state.read().unwrap().clone();
     assert!(request.valid_for(&state.issuer));
     assert_eq!(request.identity.subject, state.subject.to_string());
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     Json(SpaceAdmission {
         schema_version: 1,
         identity: request.identity,
@@ -714,10 +714,10 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
         let status = response.status();
         let value: serde_json::Value = response.json().await.unwrap();
         assert_eq!(status, StatusCode::OK, "{action}: {value}");
-        let until = chrono::DateTime::parse_from_rfc3339(value["leaseExpiresAt"].as_str().unwrap())
+        let until = time::OffsetDateTime::parse(value["leaseExpiresAt"].as_str().unwrap(), &time::format_description::well_known::Rfc3339)
             .unwrap();
         assert!(
-            until <= chrono::Utc::now() + chrono::Duration::seconds(30),
+            until <= time::OffsetDateTime::now_utc() + time::Duration::seconds(30),
             "runner renew cannot add a 120s lease to a 30s owner proof"
         );
     }
@@ -733,9 +733,9 @@ async fn current_owner_and_product_scopes_govern_real_git_and_direct_api() {
     let status = response.status();
     let value: serde_json::Value = response.json().await.unwrap();
     assert_eq!(status, StatusCode::OK, "{value}");
-    let until = chrono::DateTime::parse_from_rfc3339(value["expiresAt"].as_str().unwrap()).unwrap();
+    let until = time::OffsetDateTime::parse(value["expiresAt"].as_str().unwrap(), &time::format_description::well_known::Rfc3339).unwrap();
     assert!(
-        until <= chrono::Utc::now() + chrono::Duration::seconds(30),
+        until <= time::OffsetDateTime::now_utc() + time::Duration::seconds(30),
         "secret envelope preserves original owner clock"
     );
     // Artifact publication is a transaction, not a response-only freshness check.

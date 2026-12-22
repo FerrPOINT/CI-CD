@@ -9,7 +9,7 @@ use axum::{
     Extension, Json,
     extract::{Path as AxumPath, Query, State},
 };
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use serde::{Deserialize, Serialize};
 use sqlx::{Arguments, FromRow, PgPool, postgres::PgArguments};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -691,9 +691,12 @@ pub struct PullRequest {
     pub created_by: String,
     #[sqlx(default)]
     pub creator_avatar_subject: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub merged_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub merged_at: Option<OffsetDateTime>,
     pub merge_commit_sha: Option<String>,
     pub primary_tracker_instance_id: Option<Uuid>,
     pub primary_task_id: Option<Uuid>,

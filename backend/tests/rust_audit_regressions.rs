@@ -654,7 +654,7 @@ async fn log_stream_drains_terminal_tail_stops_on_disconnect_and_exposes_db_erro
     assert!(stream.next().await.unwrap().is_ok());
     drop(stream);
     tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    let before: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+    let before: Option<time::OffsetDateTime> = sqlx::query_scalar(
         "SELECT max(query_start) FROM pg_stat_activity WHERE application_name=$1",
     )
     .bind(&f.schema)
@@ -662,7 +662,7 @@ async fn log_stream_drains_terminal_tail_stops_on_disconnect_and_exposes_db_erro
     .await
     .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-    let after: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+    let after: Option<time::OffsetDateTime> = sqlx::query_scalar(
         "SELECT max(query_start) FROM pg_stat_activity WHERE application_name=$1",
     )
     .bind(&f.schema)

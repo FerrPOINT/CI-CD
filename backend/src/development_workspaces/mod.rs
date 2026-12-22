@@ -379,7 +379,7 @@ pub(crate) async fn registration_projects(
     let actor = proof.read_delegation().map_err(ApiError::from)?;
     if !admission.spaces.iter().any(|item| item.space == space && item.state == SpaceState::Active)
         || !admission.can_read_space(
-        &actor.identity, &space, chrono::Utc::now().timestamp(), actor.validity.valid_until,
+        &actor.identity, &space, time::OffsetDateTime::now_utc().unix_timestamp(), actor.validity.valid_until,
     ) {
         return Err(ApiError::forbidden());
     }

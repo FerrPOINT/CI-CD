@@ -6,7 +6,8 @@ use cicd_domain::sdlc_workspace::WorkspaceTaskBinding;
 #[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetEvidence {
-    pub observed_at: chrono::DateTime<chrono::Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub observed_at: time::OffsetDateTime,
     pub target_kind: delegated::TargetKind,
     /// Digest of the full owner policy, not of the redacted projection below.
     pub policy_sha256: String,
@@ -217,7 +218,7 @@ pub(crate) async fn observe(
         .await
         .map_err(|_| ApiError::conflict("devops_owner_selection_mismatch"))?;
     Ok(TargetEvidence {
-        observed_at: chrono::Utc::now(),
+        observed_at: time::OffsetDateTime::now_utc(),
         target_kind: kind,
         policy_sha256,
         task_execution,

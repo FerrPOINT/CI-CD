@@ -14,7 +14,7 @@
 
 | Crate | Ответственность | Публичные порты | Зависимости разрешены | Запрещены |
 |---|---|---|---|---|
-| `domain` | агрегаты, события, state machine | типы + trait-ы портов | std, serde, thiserror, uuid, chrono | axum, sqlx, tokio-runtime(только типы), docker, git2, reqwest |
+| `domain` | агрегаты, события, state machine | типы + trait-ы портов | std, serde, thiserror, uuid, time | axum, sqlx, tokio-runtime(только типы), docker, git2, reqwest |
 | `app` | use-case-ы, границы транзакций | `*UseCase` | domain | axum, sqlx напрямую, docker, git2 |
 | `infra` | PostgreSQL-репозитории, git/artifact/secret адаптеры, outbox, runner client | реализации портов | domain, app(порты), sqlx, git2, aes-gcm | axum |
 | `api` | DTO, роуты, middleware, OpenAPI (utoipa) | `router()` | app, domain | sqlx напрямую |

@@ -542,10 +542,10 @@ async fn task_bound_http_delivery_uses_live_devops_and_preserves_rollback_and_re
     let routing = json!({"contract_version":1,"snapshot_id":binding.routing_snapshot_id,
         "tracker_instance_id":binding.tracker_instance_id,"project_id":binding.tracker_project_id,
         "task_id":binding.task_id,"root_task_id":binding.task_id,"confirmation_id":Uuid::new_v4(),
-        "requirement_revision":binding.requirement_revision,"content_hash":"d".repeat(64),"created_at":Utc::now(),
+        "requirement_revision":binding.requirement_revision,"content_hash":"d".repeat(64),"created_at":OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),
         "policy":{"contract_version":1,"tracker_instance_id":binding.tracker_instance_id,
             "project_id":binding.tracker_project_id,"version":1,"routing_hash":"e".repeat(64),"routes":routes,
-            "verification":"declared","native_ready":false,"dispatch_allowed":false,"author_subject":"owner","created_at":Utc::now()}});
+            "verification":"declared","native_ready":false,"dispatch_allowed":false,"author_subject":"owner","created_at":OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")}});
     let mut assignment = json!({"assignment_id":fence.assignment_id,"execution_id":fence.execution_id,
         "task_id":binding.task_id,"owner_subject":"owner","role":"devops","stage":"Deployment","cycle":0,
         "attempt":1,"agent_id":agent,"routing":routing,"previous_result_id":Uuid::new_v4(),
@@ -604,12 +604,24 @@ async fn task_bound_http_delivery_uses_live_devops_and_preserves_rollback_and_re
                     assert_eq!(headers["authorization"], "Bearer task-reader-fixture");
                     calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let mut value = observed.lock().unwrap().clone();
-                    let now = Utc::now();
-                    value["observed_at"] = json!(now);
-                    value["receipt"]["lease"]["claimed_at"] = json!(now);
-                    value["receipt"]["lease"]["heartbeat_at"] = json!(now);
-                    value["receipt"]["lease"]["expires_at"] =
-                        json!(now + chrono::Duration::seconds(30));
+                    let now = OffsetDateTime::now_utc();
+                    value["observed_at"] = json!(
+                        now.format(&time::format_description::well_known::Rfc3339)
+                            .expect("UTC timestamp")
+                    );
+                    value["receipt"]["lease"]["claimed_at"] = json!(
+                        now.format(&time::format_description::well_known::Rfc3339)
+                            .expect("UTC timestamp")
+                    );
+                    value["receipt"]["lease"]["heartbeat_at"] = json!(
+                        now.format(&time::format_description::well_known::Rfc3339)
+                            .expect("UTC timestamp")
+                    );
+                    value["receipt"]["lease"]["expires_at"] = json!(
+                        (now + time::Duration::seconds(30))
+                            .format(&time::format_description::well_known::Rfc3339)
+                            .expect("UTC timestamp")
+                    );
                     Json(value)
                 }
             }),
