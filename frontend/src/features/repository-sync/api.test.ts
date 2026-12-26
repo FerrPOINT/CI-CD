@@ -190,7 +190,7 @@ describe('repository synchronization HTTP boundary', () => {
   })
 
   it('checks an unsaved draft without saving it and enqueues a manual run with an empty POST body', async () => {
-    const checkResult = { read: true, write: 'dry_run_passed', message: 'fixture preliminary write check' }
+    const checkResult = { read: true, write: 'dry_run_passed', message: 'fixture preliminary write check', refs: { 'refs/heads/main': 'a'.repeat(40) } }
     const fetchMock = vi.fn<Fetch>()
       .mockResolvedValueOnce(json(checkResult)).mockResolvedValueOnce(json(run, 202))
     vi.stubGlobal('fetch', fetchMock)

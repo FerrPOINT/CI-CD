@@ -3046,11 +3046,17 @@ export interface components {
             slug: string;
         };
         AttachRepository: {
+            expected_source?: null | components["schemas"]["AttachSource"];
             /** Format: uuid */
             group_id: string;
             /** Format: uuid */
             operation_id: string;
             slug: string;
+        };
+        AttachSource: {
+            commit: string;
+            git_ref: string;
+            visibility: string;
         };
         AuditEvent: {
             action: string;
@@ -3276,6 +3282,8 @@ export interface components {
             tag_name: string;
         };
         CreateRepository: {
+            import_source?: null | components["schemas"]["HostedImportSource"];
+            initial_document?: null | components["schemas"]["InitialProjectDocument"];
             external_url?: string | null;
             /** Format: uuid */
             id: string;
@@ -3856,6 +3864,12 @@ export interface components {
             /** Format: uuid */
             repository_id: string;
         };
+        HostedImportSource: {
+            commit: string;
+            git_ref: string;
+            repository: components["schemas"]["RepositoryRef"];
+            source_space: components["schemas"]["SpaceRef"];
+        };
         ImageBinding: {
             artifact: string;
             job: string;
@@ -3870,6 +3884,11 @@ export interface components {
             published_artifact: string;
             repository: string;
             target?: string | null;
+        };
+        InitialProjectDocument: {
+            /** Format: int64 */
+            approved_unix_seconds: number;
+            markdown: string;
         };
         IssueServiceAccountToken: {
             /** Format: int32 */
@@ -4586,6 +4605,9 @@ export interface components {
             token?: string | null;
         };
         RepositorySyncCheckResult: {
+            refs: {
+                [key: string]: string;
+            };
             message: string;
             read: boolean;
             write: string;

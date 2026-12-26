@@ -375,7 +375,7 @@ describe('production repository synchronization', () => {
   })
   it('checks an unsaved draft without saving or starting a run', async () => {
     const check = vi.spyOn(repositorySync, 'check').mockResolvedValue({
-      read: true, write: 'preliminary', message: 'Доступ проверен без сохранения.',
+      read: true, write: 'preliminary', message: 'Доступ проверен без сохранения.', refs: {},
     })
     const save = vi.spyOn(repositorySync, 'save')
     const start = vi.spyOn(repositorySync, 'start')

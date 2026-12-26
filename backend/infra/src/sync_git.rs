@@ -635,12 +635,13 @@ impl GitSession {
         Ok(())
     }
     pub async fn check(&self, write: bool) -> Result<CheckResult, Error> {
-        self.refs(true).await?;
+        let refs = self.refs(true).await?;
         if !write {
             return Ok(CheckResult {
                 read: true,
                 write: "not_requested".into(),
                 message: "Чтение доступно".into(),
+                refs,
             });
         }
         self.fetch().await?;
@@ -656,7 +657,7 @@ impl GitSession {
                 ],
             )
             .await;
-        Ok(CheckResult{read:true,write:if result.is_ok(){"preliminary"}else{"unconfirmed"}.into(),message:if result.is_ok(){"Чтение доступно; предварительная проверка записи пройдена. Защита веток проверяется при push."}else{"Чтение доступно; возможность записи не подтверждена. Проверьте права и правила веток."}.into()})
+        Ok(CheckResult{read:true,write:if result.is_ok(){"preliminary"}else{"unconfirmed"}.into(),message:if result.is_ok(){"Чтение доступно; предварительная проверка записи пройдена. Защита веток проверяется при push."}else{"Чтение доступно; возможность записи не подтверждена. Проверьте права и правила веток."}.into(),refs})
     }
 }
 
