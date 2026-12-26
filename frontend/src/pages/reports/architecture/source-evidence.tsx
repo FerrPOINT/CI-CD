@@ -7,7 +7,7 @@ import { sourceName, type ScanReport, type SourceFile } from "./report";
 type CatalogRepository = components["schemas"]["CatalogRepository"];
 
 export function sourcePath(repository: CatalogRepository, commit: string, file: string, line?: number) {
-  const search = new URLSearchParams({ tab: "files", ref: commit, file });
+  const search = new URLSearchParams({ ref: commit, file });
   if (line && line > 0) search.set("line", String(line));
   return withNamespaceLocation(
     `/catalog/repositories/${repository.id}?${search}`,

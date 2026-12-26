@@ -189,7 +189,7 @@ it("links saved code declarations to the snapshot SHA and distinguishes missing 
   const link = screen.getByRole("link", { name: "http::read · L42" });
   const target = new URL(link.getAttribute("href")!, "https://forge.test");
   expect(target.pathname).toBe(`/catalog/repositories/${repository}`);
-  expect(Object.fromEntries(target.searchParams)).toEqual({ tab: "files", ref: commit, file: path, line: "42" });
+  expect(Object.fromEntries(target.searchParams)).toEqual({ ref: commit, file: path, line: "42" });
   expect(link.closest("li")).toHaveTextContent("Функция · Условная компиляция");
 
   await chooseValue(file, empty);
