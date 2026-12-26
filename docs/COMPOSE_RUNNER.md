@@ -152,26 +152,22 @@ Operator `CICD_RUNNER_CGROUP_PARENT` применяется к Compose transfer/
 
 ## Отдельная сборка external runner
 
-Для ограниченного хоста `scripts/prepare_standalone_runner.py` экспортирует
-закреплённые Git blobs `forge-runner`, `runner_workspace` вместе с preparation
-и его domain-моделями. Исходники этих модулей не урезаются. Неизменённый HTTP/DB
-control plane и embedded runner в этот binary boundary не входят.
+Внешний `forge-runner` собирается из действующего Cargo workspace Forge с
+закреплённой ревизией Base SDK. На хосте с ограниченными ресурсами используйте
+отдельную цель `--bin forge-runner` в том же workspace и исходном Cargo.lock.
+Команды выполняются из `backend/` в закреплённом Rust toolchain через
+штатный Compose-проект проверки и общий host slot.
 
 ```sh
-python3 scripts/prepare_standalone_runner.py --repository . --revision SOURCE_SHA --output /private/new-runner-context
-python3 scripts/prepare_standalone_runner.py --check-lock --output /private/new-runner-context
+cargo test --release --locked -p cicd-server --bin forge-runner
+cargo build --release --locked -p cicd-server --bin forge-runner
 ```
 
-После разрешения Cargo graph проверка lock обязательна до тестов/компиляции:
-каждый registry package/version/checksum должен существовать в исходном lock.
-Исходный lock, hashes всех экспортированных blobs и recipe сохраняются отдельно.
-Сборка и весь test target `--release --locked --bin forge-runner` выполняются
-в закреплённом Rust toolchain через отдельный Compose project и общий host slot.
-Это scoped runner qualification, а не полный backend/server gate.
-
-Проверенный binary копируется в отдельный runtime image поверх прежнего
-квалифицированного Forge base; его SHA256, source и recipe входят в release.
-Backend image и SDK pins при этом не меняются. Реальные timeout/cancellation,
+Зафиксируйте Git SHA Forge, SDK pin, хеш Cargo.lock и SHA256 бинарника.
+Для самостоятельного выпуска runner используйте проверенный бинарник в
+runtime image на квалифицированном Forge base. Такая проверка относится
+к runner, полный выпуск Forge требует общей квалификации workspace.
+Реальные timeout/cancellation,
 отсутствие дочерних процессов, terminal acknowledgement и сохранность workspace
 проверяются отдельно в целевом окружении. Shell executor остаётся только для
 доверенных заданий и не является sandbox для произвольного кода.
