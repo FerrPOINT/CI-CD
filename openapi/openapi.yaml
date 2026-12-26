@@ -8978,6 +8978,13 @@ components:
       - kind
       - visibility
       properties:
+        external_url:
+          type:
+          - string
+          - 'null'
+        id:
+          type: string
+          format: uuid
         import_source:
           oneOf:
           - type: 'null'
@@ -8986,13 +8993,6 @@ components:
           oneOf:
           - type: 'null'
           - $ref: '#/components/schemas/InitialProjectDocument'
-        external_url:
-          type:
-          - string
-          - 'null'
-        id:
-          type: string
-          format: uuid
         kind:
           type: string
         provider_refs: {}
@@ -12253,14 +12253,16 @@ components:
       - message
       - refs
       properties:
-        refs:
-          type: object
-          additionalProperties:
-            type: string
         message:
           type: string
         read:
           type: boolean
+        refs:
+          type: object
+          additionalProperties:
+            type: string
+          propertyNames:
+            type: string
         write:
           type: string
     RepositorySyncConnection:
