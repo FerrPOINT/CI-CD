@@ -774,7 +774,7 @@ pub async fn available(
 }
 
 #[utoipa::path(put,operation_id="forge_attach_repository",path="/api/v1/catalog/repositories/{id}/group",tag="namespaces",params(("id"=Uuid,Path)),request_body=AttachRepository,responses((status=200,body=AttachReadback),(status=409,description="Already attached or conflicting original operation")))]
-pub async fn attach(
+pub(crate) async fn attach(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
     axum::Extension(actor): axum::Extension<cicd_app::auth::AccessClaims>,
@@ -938,7 +938,7 @@ pub async fn attach(
 }
 
 #[utoipa::path(post,operation_id="forge_repository_catalog_create",path="/api/v1/git-groups/{id}/repositories",tag="namespaces",params(("id"=Uuid,Path)),request_body=CreateRepository,responses((status=200,description="Original ID replay or created catalog repository"),(status=409,description="Payload or namespace conflict")))]
-pub async fn create(
+pub(crate) async fn create(
     State(state): State<Arc<AppState>>,
     Path(group): Path<Uuid>,
     axum::Extension(identity): axum::Extension<crate::request_identity::VerifiedRequestIdentity>,
