@@ -37,7 +37,7 @@ fn candidate() -> CandidateEvidenceReadback {
         schema: "forge/candidate-evidence-readback/v1".into(),
         operation_receipt: original,
         pipeline_id: Uuid::new_v4(),
-        observed_at: chrono::Utc::now(),
+        observed_at: time::OffsetDateTime::now_utc(),
         source_commit: "a".repeat(40),
         config_sha256: Some("b".repeat(64)),
         plan_sha256: Some("c".repeat(64)),

@@ -1,8 +1,8 @@
 //! PostgreSQL access for the runner inventory.
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, PgPool};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
@@ -11,8 +11,10 @@ pub struct Runner {
     pub name: String,
     pub tags: Vec<String>,
     pub status: String,
-    pub last_seen_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_seen_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Deserialize, Serialize, FromRow, utoipa::ToSchema)]
@@ -94,7 +96,8 @@ pub async fn list(
 ) -> Result<(Vec<Runner>, i64), sqlx::Error> {
     let mut tx = db.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx).await?;
+        .execute(&mut *tx)
+        .await?;
     let filter = "FROM runners
          WHERE strpos(lower(name || ' ' || array_to_string(tags, ' ')), lower($1)) > 0
          AND ($2::text IS NULL OR status = $2)";

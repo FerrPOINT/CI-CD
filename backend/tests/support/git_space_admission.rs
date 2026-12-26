@@ -1,5 +1,5 @@
 //! Isolated opt-in policy on actual Git routes, with the real timed SDK client.
-use super::Profile;
+use super::{Profile, ProfileRole};
 use axum::{Json, Router, routing::post};
 use pdlc_shared::{resource_context::*, space_access::*, space_lifecycle::*};
 use sqlx::PgPool;
@@ -25,7 +25,7 @@ async fn attach(
     let saved = owner.profile.read().unwrap().clone();
     *owner.profile.write().unwrap() = Profile {
         subject: owner.subject,
-        role: "service_account".into(),
+        role: ProfileRole::Service,
         expires_in: 300,
         scopes: vec!["ci-cd:write"],
     };
@@ -43,12 +43,6 @@ async fn attach(
         .unwrap();
     sqlx::query("UPDATE repository_catalog SET group_id=$1,slug='repository' WHERE id=$2")
         .bind(group)
-        .bind(repository)
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO repository_aliases(alias,repository_id) VALUES($1,$2)")
-        .bind(format!("{slug}/repository"))
         .bind(repository)
         .execute(pool)
         .await
@@ -83,7 +77,8 @@ async fn attach(
     let receipt: SpaceOwnerReadbackV2 = serde_json::from_str(&text).unwrap();
     assert!(receipt.matches(&command) && receipt.drained);
     assert!(receipt.local_resource.is_none());
-    let attached = super::space_owner::send_attachment(&http, owner.origin, &command, group, &slug).await;
+    let attached =
+        super::space_owner::send_attachment(&http, owner.origin, &command, group, &slug).await;
     assert_eq!(attached.status(), reqwest::StatusCode::OK);
     let resource: ResourceRef = attached.json().await.unwrap();
     assert_eq!(resource.resource_id, group);
@@ -198,28 +193,65 @@ async fn verify_repository_reads(
 ) {
     let (name, canonical, repository) = visible;
     let (hidden_name, hidden_id) = hidden;
-    for (repository, name) in [(repository, "Visible execution"), (hidden_id, "Hidden execution")] {
+    for (repository, name) in [
+        (repository, "Visible execution"),
+        (hidden_id, "Hidden execution"),
+    ] {
         let configuration = Uuid::new_v4();
-        sqlx::query("INSERT INTO projects(id,name,repository_id,repository_url) VALUES($1,$2,$3,$4)")
-            .bind(configuration).bind(name).bind(repository)
-            .bind(format!("https://example.invalid/{repository}.git"))
-            .execute(pool).await.unwrap();
-        sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,status) VALUES($1,$2,'main','success')")
-            .bind(Uuid::new_v4()).bind(configuration).execute(pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO projects(id,name,repository_id,repository_url) VALUES($1,$2,$3,$4)",
+        )
+        .bind(configuration)
+        .bind(name)
+        .bind(repository)
+        .bind(format!("https://example.invalid/{repository}.git"))
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO pipelines(id,project_id,git_ref,status) VALUES($1,$2,'main','success')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(configuration)
+        .execute(pool)
+        .await
+        .unwrap();
     }
     let path = "/api/v1/delivery-configurations?managed=true";
     repository_read(http, origin, path, 403).await;
-    let human_role = std::mem::replace(&mut profile.write().unwrap().role, "admin".into());
+    let human_role = std::mem::replace(
+        &mut profile.write().unwrap().role,
+        ProfileRole::Human("admin"),
+    );
     let catalog = repository_read(http, origin, path, 200).await;
     profile.write().unwrap().role = human_role;
     let names = catalog["items"].as_array().unwrap();
-    assert!(names.iter().any(|entry| entry["name"] == "Visible execution"));
-    assert!(!names.iter().any(|entry| entry["name"] == "Hidden execution"));
+    assert!(
+        names
+            .iter()
+            .any(|entry| entry["name"] == "Visible execution")
+    );
+    assert!(
+        !names
+            .iter()
+            .any(|entry| entry["name"] == "Hidden execution")
+    );
     let runs = repository_read(http, origin, "/api/v1/workspace-pipelines", 200).await;
     let items = runs["items"].as_array().unwrap();
-    assert!(items.iter().any(|entry| entry["configuration_name"] == "Visible execution"));
-    assert!(!items.iter().any(|entry| entry["configuration_name"] == "Hidden execution"));
-    assert_eq!(repository_read(http, origin, "/api/v1/workspace-summary", 200).await["spaces"], 1);
+    assert!(
+        items
+            .iter()
+            .any(|entry| entry["configuration_name"] == "Visible execution")
+    );
+    assert!(
+        !items
+            .iter()
+            .any(|entry| entry["configuration_name"] == "Hidden execution")
+    );
+    assert_eq!(
+        repository_read(http, origin, "/api/v1/workspace-summary", 200).await["spaces"],
+        1
+    );
     for (storage, id, title) in [
         (name, repository, "Allowed review"),
         (hidden_name, hidden_id, "Hidden review"),
@@ -268,7 +300,8 @@ async fn verify_repository_reads(
         let prefix = format!("/api/v1/repos/{path}");
         let refs = repository_read(http, origin, &format!("{prefix}/refs"), 200).await;
         assert!(
-            refs["items"].as_array()
+            refs["items"]
+                .as_array()
                 .unwrap()
                 .iter()
                 .any(|r| r["name"] == "task/current")
@@ -281,7 +314,13 @@ async fn verify_repository_reads(
             200,
         )
         .await;
-        assert!(tree["items"].as_array().unwrap().iter().any(|r| r["name"] == "data"));
+        assert!(
+            tree["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["name"] == "data")
+        );
         assert!(tree["total"].as_u64().unwrap() > 0);
         let blob = repository_read(
             http,
@@ -303,6 +342,25 @@ async fn verify_repository_reads(
         .await;
         assert!(!commits["items"].as_array().unwrap().is_empty());
         assert!(commits["total"].as_u64().unwrap() > 0);
+        let head = commits["items"][0]["sha"].as_str().unwrap();
+        let revision = repository_read(
+            http,
+            origin,
+            &format!("{prefix}/revision?ref=task/current"),
+            200,
+        )
+        .await;
+        assert_eq!(revision["commit"]["sha"], head);
+        let commit = repository_read(http, origin, &format!("{prefix}/commits/{head}"), 200).await;
+        assert_eq!(commit["metadata"]["commit"]["sha"], head);
+        let range = repository_read(
+            http,
+            origin,
+            &format!("{prefix}/compare/commits?base={head}&head={head}"),
+            200,
+        )
+        .await;
+        assert_eq!(range["total"], 0);
         repository_read(
             http,
             origin,
@@ -359,6 +417,9 @@ async fn verify_repository_reads(
             "blob?ref=task/current&path=data",
             "tags",
             "commits",
+            "revision?ref=task/current",
+            "commits/0000000000000000000000000000000000000000",
+            "compare/commits?base=0000000000000000000000000000000000000000&head=0000000000000000000000000000000000000000",
             "compare?from=task/current&to=task/current",
             "pulls",
             "pulls/page?limit=1",
@@ -417,7 +478,7 @@ async fn verify_repository_reads(
     )
     .await;
     *profile.write().unwrap() = saved.clone();
-    profile.write().unwrap().role = "service_account".into();
+    profile.write().unwrap().role = ProfileRole::Agent;
     repository_read(
         http,
         origin,
@@ -445,42 +506,98 @@ async fn verify_workspace_pages(
     assert_eq!(list["items"][0]["space_id"], space.space_id.to_string());
     assert_eq!(list["items"][0]["repositories"], 1);
     let metadata_only = repository_read(
-        http, origin, "/api/v1/workspace-spaces?limit=1&include_metrics=false", 200,
-    ).await;
+        http,
+        origin,
+        "/api/v1/workspace-spaces?limit=1&include_metrics=false",
+        200,
+    )
+    .await;
     assert_eq!(metadata_only["total"], list["total"]);
-    assert_eq!(metadata_only["items"][0]["space_id"], list["items"][0]["space_id"]);
+    assert_eq!(
+        metadata_only["items"][0]["space_id"],
+        list["items"][0]["space_id"]
+    );
     assert!(metadata_only["items"][0]["repositories"].is_null());
     assert!(metadata_only["items"][0]["latest_status"].is_null());
-    let next = repository_read(http, origin, "/api/v1/workspace-spaces?limit=1&offset=1", 200).await;
+    let next = repository_read(
+        http,
+        origin,
+        "/api/v1/workspace-spaces?limit=1&offset=1",
+        200,
+    )
+    .await;
     assert_eq!(next["total"], 1);
     assert!(next["items"].as_array().unwrap().is_empty());
-    let base = format!("/api/v1/workspace-spaces/{}/{}", space.registry_instance_id, space.space_id);
+    let base = format!(
+        "/api/v1/workspace-spaces/{}/{}",
+        space.registry_instance_id, space.space_id
+    );
     let detail = repository_read(http, origin, &base, 200).await;
     assert_eq!(detail["name"], "Space fixture");
-    assert_eq!(detail["registry_instance_id"], space.registry_instance_id.to_string());
-    repository_read(http, origin, &format!("/api/v1/workspace-spaces/{}/{}", foreign.registry_instance_id, foreign.space_id), 404).await;
+    assert_eq!(
+        detail["registry_instance_id"],
+        space.registry_instance_id.to_string()
+    );
+    repository_read(
+        http,
+        origin,
+        &format!(
+            "/api/v1/workspace-spaces/{}/{}",
+            foreign.registry_instance_id, foreign.space_id
+        ),
+        404,
+    )
+    .await;
 
     let configuration = Uuid::new_v4();
     sqlx::query("INSERT INTO projects(id,name,repository_id,repository_url) VALUES($1,'Space pagination',$2,'https://example.invalid/pagination.git')")
         .bind(configuration).bind(repository).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO pipelines(id,project_id,git_ref,status) SELECT gen_random_uuid(),$1,'release',CASE WHEN n%2=0 THEN 'failed' ELSE 'success' END FROM generate_series(1,55) n")
         .bind(configuration).execute(pool).await.unwrap();
-    let page = repository_read(http, origin, &format!("{base}/pipelines?git_ref=release&limit=50&offset=50"), 200).await;
+    let page = repository_read(
+        http,
+        origin,
+        &format!("{base}/pipelines?git_ref=release&limit=50&offset=50"),
+        200,
+    )
+    .await;
     assert_eq!(page["total"], 55);
     let rows = page["items"].as_array().unwrap();
     assert_eq!(rows.len(), 5);
-    assert!(rows.iter().all(|row| row["configuration_id"] == configuration.to_string()));
-    let success = repository_read(http, origin, &format!("{base}/pipelines?status=success&git_ref=release"), 200).await;
+    assert!(
+        rows.iter()
+            .all(|row| row["configuration_id"] == configuration.to_string())
+    );
+    let success = repository_read(
+        http,
+        origin,
+        &format!("{base}/pipelines?status=success&git_ref=release"),
+        200,
+    )
+    .await;
     assert_eq!(success["total"], 28);
     let latest = repository_read(http, origin, &format!("{base}/pipelines?latest=true"), 200).await;
-    assert_eq!(latest["total"], 1);
-    assert_eq!(latest["items"][0]["configuration_id"], configuration.to_string());
+    assert_eq!(latest["total"], 2);
+    let latest_release = repository_read(
+        http,
+        origin,
+        &format!("{base}/pipelines?latest=true&git_ref=release"),
+        200,
+    )
+    .await;
+    assert_eq!(latest_release["total"], 1);
+    assert_eq!(
+        latest_release["items"][0]["configuration_id"],
+        configuration.to_string()
+    );
     let summary = repository_read(http, origin, &format!("{base}/summary"), 200).await;
     assert_eq!(summary["failed"], 27);
     assert_eq!(summary["repositories"], 1);
     for path in [
         format!("{base}/pipelines?repository_id={foreign_repository}"),
-        format!("/api/v1/catalog/repositories/{repository}/pipelines?repository_id={foreign_repository}"),
+        format!(
+            "/api/v1/catalog/repositories/{repository}/pipelines?repository_id={foreign_repository}"
+        ),
     ] {
         repository_read(http, origin, &path, 409).await;
     }
@@ -495,13 +612,32 @@ async fn verify_workspace_pages(
     sqlx::query("INSERT INTO deployment_approvals(id,deployment_id,decision,actor) SELECT gen_random_uuid(),$1,'approved','reviewer-'||n FROM generate_series(1,2) n")
         .bind(approved).execute(pool).await.unwrap();
     let filter = format!("environment_id={environment}&status=success&git_ref=release");
-    let pending = repository_read(http, origin, &format!("{base}/deployments?{filter}&approval_state=pending&limit=50&offset=50"), 200).await;
+    let pending = repository_read(
+        http,
+        origin,
+        &format!("{base}/deployments?{filter}&approval_state=pending&limit=50&offset=50"),
+        200,
+    )
+    .await;
     assert_eq!(pending["total"], 55);
     let rows = pending["items"].as_array().unwrap();
     assert_eq!(rows.len(), 5);
-    assert!(rows.iter().all(|row| row["environment_id"] == environment.to_string() && row["approval_state"] == "pending"));
-    for url in [format!("{base}/deployments"), format!("/api/v1/catalog/repositories/{repository}/deployments")] {
-        let page = repository_read(http, origin, &format!("{url}?{filter}&approval_state=approved"), 200).await;
+    assert!(
+        rows.iter()
+            .all(|row| row["environment_id"] == environment.to_string()
+                && row["approval_state"] == "pending")
+    );
+    for url in [
+        format!("{base}/deployments"),
+        format!("/api/v1/catalog/repositories/{repository}/deployments"),
+    ] {
+        let page = repository_read(
+            http,
+            origin,
+            &format!("{url}?{filter}&approval_state=approved"),
+            200,
+        )
+        .await;
         assert_eq!(page["total"], 1);
         assert_eq!(page["items"][0]["id"], approved.to_string());
         assert_eq!(page["items"][0]["approval_state"], "approved");
@@ -511,18 +647,34 @@ async fn verify_workspace_pages(
     sqlx::query("UPDATE deployments SET runtime_receipt=$2 WHERE id=$1")
         .bind(approved)
         .bind(serde_json::json!({"phase": "deployed", "receipt": {"sourceCommit": "a".repeat(40)}}))
-        .execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO deployments(id,environment_id,git_ref,status,created_at)
-                 VALUES(gen_random_uuid(),$1,'release','failed',clock_timestamp())")
-        .bind(environment).execute(pool).await.unwrap();
-    let stands = repository_read(http, origin, &format!("{base}/stands?repository_id={repository}&limit=1"), 200).await;
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO deployments(id,environment_id,git_ref,status,created_at)
+                 VALUES(gen_random_uuid(),$1,'release','failed',clock_timestamp())",
+    )
+    .bind(environment)
+    .execute(pool)
+    .await
+    .unwrap();
+    let stands = repository_read(
+        http,
+        origin,
+        &format!("{base}/stands?repository_id={repository}&limit=1"),
+        200,
+    )
+    .await;
     assert_eq!(stands["total"], 1);
     assert_eq!(stands["items"][0]["id"], environment.to_string());
     assert_eq!(stands["items"][0]["latest_status"], "failed");
     assert!(stands["items"][0]["latest_at"].is_string());
     assert_eq!(stands["items"][0]["confirmed_commit"], "a".repeat(40));
     assert!(stands["items"][0]["confirmed_at"].is_string());
-    for query in [format!("repository_id={foreign_repository}"), "view_projects=none".to_owned()] {
+    for query in [
+        format!("repository_id={foreign_repository}"),
+        "view_projects=none".to_owned(),
+    ] {
         let empty = repository_read(http, origin, &format!("{base}/stands?{query}"), 200).await;
         assert_eq!(empty["total"], 0);
     }
@@ -609,7 +761,7 @@ pub(super) async fn verify(
                         headers["authorization"],
                         "Bearer fixture-narrow-admin-reader"
                     );
-                    let now = chrono::Utc::now().timestamp();
+                    let now = time::OffsetDateTime::now_utc().unix_timestamp();
                     Json(SpaceAdmission {
                         inheritance: None,
                         schema_version: 1,
@@ -755,7 +907,7 @@ pub(super) async fn verify(
         "obsolete header is not common admission"
     );
     assert_eq!(
-        http.post(format!("{origin}/git/{other_name}/git-upload-pack"))
+        http.post(format!("{origin}/git/{other_public}/git-upload-pack"))
             .bearer_auth("pdlc_pat_fixture_product_roles")
             .header("content-type", "application/x-git-upload-pack-request")
             .body("0000")
@@ -770,14 +922,16 @@ pub(super) async fn verify(
         http.get(format!(
             "{origin}/git/{public_name}/info/refs?service=git-upload-pack"
         ))
-        .bearer_auth("pdlc_pat_fixture_product_roles")
-        .header("x-forge-task-git-context", "{}")
+        .basic_auth(
+            format!("workspace-{}", Uuid::new_v4()),
+            Some("pdlc_pat_fixture_product_roles"),
+        )
         .send()
         .await
         .unwrap()
         .status(),
         403,
-        "V1 task context cannot borrow human admission"
+        "workspace Git authentication cannot borrow human admission"
     );
     let page = catalog(&http, origin, "?limit=1").await;
     assert_eq!(
@@ -872,7 +1026,16 @@ pub(super) async fn verify(
         &profile,
     )
     .await;
-    verify_workspace_pages(pool, &http, origin, &space, &other, repository, other_repo.id).await;
+    verify_workspace_pages(
+        pool,
+        &http,
+        origin,
+        &space,
+        &other,
+        repository,
+        other_repo.id,
+    )
+    .await;
     repository_read(
         &http,
         origin,
@@ -1023,7 +1186,7 @@ pub(super) async fn verify(
         0
     );
     *profile.write().unwrap() = human.clone();
-    profile.write().unwrap().role = "service_account".into();
+    profile.write().unwrap().role = ProfileRole::Agent;
     assert_eq!(
         read(public_name.clone()).await.unwrap().status(),
         403,
@@ -1105,7 +1268,7 @@ pub(super) async fn verify(
     }
     *profile.write().unwrap() = Profile {
         subject: owner,
-        role: "service_account".into(),
+        role: ProfileRole::Service,
         expires_in: 300,
         scopes: vec!["ci-cd:write"],
     };

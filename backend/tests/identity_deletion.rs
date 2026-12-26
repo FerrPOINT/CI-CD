@@ -11,13 +11,13 @@ const ISSUER: &str = "https://auth.example.test";
 fn window() -> pdlc_shared::identity_lifecycle::IdentityDeletionWindow {
     pdlc_shared::identity_lifecycle::IdentityDeletionWindow::restricted(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
-        chrono::Utc::now().timestamp() + 60,
+        time::OffsetDateTime::now_utc().unix_timestamp() + 60,
     )
 }
 fn expired_window() -> pdlc_shared::identity_lifecycle::IdentityDeletionWindow {
     pdlc_shared::identity_lifecycle::IdentityDeletionWindow::restricted(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
-        chrono::Utc::now().timestamp() - 1,
+        time::OffsetDateTime::now_utc().unix_timestamp() - 1,
     )
 }
 
@@ -814,7 +814,7 @@ async fn verify_commit_deadlines(pool: &PgPool, store: &IdentityDeletionStore) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         let fixed = pdlc_shared::identity_lifecycle::IdentityDeletionWindow::restricted(
             deadline,
-            chrono::Utc::now().timestamp() + 30,
+            time::OffsetDateTime::now_utc().unix_timestamp() + 30,
         );
         let snapshot_sql = "SELECT jsonb_build_object('journal',(SELECT COALESCE(jsonb_agg(to_jsonb(o)),'[]'::jsonb) FROM identity_deletion_operations o WHERE operation_id=$1),'epoch',(SELECT to_jsonb(e) FROM identity_fence_epoch e WHERE singleton))";
         let before: serde_json::Value = sqlx::query_scalar(snapshot_sql)

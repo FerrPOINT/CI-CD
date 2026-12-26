@@ -10,11 +10,13 @@ import {
   EmptyState,
   InlineCode,
   LoadingState,
+  NamespaceLink as Link,
   Notice,
   ResourceList,
   ResourceListDescription,
   ResourceListRow,
   SectionHeader,
+  TextLink,
 } from "@pdlc/ui/ui";
 import { readComparisonFiles } from "@/api/hooks";
 import type { Comparison } from "@/api/types";
@@ -29,9 +31,13 @@ const statusTone: Record<string, ComponentProps<typeof Badge>["tone"]> = {
 export function RepositoryComparison({
   repository,
   comparison,
+  fileHref,
+  baseLabel,
 }: {
   repository: string;
   comparison: Comparison;
+  fileHref: (revision: string, path: string) => string;
+  baseLabel?: string;
 }) {
   const { t } = useTranslation();
   if (!comparison.total) return <EmptyState message={t("compare.noChanges")} />;
@@ -40,7 +46,7 @@ export function RepositoryComparison({
     <section className="space-y-4" aria-label={t("compare.filesChanged")}>
       <ContentSection asChild dividers="both" density="compact">
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-          <span className="text-text-muted">{t("compare.mergeBase")}:</span>
+          <span className="text-text-muted">{baseLabel ?? t("compare.mergeBase")}:</span>
           <InlineCode className="break-all">{comparison.merge_base}</InlineCode>
           {comparison.has_text && (
             <>
@@ -54,6 +60,7 @@ export function RepositoryComparison({
         key={JSON.stringify([repository, comparison.merge_base, comparison.head])}
         repository={repository}
         comparison={comparison}
+        fileHref={fileHref}
       />
       {comparison.patch.trim() && (
         <div className="min-w-0 space-y-3">
@@ -69,7 +76,7 @@ export function RepositoryComparison({
   );
 }
 
-function ComparisonFiles({ repository, comparison }: { repository: string; comparison: Comparison }) {
+function ComparisonFiles({ repository, comparison, fileHref }: { repository: string; comparison: Comparison; fileHref: (revision: string, path: string) => string }) {
   const { t } = useTranslation();
   const [offset, setOffset] = useState(0);
   const { ref, minHeight, ...files } = useOffsetResults({
@@ -105,7 +112,9 @@ function ComparisonFiles({ repository, comparison }: { repository: string; compa
                     <li className="flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center sm:gap-3">
                       <div className="flex min-w-0 flex-1 items-start gap-2">
                         <FileDiff className="mt-0.5 h-4 w-4 shrink-0 text-text-muted" aria-hidden />
-                        <code className="min-w-0 break-all text-xs">{file.path}</code>
+                        <TextLink asChild>
+                          <Link className="min-w-0 break-all font-mono text-xs" to={fileHref(file.status === "deleted" ? comparison.merge_base : comparison.head, file.path)}>{file.path}</Link>
+                        </TextLink>
                       </div>
                       <div className="flex shrink-0 items-center gap-3 pl-6 text-xs sm:pl-0">
                         <Badge tone={statusTone[file.status]}>{t(`compare.status_${file.status}`)}</Badge>

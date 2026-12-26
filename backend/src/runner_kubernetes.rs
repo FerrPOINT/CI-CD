@@ -269,12 +269,7 @@ async fn run_inner(
             .map_err(|_| ApiError::conflict("Original Pod secret masks unavailable"))?;
     }
     let submitted = retained
-        && task_attempt::already_submitted(
-            pool,
-            job.pipeline_id,
-            lease.attempt_id,
-        )
-        .await?;
+        && task_attempt::already_submitted(pool, job.pipeline_id, lease.attempt_id).await?;
     let (task_owned, until) = if submitted {
         match task_attempt::verify_submitted_attempt(
             pool,
@@ -482,13 +477,8 @@ async fn run_inner(
     let publish_allowed =
         until.is_none_or(|v| std::time::Instant::now() < v) && status != "canceled";
     if publish_allowed {
-        let artifact_clock = confirm_publication_authority(
-            pool,
-            job.pipeline_id,
-            lease.attempt_id,
-            config,
-        )
-        .await?;
+        let artifact_clock =
+            confirm_publication_authority(pool, job.pipeline_id, lease.attempt_id, config).await?;
         if (input.is_none() || status == "success")
             && collect_declared_artifacts(
                 pool,

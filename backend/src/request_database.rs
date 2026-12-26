@@ -13,9 +13,12 @@ async fn stamp(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
         // PostgreSQL represents both timeout GUCs as signed i32 milliseconds.
         // Bound only that representation; the original authority timestamp and
         // deferred COMMIT fence retain the complete credential lifetime.
-        let remaining = (until - chrono::Utc::now())
-            .num_milliseconds()
-            .clamp(1, i64::from(i32::MAX));
+        let remaining = (until - time::OffsetDateTime::now_utc())
+            .whole_milliseconds()
+            .clamp(1, i128::from(i32::MAX)) as i64;
+        let valid_until = until
+            .format(&time::format_description::well_known::Rfc3339)
+            .map_err(|_| sqlx::Error::Protocol("Invalid original authority timestamp".into()))?;
         // PostgreSQL 17 bounds the whole explicit/implicit transaction as well as
         // each statement. This includes deferred work ordered after the clock
         // trigger; HTTP future cancellation alone cannot cancel a server COMMIT.
@@ -25,7 +28,7 @@ async fn stamp(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
             set_config('transaction_timeout',(CASE WHEN t.setting::bigint=0 THEN $2::bigint ELSE LEAST(t.setting::bigint,$2::bigint) END)::text,false)
             FROM pg_settings s CROSS JOIN pg_settings t
             WHERE s.name='statement_timeout' AND t.name='transaction_timeout'")
-            .bind(until.to_rfc3339()).bind(remaining)
+            .bind(valid_until).bind(remaining)
             .fetch_one(connection).await?;
     } else {
         sqlx::query("RESET forge.request_valid_until")

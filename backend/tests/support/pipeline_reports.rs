@@ -111,9 +111,10 @@ async fn pipeline_page_and_report_share_project_scope_and_stable_results() {
         &format!("/api/v1/projects/{project}/pipelines?limit=2&offset=1"),
     )
     .await;
-    assert_eq!(list.as_array().unwrap().len(), 2);
-    assert_eq!(list[0]["id"], ids[1].to_string());
-    assert_eq!(list[1]["id"], ids[2].to_string());
+    assert_eq!(list["total"], 4);
+    assert_eq!(list["items"].as_array().unwrap().len(), 2);
+    assert_eq!(list["items"][0]["id"], ids[1].to_string());
+    assert_eq!(list["items"][1]["id"], ids[2].to_string());
     let report = read(
         &app,
         &token,
@@ -128,7 +129,7 @@ async fn pipeline_page_and_report_share_project_scope_and_stable_results() {
 
     assert_eq!(
         read(&app, &token, &format!("/api/v1/projects/{empty}/pipelines")).await,
-        json!([])
+        json!({"items": [], "total": 0})
     );
     let report = read(
         &app,
@@ -168,7 +169,10 @@ async fn junit_reupload_replaces_all_suites_and_rolls_back_on_write_failure() {
 
     let (app, token) = report_client(pool).await;
     let uri = format!("/api/v1/jobs/{job}/test-report");
-    assert_eq!(read(&app, &token, &uri).await, json!([]));
+    assert_eq!(
+        read(&app, &token, &uri).await,
+        json!({"items": [], "total": 0, "summary": {"tests_total": 0, "tests_passed": 0, "tests_failed": 0, "tests_skipped": 0}})
+    );
     let alpha = r#"<testsuite name="alpha"><testcase/></testsuite><testsuite name="beta"><testcase/></testsuite>"#;
     let delta = r#"<testsuite name="delta"><testcase/></testsuite><testsuite name="gamma"><testcase/></testsuite>"#;
     for _ in 0..2 {
@@ -181,10 +185,12 @@ async fn junit_reupload_replaces_all_suites_and_rolls_back_on_write_failure() {
             2
         );
         let saved = read(&app, &token, &uri).await;
-        assert_eq!(saved.as_array().unwrap().len(), 2);
-        assert_eq!(saved[0]["suite_name"], "alpha");
-        assert_eq!(saved[0]["tests_passed"], 1);
-        assert_eq!(saved[1]["suite_name"], "beta");
+        assert_eq!(saved["total"], 2);
+        assert_eq!(saved["summary"]["tests_passed"], 2);
+        assert_eq!(saved["items"].as_array().unwrap().len(), 2);
+        assert_eq!(saved["items"][0]["suite_name"], "alpha");
+        assert_eq!(saved["items"][0]["tests_passed"], 1);
+        assert_eq!(saved["items"][1]["suite_name"], "beta");
     }
     let saved = read(&app, &token, &uri).await;
     let invalid = r#"<testsuite name="updated"><testcase/></testsuite><testsuite name="rejected"><testcase/></testsuite>"#;
@@ -203,7 +209,7 @@ async fn junit_reupload_replaces_all_suites_and_rolls_back_on_write_failure() {
         upload(&app, &token, &uri, delta, StatusCode::OK)
     );
     let saved = read(&app, &token, &uri).await;
-    let suites: Vec<_> = saved
+    let suites: Vec<_> = saved["items"]
         .as_array()
         .unwrap()
         .iter()

@@ -351,10 +351,12 @@ async fn sync_guard_serializes_concurrent_pr_merge_without_duplicate_commit() {
         running_jobs: None,
         rate_limiter: std::sync::Arc::new(cicd::rate_limit::RateLimiter::default()),
     });
+    let public_name: String = sqlx::query_scalar("SELECT g.slug||'/'||r.slug FROM repository_catalog r JOIN git_groups g ON r.group_id=g.id WHERE r.id=$1")
+        .bind(repository).fetch_one(&pool).await.unwrap();
     let merge = || {
         cicd::pulls::pr_action(
             axum::extract::State(state.clone()),
-            axum::extract::Path((name.clone(), 1)),
+            axum::extract::Path((public_name.clone(), 1)),
             axum::http::Extensions::new(),
             axum::Json(cicd::pulls::PrAction {
                 action: "merge".into(),
@@ -766,7 +768,33 @@ async fn incoming_event_ci_uses_exact_sha_and_shared_push_receipt() {
         assert!(out.status.success());
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
-    let tree = git(&local, &["hash-object", "-t", "tree", "-w", "--stdin"]).await;
+    let recipe = root.join(".forge-ci.yml");
+    std::fs::write(
+        &recipe,
+        "version: 1\njobs:\n  build:\n    commands: [echo ok]\n",
+    )
+    .unwrap();
+    let blob = git(&local, &["hash-object", "-w", recipe.to_str().unwrap()]).await;
+    let mut mktree = tokio::process::Command::new("git")
+        .arg(format!("--git-dir={}", local.display()))
+        .arg("mktree")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use tokio::io::AsyncWriteExt;
+        mktree
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("100644 blob {blob}\t.forge-ci.yml\n").as_bytes())
+            .await
+            .unwrap();
+    }
+    let output = mktree.wait_with_output().await.unwrap();
+    assert!(output.status.success());
+    let tree = String::from_utf8(output.stdout).unwrap().trim().to_owned();
     let a = git(
         &local,
         &[
@@ -830,7 +858,10 @@ async fn incoming_event_ci_uses_exact_sha_and_shared_push_receipt() {
     {
         use tokio::io::AsyncWriteExt;
         let mut input = hook.stdin.take().unwrap();
-        input.write_all(format!("{} {a} refs/heads/main\n", "0".repeat(40)).as_bytes()).await.unwrap();
+        input
+            .write_all(format!("{} {a} refs/heads/main\n", "0".repeat(40)).as_bytes())
+            .await
+            .unwrap();
     }
     assert!(hook.wait().await.unwrap().success());
     let event: serde_json::Value =
@@ -935,7 +966,10 @@ async fn incoming_event_ci_uses_exact_sha_and_shared_push_receipt() {
         )
         .await
         .unwrap();
-    let worker = tokio::spawn(cicd::repository_sync_worker::supervisor(pool.clone(), config));
+    let worker = tokio::spawn(cicd::repository_sync_worker::supervisor(
+        pool.clone(),
+        config,
+    ));
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
         loop {
             if store
@@ -1102,7 +1136,10 @@ async fn live_provider_worker_protection_automatic_and_lost_ack_recovery() {
         pool.clone(),
         config.clone(),
     ));
-    let worker = tokio::spawn(cicd::repository_sync_worker::supervisor(pool.clone(), config));
+    let worker = tokio::spawn(cicd::repository_sync_worker::supervisor(
+        pool.clone(),
+        config,
+    ));
     let first = store.enqueue(repository, "manual", None).await.unwrap();
     assert_eq!(
         terminal(&store, repository, first.id).await.state,
@@ -1220,7 +1257,10 @@ async fn live_provider_worker_protection_automatic_and_lost_ack_recovery() {
     config.secrets.key = Some([9; 32]);
     config.git_sync.enabled = true;
     config.git_sync.allowed_gitlab_origins = allowed;
-    let worker = tokio::spawn(cicd::repository_sync_worker::supervisor(pool.clone(), config));
+    let worker = tokio::spawn(cicd::repository_sync_worker::supervisor(
+        pool.clone(),
+        config,
+    ));
     assert_eq!(
         terminal(&store, repository, recovery.id).await.state,
         "success"
@@ -1286,7 +1326,7 @@ async fn durable_sync_cas_idempotency_coalescing_and_fencing() {
     .unwrap();
     assert_eq!(saved.version, 1);
     assert!(saved.has_credential);
-    assert!(saved.next_check_at.unwrap() > Utc::now());
+    assert!(saved.next_check_at.unwrap() > time::OffsetDateTime::now_utc());
     assert_eq!(
         app::save(
             &store,
@@ -1600,8 +1640,13 @@ async fn namespace_archive_pauses_queued_and_blocks_commands_without_losing_hist
     use crate::space_group_fixture as space_fixture;
     let state = space_fixture::state(&pool);
     let mut owner = space_fixture::attach(
-        state.clone(), Uuid::new_v4(), group, &format!("g-{}", group.simple()), "Sync QA",
-    ).await;
+        state.clone(),
+        Uuid::new_v4(),
+        group,
+        &format!("g-{}", group.simple()),
+        "Sync QA",
+    )
+    .await;
     sqlx::query("INSERT INTO repositories(id,name) VALUES($1,$2)")
         .bind(repository)
         .bind(format!("sync-{}", repository.simple()))
@@ -1653,7 +1698,11 @@ async fn namespace_archive_pauses_queued_and_blocks_commands_without_losing_hist
     .unwrap();
     let run = store.enqueue(repository, "manual", None).await.unwrap();
     space_fixture::next(&mut owner, DesiredSpaceState::Archived);
-    assert!(space_fixture::apply(state.clone(), owner.clone()).await.drained);
+    assert!(
+        space_fixture::apply(state.clone(), owner.clone())
+            .await
+            .drained
+    );
     assert!(store.candidates().await.unwrap().is_empty());
     command.expected_version = 1;
     command.token = None;
@@ -1683,7 +1732,11 @@ async fn namespace_archive_pauses_queued_and_blocks_commands_without_losing_hist
         Some("namespace_read_only")
     );
     space_fixture::next(&mut owner, DesiredSpaceState::Active);
-    assert!(space_fixture::apply(state.clone(), owner.clone()).await.drained);
+    assert!(
+        space_fixture::apply(state.clone(), owner.clone())
+            .await
+            .drained
+    );
     assert_eq!(store.candidates().await.unwrap().len(), 1);
     pool.close().await;
 }
@@ -2320,7 +2373,10 @@ async fn busy_repository_guards_do_not_starve_other_queued_work() {
     config.git.root = root.clone();
     config.git_sync.enabled = true;
     config.secrets.key = Some([3; 32]);
-    let worker = tokio::spawn(cicd::repository_sync_worker::supervisor(pool.clone(), config));
+    let worker = tokio::spawn(cicd::repository_sync_worker::supervisor(
+        pool.clone(),
+        config,
+    ));
     let (repository, run) = free.unwrap();
     let progressed = tokio::time::timeout(std::time::Duration::from_secs(8), async {
         loop {

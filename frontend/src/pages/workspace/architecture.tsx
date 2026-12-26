@@ -26,14 +26,15 @@ async function readDiagrams(repository: Repository, signal: AbortSignal): Promis
   const files: { path: string; name: string }[] = [];
   const paths = new Set<string>();
   let offset = 0;
+  let hasMore: boolean;
   try {
     do {
       const page = await listRepositoryTree(name, commit, diagramDirectory, { limit: 100, offset, search: "" }, signal);
       files.push(...page.items.filter((file) => file.kind === "blob" && diagramPath.test(file.path)));
       page.items.filter((file) => file.kind === "blob").forEach((file) => paths.add(file.path));
       offset += page.items.length;
-      if (offset >= page.total || page.items.length === 0) break;
-    } while (true);
+      hasMore = offset < page.total && page.items.length > 0;
+    } while (hasMore);
   } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 404 || offset !== 0) throw error;
     await listRepositoryTree(name, commit, "", { limit: 1, offset: 0, search: "" }, signal);
@@ -46,8 +47,8 @@ async function readDiagrams(repository: Repository, signal: AbortSignal): Promis
     const page = await listRepositoryRefs(name, { limit: 100, offset, kind: "branch" }, signal);
     branches.push(...page.items.filter((ref) => ref.sha === commit).map((ref) => ref.name));
     offset += page.items.length;
-    if (offset >= page.total || page.items.length === 0) break;
-  } while (true);
+    hasMore = offset < page.total && page.items.length > 0;
+  } while (hasMore);
   if (!branches.length) throw new Error("Ревизия изменилась во время чтения. Обновите список схем.");
   return files.map((file) => {
     const sourcesPath = file.path.replace(/\.drawio$/, ".sources.json");

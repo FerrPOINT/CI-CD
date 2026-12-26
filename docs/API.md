@@ -57,6 +57,21 @@ receipt возвращается как `result.state:"unknown"` с
 возвращает карточку, когда указанный владелец освободил workspace. Проверка
 прав и форма ответа совпадают с обычным GET карточки.
 
+В карточке `current_session_checks` для владельца активной сессии содержит
+`session_id` и `operations`: последние оригинальные check-операции для каждой
+пары «рецепт + точный commit» с текущим принятым планом. Поддерживаются рецепты
+`forge` и `forge-build` без runtime-зависимости. Forge сверяет actor, owner,
+workspace, границы сессии, каталог, профиль, рецепт и среду. Операции другой
+сессии и delivery-рецепты в эту выдачу не входят. При невозможности подтвердить
+конфигурацию `configuration_error` содержит причину и `operations` пуст;
+без собственной активной сессии поле равно `null`.
+
+Получив успешную операцию, клиент читает её исходный UUID, pipeline и артефакты
+без нового POST. Для ожидающего или неизвестного исхода сохраняется исходный
+UUID до сверки. Новый UUID check означает отдельное исполнение, например для
+нового commit, изменённого рецепта, явной диагностики или после подтверждённого
+отказа. Повтор исходного UUID с исходным телом идемпотентен.
+
 Опубликованный Helm delivery Check с `requiresRuntime:false` может выбирать
 другое существующее окружение того же Forge-проекта через имеющееся
 `helm_deploy.environment_id`. Source workspace и её environment/hash сохраняются;
@@ -2172,7 +2187,10 @@ attempt directory. Wire API не меняется, новый SDLC receipt endpo
 | DELETE | `/repositories/{name}` | Удаление repository и bare storage |
 | GET | `/repos/{repo}/refs?limit=&offset=&search=&kind=` | `items` и точный `total` после поиска и фильтра по типу ссылки |
 | GET | `/repos/{repo}/commits?branch=&limit=&offset=` | Порция `items` и точный `total` истории выбранной ревизии |
+| GET | `/repos/{repo}/revision?ref=` | Основная ветка и текущий коммит выбранной ревизии (или пустой HEAD); используется для выбора файлов и постоянных ссылок |
+| GET | `/repos/{repo}/commits/{sha}` | Метаданные полного SHA, родители, сообщение (до 64 КиБ метаданных), diff относительно первого родителя или пустого дерева |
 | GET | `/repos/{repo}/compare?from=&to=` | Merge-base, SHA сравниваемого коммита, количество файлов, суммарные добавления и удаления, признак текстовых изменений и unified patch до 512 КиБ с признаком усечения |
+| GET | `/repos/{repo}/compare/commits?base=&head=&limit=&offset=` | Порция и точный `total` истории `base..head` для полных SHA сравнения или PR |
 | GET | `/repos/{repo}/compare/files?base=&head=&limit=&offset=` | `{items,total}` с изменёнными файлами для точных SHA `merge_base` и `head` из сравнения. Сводка и страницы переиспользуют список файлов из кэша с общим бюджетом 32 МиБ и максимумом 16 сравнений |
 | GET | `/repos/{repo}/pulls?limit=&offset=&status=&search=` | Страница pull requests по имени репозитория |
 | GET | `/catalog/repositories/{id}/pulls?limit=&offset=&status=&search=` | Та же страница по идентификатору репозитория в каталоге |

@@ -7,9 +7,9 @@ use axum::{
     extract::{Path as RoutePath, Query, State},
     response::Response,
 };
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, types::Json as SqlJson};
+use time::OffsetDateTime;
 use tokio::io::AsyncReadExt;
 use uuid::Uuid;
 
@@ -78,7 +78,8 @@ pub struct PullComment {
     pub severity: String,
     #[schema(value_type=Option<CommentAnchor>)]
     pub anchor: Option<SqlJson<CommentAnchor>>,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 fn valid_sha(value: &str) -> bool {
@@ -449,7 +450,10 @@ pub async fn list(
     .await
     .map_err(ApiError::internal)?;
     tx.commit().await.map_err(ApiError::internal)?;
-    Ok(Json(PullCommentPage { items, total: total as u64 }))
+    Ok(Json(PullCommentPage {
+        items,
+        total: total as u64,
+    }))
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -511,14 +515,18 @@ pub async fn checks(
     .await
     .map_err(ApiError::internal)?;
     tx.commit().await.map_err(ApiError::internal)?;
-    let items = rows.into_iter()
+    let items = rows
+        .into_iter()
         .map(|(pipeline_id, commit_sha, status)| RepositoryCheckRef {
             pipeline_id,
             commit_sha,
             status,
         })
         .collect();
-    Ok(Json(PullCheckPage { items, total: total as u64 }))
+    Ok(Json(PullCheckPage {
+        items,
+        total: total as u64,
+    }))
 }
 
 #[utoipa::path(get,operation_id="forge_pull_patch",path="/api/v1/catalog/repositories/{id}/pulls/{number}/patch",tag="pulls",

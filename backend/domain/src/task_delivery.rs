@@ -1,7 +1,7 @@
 //! Technical delivery evidence; Tracker remains the lifecycle and business-completion owner.
 use super::sdlc_workspace::{WorkspaceOperationLookup, WorkspaceOperationReceipt};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -123,7 +123,8 @@ pub struct DeliveryProbe {
     pub status: DeliveryStatus,
     pub http_status: Option<u16>,
     pub body_sha256: Option<String>,
-    pub observed_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub observed_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -157,7 +158,8 @@ pub struct DeliveryReceipt {
     pub served_artifact: Option<DeliveryProbe>,
     pub health: Option<DeliveryProbe>,
     pub acceptance: Option<DeliveryProbe>,
-    pub recorded_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub recorded_at: OffsetDateTime,
     pub dispatch_allowed: bool,
     pub sdlc_acceptance_verified: bool,
 }

@@ -133,7 +133,7 @@ function ExecutionResults({
   const path = namespace
     ? `/workspace-spaces/${workspaceKey(namespace)}/${deployment ? "deployments" : "pipelines"}`
     : "/workspace-pipelines";
-  const list = useOffsetResults({
+  const { ref: listRef, ...list } = useOffsetResults({
     key: ["executions", namespace?.registry_instance_id, namespace?.namespace_id, deployment, query.toString(), view, preview],
     anchor: offset,
     rowHeight: 76,
@@ -347,7 +347,7 @@ function ExecutionResults({
           />
         </DialogContent>
       </Dialog>
-      <PaginatedResults ref={list.ref} height={preview ? undefined : list.minHeight} card={!namespace}
+      <PaginatedResults ref={listRef} height={preview ? undefined : list.minHeight} card={!namespace}
         navigation={!preview && list.first && list.total > list.size ? {
           ...list.navigation,
           label: deployment ? "Страницы деплоев" : "Страницы пайплайнов",
@@ -450,7 +450,7 @@ function ExecutionResults({
                                       className="font-mono"
                                       to={withNamespaceLocation(
                                         projectViewPath(
-                                          `/catalog/repositories/${row.repository_id}?tab=files&ref=${encodeURIComponent(row.commit_sha)}`,
+                                          `/catalog/repositories/${row.repository_id}?ref=${encodeURIComponent(row.commit_sha)}`,
                                           headerView, project,
                                         ),
                                         row.namespace,
@@ -592,7 +592,7 @@ function PipelineTable({ rows, view, project, statusLabel, compact }: {
                 <p className="break-all">{row.git_ref}</p>
                 {row.commit_sha && (
                   <TextLink asChild>
-                    <Link className="font-mono" to={repositoryHref(`?tab=files&ref=${encodeURIComponent(row.commit_sha)}`)}>
+                    <Link className="font-mono" to={repositoryHref(`?ref=${encodeURIComponent(row.commit_sha)}`)}>
                       {row.commit_sha.slice(0, 8)}
                     </Link>
                   </TextLink>

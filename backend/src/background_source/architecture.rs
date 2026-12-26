@@ -98,18 +98,27 @@ pub(crate) async fn evidence(
         crate::space_admission::architecture_owner_read(db, repositories, &owner, false).await?;
     authority.restrict_to(scope.monotonic_deadline());
     let report = if let Some(repository) = query.repository_id {
-        let report = snapshots::snapshot_report(db, snapshot.configuration_id, &selection, repository)
-            .await
-            .map_err(ApiError::internal)?
-            .ok_or_else(ApiError::not_found)?;
-        if authority.original_deadline().is_none_or(|deadline| std::time::Instant::now() >= deadline) {
+        let report =
+            snapshots::snapshot_report(db, snapshot.configuration_id, &selection, repository)
+                .await
+                .map_err(ApiError::internal)?
+                .ok_or_else(ApiError::not_found)?;
+        if authority
+            .original_deadline()
+            .is_none_or(|deadline| std::time::Instant::now() >= deadline)
+        {
             return Err(ApiError::forbidden());
         }
-        reader.record_read(run, &serde_json::json!({
-            "architecture_snapshot": snapshot,
-            "repository_id": repository,
-            "input_count": selection.inputs.len(),
-        })).await?;
+        reader
+            .record_read(
+                run,
+                &serde_json::json!({
+                    "architecture_snapshot": snapshot,
+                    "repository_id": repository,
+                    "input_count": selection.inputs.len(),
+                }),
+            )
+            .await?;
         Some(report)
     } else {
         None

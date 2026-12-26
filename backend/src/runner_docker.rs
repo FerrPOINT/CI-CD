@@ -324,7 +324,9 @@ pub(crate) fn compose_custody_entries(root: &Path) -> io::Result<Vec<PathBuf>> {
             for entry in std::fs::read_dir(completed)? {
                 let entry = entry?;
                 let name = entry.file_name();
-                let name = name.to_str().ok_or_else(|| invalid("invalid Compose custody name"))?;
+                let name = name
+                    .to_str()
+                    .ok_or_else(|| invalid("invalid Compose custody name"))?;
                 if compose_custody_path(root, name)?.as_deref() != Some(entry.path().as_path()) {
                     return Err(invalid("invalid archived Compose custody"));
                 }
@@ -339,7 +341,9 @@ async fn archive_completed(directory: PathBuf) -> io::Result<()> {
     let effect = crate::quiescence::enter(false).map_err(|_| invalid("Forge backup fence held"))?;
     tokio::task::spawn_blocking(move || {
         let _effect = effect;
-        let root = directory.parent().ok_or_else(|| invalid("Compose control root missing"))?;
+        let root = directory
+            .parent()
+            .ok_or_else(|| invalid("Compose control root missing"))?;
         let archive = root.join(COMPLETED_JOURNALS);
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
@@ -355,7 +359,9 @@ async fn archive_completed(directory: PathBuf) -> io::Result<()> {
         if !custody_directory(&archive)? {
             return Err(invalid("completed Compose custody directory missing"));
         }
-        let name = directory.file_name().ok_or_else(|| invalid("Compose project name missing"))?;
+        let name = directory
+            .file_name()
+            .ok_or_else(|| invalid("Compose project name missing"))?;
         #[cfg(unix)]
         std::fs::File::open(&directory)?.sync_all()?;
         publish_directory(&directory, &archive.join(name))?;
@@ -371,11 +377,14 @@ async fn archive_completed(directory: PathBuf) -> io::Result<()> {
 }
 
 fn strip_job_environment(manifest: &mut Value) -> io::Result<bool> {
-    let services = manifest["services"].as_object_mut()
+    let services = manifest["services"]
+        .as_object_mut()
         .ok_or_else(|| invalid("Compose manifest services missing"))?;
     let mut changed = false;
     for service in services.values_mut() {
-        let fields = service.as_object_mut().ok_or_else(|| invalid("invalid Compose service"))?;
+        let fields = service
+            .as_object_mut()
+            .ok_or_else(|| invalid("invalid Compose service"))?;
         changed |= fields.remove("environment").is_some();
     }
     Ok(changed)
@@ -847,9 +856,9 @@ fn build_history_ended(
     Ok(matches!(
         value["Status"].as_str(),
         Some("completed" | "failed" | "canceled")
-    ) && value["CompletedAt"]
-        .as_str()
-        .is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok()))
+    ) && value["CompletedAt"].as_str().is_some_and(|at| {
+        time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).is_ok()
+    }))
 }
 
 fn publish_prepared(directory: &Path, mut manifest: Value, journal: &Value) -> io::Result<()> {
@@ -2005,7 +2014,10 @@ impl RemoteJob {
         strip_job_environment(&mut self.manifest)?;
         self.save_manifest().await?;
         #[cfg(unix)]
-        tokio::fs::File::open(&self.directory).await?.sync_all().await?;
+        tokio::fs::File::open(&self.directory)
+            .await?
+            .sync_all()
+            .await?;
         self.record("cleaned").await?;
         self.active = false;
         archive_completed(self.directory.clone()).await?;
@@ -2058,9 +2070,9 @@ async fn reconcile_at(
     while let Some(entry) = entries.next_entry().await.map_err(sqlx::Error::Io)? {
         let directory = entry.path();
         if !directory
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("sdlc-build-job-"))
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("sdlc-build-job-"))
             || !entry.file_type().await.map_err(sqlx::Error::Io)?.is_dir()
         {
             continue;
@@ -2081,7 +2093,11 @@ async fn reconcile_at(
                 Err(error) => return Err(error),
             };
             let live_owner = journal["owner"].as_str().is_some_and(owner_alive);
-            if live_owner && !matches!(journal["phase"].as_str(), Some("cleaned" | "cleanup-required"))
+            if live_owner
+                && !matches!(
+                    journal["phase"].as_str(),
+                    Some("cleaned" | "cleanup-required")
+                )
             {
                 return Ok(None);
             }
@@ -2099,7 +2115,13 @@ async fn reconcile_at(
             let project = format!("sdlc-build-job-{}", attempt.simple());
             if !matches!(
                 journal["phase"].as_str(),
-                Some("prepared" | "execution-started" | "execution-stopped" | "cleanup-required" | "cleaned")
+                Some(
+                    "prepared"
+                        | "execution-started"
+                        | "execution-stopped"
+                        | "cleanup-required"
+                        | "cleaned"
+                )
             ) || journal["project"] != project
                 || journal["daemon_id"].as_str().is_none_or(str::is_empty)
                 || journal["owner"].as_str().is_none_or(str::is_empty)
@@ -2128,21 +2150,26 @@ async fn reconcile_at(
                 }
                 if strip_job_environment(&mut manifest)? {
                     if crate::quiescence::retired_compose_binding(workspace, &project)
-                        .map_err(io::Error::other)?.is_some()
+                        .map_err(io::Error::other)?
+                        .is_some()
                     {
                         return Err(invalid("sealed Compose manifest requires owner review"));
                     }
-                    write_private_async(directory.join("compose.json"), manifest, Arc::default()).await?;
+                    write_private_async(directory.join("compose.json"), manifest, Arc::default())
+                        .await?;
                 }
                 archive_completed(directory).await
-            }.await;
+            }
+            .await;
             match archive {
                 Ok(()) => {
                     if let Some(running) = running {
                         crate::runner::release_recovered_reservation(running, id, attempt).await;
                     }
                 }
-                Err(error) => tracing::warn!(job_id = %id, attempt_id = %attempt, %error, "completed Compose custody held"),
+                Err(error) => {
+                    tracing::warn!(job_id = %id, attempt_id = %attempt, %error, "completed Compose custody held")
+                }
             }
             continue;
         }
@@ -2218,8 +2245,18 @@ async fn reconcile_at(
         if let Some((lease_id, generation, dispatch, true)) = recovered {
             let dispatch = dispatch
                 .ok_or_else(|| sqlx::Error::Io(invalid("Compose dispatch scope missing")))?;
-            let lease = crate::runner::EmbeddedJobLease::from_identity(lease_id, attempt, generation);
-            if !crate::runner::confirm_embedded_cancellation(pool, &mut workspaces, keep_workspace, &lease, id, &dispatch).await? {
+            let lease =
+                crate::runner::EmbeddedJobLease::from_identity(lease_id, attempt, generation);
+            if !crate::runner::confirm_embedded_cancellation(
+                pool,
+                &mut workspaces,
+                keep_workspace,
+                &lease,
+                id,
+                &dispatch,
+            )
+            .await?
+            {
                 continue;
             }
         }
@@ -2695,28 +2732,42 @@ mod tests {
         let directory = root.join(&project);
         let manifest_path = directory.join("compose.json");
         std::fs::create_dir_all(&directory).unwrap();
-        write_private(&manifest_path, &json!({
-            "name": project, "services": {
-                "job": { "environment": { "FIXTURE": "old value" } },
-                "transfer": { "labels": {
-                    "sdlc.job": job, "sdlc.attempt": attempt, "sdlc.task": format!("job-{job}"),
-                    "sdlc.purpose": "cicd-job", "sdlc.control-volume": "control"
-                }}
-            }
-        })).unwrap();
-        write_private(&directory.join("journal.json"), &json!({
-            "project": project, "daemon_id": "daemon", "phase": "cleaned",
-            "owner": "99999999:1", "stopped": true, "manifest": manifest_path
-        })).unwrap();
+        write_private(
+            &manifest_path,
+            &json!({
+                "name": project, "services": {
+                    "job": { "environment": { "FIXTURE": "old value" } },
+                    "transfer": { "labels": {
+                        "sdlc.job": job, "sdlc.attempt": attempt, "sdlc.task": format!("job-{job}"),
+                        "sdlc.purpose": "cicd-job", "sdlc.control-volume": "control"
+                    }}
+                }
+            }),
+        )
+        .unwrap();
+        write_private(
+            &directory.join("journal.json"),
+            &json!({
+                "project": project, "daemon_id": "daemon", "phase": "cleaned",
+                "owner": "99999999:1", "stopped": true, "manifest": manifest_path
+            }),
+        )
+        .unwrap();
         let pool = sqlx::PgPool::connect_lazy("postgres://unused@localhost/unused").unwrap();
         pool.close().await;
         reconcile_at(&root, &pool, None, false).await.unwrap();
         let archived = compose_custody_path(&root, &project).unwrap().unwrap();
         assert_eq!(archived, root.join(COMPLETED_JOURNALS).join(&project));
         assert!(!directory.exists());
-        let manifest = recovery_json(&archived.join("compose.json"), 1024 * 1024).await.unwrap();
+        let manifest = recovery_json(&archived.join("compose.json"), 1024 * 1024)
+            .await
+            .unwrap();
         assert!(manifest["services"]["job"].get("environment").is_none());
-        assert!(!retry_unconfirmed_at(&root, job, attempt, "daemon", "control").await.unwrap());
+        assert!(
+            !retry_unconfirmed_at(&root, job, attempt, "daemon", "control")
+                .await
+                .unwrap()
+        );
         reconcile_at(&root, &pool, None, false).await.unwrap();
         assert_eq!(compose_custody_entries(&root).unwrap(), vec![archived]);
     }

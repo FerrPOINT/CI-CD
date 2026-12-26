@@ -1,10 +1,8 @@
 //! Create or replay a pipeline in the same transaction as its plan and queue.
 
 use crate::{
-    delegated_credentials::CredentialError,
-    development_workspaces::machine::PipelineBindingError,
-    execution::task_pipeline,
-    pipeline_authority::AuthorityError,
+    delegated_credentials::CredentialError, development_workspaces::machine::PipelineBindingError,
+    execution::task_pipeline, pipeline_authority::AuthorityError,
     repository_catalog::RepositoryAccessError,
 };
 use cicd_infra::pipelines::{self, Pipeline, trigger as store};
@@ -13,8 +11,8 @@ use sqlx::PgPool;
 use std::path::Path as FsPath;
 use uuid::Uuid;
 
-mod recipe;
 pub(crate) mod architecture;
+mod recipe;
 use recipe::{build_pipeline_plan_snapshot, parse_pipeline_config};
 
 pub(crate) const PIPELINE_TRIGGER_SOURCE_API: &str = "api";
@@ -189,8 +187,9 @@ pub(crate) async fn create_pipeline_bound(
     } else {
         None
     };
-    let human_origin =
-        crate::pipeline_authority::require_creation(task.is_some() || workspace_creation.is_some())?;
+    let human_origin = crate::pipeline_authority::require_creation(
+        task.is_some() || workspace_creation.is_some(),
+    )?;
     crate::repository_catalog::require_project_writable(pool, project_id).await?;
     let storage_name =
         crate::repository_catalog::local_storage_for_project(pool, project_id).await?;
@@ -228,11 +227,9 @@ pub(crate) async fn create_pipeline_bound(
     }
 
     if let Some(idempotency_key) = idempotency_key {
-        store::lock_trigger(&mut tx, project_id, source, idempotency_key)
-            .await?;
+        store::lock_trigger(&mut tx, project_id, source, idempotency_key).await?;
         if let Some((pipeline_id, existing_fingerprint)) =
-            store::find_trigger(&mut tx, project_id, source, idempotency_key)
-                .await?
+            store::find_trigger(&mut tx, project_id, source, idempotency_key).await?
         {
             if existing_fingerprint != fingerprint {
                 return Err(PipelineTriggerError::Conflict(
@@ -248,8 +245,7 @@ pub(crate) async fn create_pipeline_bound(
                 }
             }
             crate::pipeline_authority::replay(&mut tx, pipeline_id, human_origin).await?;
-            let pipeline = pipelines::fetch_pipeline_on(&mut tx, pipeline_id)
-                .await?;
+            let pipeline = pipelines::fetch_pipeline_on(&mut tx, pipeline_id).await?;
             if let Some(deployment) = deployment {
                 deployment.link(&mut tx, pipeline.id).await?;
             }
@@ -262,14 +258,12 @@ pub(crate) async fn create_pipeline_bound(
     }
 
     let publication = if let Some(deployment) = deployment.filter(|trigger| trigger.approval) {
-        store::stand_publication(&mut tx, deployment.id, project_id)
-            .await?
+        store::stand_publication(&mut tx, deployment.id, project_id).await?
     } else {
         None
     };
     let rollback = if let Some(deployment) = deployment.filter(|trigger| trigger.rollback) {
-        store::rollback_source(&mut tx, deployment.id, project_id)
-            .await?
+        store::rollback_source(&mut tx, deployment.id, project_id).await?
     } else {
         None
     };
@@ -297,7 +291,9 @@ pub(crate) async fn create_pipeline_bound(
         ("development_workspace", recipe.to_owned())
     } else {
         let sha = commit_sha.as_deref().ok_or_else(|| {
-            PipelineTriggerError::Conflict("Pipeline recipe requires a resolved local commit".into())
+            PipelineTriggerError::Conflict(
+                "Pipeline recipe requires a resolved local commit".into(),
+            )
         })?;
         let recipe = read_local_forge_ci_config(storage_name.as_deref(), sha, git_root).await?;
         ("repository", recipe)
@@ -331,8 +327,7 @@ pub(crate) async fn create_pipeline_bound(
         &parsed_config,
     );
     let task_until = if let Some(task) = task {
-        store::lock_task_operation(&mut tx, project_id, &task.intent.operation_key)
-            .await?;
+        store::lock_task_operation(&mut tx, project_id, &task.intent.operation_key).await?;
         if commit_sha.as_deref() != Some(task.intent.source_commit.as_str())
             || git_ref != task.intent.source_commit
             || config_source != "repository"
@@ -347,10 +342,11 @@ pub(crate) async fn create_pipeline_bound(
             ));
         }
         let conflict =
-            store::task_operation_exists(&mut tx, project_id, &task.intent.operation_key)
-                .await?;
+            store::task_operation_exists(&mut tx, project_id, &task.intent.operation_key).await?;
         if conflict {
-            return Err(PipelineTriggerError::Conflict("Task operation key уже занят".into()));
+            return Err(PipelineTriggerError::Conflict(
+                "Task operation key уже занят".into(),
+            ));
         }
         task_pipeline::verify_submission(&mut tx, project_id, task).await?
     } else {
@@ -375,13 +371,13 @@ pub(crate) async fn create_pipeline_bound(
     if let Some(creation) = workspace_creation {
         creation.bind(&mut tx, pipeline.id).await?;
     }
-    store::insert_plan(&mut tx, pipeline.id, &plan_snapshot)
-        .await?;
-    let preparation_job = store::insert_initial_jobs(&mut tx, pipeline.id, &parsed_config.stages)
-        .await?;
+    store::insert_plan(&mut tx, pipeline.id, &plan_snapshot).await?;
+    let preparation_job =
+        store::insert_initial_jobs(&mut tx, pipeline.id, &parsed_config.stages).await?;
     if let Some(task) = task {
-        let job =
-            preparation_job.ok_or_else(|| PipelineTriggerError::Conflict("Task pipeline не содержит jobs".into()))?;
+        let job = preparation_job.ok_or_else(|| {
+            PipelineTriggerError::Conflict("Task pipeline не содержит jobs".into())
+        })?;
         if let Some(stored) = &task.delegated {
             crate::store::sdlc_workspace::append_delegated_task_pipeline(
                 &mut tx,
@@ -420,7 +416,9 @@ pub(crate) async fn create_pipeline_bound(
         deployment.link(&mut tx, pipeline.id).await?;
     }
     if task_until.is_some_and(|until| std::time::Instant::now() >= until) {
-        return Err(PipelineTriggerError::Conflict("Допуск истёк до enqueue commit".into()));
+        return Err(PipelineTriggerError::Conflict(
+            "Допуск истёк до enqueue commit".into(),
+        ));
     }
     tx.commit().await?;
     crate::dispatch_signal::notify_runner_work_available();

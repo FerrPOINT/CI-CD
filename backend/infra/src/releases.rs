@@ -1,9 +1,9 @@
 //! Repository release metadata in PostgreSQL.
 
-use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::json;
 use sqlx::{FromRow, PgPool};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
@@ -15,7 +15,8 @@ pub struct Release {
     pub description: String,
     pub prerelease: bool,
     pub created_by: Option<String>,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 pub struct NewRelease<'a> {
@@ -33,7 +34,10 @@ pub struct ReleasePage {
 }
 
 pub async fn list(
-    pool: &PgPool, repo: &str, limit: u32, offset: u32,
+    pool: &PgPool,
+    repo: &str,
+    limit: u32,
+    offset: u32,
 ) -> Result<ReleasePage, sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -53,7 +57,10 @@ pub async fn list(
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(ReleasePage { items, total: total as u64 })
+    Ok(ReleasePage {
+        items,
+        total: total as u64,
+    })
 }
 
 pub async fn create(
@@ -82,7 +89,12 @@ pub async fn create(
 }
 
 pub async fn update(
-    pool: &PgPool, repo: &str, tag: &str, name: &str, description: &str, prerelease: bool,
+    pool: &PgPool,
+    repo: &str,
+    tag: &str,
+    name: &str,
+    description: &str,
+    prerelease: bool,
 ) -> Result<Option<Release>, sqlx::Error> {
     sqlx::query_as(
         "UPDATE releases SET name = $3, description = $4, prerelease = $5

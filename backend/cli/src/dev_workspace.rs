@@ -522,7 +522,8 @@ async fn register(api: &ApiClient, args: Registration, create: bool) -> Result<V
         "name":args.name, "create":create, "tracker_project": {
             "tracker_instance_id":args.tracker_instance_id, "project_id":args.tracker_project_id,
         },
-    }))).await
+    })))
+    .await
 }
 
 #[cfg(test)]

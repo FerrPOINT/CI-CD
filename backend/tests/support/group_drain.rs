@@ -3,8 +3,8 @@ use axum::{
     body::Body,
     http::{Request, StatusCode},
 };
-use chrono::Utc;
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -110,7 +110,7 @@ pub(super) fn completion(w: &Work, credential: &str) -> Request<Body> {
         .body(Body::from(
             serde_json::json!({
                 "protocolVersion":1, "leaseToken":format!("drain-lease-fixture-{}",w.lease),
-                "fencingToken":1,"attemptId":w.attempt,"outcome":"success","finishedAt":Utc::now()
+                "fencingToken":1,"attemptId":w.attempt,"outcome":"success","finishedAt":OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")
             })
             .to_string(),
         ))

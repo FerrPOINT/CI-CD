@@ -7,9 +7,9 @@
 //!
 //! Enforcement policy lives in `authz`; this module only proves identity.
 
-use chrono::{DateTime, Duration, Utc};
 use jsonwebtoken::{DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 pub const ACCESS_TTL_MINUTES: i64 = 15;
@@ -138,7 +138,7 @@ pub fn issue_access_with_secret_version(
     secret: &str,
 ) -> Result<TokenPair, AuthError> {
     // Note: refresh token is issued separately by the session layer.
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let exp = now + Duration::minutes(ACCESS_TTL_MINUTES);
     let claims = AccessClaims {
         service_account_name: None,
@@ -149,14 +149,14 @@ pub fn issue_access_with_secret_version(
         token_scopes: Vec::new(),
         role: role.to_string(),
         ver: token_version,
-        iat: now.timestamp(),
-        exp: Some(exp.timestamp()),
+        iat: now.unix_timestamp(),
+        exp: Some(exp.unix_timestamp()),
     };
     let token = jsonwebtoken::encode(&Header::default(), &claims, &encoding_secret(secret))
         .map_err(|_| AuthError::Invalid)?;
     Ok(TokenPair {
         access_token: token,
-        expires_at: exp.timestamp(),
+        expires_at: exp.unix_timestamp(),
         refresh_token: String::new(),
     })
 }
@@ -217,7 +217,7 @@ pub async fn create_session_with_csrf(
     csrf_hash: Option<&str>,
 ) -> Result<Uuid, AuthError> {
     let id = Uuid::new_v4();
-    let expires = Utc::now() + Duration::days(REFRESH_TTL_DAYS);
+    let expires = OffsetDateTime::now_utc() + Duration::days(REFRESH_TTL_DAYS);
     sqlx::query(
         "INSERT INTO sessions (id, user_id, refresh_token_hash, csrf_token_hash, expires_at, family_id) \
          VALUES ($1, $2, $3, $4, $5, $1)",
@@ -328,8 +328,8 @@ struct RefreshSessionRow {
     token_version: i64,
     enabled: bool,
     family_id: Uuid,
-    expires_at: DateTime<Utc>,
-    revoked_at: Option<DateTime<Utc>>,
+    expires_at: OffsetDateTime,
+    revoked_at: Option<OffsetDateTime>,
     replaced_by: Option<Uuid>,
     csrf_token_hash: Option<String>,
 }
@@ -358,8 +358,8 @@ pub async fn rotate_session_with_csrf(
             i64,
             bool,
             Uuid,
-            DateTime<Utc>,
-            Option<DateTime<Utc>>,
+            OffsetDateTime,
+            Option<OffsetDateTime>,
             Option<Uuid>,
             Option<String>,
         ),
@@ -412,7 +412,7 @@ pub async fn rotate_session_with_csrf(
         return Err(AuthError::InvalidCredentials);
     }
 
-    if !row.enabled || row.revoked_at.is_some() || row.expires_at <= Utc::now() {
+    if !row.enabled || row.revoked_at.is_some() || row.expires_at <= OffsetDateTime::now_utc() {
         return Err(AuthError::InvalidCredentials);
     }
 
@@ -420,7 +420,7 @@ pub async fn rotate_session_with_csrf(
     let new_csrf = new_csrf_token();
     let new_csrf_hash = hash_token(&new_csrf);
     let session_id = Uuid::new_v4();
-    let expires = Utc::now() + Duration::days(REFRESH_TTL_DAYS);
+    let expires = OffsetDateTime::now_utc() + Duration::days(REFRESH_TTL_DAYS);
     sqlx::query(
         "INSERT INTO sessions (id, user_id, refresh_token_hash, csrf_token_hash, expires_at, family_id) \
          VALUES ($1, $2, $3, $4, $5, $6)",
@@ -562,7 +562,8 @@ mod tests {
 
     #[test]
     fn local_jwt_never_accepts_a_missing_or_null_expiry() {
-        let pair = issue_access_with_secret(Uuid::new_v4(), "admin", Uuid::new_v4(), "test-secret").unwrap();
+        let pair = issue_access_with_secret(Uuid::new_v4(), "admin", Uuid::new_v4(), "test-secret")
+            .unwrap();
         let claims = verify_access_with_secret(&pair.access_token, "test-secret").unwrap();
         let original = serde_json::to_value(claims).unwrap();
         for missing in [false, true] {
@@ -572,7 +573,9 @@ mod tests {
             } else {
                 wire["exp"] = serde_json::Value::Null;
             }
-            let token = jsonwebtoken::encode(&Header::default(), &wire, &encoding_secret("test-secret")).unwrap();
+            let token =
+                jsonwebtoken::encode(&Header::default(), &wire, &encoding_secret("test-secret"))
+                    .unwrap();
             assert!(verify_access_with_secret(&token, "test-secret").is_err());
         }
     }

@@ -1,8 +1,8 @@
 //! PostgreSQL operations for project memberships.
 
-use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{Executor, FromRow, PgConnection, PgPool, Postgres};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
@@ -12,8 +12,10 @@ pub struct ProjectMembership {
     pub username: String,
     pub user_enabled: bool,
     pub role: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
 }
 
 pub async fn list(pool: &PgPool, project: Uuid) -> Result<Vec<ProjectMembership>, sqlx::Error> {

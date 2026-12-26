@@ -10,9 +10,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::Engine;
-use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use sqlx::{FromRow, PgPool};
+use time::OffsetDateTime;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
@@ -25,8 +25,8 @@ use crate::repository_catalog::{HostedRepository, catalog_write_lease, resolve_h
 mod body;
 mod deadline;
 pub(crate) use deadline::{DeadlineError, GitDeadline};
-mod receive_hooks;
 pub(crate) mod proposals;
+mod receive_hooks;
 
 pub(crate) async fn notify_repository_change(pool: &PgPool, repository: Uuid) {
     if cicd_infra::repository_sync::mark_repository_dirty(pool, repository)
@@ -129,7 +129,8 @@ pub struct Repository {
     pub id: Uuid,
     pub name: String,
     pub visibility: String,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 /// Validates a repository name: ascii word chars, no leading dot, no `..`,
@@ -585,7 +586,14 @@ async fn admit_git_request(
     repo: &str,
     headers: &HeaderMap,
     operation: GitOperation,
-) -> Result<(HostedRepository, GitAccess, Option<crate::development_workspaces::machine_git::Authorization>), ApiError> {
+) -> Result<
+    (
+        HostedRepository,
+        GitAccess,
+        Option<crate::development_workspaces::machine_git::Authorization>,
+    ),
+    ApiError,
+> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
     if headers.contains_key("x-runner-lease-id") {
         if operation != GitOperation::Read {
@@ -594,13 +602,24 @@ async fn admit_git_request(
         let repository = resolve_hosted(pool, repo).await?;
         let deadline =
             crate::runner_protocol::git_checkout_authority(pool, headers, repository.id).await?;
-        return Ok((repository, GitAccess { deadline, ..GitAccess::default() }, None));
+        return Ok((
+            repository,
+            GitAccess {
+                deadline,
+                ..GitAccess::default()
+            },
+            None,
+        ));
     }
     let admission_active = crate::space_admission::active(pool).await?;
     let application_active = crate::central_auth::application_policy_required()?;
     let task = crate::development_workspaces::machine_git::admit(
-        state, repo, headers, operation == GitOperation::Write,
-    ).await?;
+        state,
+        repo,
+        headers,
+        operation == GitOperation::Write,
+    )
+    .await?;
     if let Some((repository, task)) = task {
         let access = GitAccess {
             deadline: Some(task.deadline),
@@ -1129,7 +1148,8 @@ async fn process_git_push(
         Some(&idempotency_key),
         Some(ref_name),
     )
-    .await.map_err(ApiError::internal)?;
+    .await
+    .map_err(ApiError::internal)?;
     match project_id {
         Some(project_id) => {
             let outcome = crate::execution::pipeline_trigger::create_pipeline_at_commit(

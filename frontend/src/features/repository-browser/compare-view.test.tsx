@@ -3,12 +3,13 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { NamespaceLink as Link } from '@pdlc/ui/ui'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ComparePage } from './index'
+import { CompareView } from './compare-view'
 import type { ChangedFile } from '@/api/types'
 
 const mocks = vi.hoisted(() => ({
   comparison: vi.fn(),
   files: vi.fn(),
+  commits: vi.fn().mockResolvedValue({items:[],total:0}),
   refs: vi.fn(),
   refetch: vi.fn(),
   refetchRefs: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/api/hooks', () => ({
   useRepositoryComparison: mocks.comparison,
   readComparisonFiles: mocks.files,
+  listComparisonCommits: mocks.commits,
   useRepositoryRefs: mocks.refs,
 }))
 
@@ -28,7 +30,7 @@ function CurrentQuery() {
 }
 
 function setup(
-  path = '/repositories/platform/compare',
+  path = '/catalog/repositories/platform',
   options: { comparison?: unknown; files?: ChangedFile[]; error?: Error; refsError?: Error } = {},
 ) {
   const files = options.files ?? []
@@ -42,8 +44,8 @@ function setup(
   mocks.refs.mockReturnValue({
     data: {
       items: [
-        { name: 'main', sha: 'a', target: '' },
-        { name: 'feature/cache', sha: 'b', target: '' },
+        { name: 'main', kind:'branch', sha: 'a', target: '' },
+        { name: 'feature/cache', kind:'branch', sha: 'b', target: '' },
       ],
       total: 2,
     },
@@ -55,11 +57,11 @@ function setup(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
     <MemoryRouter initialEntries={[path]}>
       <CurrentQuery />
-      <Link to="/repositories/platform/compare?from=release%2F1&to=feature%2Fcache">
+      <Link to="/catalog/repositories/platform?from=release%2F1&to=feature%2Fcache">
         Switch comparison
       </Link>
       <Routes>
-        <Route path="/repositories/:repo/compare" element={<ComparePage />} />
+        <Route path="/catalog/repositories/:id" element={<CompareView repo="platform" fileHref={(sha, path) => `/catalog/repositories/platform?ref=${sha}&file=${path}`} commitHref={(sha) => `/catalog/repositories/platform?tab=commits&commit=${sha}`} />} />
       </Routes>
     </MemoryRouter>
     </QueryClientProvider>,
@@ -68,7 +70,7 @@ function setup(
 
 afterEach(() => vi.clearAllMocks())
 
-describe('ComparePage', () => {
+describe('CompareView', () => {
   it('starts without fabricated refs and waits for an explicit comparison', () => {
     setup()
     expect(mocks.refs).toHaveBeenCalledWith('platform', {
@@ -99,7 +101,7 @@ describe('ComparePage', () => {
   })
 
   it('updates the compared refs without dropping the active PDLC view', () => {
-    setup('/repositories/platform/compare?view_spaces=all&view_projects=none')
+    setup('/catalog/repositories/platform?view_spaces=all&view_projects=none')
     fireEvent.change(screen.getByLabelText('compare.baseRef'), { target: { value: 'main' } })
     fireEvent.change(screen.getByLabelText('compare.headRef'), { target: { value: 'feature/cache' } })
     fireEvent.submit(screen.getByRole('form', { name: 'compare.title' }))
@@ -113,7 +115,7 @@ describe('ComparePage', () => {
   })
 
   it('shows accurate status and a binary marker instead of invented line counts', async () => {
-    setup('/repositories/platform/compare?from=main&to=feature%2Fcache', {
+    setup('/catalog/repositories/platform?from=main&to=feature%2Fcache', {
       comparison: {
         head: 'b'.repeat(40),
         merge_base: 'a'.repeat(40),
@@ -148,6 +150,7 @@ describe('ComparePage', () => {
         },
       ],
     })
+    fireEvent.click(screen.getByRole('button', {name:'compare.filesChanged (3)'}))
     await screen.findByText('new.txt')
     expect(mocks.files).toHaveBeenCalledWith('platform', expect.objectContaining({
       merge_base: 'a'.repeat(40),
@@ -170,7 +173,7 @@ describe('ComparePage', () => {
   })
 
   it('offers retry for comparison and ref-suggestion failures without blocking manual entry', () => {
-    setup('/repositories/platform/compare?from=main&to=feature%2Fcache', {
+    setup('/catalog/repositories/platform?from=main&to=feature%2Fcache', {
       error: new Error('Unavailable'),
       refsError: new Error('Refs unavailable'),
     })

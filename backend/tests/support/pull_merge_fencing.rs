@@ -12,6 +12,7 @@ struct Case {
     bare: PathBuf,
     repository: Uuid,
     name: String,
+    storage: String,
     initial: String,
     source: String,
     target: String,
@@ -69,6 +70,11 @@ impl Case {
         fs::create_dir(&work).unwrap();
         git(&work, &["init", "--quiet", "--initial-branch=main"]);
         fs::write(work.join("shared"), "base\n").unwrap();
+        fs::write(
+            work.join(".forge-ci.yml"),
+            "version: 1\njobs:\n  build:\n    commands: [echo ok]\n",
+        )
+        .unwrap();
         git(&work, &["add", "."]);
         git(&work, &["commit", "--quiet", "-m", "base"]);
         let initial = git(&work, &["rev-parse", "HEAD"]);
@@ -104,6 +110,9 @@ impl Case {
             .execute(&pool)
             .await
             .unwrap();
+        crate::pull_fixture::scope(&pool, &name).await;
+        let public_name: String = sqlx::query_scalar("SELECT g.slug||'/'||r.slug FROM repository_catalog r JOIN git_groups g ON r.group_id=g.id WHERE r.id=$1")
+            .bind(repository).fetch_one(&pool).await.unwrap();
         let app = authenticated_app_with_git(
             pool.clone(),
             cicd::git_host::GitConfig {
@@ -116,7 +125,8 @@ impl Case {
             root,
             bare,
             repository,
-            name,
+            name: public_name,
+            storage: name,
             initial,
             source,
             target,
@@ -201,7 +211,7 @@ impl Case {
             .unwrap();
         crate::pull_fixture::insert(
             &self.pool,
-            &self.name,
+            &self.storage,
             number,
             "Fenced merge fixture",
             (source, target),
@@ -213,7 +223,10 @@ impl Case {
     }
 
     fn merge_path(&self, number: i64) -> String {
-        format!("/api/v1/repos/{}/pulls/{number}/action", self.name)
+        format!(
+            "/api/v1/repos/{}/pulls/{number}/action",
+            self.name.replace('/', "%2F")
+        )
     }
 
     async fn is_open(&self, number: i64) {
@@ -423,7 +436,7 @@ async fn pr_merge_uses_branch_heads_for_policy_and_preserves_data_despite_same_n
         StatusCode::CONFLICT
     );
     case.is_open(tag_only).await;
-    let (invalid, _) = case.post(&format!("/api/v1/repos/{}/pulls", case.name),
+    let (invalid, _) = case.post(&format!("/api/v1/repos/{}/pulls", case.name.replace('/', "%2F")),
         json!({"primary_task":{"tracker_instance_id":Uuid::new_v4(),"task_id":Uuid::new_v4()},"repository_name":case.name,"title":"Self alias", "source_branch":"task","target_branch":"refs/heads/task"})).await;
     assert_eq!(invalid, StatusCode::BAD_REQUEST);
     let count: i64 =

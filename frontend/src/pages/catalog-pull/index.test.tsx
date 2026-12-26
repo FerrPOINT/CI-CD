@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
@@ -36,11 +36,11 @@ it.each(["/", "/forge"])("keeps catalog review and diff links within the router 
     if (path === `/catalog/repositories/${id}`)
       return { id, public_name: "project/api", storage_name: "private-storage-id", kind: "hosted", ready: true, namespace };
     if (path === `/catalog/repositories/${id}/pulls/7`)
-      return { number: 7, repository_name: "private-storage-id", title: "Review", source_branch: "feature", target_branch: "main", status: "open" };
+      return { number: 7, repository_name: "private-storage-id", title: "Review", source_branch: "feature", target_branch: "main", status: "open", created_by: "reviewer", created_at: "2026-09-19T00:00:00Z" };
     if (path === `/catalog/repositories/${id}/pulls/7/tasks`)
       return [{ namespace, task, task_key: "DEMO-7", source_commit_sha: "b".repeat(40) }];
     if (path.endsWith("/review-context"))
-      return { base_sha: "a".repeat(40), head_sha: "b".repeat(40) };
+      return { base_sha: "a".repeat(40), head_sha: "b".repeat(40), merge_base: "a".repeat(40) };
     if (path.includes("/comments?") || path.includes("/checks?"))
       return { items: [], total: 0 };
     return [];
@@ -52,10 +52,19 @@ it.each(["/", "/forge"])("keeps catalog review and diff links within the router 
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  expect(await screen.findByRole("link", { name: "Diff и проверки" }))
-    .toHaveAttribute("href", `${prefix}/repositories/project%2Fapi/pulls/7?${scope}`);
-  expect(await screen.findByRole("link", { name: "Открыть diff проверяемой версии" }))
-    .toHaveAttribute("href", `${prefix}/repositories/project%2Fapi/compare?from=${"a".repeat(40)}&to=${"b".repeat(40)}&${scope}`);
+  const files = await screen.findByRole("link", { name: "Изменённые файлы" });
+  const filesUrl = new URL(files.getAttribute("href")!, "https://forge.test");
+  expect(filesUrl.pathname).toBe(`${prefix}/catalog/repositories/${id}/pulls/7`);
+  expect(filesUrl.searchParams.get("view")).toBe("files");
+  expect(filesUrl.searchParams.get("view_projects")).toBe("none");
   expect(await screen.findByRole("link", { name: "DEMO-7" }))
     .toHaveAttribute("href", `https://platform.example.test/tracker/issues/${task.task_id}?${trackerScope}`);
+  fireEvent.click(screen.getByRole("link", {name: "Обсуждение"}));
+  const comparison = await screen.findByRole("link", {name: "Открыть diff проверяемой версии"});
+  const comparisonUrl = new URL(comparison.getAttribute("href")!, "https://forge.test");
+  expect(comparisonUrl.pathname).toBe(`${prefix}/catalog/repositories/${id}`);
+  expect(comparisonUrl.searchParams.get("tab")).toBe("compare");
+  expect(comparisonUrl.searchParams.get("from")).toBe("a".repeat(40));
+  expect(comparisonUrl.searchParams.get("to")).toBe("b".repeat(40));
+  expect(comparisonUrl.searchParams.get("namespace_id")).toBe(namespace.namespace_id);
 });

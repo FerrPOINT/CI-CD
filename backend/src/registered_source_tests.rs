@@ -78,8 +78,14 @@ fn workspace_source_requires_the_exact_tracker_project_before_owner_readback() {
     let expected = query.source().unwrap();
     require_workspace_project(&expected, project.clone()).unwrap();
     for foreign in [
-        ProjectRef { tracker_instance_id: Uuid::new_v4(), ..project.clone() },
-        ProjectRef { project_id: Uuid::new_v4(), ..project.clone() },
+        ProjectRef {
+            tracker_instance_id: Uuid::new_v4(),
+            ..project.clone()
+        },
+        ProjectRef {
+            project_id: Uuid::new_v4(),
+            ..project.clone()
+        },
     ] {
         assert!(require_workspace_project(&expected, foreign).is_err());
     }
@@ -93,7 +99,10 @@ fn workspace_source_requires_the_exact_tracker_project_before_owner_readback() {
     assert!(query.source().is_err());
     query.tracker_instance_id = None;
     query.project_id = None;
-    assert!(query.source().is_ok(), "ordinary repository verification needs no workspace project");
+    assert!(
+        query.source().is_ok(),
+        "ordinary repository verification needs no workspace project"
+    );
 }
 
 #[test]
@@ -169,7 +178,7 @@ fn old_catalog_wire_shape_is_unchanged_and_source_has_no_git_grant() {
         base_ref: "refs/heads/main".into(),
         default_ref: "refs/heads/main".into(),
         protected_refs: vec!["refs/heads/main".into()],
-        observed_at: Utc::now(),
+        observed_at: time::OffsetDateTime::now_utc(),
         delivery_configuration: None,
     };
     let value = serde_json::to_value(source).unwrap();
@@ -266,7 +275,6 @@ async fn native_missing_branch_has_no_head_tag_fallback() {
         .await
         .is_err()
     );
-
 }
 
 #[tokio::test]

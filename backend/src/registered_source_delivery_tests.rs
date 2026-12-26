@@ -86,7 +86,8 @@ fn branch_source_response_and_exact_delivery_configuration() {
         base_ref: &'a str,
         default_ref: &'a str,
         protected_refs: &'a [String],
-        observed_at: DateTime<Utc>,
+        #[serde(with = "time::serde::rfc3339")]
+        observed_at: OffsetDateTime,
     }
     let mut source = VerifiedSource {
         development_workspace_id: None,
@@ -97,9 +98,7 @@ fn branch_source_response_and_exact_delivery_configuration() {
         base_ref: "refs/heads/main".into(),
         default_ref: "refs/heads/main".into(),
         protected_refs: vec!["refs/heads/main".into()],
-        observed_at: DateTime::parse_from_rfc3339("2026-10-17T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc),
+        observed_at: time::macros::datetime!(2026-10-17 00:00:00 UTC),
         delivery_configuration: None,
     };
     let expected = BranchSource {
@@ -225,8 +224,8 @@ async fn namespace_delivery_reader_middleware_preserves_machine_and_human_bounda
                 sub: READER.into(),
                 aud: pdlc_auth_core::PDLC_AUDIENCE.into(),
                 iss: "http://namespace-fixture.test".into(),
-                exp: Utc::now().timestamp() + 300,
-                iat: Utc::now().timestamp(),
+                exp: OffsetDateTime::now_utc().unix_timestamp() + 300,
+                iat: OffsetDateTime::now_utc().unix_timestamp(),
                 role: Some("admin".into()),
                 scopes: vec!["ci-cd:read".into()],
                 sid: Some("human-session".into()),
@@ -358,10 +357,10 @@ async fn namespace_delivery_reader_middleware_preserves_machine_and_human_bounda
         }))
         .route("/auth/tokens/introspect", get(|headers: HeaderMap| async move {
             let token = headers.get("authorization").unwrap().to_str().unwrap();
-            let observed = Utc::now();
+            let observed = OffsetDateTime::now_utc();
             let mut value = json!({"sub":READER,"subject_kind":"service","scopes":["ci-cd:read"],
-                "observed_at":observed,
-                "expires_at":observed+chrono::Duration::seconds(60)});
+                "observed_at":observed.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),
+                "expires_at":(observed+time::Duration::seconds(60)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")});
             match token {
                 "Bearer pdlc_pat_foreign" => value["sub"] = json!(FOREIGN),
                 "Bearer pdlc_pat_human" => {

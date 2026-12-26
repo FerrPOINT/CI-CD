@@ -2,6 +2,27 @@
 use sqlx::PgPool;
 use uuid::Uuid;
 
+const REGISTRY: Uuid = Uuid::from_u128(0x10000000000040008000000000000001);
+const INSTANCE: Uuid = Uuid::from_u128(0x10000000000040008000000000000002);
+
+/// The integration binaries run serially against disposable databases.
+#[allow(dead_code)]
+pub fn configure_fixture_environment() {
+    for (name, value) in [
+        ("CICD_NAMESPACE__REGISTRY_INSTANCE_ID", REGISTRY.to_string()),
+        ("CICD_NAMESPACE__INSTANCE_ID", INSTANCE.to_string()),
+        (
+            "CICD_NAMESPACE__PUBLIC_GIT_ORIGIN",
+            "https://forge.fixture.invalid".into(),
+        ),
+    ] {
+        if std::env::var_os(name).is_none() {
+            // SAFETY: called by the serial real-DB test harness before starting the API.
+            unsafe { std::env::set_var(name, value) };
+        }
+    }
+}
+
 #[allow(dead_code)]
 pub async fn insert(
     pool: &PgPool,
@@ -61,23 +82,31 @@ pub(super) async fn scope(pool: &PgPool, storage: &str) -> (Uuid, Uuid, Uuid) {
             id
         }
     };
-    let binding: Option<(Uuid,Uuid)> = sqlx::query_as("SELECT registry_instance_id,space_id FROM forge_space_catalog WHERE group_id=$1")
-        .bind(group).fetch_optional(pool).await.unwrap();
+    let binding: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT registry_instance_id,space_id FROM forge_space_catalog WHERE group_id=$1",
+    )
+    .bind(group)
+    .fetch_optional(pool)
+    .await
+    .unwrap();
     let (registry, namespace) = if let Some(binding) = binding {
         binding
     } else {
         let registry = std::env::var("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")
             .ok()
             .map(|v| v.parse::<Uuid>().unwrap())
-            .unwrap_or(Uuid::from_u128(0x10000000000040008000000000000001));
+            .unwrap_or(REGISTRY);
         let instance = std::env::var("CICD_NAMESPACE__INSTANCE_ID")
             .ok()
             .map(|v| v.parse::<Uuid>().unwrap())
-            .unwrap_or(Uuid::from_u128(0x10000000000040008000000000000002));
+            .unwrap_or(INSTANCE);
         let namespace = Uuid::new_v4();
         let operation = Uuid::new_v4();
         let slug: String = sqlx::query_scalar("SELECT slug FROM git_groups WHERE id=$1")
-            .bind(group).fetch_one(pool).await.unwrap();
+            .bind(group)
+            .fetch_one(pool)
+            .await
+            .unwrap();
         let space = serde_json::json!({"registry_instance_id":registry,"space_id":namespace});
         let command = serde_json::json!({"schema_version":2,"space":space,
             "participant_instance_id":instance,"operation_id":operation,"revision":1,"desired_state":"active",
@@ -136,7 +165,7 @@ pub async fn task_reader(
     let tracker = Uuid::new_v4();
     let task = Uuid::new_v4();
     let reference = serde_json::json!({"tracker_instance_id":tracker,"task_id":task});
-    let now = sqlx::types::chrono::Utc::now().timestamp();
+    let now = sqlx::types::time::OffsetDateTime::now_utc().unix_timestamp();
     let readback = serde_json::json!({
         "space":{"registry_instance_id":registry,"space_id":namespace},
         "project":{"tracker_instance_id":tracker,"project_id":Uuid::new_v4()},

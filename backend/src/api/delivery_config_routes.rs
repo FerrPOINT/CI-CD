@@ -204,7 +204,7 @@ mod tests {
         development_workspaces::tracker::TrackerReadError,
         execution::project_membership::MembershipError,
         namespace::ProjectionError,
-        repository_catalog::{RepositoryAccessError, GitOriginError},
+        repository_catalog::{GitOriginError, RepositoryAccessError},
         space_admission::CatalogError,
     };
     use axum::http::StatusCode;

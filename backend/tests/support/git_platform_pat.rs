@@ -32,7 +32,7 @@ async fn central_personal_tokens_preserve_git_scopes_on_bearer_and_basic() {
                 };
                 (StatusCode::OK, axum::Json(serde_json::json!({"sub":subject,"subject_kind":"human",
                     "email":"git-scope@example.invalid","display_name":"Git scope fixture","subject_role":"admin","scopes":scopes,
-                    "observed_at":chrono::Utc::now(),"expires_at":chrono::Utc::now()+chrono::Duration::seconds(300)})))
+                    "observed_at":time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"expires_at":(time::OffsetDateTime::now_utc()+time::Duration::seconds(300)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")})))
             }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let uri = format!("http://{}/oidc/jwks", listener.local_addr().unwrap());

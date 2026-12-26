@@ -41,6 +41,7 @@ export type Artifact = {
 }
 
 export type PullRequest = {
+  repository_id: string
   number: number
   title: string
   description: string
@@ -63,10 +64,14 @@ export async function apiGet<T>(request: APIRequestContext, path: string): Promi
 }
 
 export async function readEvidencePullRequest(request: APIRequestContext): Promise<PullRequest> {
-  const pullRequests = await apiGet<PullRequest[]>(request, `/repos/${evidenceRepositoryName}/pulls`)
-  const pullRequest = pullRequests.find(candidate => candidate.title === 'Add cache layer for registry lookups')
-    ?? pullRequests[0]
+  const catalog = await apiGet<{items: {id: string; public_name: string}[]}>(request, `/catalog/repositories?search=${encodeURIComponent(evidenceRepositoryName)}&limit=100`)
+  const repository = catalog.items.find(item => item.public_name === evidenceRepositoryName)
+  if (!repository) throw new Error(`${evidenceRepositoryName} is missing from the repository catalog`)
+  const pullRequests = await apiGet<{items: PullRequest[]}>(request, `/catalog/repositories/${repository.id}/pulls`)
+  const pullRequest = pullRequests.items.find(candidate => candidate.title === 'Add cache layer for registry lookups')
+    ?? pullRequests.items[0]
   if (!pullRequest) throw new Error(`${evidenceRepositoryName} has no seeded pull request`)
+  if (pullRequest.repository_id !== repository.id) throw new Error("PR repository identity does not match the catalog")
   return pullRequest
 }
 

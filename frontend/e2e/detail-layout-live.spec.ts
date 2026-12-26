@@ -105,13 +105,13 @@ test('CI/CD uses a real PR actions rail and wide pipeline/diff working areas', a
       repository_name: repo, title: 'QA безопасная проверка геометрии',
       description: 'Собственный внутренний QA PR. Изменения не сливаются.',
       source_branch: 'qa/layout', target_branch: 'main',
-    })).json() as { number: number }
+    })).json() as { number: number; repository_id: string }
 
-    await page.goto(`${base}/repositories/${repo}/pulls/${pr.number}`)
+    await page.goto(`${base}/catalog/repositories/${pr.repository_id}/pulls/${pr.number}`)
     await page.getByLabel('Email').fill(account.email)
     await page.getByLabel('Пароль').fill(account.password)
     await page.getByRole('button', { name: 'Войти', exact: true }).click()
-    await expect(page.getByRole('complementary', { name: 'Действия' })).toBeVisible()
+    await expect(page.getByRole('complementary', { name: 'Действия PR' })).toBeVisible()
     const errors: string[] = []
     const mutations: string[] = []
     page.on('pageerror', (error) => errors.push(`page: ${error.message}`))
@@ -129,8 +129,8 @@ test('CI/CD uses a real PR actions rail and wide pipeline/diff working areas', a
         mutations.push(`${outgoing.method()} ${new URL(outgoing.url()).pathname}`)
     })
     const routes = [
-      ['pull', `/repositories/${repo}/pulls/${pr.number}`, 'detail-with-aside'],
-      ['diff', `/repositories/${repo}/pulls/${pr.number}?view=diff`, 'wide'],
+      ['pull', `/catalog/repositories/${pr.repository_id}/pulls/${pr.number}`, 'detail-with-aside'],
+      ['diff', `/catalog/repositories/${pr.repository_id}/pulls/${pr.number}?view=files`, 'wide'],
       ['pipeline', `/pipelines/${pipeline.id}`, 'wide'],
       ['logs', `/pipelines/${pipeline.id}`, 'wide'],
     ] as const

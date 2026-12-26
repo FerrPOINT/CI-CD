@@ -7,7 +7,14 @@ async fn group(state: &Arc<cicd::api::AppState>, label: &str) -> (Uuid, Uuid) {
     let group = Uuid::new_v4();
     let space = Uuid::new_v4();
     let slug = format!("sync-list-{label}-{}", group.simple());
-    space_fixture::attach(state.clone(), space, group, &slug, "Scoped sync list fixture").await;
+    space_fixture::attach(
+        state.clone(),
+        space,
+        group,
+        &slug,
+        "Scoped sync list fixture",
+    )
+    .await;
     (group, space)
 }
 
@@ -138,10 +145,7 @@ async fn saved_connections_group_filter_preserves_uuid_namespace_and_combined_pa
             )
             .await
             .unwrap();
-            expected[index].insert(
-                id,
-                (owner.1, format!("{group_slug}/{slug}")),
-            );
+            expected[index].insert(id, (owner.1, format!("{group_slug}/{slug}")));
             named.insert((index, slug), id);
         }
     }
@@ -167,11 +171,7 @@ async fn saved_connections_group_filter_preserves_uuid_namespace_and_combined_pa
     assert_eq!(all["total"], 7);
     assert_eq!(identities(&all), all_expected);
     for (index, owner) in [&a, &b].into_iter().enumerate() {
-        let result = page(
-            &router,
-            &format!("group_id={}&limit=100", owner.0),
-        )
-        .await;
+        let result = page(&router, &format!("group_id={}&limit=100", owner.0)).await;
         assert_eq!(result["total"], expected[index].len());
         assert_eq!(identities(&result), expected[index]);
         assert_eq!(

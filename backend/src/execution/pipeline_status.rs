@@ -84,7 +84,7 @@ pub(crate) async fn refresh_locked(
                 .await?;
         if let Some(project_id) = project_id {
             crate::outbox::emit_pipeline_event_tx(
-                &mut **tx,
+                tx,
                 project_id,
                 pipeline_id,
                 &format!("pipeline.{pipeline_status}"),

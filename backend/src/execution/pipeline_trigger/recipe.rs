@@ -17,7 +17,10 @@ pub(super) struct ParsedPipelineConfig {
 
 impl ParsedPipelineConfig {
     pub(super) fn has_workspace_deploy(&self) -> bool {
-        self.plan.jobs.iter().any(|job| job.workspace_deploy.is_some())
+        self.plan
+            .jobs
+            .iter()
+            .any(|job| job.workspace_deploy.is_some())
     }
     pub(super) fn has_image_build(&self) -> bool {
         self.plan.jobs.iter().any(|job| job.image_build.is_some())
@@ -60,7 +63,6 @@ impl ParsedPipelineConfig {
         plan.dependencies.clear();
         Ok(())
     }
-
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -122,8 +124,12 @@ pub(super) fn build_pipeline_plan_snapshot(
 ) -> PipelinePlanSnapshot {
     let parser_version = V1_PIPELINE_PLAN_PARSER_VERSION;
     let plan = serde_json::to_value(build_v1_execution_plan(
-        git_ref, resolved_commit_sha, config_source, &parsed_config.plan,
-    )).expect("serialize execution plan");
+        git_ref,
+        resolved_commit_sha,
+        config_source,
+        &parsed_config.plan,
+    ))
+    .expect("serialize execution plan");
     let plan_bytes = serde_json::to_vec(&plan).expect("serialize execution plan value");
     PipelinePlanSnapshot {
         config_source,
@@ -1057,7 +1063,10 @@ mod tests {
 
     #[test]
     fn rejects_missing_and_retired_recipes() {
-        assert_eq!(parse_pipeline_config(None).unwrap_err(), "Required .forge-ci.yml is missing");
+        assert_eq!(
+            parse_pipeline_config(None).unwrap_err(),
+            "Required .forge-ci.yml is missing"
+        );
         for source in [
             "version: 1\njobs:\n  compile:\n    commands: [make]\n    timeout: ''",
             "stages: []",
@@ -1105,7 +1114,11 @@ jobs:
         assert!(!parsed.stages[0].jobs[0].manual);
         assert!(parsed.stages[0].jobs[1].manual);
         let snapshot = build_pipeline_plan_snapshot(
-            "main", Some("abc123"), "repository", String::new(), &parsed,
+            "main",
+            Some("abc123"),
+            "repository",
+            String::new(),
+            &parsed,
         );
         assert_eq!(snapshot.plan["jobs"][0]["manual"], false);
         assert_eq!(snapshot.plan["jobs"][1]["manual"], true);

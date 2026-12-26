@@ -1,11 +1,11 @@
 //! Durable instance/session/operation storage. Resource admission belongs to ingress.
 
-use chrono::{DateTime, Utc};
 use cicd_domain::development_workspace::WorkspaceAction;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub async fn bind_native_pipeline(
@@ -62,13 +62,16 @@ pub struct Workspace {
     pub runtime: String,
     pub desired_runtime: String,
     pub observation: Value,
-    pub observed_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub observed_at: Option<OffsetDateTime>,
     pub version: i64,
     pub created_by: Uuid,
     #[sqlx(default)]
     pub owner_name: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub retired_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub retired_at: Option<OffsetDateTime>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -86,8 +89,10 @@ pub struct Session {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[sqlx(default)]
     pub machine_assignment: Option<Value>,
-    pub started_at: DateTime<Utc>,
-    pub ended_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub started_at: OffsetDateTime,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub ended_at: Option<OffsetDateTime>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -99,13 +104,52 @@ pub struct Operation {
     pub request: Value,
     pub pipeline_id: Option<Uuid>,
     pub recovery_actor_id: Option<Uuid>,
-    pub recovery_requested_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub recovery_requested_at: Option<OffsetDateTime>,
     pub expected_version: i64,
     pub state: String,
     pub result: Option<Value>,
-    pub created_at: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub started_at: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
+}
+
+#[derive(sqlx::FromRow)]
+pub struct SessionCheck {
+    #[sqlx(flatten)]
+    pub operation: Operation,
+    pub execution_plan: Value,
+}
+
+/// Latest original operation for each exact check selection in the active session.
+/// The caller must validate its frozen plan against the current accepted inputs.
+pub async fn session_checks(
+    pool: &PgPool,
+    workspace: Uuid,
+    session: Uuid,
+    actor: Uuid,
+    owner: Uuid,
+) -> Result<Vec<SessionCheck>, Error> {
+    Ok(sqlx::query_as(
+        "SELECT DISTINCT ON (o.request->>'recipe', o.request->>'source_commit') o.*
+         FROM development_workspace_operations o
+         JOIN development_workspace_sessions s ON s.workspace_id=o.workspace_id
+         WHERE s.id=$1 AND s.workspace_id=$2 AND s.ended_at IS NULL
+           AND s.actor_id=$3 AND s.owner_subject=$4
+           AND o.actor_id=s.actor_id AND o.owner_subject=s.owner_subject
+           AND o.created_at>=s.started_at AND o.request->>'action'='check'
+           AND o.request->>'source_pipeline_id' IS NULL
+         ORDER BY o.request->>'recipe', o.request->>'source_commit', o.created_at DESC, o.id DESC",
+    )
+    .bind(session)
+    .bind(workspace)
+    .bind(actor)
+    .bind(owner)
+    .fetch_all(pool)
+    .await?)
 }
 
 pub async fn workspace(database: impl PgExecutor<'_>, id: Uuid) -> Result<Workspace, Error> {
@@ -148,21 +192,22 @@ pub async fn list(
     let scope = "FROM development_workspaces WHERE project_id=$1
         AND ($2::uuid[] IS NULL OR (tracker_instance_id, tracker_project_id)
             IN (SELECT * FROM unnest($2::uuid[], $3::uuid[])))";
-    let total =
-        sqlx::query_scalar(&format!("SELECT count(*) {scope}"))
-            .bind(project)
-            .bind(trackers.as_deref())
-            .bind(projects.as_deref())
-            .fetch_one(&mut *tx)
-            .await?;
-    let items = sqlx::query_as(&format!("SELECT * {scope} ORDER BY created_at,id LIMIT $4 OFFSET $5"))
+    let total = sqlx::query_scalar(&format!("SELECT count(*) {scope}"))
         .bind(project)
         .bind(trackers.as_deref())
         .bind(projects.as_deref())
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
+    let items = sqlx::query_as(&format!(
+        "SELECT * {scope} ORDER BY created_at,id LIMIT $4 OFFSET $5"
+    ))
+    .bind(project)
+    .bind(trackers.as_deref())
+    .bind(projects.as_deref())
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok((items, total))
 }
@@ -220,10 +265,10 @@ pub async fn enqueue(
     }
     type LockedWorkspace = (
         i64,
-        Option<DateTime<Utc>>,
+        Option<OffsetDateTime>,
         String,
         String,
-        Option<DateTime<Utc>>,
+        Option<OffsetDateTime>,
         Uuid,
     );
     let actual: Option<LockedWorkspace> =
@@ -317,10 +362,15 @@ pub async fn enqueue(
     if let WorkspaceAction::AdoptProfile { catalog_target_id } = action {
         let target = &execution_plan["profileAdoption"]["target"];
         if target["id"] != catalog_target_id.to_string() || !target["profile"].is_object() {
-            return Err(Error::Conflict("workspace_profile_adoption_snapshot_invalid"));
+            return Err(Error::Conflict(
+                "workspace_profile_adoption_snapshot_invalid",
+            ));
         }
-        let recipes_hash = execution_plan["recipesHash"].as_str()
-            .ok_or(Error::Conflict("workspace_profile_adoption_snapshot_invalid"))?;
+        let recipes_hash = execution_plan["recipesHash"]
+            .as_str()
+            .ok_or(Error::Conflict(
+                "workspace_profile_adoption_snapshot_invalid",
+            ))?;
         sqlx::query("UPDATE development_workspaces SET catalog_target_id=$2,profile_id=$3,profile=$4,
             profile_hash=$5,catalog_hash=$6,recipes_hash=$7,preparation='unprepared',local_preparation='{}' WHERE id=$1")
             .bind(workspace).bind(catalog_target_id)

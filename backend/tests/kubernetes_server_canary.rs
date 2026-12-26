@@ -850,7 +850,8 @@ async fn exercise(f: Arc<Fixture>) -> Result<Value> {
                 )
                 .await?;
             ensure!(
-                logs["items"].to_string()
+                logs["items"]
+                    .to_string()
                     .contains(&format!("main-canary:{}", f.input.operation_id)),
                 "actual job log missing"
             );

@@ -3,9 +3,7 @@ use super::*;
 use cicd_domain::sdlc_workspace::{
     TaskWorkspaceIntent, WorkspaceOperationReceipt, WorkspaceRole, WorkspaceTaskBinding,
 };
-use pdlc_shared::{
-    space_access::SpaceRef,
-};
+use pdlc_shared::space_access::SpaceRef;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -107,9 +105,13 @@ impl TaskPipeline {
         use cicd::runner::ExecutionReservation::Native;
         let running = self.running.lock().await;
         anyhow::ensure!(
-            running
-                .values()
-                .all(|entry| matches!(entry, Native { child_pid: Some(_), .. })),
+            running.values().all(|entry| matches!(
+                entry,
+                Native {
+                    child_pid: Some(_),
+                    ..
+                }
+            )),
             "owned preparation quiescence remains unknown"
         );
         let pids: Vec<u32> = running
@@ -280,9 +282,13 @@ impl TaskPipeline {
         let tracker_instance = Uuid::new_v4();
         let tracker_project = Uuid::new_v4();
         let group_command = crate::space_group_fixture::attach(
-            crate::space_group_fixture::state(&pool), namespace, group,
-            &format!("task-{}", group.simple()), "Task QA",
-        ).await;
+            crate::space_group_fixture::state(&pool),
+            namespace,
+            group,
+            &format!("task-{}", group.simple()),
+            "Task QA",
+        )
+        .await;
         assert!(group_command.valid_for(registry, instance));
         sqlx::query("INSERT INTO repositories(id,name) VALUES($1,$2)")
             .bind(repository)
@@ -310,7 +316,10 @@ impl TaskPipeline {
         .await
         .unwrap();
         let subject = Uuid::new_v4();
-        let space = SpaceRef { registry_instance_id: registry, space_id: namespace };
+        let space = SpaceRef {
+            registry_instance_id: registry,
+            space_id: namespace,
+        };
 
         sqlx::query("INSERT INTO service_accounts(id,name) VALUES($1,$2)")
             .bind(subject)
@@ -354,37 +363,54 @@ impl TaskPipeline {
             sha(&serde_json::to_vec(&canonical(assignment.clone())).unwrap());
         assignment["assignment_hash"] = serde_json::json!(intent.binding.assignment_hash);
         intent.validate().unwrap();
-        let now = Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         let tracker = Arc::new(Mutex::new(
-            serde_json::json!({"observed_at":now,"runtime_state":"running","receipt":{"task":{"task_id":task,"stage":"Development","status":"InProgress","runtime":"running","owner_subject":"qa-owner","cycle":0,"waiting_reason":null,"routing":routing},"assignment":assignment,"lease":{"lease_id":intent.tracker_lease_id,"version":2,"holder_subject":"qa-scheduler","claimed_at":now,"heartbeat_at":now,"expires_at":now+Duration::seconds(30)},"binding":{"run_id":Uuid::new_v4(),"chat_id":Uuid::new_v4(),"machine_subject":"qa-role"}}}),
+            serde_json::json!({"observed_at":now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"runtime_state":"running","receipt":{"task":{"task_id":task,"stage":"Development","status":"InProgress","runtime":"running","owner_subject":"qa-owner","cycle":0,"waiting_reason":null,"routing":routing},"assignment":assignment,"lease":{"lease_id":intent.tracker_lease_id,"version":2,"holder_subject":"qa-scheduler","claimed_at":now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"heartbeat_at":now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"expires_at":(now+Duration::seconds(30)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")},"binding":{"run_id":Uuid::new_v4(),"chat_id":Uuid::new_v4(),"machine_subject":"qa-role"}}}),
         ));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let data = tracker.clone();
         let refresh_lease = configure.is_some();
-        let peer_app = axum::Router::new().route(
-            "/api/v2/project-contexts/readback",
-            tracker_owner_peer::readback("qa-tracker-reader", space, tracker_instance, tracker_project, task),
-        ).route(
-            &format!("/api/v1/issues/{task}/sdlc/lifecycle"),
-            axum::routing::get(move |headers: HeaderMap| {
-                let data = data.clone();
-                async move {
-                    assert_eq!(headers["authorization"], "Bearer qa-tracker-reader");
-                    let mut value = data.lock().await.clone();
-                    let now = Utc::now();
-                    value["observed_at"] = serde_json::json!(now);
-                    if refresh_lease {
-                        // Only native fixture: the controlled Tracker peer maintains its 30s lease.
-                        value["receipt"]["lease"]["heartbeat_at"] = serde_json::json!(now);
-                        value["receipt"]["lease"]["expires_at"] =
-                            serde_json::json!(now + Duration::seconds(30));
+        let peer_app = axum::Router::new()
+            .route(
+                "/api/v2/project-contexts/readback",
+                tracker_owner_peer::readback(
+                    "qa-tracker-reader",
+                    space,
+                    tracker_instance,
+                    tracker_project,
+                    task,
+                ),
+            )
+            .route(
+                &format!("/api/v1/issues/{task}/sdlc/lifecycle"),
+                axum::routing::get(move |headers: HeaderMap| {
+                    let data = data.clone();
+                    async move {
+                        assert_eq!(headers["authorization"], "Bearer qa-tracker-reader");
+                        let mut value = data.lock().await.clone();
+                        let now = time::OffsetDateTime::now_utc();
+                        value["observed_at"] = serde_json::json!(
+                            now.format(&time::format_description::well_known::Rfc3339)
+                                .expect("UTC timestamp")
+                        );
+                        if refresh_lease {
+                            // Only native fixture: the controlled Tracker peer maintains its 30s lease.
+                            value["receipt"]["lease"]["heartbeat_at"] = serde_json::json!(
+                                now.format(&time::format_description::well_known::Rfc3339)
+                                    .expect("UTC timestamp")
+                            );
+                            value["receipt"]["lease"]["expires_at"] = serde_json::json!(
+                                (now + Duration::seconds(30))
+                                    .format(&time::format_description::well_known::Rfc3339)
+                                    .expect("UTC timestamp")
+                            );
+                        }
+                        value.as_object_mut().unwrap().remove("native_result");
+                        axum::Json(value)
                     }
-                    value.as_object_mut().unwrap().remove("native_result");
-                    axum::Json(value)
-                }
-            }),
-        );
+                }),
+            );
         let source_data = tracker.clone();
         let peer_app = peer_app.route(
             &format!("/api/v1/issues/{task}/sdlc/source-binding"),
@@ -402,12 +428,21 @@ impl TaskPipeline {
                     let mut current = data.clone();
                     current.as_object_mut().unwrap().remove("git_source");
                     current.as_object_mut().unwrap().remove("git_reads");
-                    let now = Utc::now();
-                    current["observed_at"] = serde_json::json!(now);
+                    let now = time::OffsetDateTime::now_utc();
+                    current["observed_at"] = serde_json::json!(
+                        now.format(&time::format_description::well_known::Rfc3339)
+                            .expect("UTC timestamp")
+                    );
                     if refresh_lease {
-                        current["receipt"]["lease"]["heartbeat_at"] = serde_json::json!(now);
-                        current["receipt"]["lease"]["expires_at"] =
-                            serde_json::json!(now + Duration::seconds(30));
+                        current["receipt"]["lease"]["heartbeat_at"] = serde_json::json!(
+                            now.format(&time::format_description::well_known::Rfc3339)
+                                .expect("UTC timestamp")
+                        );
+                        current["receipt"]["lease"]["expires_at"] = serde_json::json!(
+                            (now + Duration::seconds(30))
+                                .format(&time::format_description::well_known::Rfc3339)
+                                .expect("UTC timestamp")
+                        );
                     }
                     Ok::<_, StatusCode>(axum::Json(serde_json::json!({
                         "state":"bound", "binding":source, "current":current
@@ -751,7 +786,10 @@ async fn case(f: &TaskPipeline) {
     );
     while !matches!(
         running.lock().await.get(&job),
-        Some(cicd::runner::ExecutionReservation::Native { child_pid: Some(_), .. })
+        Some(cicd::runner::ExecutionReservation::Native {
+            child_pid: Some(_),
+            ..
+        })
     ) {
         assert!(
             !f.worker.lock().await.as_ref().unwrap().is_finished(),

@@ -27,11 +27,13 @@ pub(crate) async fn prepare(
 ) -> Result<Option<DeploymentOffer>, ApiError> {
     use cicd_domain::helm_deploy::{DeploymentObservation, ReleaseMetadata, RollbackRelease};
     spec.validate().map_err(ApiError::conflict)?;
-    let source_delivery: Option<(Uuid, Uuid, Value)> = if plan["config_source"] == "development_workspace" {
-        // The trigger and operation variables commit with pipeline creation.
-        // Human creation may precede the worker's pipeline_id projection.
-        Some(sqlx::query_as(
-            "SELECT o.id,w.id,o.execution_plan FROM development_workspace_operations o
+    let source_delivery: Option<(Uuid, Uuid, Value)> =
+        if plan["config_source"] == "development_workspace" {
+            // The trigger and operation variables commit with pipeline creation.
+            // Human creation may precede the worker's pipeline_id projection.
+            Some(
+                sqlx::query_as(
+                    "SELECT o.id,w.id,o.execution_plan FROM development_workspace_operations o
              JOIN development_workspaces w ON w.id=o.workspace_id
              JOIN pipelines p ON p.id=$1 AND p.project_id=w.project_id
              JOIN pipeline_triggers t ON t.pipeline_id=p.id AND t.project_id=p.project_id
@@ -41,9 +43,16 @@ pub(crate) async fn prepare(
              AND w.retired_at IS NULL
              AND (o.pipeline_id IS NULL OR o.pipeline_id=p.id)
              FOR UPDATE OF w",
-        ).bind(pipeline_id).fetch_optional(&mut **tx).await.map_err(ApiError::internal)?
-            .ok_or_else(|| ApiError::conflict("workspace_delivery_requires_session_owner"))?)
-    } else { None };
+                )
+                .bind(pipeline_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(ApiError::internal)?
+                .ok_or_else(|| ApiError::conflict("workspace_delivery_requires_session_owner"))?,
+            )
+        } else {
+            None
+        };
     // The instance row is the common delivery/lifecycle fence. Admission is
     // checked before Helm can apply replicas from an ordinary manifest.
     let workspace: Option<(Uuid,String,String,String)> = sqlx::query_as(
@@ -55,13 +64,22 @@ pub(crate) async fn prepare(
         if desired != "running" || observed != "running" {
             return Err(ApiError::conflict("workspace_must_be_running_for_delivery"));
         }
-        if source_delivery.as_ref().is_some_and(|(_, source, _)| *source != workspace) {
-            return Err(ApiError::conflict("workspace_delivery_requires_session_owner"));
+        if source_delivery
+            .as_ref()
+            .is_some_and(|(_, source, _)| *source != workspace)
+        {
+            return Err(ApiError::conflict(
+                "workspace_delivery_requires_session_owner",
+            ));
         }
     }
     // Source authority belongs to the original workspace even when the app is
     // delivered into an independent project environment with no runtime owner.
-    if let Some(workspace) = source_delivery.as_ref().map(|(_, workspace, _)| *workspace).or(workspace_id) {
+    if let Some(workspace) = source_delivery
+        .as_ref()
+        .map(|(_, workspace, _)| *workspace)
+        .or(workspace_id)
+    {
         let blocked: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM development_workspace_operations WHERE workspace_id=$1
              AND state IN ('queued','running','unknown') AND (pipeline_id IS NULL OR pipeline_id<>$2)
@@ -116,7 +134,8 @@ pub(crate) async fn prepare(
             ));
         }
         if plan["config_source"] == "development_workspace" {
-            let assigned_candidate = source_delivery.as_ref()
+            let assigned_candidate = source_delivery
+                .as_ref()
                 .is_some_and(|(_, _, saved)| saved.get("developerAuthority").is_some());
             let prepared: bool = sqlx::query_scalar(
                 "SELECT preparation='prepared' AND sources @> jsonb_build_array(
@@ -174,8 +193,9 @@ pub(crate) async fn prepare(
         // the Helm effect; a delayed job must not adopt an edited environment.
         if crate::development_workspaces::delivery_environment(&saved)? != Some(spec.environment_id)
             || saved["environment"] != target_config
-            || saved["environmentHash"] != cicd_infra::development_workspace::request_hash(&target_config)
-                .map_err(crate::development_workspaces::error)?
+            || saved["environmentHash"]
+                != cicd_infra::development_workspace::request_hash(&target_config)
+                    .map_err(crate::development_workspaces::error)?
         {
             return Err(ApiError::conflict("workspace_environment_target_drift"));
         }
@@ -685,8 +705,20 @@ pub(crate) async fn workspace_observation(
     }
     let raw = serde_json::to_string(recipe).map_err(|_| unavailable())?;
     let hash = format!("{:x}", Sha256::digest(raw.as_bytes()));
-    let rows: Vec<(Uuid, Uuid, Uuid, Uuid, Value, Value, Value, String)> = sqlx::query_as(
-        "SELECT d.id,d.environment_id,a.id,j.id,d.runtime_input,d.runtime_receipt,pp.plan,pp.plan_sha256
+    #[derive(sqlx::FromRow)]
+    struct WorkspaceObservationRow {
+        deployment_id: Uuid,
+        environment_id: Uuid,
+        attempt_id: Uuid,
+        job_id: Uuid,
+        runtime_input: Value,
+        runtime_receipt: Value,
+        plan: Value,
+        plan_sha256: String,
+    }
+    let rows = sqlx::query_as::<_, WorkspaceObservationRow>(
+        "SELECT d.id AS deployment_id,d.environment_id,a.id AS attempt_id,j.id AS job_id,
+                d.runtime_input,d.runtime_receipt,pp.plan,pp.plan_sha256
          FROM development_workspace_operations o
          JOIN development_workspaces w ON w.id=o.workspace_id
          JOIN pipelines p ON p.id=o.pipeline_id AND p.project_id=w.project_id
@@ -707,7 +739,16 @@ pub(crate) async fn workspace_observation(
     if rows.len() != 1 {
         return Err(unavailable());
     }
-    let (id, environment, attempt, job_id, input, observed, plan, plan_hash) = &rows[0];
+    let WorkspaceObservationRow {
+        deployment_id: id,
+        environment_id: environment,
+        attempt_id: attempt,
+        job_id,
+        runtime_input: input,
+        runtime_receipt: observed,
+        plan,
+        plan_sha256: plan_hash,
+    } = &rows[0];
     require_immutable_plan(
         plan,
         plan_hash,

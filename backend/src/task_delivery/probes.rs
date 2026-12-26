@@ -1,9 +1,9 @@
 use super::files::sha;
 use anyhow::ensure;
-use chrono::Utc;
 use cicd_domain::task_delivery::{DeliveryProbe, DeliveryStatus, digest};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
+use time::OffsetDateTime;
 
 /// Loaded from privileged owner configuration, never an HTTP command or candidate artifact.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -105,7 +105,7 @@ pub(super) async fn probe(
         status: DeliveryStatus::Unavailable,
         http_status: None,
         body_sha256: None,
-        observed_at: Utc::now(),
+        observed_at: OffsetDateTime::now_utc(),
     };
     let result = async {
         let client = reqwest::Client::builder()

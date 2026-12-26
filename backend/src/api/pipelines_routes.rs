@@ -1,9 +1,6 @@
 //! HTTP routes for pipelines and related reads.
 
-use cicd_infra::pipelines::{self, Pipeline, PipelineDetail};
-use super::{
-    ApiError, ApiResult, AppState, IDEMPOTENCY_KEY_HEADER, PageParams, pool,
-};
+use super::{ApiError, ApiResult, AppState, IDEMPOTENCY_KEY_HEADER, PageParams, pool};
 use crate::execution::{
     pipeline_list,
     pipeline_trigger::{PIPELINE_TRIGGER_SOURCE_API, create_pipeline_bound},
@@ -12,6 +9,7 @@ use crate::execution::{
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue};
 use axum::{Extension, Json};
+use cicd_infra::pipelines::{self, Pipeline, PipelineDetail};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -147,7 +145,9 @@ fn pipeline_idempotency_key(headers: &HeaderMap) -> Result<Option<String>, ApiEr
 #[cfg(test)]
 mod task_trigger_tests {
     use super::*;
-    use crate::execution::pipeline_trigger::{pipeline_trigger_fingerprint, task_trigger_fingerprint};
+    use crate::execution::pipeline_trigger::{
+        pipeline_trigger_fingerprint, task_trigger_fingerprint,
+    };
 
     #[test]
     fn ordinary_trigger_and_fingerprint_remain_exact() {
@@ -179,9 +179,13 @@ mod task_trigger_tests {
         }
         let input = serde_json::from_value::<TaskTriggerPipeline>(json!({
             "git_ref":"refs/heads/ветка", "variables":{"TEXT":"значение"}, "task_intent":null
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(input.git_ref.as_deref(), Some("refs/heads/ветка"));
-        assert_eq!(input.variables.unwrap().get("TEXT").map(String::as_str), Some("значение"));
+        assert_eq!(
+            input.variables.unwrap().get("TEXT").map(String::as_str),
+            Some("значение")
+        );
         for value in [json!({"git_ref":42}), json!({"variables":{"CHECK":42}})] {
             assert!(serde_json::from_value::<TaskTriggerPipeline>(value).is_err());
         }
@@ -333,11 +337,10 @@ pub(crate) async fn pipeline_variables(
     State(state): State<Arc<AppState>>,
     Path(pipeline_id): Path<Uuid>,
 ) -> ApiResult<serde_json::Value> {
-    let vars: Option<serde_json::Value> =
-        pipelines::pipeline_variables(pool(&state)?, pipeline_id)
-            .await
-            .map_err(ApiError::internal)?
-            .ok_or_else(ApiError::not_found)?;
+    let vars: Option<serde_json::Value> = pipelines::pipeline_variables(pool(&state)?, pipeline_id)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(ApiError::not_found)?;
     Ok(Json(vars.unwrap_or_else(|| serde_json::json!({}))))
 }
 
@@ -373,11 +376,18 @@ pub(crate) async fn list_pipelines(
     let view = pdlc_shared::view_selection::ViewSelectionQuery {
         view_spaces: page.view_spaces,
         view_projects: page.view_projects,
-    }.checked().map_err(|error| ApiError::bad_request(error.to_string()))?;
+    }
+    .checked()
+    .map_err(|error| ApiError::bad_request(error.to_string()))?;
     let (items, total, catalog) = pipeline_list::for_project(
-        pool(&state)?, project_id, limit, offset,
-        identity.as_ref().map(|Extension(identity)| identity), view,
-    ).await?;
+        pool(&state)?,
+        project_id,
+        limit,
+        offset,
+        identity.as_ref().map(|Extension(identity)| identity),
+        view,
+    )
+    .await?;
     let response = Json(PipelinePage { items, total }).into_response();
     match catalog {
         Some(catalog) => catalog.response(response),

@@ -261,7 +261,7 @@ async fn reviewer_http_git_migration_paging_comments_and_restart() {
     assert!(sqlx::query("INSERT INTO pull_requests(id,repository_name,number,title,source_branch,target_branch) VALUES($1,'review',4,'Missing Task','task','main')")
         .bind(Uuid::new_v4()).execute(&pool).await.is_err());
 
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let readback = json!({
         "space":{"registry_instance_id":registry,"space_id":ns["namespace_id"]},
         "project":{"tracker_instance_id":tracker,"project_id":Uuid::new_v4()},
@@ -562,12 +562,26 @@ async fn reviewer_http_git_migration_paging_comments_and_restart() {
     assert_eq!(history["items"].as_array().unwrap().len(), 1);
     assert_eq!(history["items"][0]["head_sha"], head);
     for (offset, size) in [(2, 1), (3, 0)] {
-        let page = ok(&restarted, token, "GET", &format!("{pull}/comments?limit=1&offset={offset}"), Value::Null).await;
+        let page = ok(
+            &restarted,
+            token,
+            "GET",
+            &format!("{pull}/comments?limit=1&offset={offset}"),
+            Value::Null,
+        )
+        .await;
         assert_eq!(page["total"], 3);
         assert_eq!(page["items"].as_array().unwrap().len(), size);
     }
     let operation_id = saved["operation_id"].as_str().unwrap();
-    let readback = ok(&restarted, token, "GET", &format!("{pull}/comments?operation_id={operation_id}"), Value::Null).await;
+    let readback = ok(
+        &restarted,
+        token,
+        "GET",
+        &format!("{pull}/comments?operation_id={operation_id}"),
+        Value::Null,
+    )
+    .await;
     assert_eq!(readback["total"], 1);
     assert_eq!(readback["items"][0]["id"], saved["id"]);
     assert_eq!(
@@ -588,17 +602,39 @@ async fn reviewer_http_git_migration_paging_comments_and_restart() {
     }
     let check_path = format!("{pull}/checks?head_sha={next}&limit=1");
     let first_check = ok(&restarted, token, "GET", &check_path, Value::Null).await;
-    let last_check = ok(&restarted, token, "GET", &format!("{check_path}&offset=1"), Value::Null).await;
+    let last_check = ok(
+        &restarted,
+        token,
+        "GET",
+        &format!("{check_path}&offset=1"),
+        Value::Null,
+    )
+    .await;
     for page in [&first_check, &last_check] {
         assert_eq!(page["total"], 2);
         assert_eq!(page["items"].as_array().unwrap().len(), 1);
         assert_eq!(page["items"][0]["commit_sha"], next);
     }
-    assert_ne!(first_check["items"][0]["pipeline_id"], last_check["items"][0]["pipeline_id"]);
-    let end = ok(&restarted, token, "GET", &format!("{check_path}&offset=2"), Value::Null).await;
+    assert_ne!(
+        first_check["items"][0]["pipeline_id"],
+        last_check["items"][0]["pipeline_id"]
+    );
+    let end = ok(
+        &restarted,
+        token,
+        "GET",
+        &format!("{check_path}&offset=2"),
+        Value::Null,
+    )
+    .await;
     assert_eq!(end, json!({"items": [], "total": 2}));
     let stale_checks = format!("{pull}/checks?head_sha={head}");
-    assert_eq!(call(&restarted, token, "GET", &stale_checks, Value::Null).await.0, StatusCode::CONFLICT);
+    assert_eq!(
+        call(&restarted, token, "GET", &stale_checks, Value::Null)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
     // More than one page, including closed PRs; extra task links cannot duplicate a PR.
     for number in 5..=109 {
         let id = Uuid::now_v7();
@@ -682,8 +718,8 @@ async fn reviewer_native_commands_reuse_project_membership_with_active_space_pol
                 get(|| async {
                     Json(json!({"sub":SUBJECT,"subject_kind":"agent","subject_role":"service_account",
                     "email":"reviewer@example.invalid","display_name":"Reviewer fixture",
-                    "scopes":["ci-cd:read","ci-cd:write"],"observed_at":chrono::Utc::now(),
-                    "expires_at":chrono::Utc::now()+chrono::Duration::seconds(300)}))
+                    "scopes":["ci-cd:read","ci-cd:write"],"observed_at":time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),
+                    "expires_at":(time::OffsetDateTime::now_utc()+time::Duration::seconds(300)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")}))
                 }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

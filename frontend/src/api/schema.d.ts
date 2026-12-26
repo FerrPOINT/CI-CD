@@ -1919,6 +1919,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/repos/{repo}/commits/{sha}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["commit_detail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/repos/{repo}/compare": {
         parameters: {
             query?: never;
@@ -1927,6 +1943,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["compare_refs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{repo}/compare/commits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["compare_commits"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2042,6 +2074,22 @@ export interface paths {
         put: operations["update_release"];
         post?: never;
         delete: operations["delete_release"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{repo}/revision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["revision_info"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -3123,6 +3171,10 @@ export interface components {
         };
         /** @enum {string} */
         CommentSeverity: "note" | "P0" | "P1" | "P2" | "P3";
+        CommitDetail: {
+            diff: components["schemas"]["DiffResult"];
+            metadata: components["schemas"]["CommitMetadata"];
+        };
         CommitInfo: {
             author: string;
             date: string;
@@ -3130,6 +3182,12 @@ export interface components {
             message: string;
             sha: string;
             short_sha: string;
+        };
+        CommitMetadata: {
+            body: string;
+            body_truncated: boolean;
+            commit: components["schemas"]["CommitInfo"];
+            parents: string[];
         };
         ConfigPage: {
             items: components["schemas"]["DeliveryConfig"][];
@@ -3271,6 +3329,13 @@ export interface components {
         };
         CreatedToken: components["schemas"]["ApiToken"] & {
             value: string;
+        };
+        CurrentSessionChecks: {
+            /** @description Existing receipts cannot be selected until the accepted configuration is readable. */
+            configuration_error?: string | null;
+            operations: components["schemas"]["DevelopmentWorkspaceOperation"][];
+            /** Format: uuid */
+            session_id: string;
         };
         DeletedRepository: {
             deleted: string;
@@ -3539,6 +3604,7 @@ export interface components {
             /** Format: uuid */
             actor_id: string;
             busy: boolean;
+            current_session_checks?: null | components["schemas"]["CurrentSessionChecks"];
             latest_operation?: null | components["schemas"]["DevelopmentWorkspaceOperation"];
             session?: null | components["schemas"]["DevelopmentWorkspaceSession"];
             workspace: components["schemas"]["DevelopmentWorkspace"];
@@ -4872,6 +4938,10 @@ export interface components {
             /** Format: uuid */
             retried: string;
         };
+        RevisionInfo: {
+            commit?: null | components["schemas"]["CommitInfo"];
+            default_branch?: string | null;
+        };
         RollbackDeployment: {
             git_ref?: string | null;
             /** Format: uuid */
@@ -5339,6 +5409,8 @@ export interface components {
             repository: components["schemas"]["RepositoryRef"];
             repository_name: string;
             source_commit: string;
+            /** @description Published request URL of the verified stand, when one is registered. */
+            stand_url?: string | null;
             task: components["schemas"]["TaskRef"];
         };
         TaskDeploymentEvidencePage: {
@@ -10721,6 +10793,40 @@ export interface operations {
             };
         };
     };
+    commit_detail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repo: string;
+                sha: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommitDetail"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     compare_refs: {
         parameters: {
             query: {
@@ -10742,6 +10848,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DiffResult"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    compare_commits: {
+        parameters: {
+            query: {
+                base: string;
+                head: string;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                repo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitPage_CommitInfo"];
                 };
             };
             400: {
@@ -11115,6 +11259,35 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    revision_info: {
+        parameters: {
+            query?: {
+                ref?: string;
+            };
+            header?: never;
+            path: {
+                repo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevisionInfo"];
+                };
             };
             404: {
                 headers: {

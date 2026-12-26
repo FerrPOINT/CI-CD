@@ -177,7 +177,9 @@ pub(crate) async fn update(
 
 pub(crate) async fn get(pool: Option<&PgPool>, project: Uuid) -> Result<Project, ProjectError> {
     let pool = pool.ok_or(ProjectError::Unavailable)?;
-    store::get(pool, project).await?.ok_or(ProjectError::NotFound)
+    store::get(pool, project)
+        .await?
+        .ok_or(ProjectError::NotFound)
 }
 
 pub(crate) async fn delete(pool: Option<&PgPool>, project: Uuid) -> Result<Uuid, ProjectError> {

@@ -2,7 +2,7 @@ import { useId, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { transportViewSelection, useSessionCommand, useViewSearch } from "@pdlc/ui/lib";
-import { Button, Input, Notice, SearchableSelect, Select } from "@pdlc/ui/ui";
+import { Button, Input, Label, Notice, SearchableSelect, Select } from "@pdlc/ui/ui";
 import { useAuth } from "@/shared/auth/auth-provider";
 import { ApiError, api } from "@/api/client";
 import { useRepositoryRefs } from "@/api/hooks";
@@ -107,7 +107,7 @@ export function ScanForm({ projectId, onAccepted }: {
             onPage={setOffset}
             onChange={(value) => setDraft(catalog.data?.items.find(({ id }) => id === value))}
           />
-          {catalog.isError && <p role="alert">{label("loadFailed")}</p>}
+          {catalog.isError && <Notice role="alert" tone="danger" appearance="inline">{label("loadFailed")}</Notice>}
           {draft && (
             <SourceFields
               key={draft.id}
@@ -192,7 +192,7 @@ function SourceFields({ repository, projectId, onAdd }: {
         onPage={setOffset}
         onChange={setConfiguration}
       />
-      {choices.isError && <p role="alert">{label("loadFailed")}</p>}
+      {choices.isError && <Notice role="alert" tone="danger" appearance="inline">{label("loadFailed")}</Notice>}
       <Select
         aria-label={label("branch")}
         placeholder={label("branch")}
@@ -203,7 +203,7 @@ function SourceFields({ repository, projectId, onAdd }: {
         ])).values())}
         onValueChange={setCommit}
       />
-      <label className="block text-sm" htmlFor={inputId}>{label("commit")}</label>
+      <Label className="block" htmlFor={inputId}>{label("commit")}</Label>
       <Input
         id={inputId}
         value={commit}

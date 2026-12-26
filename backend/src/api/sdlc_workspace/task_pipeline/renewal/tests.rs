@@ -9,7 +9,8 @@ pub(super) fn fixture() -> (
     SecretsConfig,
     Value,
 ) {
-    let (intent, live) = crate::execution::task_pipeline::tests::fixture(WorkspaceRole::Developer, "Development");
+    let (intent, live) =
+        crate::execution::task_pipeline::tests::fixture(WorkspaceRole::Developer, "Development");
     let context = TaskCredentialContext {
         version: 1,
         project_id: Uuid::new_v4(),

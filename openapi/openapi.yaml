@@ -5349,6 +5349,33 @@ paths:
           description: ''
         '404':
           description: ''
+  /api/v1/repos/{repo}/commits/{sha}:
+    get:
+      tags:
+      - repos
+      operationId: commit_detail
+      parameters:
+      - name: repo
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: sha
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommitDetail'
+        '400':
+          description: ''
+        '404':
+          description: ''
   /api/v1/repos/{repo}/compare:
     get:
       tags:
@@ -5378,6 +5405,51 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DiffResult'
+        '400':
+          description: ''
+        '404':
+          description: ''
+  /api/v1/repos/{repo}/compare/commits:
+    get:
+      tags:
+      - repos
+      operationId: compare_commits
+      parameters:
+      - name: repo
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: base
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: head
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GitPage_CommitInfo'
         '400':
           description: ''
         '404':
@@ -5753,6 +5825,31 @@ paths:
       responses:
         '200':
           description: ''
+        '404':
+          description: ''
+  /api/v1/repos/{repo}/revision:
+    get:
+      tags:
+      - repos
+      operationId: revision_info
+      parameters:
+      - name: repo
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: ref
+        in: query
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RevisionInfo'
         '404':
           description: ''
   /api/v1/repos/{repo}/tags:
@@ -8711,6 +8808,16 @@ components:
       - P1
       - P2
       - P3
+    CommitDetail:
+      type: object
+      required:
+      - metadata
+      - diff
+      properties:
+        diff:
+          $ref: '#/components/schemas/DiffResult'
+        metadata:
+          $ref: '#/components/schemas/CommitMetadata'
     CommitInfo:
       type: object
       required:
@@ -8733,6 +8840,24 @@ components:
           type: string
         short_sha:
           type: string
+    CommitMetadata:
+      type: object
+      required:
+      - commit
+      - parents
+      - body
+      - body_truncated
+      properties:
+        body:
+          type: string
+        body_truncated:
+          type: boolean
+        commit:
+          $ref: '#/components/schemas/CommitInfo'
+        parents:
+          type: array
+          items:
+            type: string
     ConfigPage:
       type: object
       required:
@@ -9075,6 +9200,24 @@ components:
         properties:
           value:
             type: string
+    CurrentSessionChecks:
+      type: object
+      required:
+      - session_id
+      - operations
+      properties:
+        configuration_error:
+          type:
+          - string
+          - 'null'
+          description: Existing receipts cannot be selected until the accepted configuration is readable.
+        operations:
+          type: array
+          items:
+            $ref: '#/components/schemas/DevelopmentWorkspaceOperation'
+        session_id:
+          type: string
+          format: uuid
     DeletedRepository:
       type: object
       required:
@@ -9741,6 +9884,10 @@ components:
           format: uuid
         busy:
           type: boolean
+        current_session_checks:
+          oneOf:
+          - type: 'null'
+          - $ref: '#/components/schemas/CurrentSessionChecks'
         latest_operation:
           oneOf:
           - type: 'null'
@@ -13066,6 +13213,17 @@ components:
         retried:
           type: string
           format: uuid
+    RevisionInfo:
+      type: object
+      properties:
+        commit:
+          oneOf:
+          - type: 'null'
+          - $ref: '#/components/schemas/CommitInfo'
+        default_branch:
+          type:
+          - string
+          - 'null'
     RollbackDeployment:
       type: object
       properties:

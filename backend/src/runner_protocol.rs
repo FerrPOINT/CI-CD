@@ -12,11 +12,11 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgPool};
 use subtle::ConstantTimeEq;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -121,7 +121,8 @@ pub(crate) struct RunnerRegisterResponse {
     protocol_version: i32,
     runner_id: Uuid,
     credential: String,
-    credential_expires_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    credential_expires_at: OffsetDateTime,
     heartbeat_interval_seconds: i32,
     poll_wait_max_seconds: i32,
 }
@@ -177,8 +178,10 @@ pub(crate) struct RunnerLeaseOffer {
     lease_id: Uuid,
     lease_token: String,
     fencing_token: i64,
-    ack_deadline: DateTime<Utc>,
-    lease_expires_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    ack_deadline: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    lease_expires_at: OffsetDateTime,
     attempt: RunnerAttemptSpec,
     #[serde(skip_serializing_if = "Option::is_none")]
     plan_sha256: Option<String>,
@@ -230,8 +233,10 @@ pub(crate) struct RunnerLeaseControlRequest {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RunnerLeaseControlResponse {
     protocol_version: i32,
-    lease_expires_at: DateTime<Utc>,
-    renew_after: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    lease_expires_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    renew_after: OffsetDateTime,
     cancel_requested: bool,
 }
 
@@ -248,7 +253,8 @@ pub(crate) struct RunnerSecretResolveRequest {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RunnerSecretResolveResponse {
     protocol_version: i32,
-    expires_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    expires_at: OffsetDateTime,
     items: Vec<RunnerSecretItem>,
 }
 
@@ -300,7 +306,8 @@ pub(crate) struct RunnerCompleteRequest {
     outcome: String,
     #[serde(default)]
     exit_code: Option<i32>,
-    finished_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    finished_at: OffsetDateTime,
     #[serde(default)]
     diagnostic: Option<String>,
 }
@@ -322,7 +329,8 @@ pub(crate) struct RunnerLeaseReceipt {
     fencing_token: i64,
     lease_status: String,
     terminal_status: Option<String>,
-    completed_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    completed_at: Option<OffsetDateTime>,
     terminal_acknowledged: bool,
 }
 
@@ -359,15 +367,15 @@ struct ClaimedWork {
     required_secrets: Vec<String>,
     artifact_paths: Vec<String>,
     generation: i64,
-    lease_expires_at: DateTime<Utc>,
-    ack_deadline: DateTime<Utc>,
+    lease_expires_at: OffsetDateTime,
+    ack_deadline: OffsetDateTime,
     plan_sha256: Option<String>,
 }
 
 #[derive(Debug, FromRow)]
 struct LeaseControlRow {
-    lease_expires_at: DateTime<Utc>,
-    renew_after: DateTime<Utc>,
+    lease_expires_at: OffsetDateTime,
+    renew_after: OffsetDateTime,
     cancel_requested: bool,
 }
 
@@ -429,7 +437,7 @@ pub(crate) async fn register_runner_protocol(
     let credential = new_opaque_token("cicd_runner");
     let credential_hash = cicd_app::auth::hash_token(&credential);
     let token_hint = token_hint(&credential);
-    let credential_expires_at = Utc::now() + Duration::days(CREDENTIAL_TTL_DAYS);
+    let credential_expires_at = OffsetDateTime::now_utc() + Duration::days(CREDENTIAL_TTL_DAYS);
     let db = pool(&state)?;
     let runner_id = Uuid::new_v4();
 
@@ -864,8 +872,12 @@ pub(crate) async fn resolve_runner_lease_secrets(
             .transpose()?
             .flatten()
             .map_or(
-                Utc::now() + Duration::seconds(SECRET_BUNDLE_TTL_SECONDS),
-                |until| until.min(Utc::now() + Duration::seconds(SECRET_BUNDLE_TTL_SECONDS)),
+                OffsetDateTime::now_utc() + Duration::seconds(SECRET_BUNDLE_TTL_SECONDS),
+                |until| {
+                    until.min(
+                        OffsetDateTime::now_utc() + Duration::seconds(SECRET_BUNDLE_TTL_SECONDS),
+                    )
+                },
             ),
         items: pairs
             .into_iter()
@@ -1498,7 +1510,9 @@ async fn claim_next_work(
                 .clone()
                 .ok_or_else(|| ApiError::service_unavailable("invalid_repository_catalog"))?,
             Some("hosted") => {
-                let slug = row.catalog_slug.as_deref()
+                let slug = row
+                    .catalog_slug
+                    .as_deref()
                     .ok_or_else(|| ApiError::service_unavailable("invalid_repository_catalog"))?;
                 match row.catalog_group_slug.as_deref() {
                     Some(group) => format!("/git/{group}/{slug}.git"),
@@ -1691,7 +1705,8 @@ pub(crate) async fn git_checkout_authority(
     repository: Uuid,
 ) -> Result<Option<crate::git_host::GitDeadline>, ApiError> {
     let runner = authenticate_runner(db, headers).await?;
-    let lease_id = required_uuid_header(headers, "x-runner-lease-id", "runner lease id is required")?;
+    let lease_id =
+        required_uuid_header(headers, "x-runner-lease-id", "runner lease id is required")?;
     let token = required_text_header(headers, "x-lease-token", "lease token is required")?;
     let generation = required_i64_header(headers, "x-fencing-token", "lease fence is required")?;
     let mut connection = db.acquire().await.map_err(ApiError::internal)?;
@@ -1967,11 +1982,14 @@ fn validate_capabilities(value: &serde_json::Value) -> Result<(), ApiError> {
         ));
     }
 
-    if object.get("imagePublishRegistryPrefix").is_some_and(|value| {
-        !value
-            .as_str()
-            .is_some_and(cicd_domain::published_image::valid_registry_prefix)
-    }) {
+    if object
+        .get("imagePublishRegistryPrefix")
+        .is_some_and(|value| {
+            !value
+                .as_str()
+                .is_some_and(cicd_domain::published_image::valid_registry_prefix)
+        })
+    {
         return Err(ApiError::bad_request(
             "capabilities.imagePublishRegistryPrefix must be a canonical registry prefix",
         ));
@@ -2125,8 +2143,7 @@ fn validated_image_publish(
         raw_config,
         resolved_commit,
         config_source,
-    )
-        || row.command != "forge:image-publish"
+    ) || row.command != "forge:image-publish"
         || entry["command"] != row.command
         || row.image != "forge:runner-image-publish"
         || entry["image"] != row.image
@@ -2173,8 +2190,7 @@ fn validated_helm_deploy(
         raw_config,
         resolved_commit,
         config_source,
-    )
-        || row.command != "forge:helm-deploy"
+    ) || row.command != "forge:helm-deploy"
         || entry["command"] != row.command
         || row.image != "forge:runner-helm-deploy"
         || entry["image"] != row.image
@@ -2220,8 +2236,8 @@ mod typed_job_capability_tests {
             required_secrets: vec![],
             artifact_paths: vec!["out/release.json".into()],
             generation: 1,
-            lease_expires_at: Utc::now(),
-            ack_deadline: Utc::now(),
+            lease_expires_at: OffsetDateTime::now_utc(),
+            ack_deadline: OffsetDateTime::now_utc(),
             plan_sha256: None,
         };
         for (stored_source, plan_source, allowed) in [

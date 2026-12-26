@@ -4,7 +4,7 @@
   "serialNumber": "urn:uuid:00000000-0000-0000-0000-000000000000",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-11-10T20:06:58Z",
+    "timestamp": "2026-12-22T04:26:55Z",
     "component": {
       "type": "application",
       "name": "forge-ci-cd",
@@ -58,13 +58,6 @@
       "name": "allocator-api2",
       "version": "0.2.21",
       "purl": "pkg:cargo/allocator-api2@0.2.21",
-      "license": "unknown"
-    },
-    {
-      "type": "library",
-      "name": "android_system_properties",
-      "version": "0.1.6",
-      "purl": "pkg:cargo/android_system_properties@0.1.6",
       "license": "unknown"
     },
     {
@@ -254,13 +247,6 @@
       "name": "chacha20",
       "version": "0.10.2",
       "purl": "pkg:cargo/chacha20@0.10.2",
-      "license": "unknown"
-    },
-    {
-      "type": "library",
-      "name": "chrono",
-      "version": "0.4.45",
-      "purl": "pkg:cargo/chrono@0.4.45",
       "license": "unknown"
     },
     {
@@ -462,8 +448,8 @@
     {
       "type": "library",
       "name": "email-encoding",
-      "version": "0.4.2",
-      "purl": "pkg:cargo/email-encoding@0.4.2",
+      "version": "0.4.4",
+      "purl": "pkg:cargo/email-encoding@0.4.4",
       "license": "unknown"
     },
     {
@@ -539,8 +525,8 @@
     {
       "type": "library",
       "name": "form_urlencoded",
-      "version": "1.2.2",
-      "purl": "pkg:cargo/form_urlencoded@1.2.2",
+      "version": "1.2.3",
+      "purl": "pkg:cargo/form_urlencoded@1.2.3",
       "license": "unknown"
     },
     {
@@ -762,20 +748,6 @@
     },
     {
       "type": "library",
-      "name": "iana-time-zone",
-      "version": "0.1.65",
-      "purl": "pkg:cargo/iana-time-zone@0.1.65",
-      "license": "unknown"
-    },
-    {
-      "type": "library",
-      "name": "iana-time-zone-haiku",
-      "version": "0.1.2",
-      "purl": "pkg:cargo/iana-time-zone-haiku@0.1.2",
-      "license": "unknown"
-    },
-    {
-      "type": "library",
       "name": "icu_collections",
       "version": "2.2.0",
       "purl": "pkg:cargo/icu_collections@2.2.0",
@@ -903,8 +875,8 @@
     {
       "type": "library",
       "name": "lettre",
-      "version": "0.11.23",
-      "purl": "pkg:cargo/lettre@0.11.23",
+      "version": "0.11.26",
+      "purl": "pkg:cargo/lettre@0.11.26",
       "license": "unknown"
     },
     {
@@ -1211,8 +1183,8 @@
     {
       "type": "library",
       "name": "pin-project-lite",
-      "version": "0.2.17",
-      "purl": "pkg:cargo/pin-project-lite@0.2.17",
+      "version": "0.2.19",
+      "purl": "pkg:cargo/pin-project-lite@0.2.19",
       "license": "unknown"
     },
     {
@@ -1309,15 +1281,15 @@
     {
       "type": "library",
       "name": "quinn-proto",
-      "version": "0.11.17",
-      "purl": "pkg:cargo/quinn-proto@0.11.17",
+      "version": "0.11.19",
+      "purl": "pkg:cargo/quinn-proto@0.11.19",
       "license": "unknown"
     },
     {
       "type": "library",
       "name": "quinn-udp",
-      "version": "0.5.15",
-      "purl": "pkg:cargo/quinn-udp@0.5.15",
+      "version": "0.5.16",
+      "purl": "pkg:cargo/quinn-udp@0.5.16",
       "license": "unknown"
     },
     {
@@ -1484,15 +1456,15 @@
     {
       "type": "library",
       "name": "rustix",
-      "version": "1.1.5",
-      "purl": "pkg:cargo/rustix@1.1.5",
+      "version": "1.1.6",
+      "purl": "pkg:cargo/rustix@1.1.6",
       "license": "unknown"
     },
     {
       "type": "library",
       "name": "rustls",
-      "version": "0.23.45",
-      "purl": "pkg:cargo/rustls@0.23.45",
+      "version": "0.23.46",
+      "purl": "pkg:cargo/rustls@0.23.46",
       "license": "unknown"
     },
     {
@@ -1512,8 +1484,8 @@
     {
       "type": "library",
       "name": "rustls-webpki",
-      "version": "0.103.15",
-      "purl": "pkg:cargo/rustls-webpki@0.103.15",
+      "version": "0.103.16",
+      "purl": "pkg:cargo/rustls-webpki@0.103.16",
       "license": "unknown"
     },
     {
@@ -1561,29 +1533,29 @@
     {
       "type": "library",
       "name": "serde",
-      "version": "1.0.229",
-      "purl": "pkg:cargo/serde@1.0.229",
+      "version": "1.0.230",
+      "purl": "pkg:cargo/serde@1.0.230",
       "license": "unknown"
     },
     {
       "type": "library",
       "name": "serde_core",
-      "version": "1.0.229",
-      "purl": "pkg:cargo/serde_core@1.0.229",
+      "version": "1.0.230",
+      "purl": "pkg:cargo/serde_core@1.0.230",
       "license": "unknown"
     },
     {
       "type": "library",
       "name": "serde_derive",
-      "version": "1.0.229",
-      "purl": "pkg:cargo/serde_derive@1.0.229",
+      "version": "1.0.230",
+      "purl": "pkg:cargo/serde_derive@1.0.230",
       "license": "unknown"
     },
     {
       "type": "library",
       "name": "serde_json",
-      "version": "1.0.151",
-      "purl": "pkg:cargo/serde_json@1.0.151",
+      "version": "1.0.157",
+      "purl": "pkg:cargo/serde_json@1.0.157",
       "license": "unknown"
     },
     {
@@ -1840,6 +1812,13 @@
     },
     {
       "type": "library",
+      "name": "time-macros",
+      "version": "0.2.27",
+      "purl": "pkg:cargo/time-macros@0.2.27",
+      "license": "unknown"
+    },
+    {
+      "type": "library",
       "name": "tinystr",
       "version": "0.8.4",
       "purl": "pkg:cargo/tinystr@0.8.4",
@@ -1862,8 +1841,8 @@
     {
       "type": "library",
       "name": "tokio",
-      "version": "1.53.1",
-      "purl": "pkg:cargo/tokio@1.53.1",
+      "version": "1.53.3",
+      "purl": "pkg:cargo/tokio@1.53.3",
       "license": "unknown"
     },
     {
@@ -2058,8 +2037,8 @@
     {
       "type": "library",
       "name": "url",
-      "version": "2.5.8",
-      "purl": "pkg:cargo/url@2.5.8",
+      "version": "2.5.9",
+      "purl": "pkg:cargo/url@2.5.9",
       "license": "unknown"
     },
     {
@@ -2212,8 +2191,8 @@
     {
       "type": "library",
       "name": "webpki-roots",
-      "version": "1.0.9",
-      "purl": "pkg:cargo/webpki-roots@1.0.9",
+      "version": "1.0.10",
+      "purl": "pkg:cargo/webpki-roots@1.0.10",
       "license": "unknown"
     },
     {
@@ -2225,44 +2204,9 @@
     },
     {
       "type": "library",
-      "name": "windows-core",
-      "version": "0.62.2",
-      "purl": "pkg:cargo/windows-core@0.62.2",
-      "license": "unknown"
-    },
-    {
-      "type": "library",
-      "name": "windows-implement",
-      "version": "0.60.2",
-      "purl": "pkg:cargo/windows-implement@0.60.2",
-      "license": "unknown"
-    },
-    {
-      "type": "library",
-      "name": "windows-interface",
-      "version": "0.59.3",
-      "purl": "pkg:cargo/windows-interface@0.59.3",
-      "license": "unknown"
-    },
-    {
-      "type": "library",
       "name": "windows-link",
       "version": "0.2.1",
       "purl": "pkg:cargo/windows-link@0.2.1",
-      "license": "unknown"
-    },
-    {
-      "type": "library",
-      "name": "windows-result",
-      "version": "0.4.1",
-      "purl": "pkg:cargo/windows-result@0.4.1",
-      "license": "unknown"
-    },
-    {
-      "type": "library",
-      "name": "windows-strings",
-      "version": "0.5.1",
-      "purl": "pkg:cargo/windows-strings@0.5.1",
       "license": "unknown"
     },
     {
@@ -2526,6 +2470,14 @@
     },
     {
       "type": "library",
+      "name": "@dagrejs/dagre",
+      "version": "3.1.5",
+      "purl": "pkg:npm/@dagrejs/dagre@3.1.5",
+      "license": "unknown",
+      "scope": "required"
+    },
+    {
+      "type": "library",
       "name": "@pdlc/ui",
       "version": "file:../../services-base/base-modules/ui",
       "purl": "pkg:npm/@pdlc/ui@file:../../services-base/base-modules/ui",
@@ -2542,17 +2494,9 @@
     },
     {
       "type": "library",
-      "name": "class-variance-authority",
-      "version": "0.7.1",
-      "purl": "pkg:npm/class-variance-authority@0.7.1",
-      "license": "unknown",
-      "scope": "required"
-    },
-    {
-      "type": "library",
-      "name": "clsx",
-      "version": "2.1.1",
-      "purl": "pkg:npm/clsx@2.1.1",
+      "name": "@xyflow/react",
+      "version": "13.1.0",
+      "purl": "pkg:npm/@xyflow/react@13.1.0",
       "license": "unknown",
       "scope": "required"
     },
@@ -2582,6 +2526,14 @@
     },
     {
       "type": "library",
+      "name": "prism-react-renderer",
+      "version": "2.4.1",
+      "purl": "pkg:npm/prism-react-renderer@2.4.1",
+      "license": "unknown",
+      "scope": "required"
+    },
+    {
+      "type": "library",
       "name": "react",
       "version": "19.1.0",
       "purl": "pkg:npm/react@19.1.0",
@@ -2606,17 +2558,25 @@
     },
     {
       "type": "library",
-      "name": "react-router",
-      "version": "8.4.0",
-      "purl": "pkg:npm/react-router@8.4.0",
+      "name": "react-markdown",
+      "version": "10.1.0",
+      "purl": "pkg:npm/react-markdown@10.1.0",
       "license": "unknown",
       "scope": "required"
     },
     {
       "type": "library",
-      "name": "tailwind-merge",
-      "version": "3.2.0",
-      "purl": "pkg:npm/tailwind-merge@3.2.0",
+      "name": "react-router",
+      "version": "8.5.1",
+      "purl": "pkg:npm/react-router@8.5.1",
+      "license": "unknown",
+      "scope": "required"
+    },
+    {
+      "type": "library",
+      "name": "remark-gfm",
+      "version": "4.0.1",
+      "purl": "pkg:npm/remark-gfm@4.0.1",
       "license": "unknown",
       "scope": "required"
     },
@@ -2743,8 +2703,8 @@
     {
       "type": "library",
       "name": "jsdom",
-      "version": "26.1.0",
-      "purl": "pkg:npm/jsdom@26.1.0",
+      "version": "27.4.0",
+      "purl": "pkg:npm/jsdom@27.4.0",
       "license": "unknown",
       "scope": "development"
     },
