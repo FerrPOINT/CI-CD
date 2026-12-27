@@ -3282,11 +3282,11 @@ export interface components {
             tag_name: string;
         };
         CreateRepository: {
-            import_source?: null | components["schemas"]["HostedImportSource"];
-            initial_document?: null | components["schemas"]["InitialProjectDocument"];
             external_url?: string | null;
             /** Format: uuid */
             id: string;
+            import_source?: null | components["schemas"]["HostedImportSource"];
+            initial_document?: null | components["schemas"]["InitialProjectDocument"];
             kind: string;
             provider_refs?: unknown;
             slug: string;
@@ -4605,11 +4605,11 @@ export interface components {
             token?: string | null;
         };
         RepositorySyncCheckResult: {
+            message: string;
+            read: boolean;
             refs: {
                 [key: string]: string;
             };
-            message: string;
-            read: boolean;
             write: string;
         };
         RepositorySyncConnection: {
