@@ -2,10 +2,10 @@
 
 pub mod architecture;
 
-use chrono::{DateTime, Utc};
 use cicd_app::test_reports::JunitSuite;
 use serde::Serialize;
 use sqlx::{FromRow, PgPool};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
@@ -27,7 +27,8 @@ pub struct TestReport {
     pub tests_failed: i32,
     pub tests_skipped: i32,
     pub duration_ms: Option<i32>,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 pub async fn project_summary(pool: &PgPool, project_id: Uuid) -> Result<Report, sqlx::Error> {
@@ -62,19 +63,26 @@ pub struct TestReportPage {
 }
 
 pub async fn job_reports(
-    pool: &PgPool, job_id: Uuid, limit: i64, offset: i64, search: &str,
+    pool: &PgPool,
+    job_id: Uuid,
+    limit: i64,
+    offset: i64,
+    search: &str,
 ) -> Result<TestReportPage, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *tx).await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
     let scope = "FROM test_reports WHERE job_id=$1 AND strpos(lower(suite_name),lower($2))>0";
-    let (total, tests_total, tests_passed, tests_failed, tests_skipped) = sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(&format!(
-        "SELECT count(*),coalesce(sum(tests_total),0),coalesce(sum(tests_passed),0),\
+    let (total, tests_total, tests_passed, tests_failed, tests_skipped) =
+        sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(&format!(
+            "SELECT count(*),coalesce(sum(tests_total),0),coalesce(sum(tests_passed),0),\
          coalesce(sum(tests_failed),0),coalesce(sum(tests_skipped),0) {scope}",
-    ))
-    .bind(job_id)
-    .bind(search)
-    .fetch_one(&mut *tx)
-    .await?;
+        ))
+        .bind(job_id)
+        .bind(search)
+        .fetch_one(&mut *tx)
+        .await?;
     let items = sqlx::query_as::<_, TestReport>(&format!(
         "SELECT id,job_id,suite_name,tests_total,tests_passed,tests_failed,tests_skipped,duration_ms,created_at \
          {scope} ORDER BY suite_name,id LIMIT $3 OFFSET $4",

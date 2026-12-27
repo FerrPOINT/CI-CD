@@ -1,12 +1,12 @@
 //! Real private Smart HTTP discovery: central PAT scopes stay independent of local token IDs.
-use super::Profile;
+use super::{Profile, ProfileRole};
 use std::sync::{Arc, RwLock};
 use uuid::Uuid;
 
 pub(super) async fn verify(pool: &sqlx::PgPool, profile: Arc<RwLock<Profile>>) {
     *profile.write().unwrap() = Profile {
         subject: Uuid::new_v4(),
-        role: "user".into(),
+        role: ProfileRole::Human("user"),
         expires_in: 300,
         scopes: vec!["ci-cd:read", "ci-cd:write", "git:read", "git:write"],
     };
@@ -101,7 +101,8 @@ pub(super) async fn verify(pool: &sqlx::PgPool, profile: Arc<RwLock<Profile>>) {
     // Hold the real ACL query until the original introspection window expires.
     // The successful membership lookup must not mint a new token lifetime.
     profile.write().unwrap().scopes = vec!["ci-cd:read"];
-    profile.write().unwrap().expires_in = 1;
+    // Leave room for the SDK's conservative whole-second expiry and admission IO.
+    profile.write().unwrap().expires_in = 3;
     let mut blocked = pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE project_memberships IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *blocked)
@@ -112,6 +113,7 @@ pub(super) async fn verify(pool: &sqlx::PgPool, profile: Arc<RwLock<Profile>>) {
     let delayed = tokio::spawn(async move {
         delayed_http
             .get(delayed_url)
+            .timeout(std::time::Duration::from_secs(8))
             .bearer_auth("pdlc_pat_fixture_product_roles")
             .send()
             .await
@@ -125,7 +127,7 @@ pub(super) async fn verify(pool: &sqlx::PgPool, profile: Arc<RwLock<Profile>>) {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     }).await.expect("Git request reached blocked membership query");
-    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(3200)).await;
     blocked.rollback().await.unwrap();
     let expired = delayed.await.unwrap().unwrap();
     assert_eq!(

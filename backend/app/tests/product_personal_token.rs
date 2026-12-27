@@ -1,11 +1,11 @@
 //! Real stored credential lookup against the complete current migration chain.
-use time::OffsetDateTime;
 use cicd_app::product_token::{ProductTokenError, lookup};
 use pdlc_auth_core::application_access::{
     ApplicationAccessV1, HumanRole, VerifiedApplicationAccess,
 };
 use sqlx::postgres::PgPoolOptions;
 use std::time::Instant;
+use time::OffsetDateTime;
 use uuid::Uuid;
 fn proof(subject: Uuid, apps: &[&str]) -> VerifiedApplicationAccess {
     let now = OffsetDateTime::now_utc();

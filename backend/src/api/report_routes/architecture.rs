@@ -246,18 +246,26 @@ pub(crate) async fn read_snapshot(
     human(&identity)?;
     let db = pool(&state)?;
     let anchor = project_repository(db, project).await?;
-    let (selection, scope) = authorized_snapshot(db, project, anchor, query.scan_id, &identity).await?;
+    let (selection, scope) =
+        authorized_snapshot(db, project, anchor, query.scan_id, &identity).await?;
     let (tracker_project, catalog) = if let Some(requested) = query.tracker_project {
         if query.scan_id.is_none() {
-            return Err(ApiError::bad_request("Expected an exact scan_id for the Tracker project"));
+            return Err(ApiError::bad_request(
+                "Expected an exact scan_id for the Tracker project",
+            ));
         }
         let view = crate::workspace_spaces::parse_view_selection(None, Some(requested))?;
         let Some([tracker_project]) = view.projects.as_deref() else {
             return Err(ApiError::bad_request("Expected one Tracker project"));
         };
         let tracker_project = tracker_project.clone();
-        let catalog = crate::space_admission::view_catalog(db, &identity, view, Some(vec![anchor])).await?;
-        if !catalog.view_bindings().1.is_some_and(|repositories| repositories.contains(&anchor)) {
+        let catalog =
+            crate::space_admission::view_catalog(db, &identity, view, Some(vec![anchor])).await?;
+        if !catalog
+            .view_bindings()
+            .1
+            .is_some_and(|repositories| repositories.contains(&anchor))
+        {
             return Err(ApiError::forbidden());
         }
         (Some(tracker_project), Some(catalog))
@@ -295,7 +303,8 @@ pub(crate) async fn read_repository_report(
     human(&identity)?;
     let db = pool(&state)?;
     let anchor = project_repository(db, project).await?;
-    let (selection, scope) = authorized_snapshot(db, project, anchor, Some(scan), &identity).await?;
+    let (selection, scope) =
+        authorized_snapshot(db, project, anchor, Some(scan), &identity).await?;
     let selection = selection.ok_or_else(ApiError::not_found)?;
     let report = snapshots::snapshot_report(db, project, &selection, repository)
         .await

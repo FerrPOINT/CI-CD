@@ -436,12 +436,7 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
         Action::Read,
         Role::Viewer,
     ),
-    work(
-        GET,
-        "/api/v1/workspace-spaces",
-        Action::Read,
-        Role::Viewer,
-    ),
+    work(GET, "/api/v1/workspace-spaces", Action::Read, Role::Viewer),
     work(
         GET,
         "/api/v1/workspace-spaces/{registry}/{space}",
@@ -1121,6 +1116,12 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
         Action::Write,
         Role::Developer,
     ),
+    work(
+        GET,
+        "/api/v1/repos/{repo}/revision",
+        Action::Read,
+        Role::Viewer,
+    ),
     work(GET, "/api/v1/repos/{repo}/refs", Action::Read, Role::Viewer),
     work(GET, "/api/v1/repos/{repo}/tree", Action::Read, Role::Viewer),
     work(GET, "/api/v1/repos/{repo}/blob", Action::Read, Role::Viewer),
@@ -1133,7 +1134,19 @@ pub const ROUTE_POLICIES: &[RoutePolicy] = &[
     ),
     work(
         GET,
+        "/api/v1/repos/{repo}/commits/{sha}",
+        Action::Read,
+        Role::Viewer,
+    ),
+    work(
+        GET,
         "/api/v1/repos/{repo}/compare",
+        Action::Read,
+        Role::Viewer,
+    ),
+    work(
+        GET,
+        "/api/v1/repos/{repo}/compare/commits",
         Action::Read,
         Role::Viewer,
     ),
@@ -1415,12 +1428,27 @@ mod tests {
             ] {
                 let read_path = format!("/api/v1/jobs/{job}/{read}");
                 let write_path = format!("/api/v1/jobs/{job}/{write}");
-                assert!(human_allows(false, "GET", &read_path), "work reads {read_path}");
-                assert!(!human_allows(false, "POST", &write_path), "reader cannot publish {write_path}");
-                assert!(human_allows(true, "POST", &write_path), "maintenance requires admin");
+                assert!(
+                    human_allows(false, "GET", &read_path),
+                    "work reads {read_path}"
+                );
+                assert!(
+                    !human_allows(false, "POST", &write_path),
+                    "reader cannot publish {write_path}"
+                );
+                assert!(
+                    human_allows(true, "POST", &write_path),
+                    "maintenance requires admin"
+                );
             }
-            assert_eq!(route_access("GET", &format!("/api/v1/jobs/{job}/logs")), None);
-            assert_eq!(route_access("GET", &format!("/api/v1/jobs/{job}/attempts/first/logs")), None);
+            assert_eq!(
+                route_access("GET", &format!("/api/v1/jobs/{job}/logs")),
+                None
+            );
+            assert_eq!(
+                route_access("GET", &format!("/api/v1/jobs/{job}/attempts/first/logs")),
+                None
+            );
             assert!(human_allows(
                 false,
                 "POST",

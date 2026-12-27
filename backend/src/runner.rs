@@ -61,7 +61,11 @@ pub(crate) struct EmbeddedJobLease {
 
 impl EmbeddedJobLease {
     pub(crate) fn from_identity(id: Uuid, attempt_id: Uuid, generation: i64) -> Self {
-        Self { id, attempt_id, generation }
+        Self {
+            id,
+            attempt_id,
+            generation,
+        }
     }
 }
 
@@ -621,9 +625,17 @@ async fn reconcile_preparation_and_build_cancellations(
             attempt_id,
             generation,
         };
-        if stopped && confirm_embedded_cancellation(
-            pool, &mut workspaces, config.keep_workspace, &lease, job, &dispatch,
-        ).await? {
+        if stopped
+            && confirm_embedded_cancellation(
+                pool,
+                &mut workspaces,
+                config.keep_workspace,
+                &lease,
+                job,
+                &dispatch,
+            )
+            .await?
+        {
             release_recovered_reservation(running, job, attempt_id).await;
         }
     }
@@ -743,7 +755,11 @@ async fn canceled_workspace_recovery_is_exact_and_resumes_after_completion() {
         OwnedWorkspace::create(root.path(), lease.attempt_id, lease.id, lease.generation).unwrap();
     }
     let mut workspaces = CancellationWorkspaces::new(root.path().into());
-    assert!(recover_canceled_workspace(&mut workspaces, false, &lease).await.is_err());
+    assert!(
+        recover_canceled_workspace(&mut workspaces, false, &lease)
+            .await
+            .is_err()
+    );
 }
 
 async fn reconcile_host_cancellations(
@@ -756,9 +772,9 @@ async fn reconcile_host_cancellations(
             "SELECT id,job_id,attempt_id,generation,host_process FROM job_leases
          WHERE embedded_dispatch='host' AND cancel_requested_at IS NOT NULL
            AND lease_status IN ('active','canceled') AND completion_received_at IS NULL",
-    )
-    .fetch_all(pool)
-    .await?;
+        )
+        .fetch_all(pool)
+        .await?;
     let mut workspaces = CancellationWorkspaces::new(workspace_root(config));
     for (id, job, attempt_id, generation, identity) in pending {
         match identity.stopped() {
@@ -769,8 +785,15 @@ async fn reconcile_host_cancellations(
                     generation,
                 };
                 if confirm_embedded_cancellation(
-                    pool, &mut workspaces, config.keep_workspace, &lease, job, "host",
-                ).await? {
+                    pool,
+                    &mut workspaces,
+                    config.keep_workspace,
+                    &lease,
+                    job,
+                    "host",
+                )
+                .await?
+                {
                     release_recovered_reservation(running, job, attempt_id).await;
                 }
             }
@@ -1485,13 +1508,9 @@ async fn run_job_inner(
     }
 
     if !matches!(
-        task_attempt::already_submitted(
-            &pool,
-            job.pipeline_id,
-            attempt_id,
-        )
-        .await
-        .map_err(ApiError::from),
+        task_attempt::already_submitted(&pool, job.pipeline_id, attempt_id,)
+            .await
+            .map_err(ApiError::from),
         Ok(false)
     ) {
         return Ok(ExecutionOutcome::Held);
@@ -1754,9 +1773,7 @@ async fn run_job_inner(
     };
 
     let task_until = if let Some(until) = deployment_until {
-        Ok(task_attempt::Spawn::Permit(
-            until,
-        ))
+        Ok(task_attempt::Spawn::Permit(until))
     } else {
         task_attempt::before_spawn(
             &pool,
@@ -2011,7 +2028,10 @@ async fn run_job_inner(
         return Ok(ExecutionOutcome::Held);
     };
     if let Some(process) = &mut host_process {
-        process.stop().await.map_err(|err| ApiError::internal(err.into()))?;
+        process
+            .stop()
+            .await
+            .map_err(|err| ApiError::internal(err.into()))?;
     }
     if canceled || embedded_cancellation_requested(&pool, &lease).await? {
         if image_build.is_some() {
@@ -2059,14 +2079,9 @@ async fn run_job_inner(
     let mut exit_code = exit_code;
     let mut error_tail = error_tail;
     if image_build.is_none()
-        && confirm_publication_authority(
-            &pool,
-            job.pipeline_id,
-            attempt_id,
-            config,
-        )
-        .await
-        .is_err()
+        && confirm_publication_authority(&pool, job.pipeline_id, attempt_id, config)
+            .await
+            .is_err()
     {
         return Ok(ExecutionOutcome::Held);
     }
@@ -2160,14 +2175,7 @@ async fn run_job_inner(
     let artifact_clock = if let Some(until) = publication_until {
         Some(crate::git_host::GitDeadline::native(until)?)
     } else {
-        match confirm_publication_authority(
-            &pool,
-            job.pipeline_id,
-            attempt_id,
-            config,
-        )
-        .await
-        {
+        match confirm_publication_authority(&pool, job.pipeline_id, attempt_id, config).await {
             Ok(clock) => clock,
             Err(_) => return Ok(ExecutionOutcome::Held),
         }
@@ -2224,14 +2232,9 @@ async fn run_job_inner(
         return Ok(outcome);
     }
     if image_build.is_none()
-        && confirm_publication_authority(
-            &pool,
-            job.pipeline_id,
-            attempt_id,
-            config,
-        )
-        .await
-        .is_err()
+        && confirm_publication_authority(&pool, job.pipeline_id, attempt_id, config)
+            .await
+            .is_err()
     {
         return Ok(ExecutionOutcome::Held);
     }
@@ -2635,13 +2638,18 @@ async fn prepare_workspace(
             .filter(|_| repository.is_dir())
             .ok_or_else(|| ApiError::conflict("hosted_repository_storage_unavailable"))?;
         let workspace = crate::runner_workspace::OwnedWorkspace::create(
-            &workspace_root(config), lease.attempt_id, lease.id, lease.generation,
+            &workspace_root(config),
+            lease.attempt_id,
+            lease.id,
+            lease.generation,
         )
         .map_err(|_| ApiError::bad_request("Cannot allocate a guarded attempt workspace"))?;
         workspace
             .fetch_source_objects(repository, &input.commit)
             .await
-            .map_err(|_| ApiError::conflict("Architecture input unavailable; attempt workspace retained"))?;
+            .map_err(|_| {
+                ApiError::conflict("Architecture input unavailable; attempt workspace retained")
+            })?;
         return Ok(workspace);
     }
     if let Some(workspace) = task_attempt::prepare(
@@ -2784,7 +2792,10 @@ pub async fn supervisor_loop_with_config(
     let compose_recovery = async {
         loop {
             if let Ok(_effect) = crate::quiescence::enter(false) {
-                if let Err(error) = crate::runner_docker::reconcile(&pool, Some(&running), config.keep_workspace).await {
+                if let Err(error) =
+                    crate::runner_docker::reconcile(&pool, Some(&running), config.keep_workspace)
+                        .await
+                {
                     tracing::error!(%error, "Compose reconciliation failed");
                 }
             }
@@ -2818,7 +2829,8 @@ pub async fn maintenance_loop_with_config(pool: PgPool, config: RuntimeRunnerCon
             Err(error) => tracing::error!(%error, "runner maintenance failed"),
         }
         if config.mode == RunnerMode::Docker
-            && let Err(error) = crate::runner_docker::reconcile(&pool, None, config.keep_workspace).await
+            && let Err(error) =
+                crate::runner_docker::reconcile(&pool, None, config.keep_workspace).await
         {
             tracing::error!(%error, "Compose maintenance failed");
         }
@@ -3216,10 +3228,10 @@ mod tests {
         let running = RunningJobs::default();
         let attempt = Uuid::new_v4();
         let other = native_reservation(Uuid::new_v4());
-        running.lock().await.extend([
-            (job_id, native_reservation(attempt)),
-            (neighbor, other),
-        ]);
+        running
+            .lock()
+            .await
+            .extend([(job_id, native_reservation(attempt)), (neighbor, other)]);
 
         release_recovered_reservation(&running, job_id, Uuid::new_v4()).await;
         assert!(running.lock().await.contains_key(&job_id));

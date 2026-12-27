@@ -117,9 +117,7 @@ async fn production_runner_grant_migration_preserves_existing_project() {
 #[ignore = "requires explicit disposable CICD_TEST_DATABASE_URL"]
 async fn production_prefix_preserves_populated_rows_and_checksums() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let catalog = catalog::load(&root.join("migrations"))
-        .await
-        .unwrap();
+    let catalog = catalog::load(&root.join("migrations")).await.unwrap();
     let historical = 118;
     let mut altered = subset(&catalog, historical);
     altered.migrations.to_mut()[0].checksum = Cow::Owned(vec![0; 48]);
@@ -136,83 +134,83 @@ async fn production_prefix_preserves_populated_rows_and_checksums() {
         .connect(&url)
         .await
         .unwrap();
-        let name = format!("forge_test_production_{}", Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE DATABASE {name}"))
-            .execute(&admin)
-            .await
-            .unwrap();
-        let pool = PgPoolOptions::new()
-            .max_connections(2)
-            .connect_with(options.clone().database(&name))
-            .await
-            .unwrap();
-        subset(&catalog, 95).run(&pool).await.unwrap();
-        let project = Uuid::new_v4();
-        let environment = Uuid::new_v4();
-        let pipeline = Uuid::new_v4();
-        sqlx::query("INSERT INTO projects(id,name,repository_url) VALUES($1,'retained-production','https://example.test/source.git')")
+    let name = format!("forge_test_production_{}", Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE DATABASE {name}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(options.clone().database(&name))
+        .await
+        .unwrap();
+    subset(&catalog, 95).run(&pool).await.unwrap();
+    let project = Uuid::new_v4();
+    let environment = Uuid::new_v4();
+    let pipeline = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,name,repository_url) VALUES($1,'retained-production','https://example.test/source.git')")
             .bind(project).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO environments(id,project_id,name) VALUES($1,$2,'retained')")
-            .bind(environment)
-            .bind(project)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query(
-            "INSERT INTO pipelines(id,project_id,git_ref,status) VALUES($1,$2,'main','success')",
-        )
-        .bind(pipeline)
+    sqlx::query("INSERT INTO environments(id,project_id,name) VALUES($1,$2,'retained')")
+        .bind(environment)
         .bind(project)
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO deployments(id,environment_id,pipeline_id,git_ref,status,request_key) VALUES($1,$2,$3,'main','success',$4)")
+    sqlx::query(
+        "INSERT INTO pipelines(id,project_id,git_ref,status) VALUES($1,$2,'main','success')",
+    )
+    .bind(pipeline)
+    .bind(project)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO deployments(id,environment_id,pipeline_id,git_ref,status,request_key) VALUES($1,$2,$3,'main','success',$4)")
             .bind(Uuid::new_v4()).bind(environment).bind(pipeline).bind(Uuid::new_v4()).execute(&pool).await.unwrap();
-        subset(&catalog, historical).run(&pool).await.unwrap();
-        let original_plan: Value = sqlx::query_scalar(
-            "INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,
+    subset(&catalog, historical).run(&pool).await.unwrap();
+    let original_plan: Value = sqlx::query_scalar(
+        "INSERT INTO pipeline_plans(pipeline_id,config_source,parser_version,git_ref,
                  config_sha256,plan_sha256,raw_config,plan)
              VALUES($1,'legacy_template','forge-legacy-linear/1','main',
                  repeat('c',64),repeat('d',64),'retained evidence',
                  '{\"format\":\"legacy-linear\",\"stages\":[]}'::jsonb)
              RETURNING to_jsonb(pipeline_plans.*)",
-        )
-        .bind(pipeline)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let before = rows(&pool).await;
-        let history = snapshot(&pool, historical).await;
-        // Close the failed-validation connection: SQLx retains its advisory lock on errors.
-        let mut connection = pool.acquire().await.unwrap();
-        assert!(
-            altered.run_direct(&mut *connection).await.is_err(),
-            "an altered published checksum must be rejected"
-        );
-        connection.close().await.unwrap();
-        assert_eq!(snapshot(&pool, historical).await, history);
-        catalog.run(&pool).await.unwrap();
-        assert_eq!(snapshot(&pool, historical).await, history);
-        assert_eq!(original_columns(rows(&pool).await, &before), before);
-        let (operational_plan_exists, evidence): (bool, Value) = sqlx::query_as(
-            "SELECT EXISTS(SELECT 1 FROM pipeline_plans WHERE pipeline_id=$1),
+    )
+    .bind(pipeline)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let before = rows(&pool).await;
+    let history = snapshot(&pool, historical).await;
+    // Close the failed-validation connection: SQLx retains its advisory lock on errors.
+    let mut connection = pool.acquire().await.unwrap();
+    assert!(
+        altered.run_direct(&mut *connection).await.is_err(),
+        "an altered published checksum must be rejected"
+    );
+    connection.close().await.unwrap();
+    assert_eq!(snapshot(&pool, historical).await, history);
+    catalog.run(&pool).await.unwrap();
+    assert_eq!(snapshot(&pool, historical).await, history);
+    assert_eq!(original_columns(rows(&pool).await, &before), before);
+    let (operational_plan_exists, evidence): (bool, Value) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM pipeline_plans WHERE pipeline_id=$1),
                     evidence->'planning_snapshot'
              FROM audit_log WHERE action='pipeline.plan_retired' AND resource_id=$1",
-        )
-        .bind(pipeline)
-        .fetch_one(&pool)
+    )
+    .bind(pipeline)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!operational_plan_exists);
+    assert_eq!(evidence, original_plan);
+    let applied = snapshot(&pool, i64::MAX).await;
+    catalog.run(&pool).await.unwrap();
+    assert_eq!(snapshot(&pool, i64::MAX).await, applied);
+    assert_eq!(original_columns(rows(&pool).await, &before), before);
+    pool.close().await;
+    sqlx::query(&format!("DROP DATABASE {name}"))
+        .execute(&admin)
         .await
         .unwrap();
-        assert!(!operational_plan_exists);
-        assert_eq!(evidence, original_plan);
-        let applied = snapshot(&pool, i64::MAX).await;
-        catalog.run(&pool).await.unwrap();
-        assert_eq!(snapshot(&pool, i64::MAX).await, applied);
-        assert_eq!(original_columns(rows(&pool).await, &before), before);
-        pool.close().await;
-        sqlx::query(&format!("DROP DATABASE {name}"))
-            .execute(&admin)
-            .await
-            .unwrap();
     admin.close().await;
 }

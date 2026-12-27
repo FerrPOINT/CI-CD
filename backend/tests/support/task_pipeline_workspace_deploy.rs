@@ -218,7 +218,11 @@ async fn task_http_workspace_deploy_changed_or_expired_tracker_admission_has_no_
                 "version" => changed["receipt"]["lease"][field] = json!(1),
                 "holder_subject" => changed["receipt"]["lease"][field] = json!("foreign-scheduler"),
                 "expires_at" => {
-                    changed["receipt"]["lease"][field] = json!(Utc::now() - Duration::seconds(1))
+                    changed["receipt"]["lease"][field] = json!(
+                        (time::OffsetDateTime::now_utc() - Duration::seconds(1))
+                            .format(&time::format_description::well_known::Rfc3339)
+                            .expect("UTC timestamp")
+                    )
                 }
                 "agent_id" => changed["receipt"]["assignment"][field] = json!(Uuid::new_v4()),
                 "routing" => {

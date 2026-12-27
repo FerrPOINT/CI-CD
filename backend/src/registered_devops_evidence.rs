@@ -199,8 +199,13 @@ pub async fn readback(
     let mut tx = crate::repository_catalog::catalog_write_lease(&state, repository).await?;
     let mapped: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM projects WHERE id=$1 AND repository_id=$2 AND name=$3 FOR SHARE",
-    ).bind(query.project_id).bind(repository).bind(&query.delivery_configuration_name)
-        .fetch_optional(&mut *tx).await.map_err(|_| unavailable())?;
+    )
+    .bind(query.project_id)
+    .bind(repository)
+    .bind(&query.delivery_configuration_name)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| unavailable())?;
     if mapped.is_none() {
         return Err(ApiError::conflict("devops_project_mapping_mismatch"));
     }

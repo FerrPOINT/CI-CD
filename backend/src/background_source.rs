@@ -88,7 +88,9 @@ struct FleetReader {
 impl FleetReader {
     async fn shared() -> Result<&'static Self, ApiError> {
         static READER: tokio::sync::OnceCell<FleetReader> = tokio::sync::OnceCell::const_new();
-        READER.get_or_try_init(|| async { Self::configured() }).await
+        READER
+            .get_or_try_init(|| async { Self::configured() })
+            .await
     }
 
     fn configured() -> Result<Self, ApiError> {
@@ -391,7 +393,11 @@ pub async fn tree(
     let next = offset + page.items.len();
     let next_offset = (next < page.total).then_some(next);
     reader.record(run, &source, None).await?;
-    Ok(Json(SourceTree { source, items: page.items, next_offset }))
+    Ok(Json(SourceTree {
+        source,
+        items: page.items,
+        next_offset,
+    }))
 }
 
 #[utoipa::path(get, operation_id="background_source_blob", path="/api/v1/background/runs/{run}/repositories/{repository}/blob",
@@ -419,9 +425,13 @@ pub async fn blob(
         return Err(ApiError::bad_request("source_path_required"));
     }
     let (path, source) = pinned_repository(&state, &admission, grant).await?;
-    let result = crate::pulls::read_blob_content(GitRead::Pinned(&path), &source.sha, query.path).await?;
+    let result =
+        crate::pulls::read_blob_content(GitRead::Pinned(&path), &source.sha, query.path).await?;
     reader.record(run, &source, Some(&result.content)).await?;
-    Ok(Json(SourceBlob { source, blob: result }))
+    Ok(Json(SourceBlob {
+        source,
+        blob: result,
+    }))
 }
 
 #[cfg(test)]
@@ -688,9 +698,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(pinned.sha, original);
-        let content = crate::pulls::read_blob_content(GitRead::Pinned(&bare), &pinned.sha, "example.txt".into())
-            .await
-            .unwrap();
+        let content = crate::pulls::read_blob_content(
+            GitRead::Pinned(&bare),
+            &pinned.sha,
+            "example.txt".into(),
+        )
+        .await
+        .unwrap();
         let content = serde_json::to_value(content).unwrap();
         assert_eq!(content["content"], "original committed source");
         assert_eq!(content["truncated"], false);
@@ -701,10 +715,13 @@ mod tests {
         assert_eq!(entries.total, 1);
         let original_tree = serde_json::to_value(&entries).unwrap();
         git(&bare, &["replace", &original, &current]);
-        let still_original =
-            crate::pulls::read_blob_content(GitRead::Pinned(&bare), &pinned.sha, "example.txt".into())
-                .await
-                .unwrap();
+        let still_original = crate::pulls::read_blob_content(
+            GitRead::Pinned(&bare),
+            &pinned.sha,
+            "example.txt".into(),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             serde_json::to_value(still_original).unwrap()["content"],
             "original committed source"

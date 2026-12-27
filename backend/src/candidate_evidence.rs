@@ -1,7 +1,6 @@
 //! Bounded owner-local artifact observation. Never admission or deployment authority.
 use crate::store::sdlc_workspace as ledger;
 use anyhow::{Context, ensure};
-use chrono::Utc;
 use cicd_app::workspace_receipt::WorkspaceOperationError;
 use cicd_domain::sdlc_workspace::{
     CandidateArtifactEvidence, CandidateEvidenceReadback, WorkspaceOperationReceipt,
@@ -14,6 +13,7 @@ use std::{
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
+use time::OffsetDateTime;
 use tokio::sync::Semaphore;
 
 pub async fn verify_artifact(
@@ -143,7 +143,7 @@ pub(crate) async fn observe(
         "confirmed_rollback_version_unavailable".into(),
     ];
     let mut candidate_observed = true;
-    let observed_at = Utc::now();
+    let observed_at = OffsetDateTime::now_utc();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let repository = crate::git_host::validate_repo_name(&pipeline.repository_name)
         .map_err(WorkspaceOperationError::InvalidInput)?;

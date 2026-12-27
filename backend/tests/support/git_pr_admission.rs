@@ -369,10 +369,18 @@ pub(super) async fn verify(
         .execute(&mut *held)
         .await
         .unwrap();
-    profile.write().unwrap().expires_in = 2;
-    let delayed = delayed_post(&http, origin, &task_route, task_input.clone()).await;
-    wait_query(pool, "SELECT EXISTS(SELECT 1 FROM pull_task_links%").await;
-    tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
+    // Allow the real Auth/Space checks and namespace lease to reach the SQL
+    // barrier even on a busy test host, then hold it beyond the same proof's expiry.
+    profile.write().unwrap().expires_in = 4;
+    let mut delayed = delayed_post(&http, origin, &task_route, task_input.clone()).await;
+    tokio::select! {
+        _ = wait_query(pool, "SELECT EXISTS(SELECT 1 FROM pull_task_links%") => {},
+        response = &mut delayed => {
+            let response = response.unwrap();
+            panic!("task-link replay completed before the SQL barrier: {} {}", response.status(), response.text().await.unwrap());
+        }
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(4200)).await;
     held.rollback().await.unwrap();
     let response = delayed.await.unwrap();
     let status = response.status();

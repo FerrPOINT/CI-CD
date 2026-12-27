@@ -78,27 +78,44 @@ fn command(provider: Provider, automatic: bool) -> SaveConnection {
 async fn sync_history_counts_and_pages_share_the_callers_snapshot() {
     let (pool, store, repository, access, secrets) = fixture().await;
     app::save(
-        &store.scoped(repository), &secrets, repository, Uuid::new_v4(), access,
-        command(Provider::Github, false), &[],
-    ).await.unwrap();
+        &store.scoped(repository),
+        &secrets,
+        repository,
+        Uuid::new_v4(),
+        access,
+        command(Provider::Github, false),
+        &[],
+    )
+    .await
+    .unwrap();
     let first = store.enqueue(repository, "manual", None).await.unwrap();
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx).await.unwrap();
-    let before = PgSyncStore::runs_at(&mut *tx, repository, repository, 1, 0).await.unwrap();
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let before = PgSyncStore::runs_at(&mut *tx, repository, repository, 1, 0)
+        .await
+        .unwrap();
     assert_eq!((before.0[0].id, before.1), (first.id, 1));
 
     let second = Uuid::new_v4();
     sqlx::query("INSERT INTO repository_sync_runs(id,repository_id,connection_version,settings,source,state,connection_id,created_at) VALUES($1,$2,$3,$4,'schedule','success',$2,now()+interval '1 second')")
         .bind(second).bind(repository).bind(first.connection_version)
         .bind(serde_json::to_value(&first.settings).unwrap()).execute(&pool).await.unwrap();
-    let during = PgSyncStore::runs_at(&mut *tx, repository, repository, 1, 1).await.unwrap();
+    let during = PgSyncStore::runs_at(&mut *tx, repository, repository, 1, 1)
+        .await
+        .unwrap();
     assert!(during.0.is_empty());
     assert_eq!(during.1, 1);
     tx.commit().await.unwrap();
 
-    let page1 = PgSyncStore::runs_at(&pool, repository, repository, 1, 0).await.unwrap();
-    let page2 = PgSyncStore::runs_at(&pool, repository, repository, 1, 1).await.unwrap();
+    let page1 = PgSyncStore::runs_at(&pool, repository, repository, 1, 0)
+        .await
+        .unwrap();
+    let page2 = PgSyncStore::runs_at(&pool, repository, repository, 1, 1)
+        .await
+        .unwrap();
     assert_eq!((page1.0[0].id, page1.1), (second, 2));
     assert_eq!((page2.0[0].id, page2.1), (first.id, 2));
     pool.close().await;
@@ -491,7 +508,7 @@ async fn global_schedule_preserves_archived_and_disabled_connections() {
     binding["operation_id"] = serde_json::json!(operation);
     sqlx::query("UPDATE forge_space_catalog SET state='archived',revision=2,operation_id=$2,command=$3 WHERE group_id=$1")
         .bind(group).bind(operation).bind(binding).execute(&pool).await.unwrap();
-    let before: Vec<(Uuid, Option<chrono::DateTime<chrono::Utc>>)> =
+    let before: Vec<(Uuid, Option<time::OffsetDateTime>)> =
         sqlx::query_as("SELECT id,next_check_at FROM repository_sync_connections ORDER BY id")
             .fetch_all(&pool)
             .await
@@ -519,12 +536,12 @@ async fn global_schedule_preserves_archived_and_disabled_connections() {
     .await
     .unwrap();
     assert_eq!(saved.version, 1);
-    let after: Vec<(Uuid, Option<chrono::DateTime<chrono::Utc>>)> =
+    let after: Vec<(Uuid, Option<time::OffsetDateTime>)> =
         sqlx::query_as("SELECT id,next_check_at FROM repository_sync_connections ORDER BY id")
             .fetch_all(&pool)
             .await
             .unwrap();
-    let time = |rows: &[(Uuid, Option<chrono::DateTime<chrono::Utc>>)], id| {
+    let time = |rows: &[(Uuid, Option<time::OffsetDateTime>)], id| {
         rows.iter().find(|row| row.0 == id).unwrap().1
     };
     assert_eq!(

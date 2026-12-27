@@ -167,11 +167,7 @@ impl Fixture {
         let status = response.status();
         let result = body(response).await;
         assert_eq!(status, StatusCode::OK, "{result}");
-        let pipeline: Uuid = result["pipeline"]["id"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap();
+        let pipeline: Uuid = result["pipeline"]["id"].as_str().unwrap().parse().unwrap();
         let (job,attempt):(Uuid,Uuid)=sqlx::query_as("SELECT j.id,a.id FROM jobs j JOIN stages s ON s.id=j.stage_id JOIN execution_attempts a ON a.job_id=j.id WHERE s.pipeline_id=$1 ORDER BY s.position,j.position LIMIT 1").bind(pipeline).fetch_one(&self.pool).await.unwrap();
         (pipeline, job, attempt)
     }
@@ -654,7 +650,7 @@ async fn log_stream_drains_terminal_tail_stops_on_disconnect_and_exposes_db_erro
     assert!(stream.next().await.unwrap().is_ok());
     drop(stream);
     tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    let before: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+    let before: Option<time::OffsetDateTime> = sqlx::query_scalar(
         "SELECT max(query_start) FROM pg_stat_activity WHERE application_name=$1",
     )
     .bind(&f.schema)
@@ -662,7 +658,7 @@ async fn log_stream_drains_terminal_tail_stops_on_disconnect_and_exposes_db_erro
     .await
     .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-    let after: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+    let after: Option<time::OffsetDateTime> = sqlx::query_scalar(
         "SELECT max(query_start) FROM pg_stat_activity WHERE application_name=$1",
     )
     .bind(&f.schema)

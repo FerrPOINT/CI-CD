@@ -1,5 +1,5 @@
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -252,7 +252,8 @@ pub struct WorkspaceOperationReceipt {
     pub project_id: Uuid,
     pub request_hash: String,
     pub request: WorkspaceOperationRequest,
-    pub recorded_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub recorded_at: OffsetDateTime,
     pub status: WorkspaceOperationStatus,
     pub blockers: Vec<WorkspaceOperationBlocker>,
     pub physical_source_observed: bool,
@@ -298,7 +299,8 @@ impl WorkspaceOperationLookup {
 pub struct WorkspaceOperationReadback {
     pub receipt: WorkspaceOperationReceipt,
     pub lease_status: Option<String>,
-    pub lease_expires_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub lease_expires_at: Option<OffsetDateTime>,
     pub expired: bool,
     pub current_generation: Option<i64>,
     pub reconciliation_needed: bool,
@@ -321,7 +323,8 @@ pub struct CandidateEvidenceReadback {
     pub schema: String,
     pub operation_receipt: WorkspaceOperationReceipt,
     pub pipeline_id: Uuid,
-    pub observed_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub observed_at: OffsetDateTime,
     pub source_commit: String,
     pub config_sha256: Option<String>,
     pub plan_sha256: Option<String>,
@@ -387,7 +390,7 @@ mod tests {
             project_id: Uuid::new_v4(),
             request_hash: lookup.request_hash.clone(),
             request,
-            recorded_at: Utc::now(),
+            recorded_at: OffsetDateTime::now_utc(),
             status: WorkspaceOperationStatus::Blocked,
             blockers: vec![WorkspaceOperationBlocker::TrackerAdmissionUnavailable],
             physical_source_observed: false,

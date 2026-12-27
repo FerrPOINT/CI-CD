@@ -170,7 +170,9 @@ mod tests {
             .route("/projects", get(list_projects).post(create_project))
             .route(
                 "/projects/{project_id}",
-                get(get_project).patch(update_project).delete(delete_project),
+                get(get_project)
+                    .patch(update_project)
+                    .delete(delete_project),
             )
             .route(
                 "/projects/{project_id}/memberships",

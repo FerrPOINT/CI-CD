@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     config::SdlcWorkspaceConfig,
-    repository_catalog::{RepositoryAccessError, GitOriginError, catalog_write_lease_on_pool},
+    repository_catalog::{GitOriginError, RepositoryAccessError, catalog_write_lease_on_pool},
     request_identity::VerifiedRequestIdentity,
     space_admission::{self, CatalogError, CatalogRead},
 };

@@ -14,9 +14,9 @@ use axum::{
     body::{Body, to_bytes},
     http::{HeaderValue, Request, StatusCode},
 };
-use chrono::{Duration, TimeZone, Timelike, Utc};
 use sqlx::postgres::PgPoolOptions;
 use std::str::FromStr;
+use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
 use uuid::Uuid;
 #[path = "support/fixture_cleanup.rs"]
@@ -160,7 +160,9 @@ async fn scheduler_utc_cron_next_fire_is_stable_utc_wall_clock() {
     assert_eq!(response.status(), StatusCode::OK);
     let schedule = response_json(response).await;
     let next_fire_at = schedule["next_fire_at"].as_str().expect("next_fire_at");
-    let parsed = chrono::DateTime::<Utc>::from_str(next_fire_at).expect("parse next_fire_at");
+    let parsed =
+        time::OffsetDateTime::parse(next_fire_at, &time::format_description::well_known::Rfc3339)
+            .expect("parse next_fire_at");
     assert_eq!(parsed.minute(), 30);
     assert_eq!(parsed.hour(), 2);
     assert_eq!(parsed.second(), 0);
@@ -169,7 +171,7 @@ async fn scheduler_utc_cron_next_fire_is_stable_utc_wall_clock() {
     // just before it and verify the following slot stays at 02:30 UTC — the
     // scheduler must not drift by an hour across a local DST change.
     let schedule_id = Uuid::parse_str(schedule["id"].as_str().unwrap()).unwrap();
-    let before_dst = Utc.with_ymd_and_hms(2026, 3, 28, 2, 30, 0).unwrap();
+    let before_dst = time::macros::datetime!(2026-03-28 02:30:00 UTC);
     sqlx::query("UPDATE schedules SET next_fire_at = $2 WHERE id = $1")
         .bind(schedule_id)
         .bind(before_dst)
@@ -181,7 +183,7 @@ async fn scheduler_utc_cron_next_fire_is_stable_utc_wall_clock() {
         std::path::Path::new("/tmp/forge-target-test-git-root"),
     )
     .await;
-    let (next_after_dst,): (chrono::DateTime<Utc>,) =
+    let (next_after_dst,): (time::OffsetDateTime,) =
         sqlx::query_as("SELECT next_fire_at FROM schedules WHERE id = $1")
             .bind(schedule_id)
             .fetch_one(&pool)
@@ -199,11 +201,15 @@ async fn scheduler_recovers_misfired_slot_exactly_once() {
     let pool = test_pool().await;
     let project_id = seed_project(&pool, "it-misfire").await;
     // A slot that was due 90 minutes ago.
-    let missed_slot = (Utc::now() - Duration::minutes(90))
-        .with_second(0)
-        .and_then(|v| v.with_nanosecond(0))
+    let missed_slot = (OffsetDateTime::now_utc() - Duration::minutes(90))
+        .replace_second(0)
+        .and_then(|v| v.replace_nanosecond(0))
         .unwrap();
-    let cron = missed_slot.format("%M %H * * *").to_string();
+    let cron = format!(
+        "{:02} {:02} * * *",
+        missed_slot.minute(),
+        missed_slot.hour()
+    );
     let schedule_id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO schedules (id, project_id, cron, git_ref, enabled, next_fire_at) \
@@ -250,7 +256,7 @@ async fn scheduler_recovers_misfired_slot_exactly_once() {
         "unexpected fire status: {status}"
     );
 
-    let (next_fire_at,): (Option<chrono::DateTime<Utc>>,) =
+    let (next_fire_at,): (Option<time::OffsetDateTime>,) =
         sqlx::query_as("SELECT next_fire_at FROM schedules WHERE id = $1")
             .bind(schedule_id)
             .fetch_one(&pool)

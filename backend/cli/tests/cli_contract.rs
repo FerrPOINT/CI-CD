@@ -121,7 +121,11 @@ fn runner_heartbeat_is_absent_from_the_operator_cli() {
         .output()
         .unwrap();
     assert!(help.status.success());
-    assert!(!String::from_utf8(help.stdout).unwrap().contains("heartbeat"));
+    assert!(
+        !String::from_utf8(help.stdout)
+            .unwrap()
+            .contains("heartbeat")
+    );
 
     let output = Command::new(env!("CARGO_BIN_EXE_cicd-cli"))
         .args([

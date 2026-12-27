@@ -184,6 +184,35 @@ export function listRepositoryCommits(repo: string, branch: string, limit: numbe
   return api<components['schemas']['GitPage_CommitInfo']>(`/repos/${repositoryPath(repo)}/commits?${params}`, { signal })
 }
 
+export function useRepositoryRevision(repo: string | undefined, revision: string) {
+  return useQuery({
+    queryKey: ['repository-revision', repo, revision, sessionRevision()],
+    queryFn: ({ signal }) => api<components['schemas']['RevisionInfo']>(
+      `/repos/${repositoryPath(repo!)}/revision?${new URLSearchParams({ ref: revision })}`, { signal },
+    ),
+    enabled: Boolean(repo && revision),
+    retry: apiRetry,
+  })
+}
+
+export function useRepositoryCommit(repo: string | undefined, sha: string | null) {
+  return useQuery({
+    queryKey: ['repository-commit', repo, sha, sessionRevision()],
+    queryFn: ({ signal }) => api<components['schemas']['CommitDetail']>(
+      `/repos/${repositoryPath(repo!)}/commits/${encodeURIComponent(sha!)}`, { signal },
+    ),
+    enabled: Boolean(repo && sha),
+    retry: apiRetry,
+  })
+}
+
+export function listComparisonCommits(repo: string, base: string, head: string, limit: number, offset: number, signal: AbortSignal) {
+  const params = new URLSearchParams({ base, head, limit: String(limit), offset: String(offset) })
+  return api<components['schemas']['GitPage_CommitInfo']>(
+    `/repos/${repositoryPath(repo)}/compare/commits?${params}`, { signal },
+  )
+}
+
 export function useRepositoryComparison(repo: string | undefined, from: string, to: string) {
   return useQuery({
     queryKey: [...KEYS.comparison(repo ?? '', from, to), sessionRevision()],

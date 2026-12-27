@@ -77,27 +77,35 @@ impl CancellationWorkspaces {
     ) -> anyhow::Result<Option<(PathBuf, String)>> {
         if self.names.is_none() {
             let root = self.root.clone();
-            self.names = Some(tokio::task::spawn_blocking(move || {
-                check_ancestors(&root)?;
-                let mut names = HashMap::new();
-                if root.try_exists()? {
-                    for entry in fs::read_dir(&root)? {
-                        let name = entry?.file_name();
-                        let name = name.to_string_lossy();
-                        if !name.starts_with("attempt-") {
-                            continue;
-                        }
-                        if let Some((generation, _)) = name.get(WORKSPACE_GENERATION_START..)
-                            .and_then(|tail| tail.split_once('-'))
-                        {
-                            names.entry(name[..WORKSPACE_GENERATION_START + generation.len()].to_owned())
-                                .and_modify(|saved| *saved = None)
-                                .or_insert_with(|| Some(name.into_owned()));
+            self.names = Some(
+                tokio::task::spawn_blocking(move || {
+                    check_ancestors(&root)?;
+                    let mut names = HashMap::new();
+                    if root.try_exists()? {
+                        for entry in fs::read_dir(&root)? {
+                            let name = entry?.file_name();
+                            let name = name.to_string_lossy();
+                            if !name.starts_with("attempt-") {
+                                continue;
+                            }
+                            if let Some((generation, _)) = name
+                                .get(WORKSPACE_GENERATION_START..)
+                                .and_then(|tail| tail.split_once('-'))
+                            {
+                                names
+                                    .entry(
+                                        name[..WORKSPACE_GENERATION_START + generation.len()]
+                                            .to_owned(),
+                                    )
+                                    .and_modify(|saved| *saved = None)
+                                    .or_insert_with(|| Some(name.into_owned()));
+                            }
                         }
                     }
-                }
-                Ok::<_, anyhow::Error>(names)
-            }).await??);
+                    Ok::<_, anyhow::Error>(names)
+                })
+                .await??,
+            );
         }
         let key = format!("attempt-{attempt}-{generation}");
         match self.names.as_ref().and_then(|names| names.get(&key)) {
@@ -403,19 +411,28 @@ impl OwnedWorkspace {
     }
 
     /// Fetch only the object for a trusted scanner. No repository files enter the workspace.
-    pub async fn fetch_source_objects(&self, repository: &str, commit_sha: &str) -> anyhow::Result<()> {
+    pub async fn fetch_source_objects(
+        &self,
+        repository: &str,
+        commit_sha: &str,
+    ) -> anyhow::Result<()> {
         self.verify_owner()?;
         ensure!(
             matches!(commit_sha.len(), 40 | 64)
-                && commit_sha.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+                && commit_sha
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
             "source snapshot requires a full commit SHA"
         );
         self.fetch_pinned(repository, commit_sha, &[]).await?;
         let mut object = self.git(&self.checkout);
         object.args(["cat-file", "-t", commit_sha]);
         ensure!(
-            String::from_utf8_lossy(&run_git(object, "source snapshot object verification failed").await?)
-                .trim() == "commit",
+            String::from_utf8_lossy(
+                &run_git(object, "source snapshot object verification failed").await?
+            )
+            .trim()
+                == "commit",
             "source snapshot object is not a commit"
         );
         self.verify_owner()?;
@@ -431,7 +448,8 @@ impl OwnedWorkspace {
         fs::create_dir(&self.checkout)?;
         let mut init = self.git(&self.checkout);
         let format = if pin.len() == 64 { "sha256" } else { "sha1" };
-        init.args(["init", "--quiet"]).arg(format!("--object-format={format}"));
+        init.args(["init", "--quiet"])
+            .arg(format!("--object-format={format}"));
         run_git(init, "source snapshot init failed").await?;
         let mut remote = self.git(&self.checkout);
         remote.args(["remote", "add", "--", "origin", repository]);
@@ -439,7 +457,11 @@ impl OwnedWorkspace {
         let mut fetch = self.git(&self.checkout);
         self.hosted_checkout_config(&mut fetch, repository, headers);
         fetch.args(["fetch", "--quiet", "--depth=1", "--no-tags", "origin", pin]);
-        run_git(fetch, "source snapshot fetch failed; workspace retained for reconciliation").await?;
+        run_git(
+            fetch,
+            "source snapshot fetch failed; workspace retained for reconciliation",
+        )
+        .await?;
         Ok(())
     }
 
@@ -529,7 +551,10 @@ impl OwnedWorkspace {
         for (index, header) in headers.iter().enumerate() {
             let index = index + 1;
             command
-                .env(format!("GIT_CONFIG_KEY_{index}"), format!("http.{repository}.extraHeader"))
+                .env(
+                    format!("GIT_CONFIG_KEY_{index}"),
+                    format!("http.{repository}.extraHeader"),
+                )
                 .env(format!("GIT_CONFIG_VALUE_{index}"), header);
         }
     }

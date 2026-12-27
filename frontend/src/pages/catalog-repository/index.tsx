@@ -9,6 +9,10 @@ import {
   NamespaceLink as Link,
   Button,
   Input,
+  Badge,
+  SearchInput,
+  Select,
+  ResourceListDescription,
   Label,
   SectionNavigation,
   SectionNavigationItem,
@@ -22,21 +26,31 @@ import {
   ResourceList,
   ResourceListRow,
 } from "@pdlc/ui/ui";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useParams, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { withNamespaceLocation } from "@pdlc/ui/lib";
+import { withNamespaceLocation, useDebouncedValue } from "@pdlc/ui/lib";
 import { api } from "@/api/client";
 import { RepositoryConfigurations } from "@/widgets/repository-configurations";
-import { RepositoryBrowserPage } from "@/features/repository-browser";
+import { RepositoryBrowser } from "@/features/repository-browser";
 import { RepositorySyncPage } from "@/features/repository-sync";
-import { CreatePullRequestForm } from "@/features/pull-request";
-import { useWorkspace, workspaceDeliveryPath, workspaceKey, workspacePath } from "@/api/workspaces";
-import type { ResourcePage } from "@/api/types";
-import { useOffsetResults } from "@/shared/lib/offset-results";
+import {
+  CreatePullRequestForm,
+  listPullRequests,
+  pullRequestKey,
+  PullRequestActions,
+} from "@/features/pull-request";
+import {
+  useWorkspace,
+  workspaceDeliveryPath,
+  workspaceKey,
+  workspacePath,
+} from "@/api/workspaces";
+import type { PullRequestStatus } from "@/api/types";
+import { parseOffset, useOffsetResults } from "@/shared/lib/offset-results";
 
 import type { components } from "@/api/schema";
 import { useNamespaceRef } from "@/widgets/namespace-context";
@@ -57,12 +71,55 @@ export function CatalogRepositoryPage() {
   const target = params.get("target") ?? "";
   const [showPullForm, setShowPullForm] = useState(Boolean(proposal && target));
   const [pullPending, setPullPending] = useState(false);
-  const tab = params.get("tab") ?? "git";
+  const tab = params.get("tab") ?? (proposal && target ? "pulls" : "code");
+  const pullSearch = params.get("pull_search")?.slice(0, 200) ?? "";
+  const statusValue = params.get("pull_status") ?? "";
+  const pullStatus = ["open", "closed", "merged"].includes(statusValue)
+    ? statusValue
+    : "all";
+  const [draft, setDraft] = useState({ query: pullSearch, value: pullSearch });
+  const searchDraft = draft.query === pullSearch ? draft.value : pullSearch;
+  const settledSearch = useDebouncedValue(searchDraft, 300);
+  useEffect(
+    () => setDraft({ query: pullSearch, value: pullSearch }),
+    [pullSearch],
+  );
+  useEffect(() => {
+    if (
+      tab !== "pulls" ||
+      settledSearch !== searchDraft ||
+      settledSearch.trim() === pullSearch
+    )
+      return;
+    setParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        if (settledSearch.trim()) next.set("pull_search", settledSearch.trim());
+        else next.delete("pull_search");
+        next.delete("pull_offset");
+        return next;
+      },
+      { replace: true },
+    );
+  }, [tab, settledSearch, searchDraft, pullSearch, setParams]);
   function tabLocation(nextTab: string) {
     const next = new URLSearchParams(params);
-    next.set("tab", nextTab);
+    if (nextTab === "code") next.delete("tab");
+    else next.set("tab", nextTab);
+    if (nextTab !== "commits") next.delete("commit");
+    if (nextTab === "compare" && !next.has("from")) next.set("from", "HEAD");
     if (nextTab !== "sync")
-      for (const key of ["connection_id", "sync_tab", "run_id", "runs_offset", "refs_offset", "search", "provider", "state", "offset"])
+      for (const key of [
+        "connection_id",
+        "sync_tab",
+        "run_id",
+        "runs_offset",
+        "refs_offset",
+        "search",
+        "provider",
+        "state",
+        "offset",
+      ])
         next.delete(key);
     return `/catalog/repositories/${id}?${next}`;
   }
@@ -81,47 +138,75 @@ export function CatalogRepositoryPage() {
   });
   const repo = repository.data;
   const namespace = repo?.namespace ?? ref;
-  const context = readProjectView(params.toString(), namespace ? workspaceKey(namespace) : undefined);
+  const context = readProjectView(
+    params.toString(),
+    namespace ? workspaceKey(namespace) : undefined,
+  );
   const projectId = context.ok ? context.project : null;
   const project = useWorkspace(context.ok ? namespace : null, projectId);
-  const rawPullOffset = Number(params.get("pull_offset"));
-  const pullOffset = Number.isSafeInteger(rawPullOffset) && rawPullOffset >= 0 && rawPullOffset <= 0xffffffff
-    ? rawPullOffset
-    : 0;
-  const changePullOffset = useCallback((offset: number, replace = false) => {
-    setParams((current) => {
-      const next = new URLSearchParams(current);
-      if (offset) next.set("pull_offset", String(offset));
-      else next.delete("pull_offset");
-      return next;
-    }, { replace });
-  }, [setParams]);
-  const { ref: pullListRef, minHeight: pullListHeight, ...pulls } = useOffsetResults({
-    key: ["catalog-pulls", ref?.registry_instance_id, ref?.namespace_id, id],
-    anchor: pullOffset,
-    enabled: repo?.kind === "hosted" && repo.ready && tab === "git",
-    rowHeight: 44,
-    load: (limit, offset, signal) => {
-      const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
-      return api<ResourcePage<components["schemas"]["PullRequest"]>>(
-        `/catalog/repositories/${encodeURIComponent(id!)}/pulls?${query}`, { signal },
+  const pullOffset = parseOffset(params.get("pull_offset"));
+  const changePullOffset = useCallback(
+    (offset: number, replace = false) => {
+      setParams(
+        (current) => {
+          const next = new URLSearchParams(current);
+          if (offset) next.set("pull_offset", String(offset));
+          else next.delete("pull_offset");
+          return next;
+        },
+        { replace },
       );
     },
+    [setParams],
+  );
+  const {
+    ref: pullListRef,
+    minHeight: pullListHeight,
+    ...pulls
+  } = useOffsetResults({
+    key: [
+      ...pullRequestKey(id),
+      ref?.registry_instance_id,
+      ref?.namespace_id,
+      pullStatus,
+      pullSearch,
+    ],
+    anchor: pullOffset,
+    enabled: repo?.kind === "hosted" && repo.ready && tab === "pulls",
+    rowHeight: 76,
+    load: (limit, offset, signal) =>
+      listPullRequests(
+        id!,
+        {
+          limit,
+          offset,
+          status:
+            pullStatus === "all"
+              ? undefined
+              : (pullStatus as PullRequestStatus),
+          search: pullSearch,
+        },
+        signal,
+      ),
     onOffsetChange: changePullOffset,
   });
   function closePullForm(created = false) {
     setShowPullForm(false);
     setPullPending(false);
-    setParams((current) => {
-      const next = new URLSearchParams(current);
-      next.delete("proposal");
-      next.delete("target");
-      if (created) next.delete("pull_offset");
-      return next;
-    }, { replace: true });
-    if (created) void cache.invalidateQueries({
-      queryKey: ["catalog-pulls", ref?.registry_instance_id, ref?.namespace_id, id],
-    });
+    setParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.delete("proposal");
+        next.delete("target");
+        if (created) next.delete("pull_offset");
+        return next;
+      },
+      { replace: true },
+    );
+    if (created)
+      void cache.invalidateQueries({
+        queryKey: pullRequestKey(id),
+      });
   }
   if (repository.isPending)
     return <LoadingState message="Загружаем репозиторий…" />;
@@ -136,7 +221,10 @@ export function CatalogRepositoryPage() {
     return <ErrorState message="Репозиторий принадлежит другому проекту." />;
   const clone = repo.clone_url ?? repo.external_url;
   const repositoryHref = (path: string) =>
-    withNamespaceLocation(projectViewPath(path, params.toString(), projectId), repo.namespace ?? null);
+    withNamespaceLocation(
+      projectViewPath(path, params.toString(), projectId),
+      repo.namespace ?? null,
+    );
   const canSync = canAdmin && repo.kind === "hosted";
   return (
     <div className="space-y-5">
@@ -159,16 +247,35 @@ export function CatalogRepositoryPage() {
       )}
       <PageHeader
         title={repo.public_name}
-        actions={repo.namespace && (
-          <Button asChild size="sm" variant="outline">
-            <Link to={repositoryHref(workspaceDeliveryPath(repo.namespace, "pipelines", { repository_id: repo.id }))}>CI/CD</Link>
-          </Button>
-        )}
+        actions={
+          repo.namespace && (
+            <Button asChild size="sm" variant="outline">
+              <Link
+                to={repositoryHref(
+                  workspaceDeliveryPath(repo.namespace, "pipelines", {
+                    repository_id: repo.id,
+                  }),
+                )}
+              >
+                CI/CD
+              </Link>
+            </Button>
+          )
+        }
       />
       <SectionNavigation aria-label="Разделы репозитория">
         {[
-          ["git", "Git / PR"],
-          ...(repo.kind === "hosted" ? [["files", "Файлы и история"]] : []),
+          ["code", "Код"],
+          ...(repo.kind === "hosted"
+            ? [
+                ["commits", "Коммиты"],
+                ["branches", "Ветки"],
+                ["pulls", "Pull requests"],
+                ["compare", "Сравнение"],
+                ["tags", "Теги"],
+                ["releases", "Релизы"],
+              ]
+            : []),
           ...(canAdmin ? [["configurations", "CI-конфигурации"]] : []),
           ...(canSync ? [["sync", "Синхронизации"]] : []),
         ].map(([key, label]) => (
@@ -184,27 +291,23 @@ export function CatalogRepositoryPage() {
           </SectionNavigationItem>
         ))}
       </SectionNavigation>
-      {!["git", "files", "sync", "configurations"].includes(
-        tab,
-      ) && <ErrorState message="Раздел репозитория не найден." />}
-      {tab === "files" && repo.kind === "external" && (
-        <Notice role="status" tone="neutral" appearance="inline">
-          Файлы внешнего репозитория доступны у Git-провайдера.
-        </Notice>
-      )}
-      {tab === "files" &&
-        repo.kind === "hosted" &&
-        repo.storage_name &&
-        (repo.availability ? (
-          <ErrorState message="Git-хранилище недоступно." />
+      {![
+        "code",
+        ...(repo.kind === "hosted"
+          ? ["commits", "branches", "pulls", "compare", "tags", "releases"]
+          : []),
+        "sync",
+        "configurations",
+      ].includes(tab) && <ErrorState message="Раздел репозитория не найден." />}
+      {tab === "sync" &&
+        (canSync ? (
+          <RepositorySyncPage
+            namespace={repo.namespace ?? null}
+            projectView={context.project ? context.view : undefined}
+          />
         ) : (
-          <RepositoryBrowserPage repositoryName={repo.public_name} embedded />
+          <ErrorState message="Синхронизации репозитория недоступны." />
         ))}
-      {tab === "sync" && (
-        canSync ? (
-          <RepositorySyncPage namespace={repo.namespace ?? null} projectView={context.project ? context.view : undefined} />
-        ) : <ErrorState message="Синхронизации репозитория недоступны." />
-      )}
       {tab === "configurations" && (
         <RepositoryConfigurations
           key={id}
@@ -217,125 +320,244 @@ export function CatalogRepositoryPage() {
           }
         />
       )}
-      <div hidden={tab !== "git"} className="space-y-5">
-        {repo.availability && (
-          <Notice role="alert" tone="warning" appearance="inline">
-            Git-хранилище недоступно. История каталога сохранена; для push и
-            merge требуется восстановить исходные данные.
-          </Notice>
-        )}
-        <div className="space-y-2">
-          <Label htmlFor="repository-clone-url">
-            {repo.kind === "hosted" ? "Clone URL" : "URL внешнего Git"}
-          </Label>
-          <div className="flex min-w-0 gap-2">
-            <Input
-              id="repository-clone-url"
-              readOnly
-              value={clone ?? ""}
-              className="font-mono"
+      {tab === "code" && (
+        <div className="space-y-3">
+          {repo.availability && (
+            <Notice role="alert" tone="warning" appearance="inline">
+              Git-хранилище недоступно. История каталога сохранена; для push и
+              merge требуется восстановить исходные данные.
+            </Notice>
+          )}
+          <div className="space-y-2">
+            <Label htmlFor="repository-clone-url">
+              {repo.kind === "hosted" ? "Clone URL" : "URL внешнего Git"}
+            </Label>
+            <div className="flex min-w-0 gap-2">
+              <Input
+                id="repository-clone-url"
+                readOnly
+                value={clone ?? ""}
+                className="font-mono"
+              />
+              <CopyButton
+                variant="outline"
+                value={clone ?? ""}
+                copiedLabel="Скопировано"
+                onCopied={() => setError(undefined)}
+                onCopyError={() =>
+                  setError(
+                    "Не удалось скопировать. Выделите URL и скопируйте вручную.",
+                  )
+                }
+              >
+                Копировать
+              </CopyButton>
+            </div>
+          </div>
+          {repo.kind === "external" && (
+            <p className="text-sm text-text-muted">
+              Используется внешний Git и существующий CI. Список PR остаётся у
+              провайдера.
+            </p>
+          )}
+          {error && (
+            <Notice role="alert" tone="danger" appearance="inline">
+              {error}
+            </Notice>
+          )}
+        </div>
+      )}
+      {repo.kind === "hosted" &&
+        ["code", "commits", "branches", "compare", "tags", "releases"].includes(
+          tab,
+        ) &&
+        (repo.availability || !repo.storage_name ? (
+          <ErrorState message="Git-хранилище недоступно." />
+        ) : (
+          <RepositoryBrowser repositoryName={repo.public_name} />
+        ))}
+      {tab === "pulls" && repo.kind === "hosted" && (
+        <section className="space-y-3">
+          <SectionHeader
+            title={<>Pull requests</>}
+            actions={
+              <>
+                {repo.state === "active" && !repo.availability && (
+                  <Button type="button" onClick={() => setShowPullForm(true)}>
+                    {t("pulls.create")}
+                  </Button>
+                )}
+              </>
+            }
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <SearchInput
+              className="min-w-0 flex-1"
+              aria-label={t("pulls.search")}
+              placeholder={t("pulls.search")}
+              maxLength={200}
+              value={searchDraft}
+              onChange={(event) =>
+                setDraft({ query: pullSearch, value: event.target.value })
+              }
             />
-            <CopyButton
-              variant="outline"
-              value={clone ?? ""}
-              copiedLabel="Скопировано"
-              onCopied={() => setError(undefined)}
-              onCopyError={() =>
-                setError(
-                  "Не удалось скопировать. Выделите URL и скопируйте вручную.",
-                )
+            <Label htmlFor="catalog-pull-status" className="sr-only">
+              {t("pulls.statusFilter")}
+            </Label>
+            <Select
+              id="catalog-pull-status"
+              value={pullStatus}
+              options={["all", "open", "closed", "merged"].map((value) => ({
+                value,
+                label: t(
+                  value === "all"
+                    ? "pulls.allStatuses"
+                    : `pulls.status_${value}`,
+                ),
+              }))}
+              onValueChange={(value) =>
+                setParams((current) => {
+                  const next = new URLSearchParams(current);
+                  if (value === "all") next.delete("pull_status");
+                  else next.set("pull_status", value);
+                  next.delete("pull_offset");
+                  return next;
+                })
+              }
+            />
+          </div>
+          <div
+            ref={pullListRef}
+            className="flex flex-col gap-3"
+            style={{ height: pullListHeight }}
+          >
+            <div
+              data-page-viewport
+              className={
+                pulls.navigation.mobile
+                  ? undefined
+                  : "min-h-0 flex-1 overflow-auto"
               }
             >
-              Копировать
-            </CopyButton>
-          </div>
-        </div>
-        {repo.kind === "external" && (
-          <p className="text-sm text-text-muted">
-            Используется внешний Git и существующий CI. Список PR остаётся у
-            провайдера.
-          </p>
-        )}
-        {error && (
-          <Notice role="alert" tone="danger" appearance="inline">
-            {error}
-          </Notice>
-        )}
-        {repo.kind === "hosted" && (
-          <section className="space-y-3">
-            <SectionHeader
-              title={<>Pull requests</>}
-              actions={
-                <>
-                  {repo.state === "active" && !repo.availability && (
-                    <Button type="button" onClick={() => setShowPullForm(true)}>
-                      Создать PR
-                    </Button>
+              {pulls.pending ? (
+                <LoadingState message="Загружаем PR…" />
+              ) : pulls.error ? (
+                <Notice role="alert" tone="danger" appearance="inline">
+                  PR недоступны.
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={pulls.retry}
+                  >
+                    {t("common.retry")}
+                  </Button>
+                </Notice>
+              ) : pulls.items.length === 0 ? (
+                <EmptyState
+                  message={t(
+                    pullSearch || pullStatus !== "all"
+                      ? "pulls.noMatches"
+                      : "pulls.empty",
                   )}
-                </>
-              }
-            />
-            <div ref={pullListRef} className="flex flex-col gap-3" style={{ height: pullListHeight }}>
-              <div data-page-viewport className={pulls.navigation.mobile ? undefined : "min-h-0 flex-1 overflow-auto"}>
-                {pulls.pending ? (
-                  <LoadingState message="Загружаем PR…" />
-                ) : pulls.error ? (
-                  <Notice role="alert" tone="danger" appearance="inline">
-                    PR недоступны.
-                    <Button type="button" variant="outline" size="sm" onClick={pulls.retry}>{t("common.retry")}</Button>
-                  </Notice>
-                ) : pulls.items.length === 0 ? (
-                  <EmptyState message="PR пока нет." />
-                ) : (
-                  <ResourceList asChild>
-                    <ul data-page-rows>
-                      {pulls.items.map((pr) => (
-                        <ResourceListRow asChild key={pr.id}>
-                          <li>
-                            <TextLink asChild>
-                              <Link
-                                className="block"
-                                to={withNamespaceLocation(
-                                  `/catalog/repositories/${id}/pulls/${pr.number}${intent}`, ref,
-                                )}
-                              >
-                                #{pr.number} {pr.title} ·{" "}
-                                {{ open: "Открыт", closed: "Закрыт", merged: "Слит" }[pr.status] ?? pr.status}
-                              </Link>
-                            </TextLink>
-                          </li>
-                        </ResourceListRow>
-                      ))}
-                    </ul>
-                  </ResourceList>
-                )}
-              </div>
-              {pulls.first && pulls.items.length > 0 && (
-                <AdaptivePageNavigation
-                  className="shrink-0"
-                  label={t("pulls.pages")}
-                  {...pulls.navigation}
                 />
+              ) : (
+                <ResourceList asChild>
+                  <ul data-page-rows>
+                    {pulls.items.map((pr) => (
+                      <ResourceListRow asChild key={pr.id}>
+                        <li>
+                          <TextLink asChild>
+                            <Link
+                              className="block"
+                              to={repositoryHref(
+                                `/catalog/repositories/${id}/pulls/${pr.number}${intent}`,
+                              )}
+                            >
+                              #{pr.number} {pr.title}
+                            </Link>
+                          </TextLink>
+                          <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
+                            <Badge
+                              tone={
+                                pr.status === "merged"
+                                  ? "success"
+                                  : pr.status === "closed"
+                                    ? "neutral"
+                                    : "info"
+                              }
+                            >
+                              {t(`pulls.status_${pr.status}`)}
+                            </Badge>
+                            <ResourceListDescription>
+                              <code className="break-all">
+                                {pr.source_branch} → {pr.target_branch}
+                              </code>
+                            </ResourceListDescription>
+                            <ResourceListDescription>
+                              {pr.created_by} ·{" "}
+                              {new Date(pr.created_at).toLocaleDateString(
+                                "ru-RU",
+                              )}
+                            </ResourceListDescription>
+                          </div>
+                          {repo.state === "active" && !repo.availability && (
+                            <PullRequestActions
+                              repositoryId={id!}
+                              pullRequest={pr}
+                              compact
+                            />
+                          )}
+                        </li>
+                      </ResourceListRow>
+                    ))}
+                  </ul>
+                </ResourceList>
               )}
             </div>
-          </section>
+            {pulls.first && pulls.items.length > 0 && (
+              <AdaptivePageNavigation
+                className="shrink-0"
+                label={t("pulls.pages")}
+                {...pulls.navigation}
+                summary={t("pulls.shown", {
+                  count: pulls.items.length,
+                  total: pulls.total,
+                })}
+                nextLabel={t("pulls.next")}
+                previousLabel={t("pulls.previous")}
+              />
+            )}
+          </div>
+        </section>
+      )}
+      {repo.state === "active" &&
+        !repo.availability &&
+        repo.kind === "hosted" && (
+          <Dialog
+            open={showPullForm}
+            onOpenChange={(open) => {
+              if (pullPending) return;
+              if (open) setShowPullForm(true);
+              else closePullForm();
+            }}
+          >
+            <DialogContent aria-describedby={undefined}>
+              <DialogTitle>Создать PR</DialogTitle>
+              {showPullForm && (
+                <CreatePullRequestForm
+                  repo={repo.public_name}
+                  repositoryId={id!}
+                  initialSource={proposal}
+                  initialTarget={target}
+                  onClose={() => closePullForm()}
+                  onCreated={() => closePullForm(true)}
+                  onPendingChange={setPullPending}
+                />
+              )}
+            </DialogContent>
+          </Dialog>
         )}
-        {repo.state === "active" &&
-          !repo.availability &&
-          repo.kind === "hosted" && (
-            <Dialog
-              open={showPullForm}
-              onOpenChange={(open) => { if (!pullPending) open ? setShowPullForm(true) : closePullForm(); }}
-            >
-              <DialogContent aria-describedby={undefined}>
-                <DialogTitle>Создать PR</DialogTitle>
-                {showPullForm && <CreatePullRequestForm repo={repo.public_name}
-                  initialSource={proposal} initialTarget={target || "main"}
-                  onClose={() => closePullForm()} onCreated={() => closePullForm(true)} onPendingChange={setPullPending} />}
-              </DialogContent>
-            </Dialog>
-          )}
-      </div>
     </div>
   );
 }

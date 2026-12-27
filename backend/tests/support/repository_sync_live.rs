@@ -1539,7 +1539,7 @@ async fn gitlab_git_only_scopes_and_revoked_credentials() {
     );
     let mut credentials = Vec::new();
     for (scope, level) in [("read_repository", 20), ("write_repository", 30)] {
-        let response=client.post(&endpoint).header("PRIVATE-TOKEN",&owner).json(&serde_json::json!({"name":format!("forge-qa-{}-{scope}",f.prefix.replace('/',"-")),"scopes":[scope],"access_level":level,"expires_at":(Utc::now()+Duration::days(1)).format("%Y-%m-%d").to_string()})).send().await.unwrap();
+        let response=client.post(&endpoint).header("PRIVATE-TOKEN",&owner).json(&serde_json::json!({"name":format!("forge-qa-{}-{scope}",f.prefix.replace('/',"-")),"scopes":[scope],"access_level":level,"expires_at":(time::OffsetDateTime::now_utc()+Duration::days(1)).date().to_string()})).send().await.unwrap();
         assert!(
             response.status().is_success(),
             "create minimal QA token status={}",

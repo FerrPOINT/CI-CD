@@ -13,8 +13,8 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Duration, Utc};
 use sqlx::PgPool;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 /// Delivery lease (seconds): a claimed row is invisible to other workers
@@ -75,11 +75,16 @@ pub(crate) async fn enqueue_merge_ci(
         Some(&key),
         Some(reference),
     )
-    .await.map_err(ApiError::internal)?
+    .await
+    .map_err(ApiError::internal)?
     else {
         return Ok(());
     };
-    let matches: bool = cicd_infra::projects::belongs_to_repository(&mut *connection, configuration_id, repository_id)
+    let matches: bool = cicd_infra::projects::belongs_to_repository(
+        &mut *connection,
+        configuration_id,
+        repository_id,
+    )
     .await
     .map_err(ApiError::internal)?;
     if !matches {
@@ -145,9 +150,10 @@ async fn deliver_merge_ci(
     {
         return Err("invalid merge CI version or commit".to_string());
     }
-    let matches: bool = cicd_infra::projects::belongs_to_repository(pool, configuration_id, trigger.repository_id)
-    .await
-    .map_err(|error| error.to_string())?;
+    let matches: bool =
+        cicd_infra::projects::belongs_to_repository(pool, configuration_id, trigger.repository_id)
+            .await
+            .map_err(|error| error.to_string())?;
     if !matches {
         return Err("merge CI configuration repository mismatch".to_string());
     }
@@ -654,7 +660,7 @@ pub(crate) fn in_quiet_window(now_min: i64, start_min: i64, end_min: i64) -> boo
     }
 }
 
-fn next_delay(attempts: i32) -> chrono::Duration {
+fn next_delay(attempts: i32) -> time::Duration {
     // 15s, 30s, 1m, 2m, 4m, 8m, 16m, 32m, 1h cap.
     let secs = 15i64.saturating_mul(1 << attempts.min(8) as u32).min(3600);
     Duration::seconds(secs)
@@ -759,7 +765,7 @@ pub async fn deliver_due_with_git_root(
     for (id, project_id, channel, url, payload, attempts) in claimed {
         // The lease-claim already bumped attempts: this IS attempt_number.
         let attempt_number = attempts;
-        let started_at = Utc::now();
+        let started_at = OffsetDateTime::now_utc();
         let timer = std::time::Instant::now();
         if channel == CHANNEL_PIPELINE_TRIGGER {
             match deliver_merge_ci(pool, project_id, payload, git_root).await {
@@ -868,7 +874,7 @@ pub async fn deliver_due_with_git_root(
                     )
                     .bind(id)
                                         .bind(&last_error)
-                    .bind(Utc::now() + next_delay(attempts))
+                    .bind(OffsetDateTime::now_utc() + next_delay(attempts))
                     .execute(pool)
                     .await;
                     record_delivery_attempt(
@@ -1045,7 +1051,7 @@ async fn record_failed_delivery_attempt(
     pool: &PgPool,
     id: Uuid,
     attempt_number: i32,
-    started_at: DateTime<Utc>,
+    started_at: OffsetDateTime,
     timer: std::time::Instant,
     http_status: Option<i32>,
     error_message: String,
@@ -1081,7 +1087,7 @@ async fn record_failed_delivery_attempt(
         )
         .bind(id)
         .bind(&error_message)
-        .bind(Utc::now() + next_delay(attempt_number - 1))
+        .bind(OffsetDateTime::now_utc() + next_delay(attempt_number - 1))
         .execute(pool)
         .await;
         record_delivery_attempt(
@@ -1103,7 +1109,7 @@ async fn record_failed_delivery_attempt(
 struct DeliveryAttemptRecord {
     message_id: Uuid,
     attempt_number: i32,
-    started_at: DateTime<Utc>,
+    started_at: OffsetDateTime,
     outcome: &'static str,
     http_status: Option<i32>,
     error_message: Option<String>,
@@ -1113,8 +1119,8 @@ struct DeliveryAttemptRecord {
 /// Stage 5 item 3: retention sweep for terminal outbox rows. Deletes
 /// delivered messages older than the window; attempt history cascades via
 /// FK. Undelivered / retrying / dead-letter rows are never touched.
-pub async fn retention_sweep(pool: &PgPool, window: chrono::Duration) -> u64 {
-    let cutoff = chrono::Utc::now() - window;
+pub async fn retention_sweep(pool: &PgPool, window: time::Duration) -> u64 {
+    let cutoff = time::OffsetDateTime::now_utc() - window;
     let result = sqlx::query(
         "DELETE FROM outbox_messages WHERE delivered_at IS NOT NULL AND delivered_at < $1",
     )
@@ -1145,7 +1151,7 @@ fn egress_config_from_env() -> crate::config::EgressConfig {
 }
 
 async fn record_delivery_attempt(pool: &PgPool, attempt: DeliveryAttemptRecord) {
-    let finished_at = Utc::now();
+    let finished_at = OffsetDateTime::now_utc();
     let _ = sqlx::query(
         "INSERT INTO outbox_delivery_attempts \
             (message_id, attempt_number, started_at, finished_at, outcome, http_status, error_message, duration_ms) \
@@ -1200,8 +1206,8 @@ pub async fn requeue_failed_delivery(
             String,
             String,
             serde_json::Value,
-            Option<DateTime<Utc>>,
-            Option<DateTime<Utc>>,
+            Option<OffsetDateTime>,
+            Option<OffsetDateTime>,
         ),
     >(
         "SELECT event_id, project_id, subscription_id, channel, destination, payload, delivered_at, failed_at \
@@ -1263,7 +1269,7 @@ pub async fn fire_due_schedules(pool: &PgPool) -> usize {
 }
 
 pub async fn fire_due_schedules_with_git_root(pool: &PgPool, git_root: &Path) -> usize {
-    let due = sqlx::query_as::<_, (Uuid, String, Option<DateTime<Utc>>)>(
+    let due = sqlx::query_as::<_, (Uuid, String, Option<OffsetDateTime>)>(
         "SELECT id, cron, next_fire_at FROM schedules \
          WHERE enabled AND last_fire_error IS NULL AND (next_fire_at IS NULL OR next_fire_at <= now()) \
          ORDER BY next_fire_at ASC NULLS FIRST, created_at ASC \
@@ -1283,7 +1289,7 @@ async fn materialize_schedule_fire(
     pool: &PgPool,
     schedule_id: Uuid,
     cron: &str,
-    next_fire_at: Option<DateTime<Utc>>,
+    next_fire_at: Option<OffsetDateTime>,
 ) {
     let parsed = match crate::schedule::parse_cron(cron) {
         Ok(parsed) => parsed,
@@ -1293,7 +1299,9 @@ async fn materialize_schedule_fire(
         }
     };
     let Some(scheduled_for) = next_fire_at else {
-        let Some(next_fire_at) = crate::schedule::next_fire_after(&parsed, Utc::now()) else {
+        let Some(next_fire_at) =
+            crate::schedule::next_fire_after(&parsed, OffsetDateTime::now_utc())
+        else {
             mark_schedule_error(
                 pool,
                 schedule_id,
@@ -1344,7 +1352,7 @@ async fn materialize_schedule_fire(
 }
 
 async fn process_pending_schedule_fires(pool: &PgPool, git_root: &Path) -> usize {
-    let fires = sqlx::query_as::<_, (Uuid, Uuid, Uuid, DateTime<Utc>, String, Option<Uuid>)>(
+    let fires = sqlx::query_as::<_, (Uuid, Uuid, Uuid, OffsetDateTime, String, Option<Uuid>)>(
         "SELECT f.id, f.schedule_id, f.project_id, f.scheduled_for, s.git_ref, f.owner_subject \
          FROM schedule_fires f \
          JOIN schedules s ON s.id = f.schedule_id \
@@ -1358,6 +1366,8 @@ async fn process_pending_schedule_fires(pool: &PgPool, git_root: &Path) -> usize
 
     let mut fired = 0;
     for (fire_id, schedule_id, project_id, scheduled_for, git_ref, owner) in fires {
+        let scheduled_timestamp = schedule_timestamp(scheduled_for);
+        let idempotency_key = format!("schedule:{schedule_id}:{scheduled_timestamp}");
         let pipeline = crate::pipeline_authority::with_saved(
             owner,
             true,
@@ -1367,10 +1377,10 @@ async fn process_pending_schedule_fires(pool: &PgPool, git_root: &Path) -> usize
                 git_ref,
                 serde_json::json!({
                     "schedule_id": schedule_id,
-                    "scheduled_for": scheduled_for.to_rfc3339(),
+                    "scheduled_for": scheduled_timestamp,
                 }),
                 crate::execution::pipeline_trigger::PIPELINE_TRIGGER_SOURCE_SCHEDULE,
-                Some(&schedule_idempotency_key(schedule_id, scheduled_for)),
+                Some(&idempotency_key),
                 git_root,
             ),
         )
@@ -1434,8 +1444,25 @@ async fn mark_schedule_error(pool: &PgPool, schedule_id: Uuid, error: String) {
             .await;
 }
 
-fn schedule_idempotency_key(schedule_id: Uuid, scheduled_for: DateTime<Utc>) -> String {
-    format!("schedule:{schedule_id}:{}", scheduled_for.to_rfc3339())
+// This timestamp is part of the persisted schedule trigger key. Preserve its
+// UTC offset and second/millisecond/microsecond/nanosecond precision exactly.
+fn schedule_timestamp(scheduled_for: OffsetDateTime) -> String {
+    let utc = scheduled_for.to_offset(time::UtcOffset::UTC);
+    let seconds = utc
+        .format(time::macros::format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second]"
+        ))
+        .expect("UTC date and time can be formatted");
+    let nanos = utc.nanosecond();
+    if nanos == 0 {
+        format!("{seconds}+00:00")
+    } else if nanos.is_multiple_of(1_000_000) {
+        format!("{seconds}.{:03}+00:00", nanos / 1_000_000)
+    } else if nanos.is_multiple_of(1_000) {
+        format!("{seconds}.{:06}+00:00", nanos / 1_000)
+    } else {
+        format!("{seconds}.{nanos:09}+00:00")
+    }
 }
 
 /// Background supervisor loop: delivery + scheduler every 5 seconds.
@@ -1464,7 +1491,7 @@ pub async fn supervisor_loop_with_git_root(pool: PgPool, git_root: PathBuf) {
             // Stage 5 item 3: retention runs hourly (720 passes at 5s cadence).
             passes += 1;
             if passes >= 720 {
-                let swept = retention_sweep(&pool, chrono::Duration::days(30)).await;
+                let swept = retention_sweep(&pool, time::Duration::days(30)).await;
                 if swept > 0 {
                     tracing::info!(swept, "outbox retention sweep");
                 }
@@ -1539,10 +1566,32 @@ mod tests {
     }
 
     #[test]
+    fn schedule_timestamp_preserves_persisted_trigger_key_format() {
+        let base = time::macros::datetime!(2026-12-22 12:00:00 UTC);
+        assert_eq!(schedule_timestamp(base), "2026-12-22T12:00:00+00:00");
+        assert_eq!(
+            schedule_timestamp(base + Duration::milliseconds(120)),
+            "2026-12-22T12:00:00.120+00:00"
+        );
+        assert_eq!(
+            schedule_timestamp(base + Duration::microseconds(123400)),
+            "2026-12-22T12:00:00.123400+00:00"
+        );
+        assert_eq!(
+            schedule_timestamp(base + Duration::nanoseconds(123400001)),
+            "2026-12-22T12:00:00.123400001+00:00"
+        );
+        assert_eq!(
+            schedule_timestamp(time::macros::datetime!(2026-12-22 15:00:00 +03:00)),
+            "2026-12-22T12:00:00+00:00"
+        );
+    }
+
+    #[test]
     fn backoff_is_bounded() {
-        assert_eq!(next_delay(0).num_seconds(), 15);
-        assert_eq!(next_delay(7).num_seconds(), 1920); // 15s * 2^7
-        assert_eq!(next_delay(20).num_seconds(), 3600); // capped at 1h
+        assert_eq!(next_delay(0).whole_seconds(), 15);
+        assert_eq!(next_delay(7).whole_seconds(), 1920); // 15s * 2^7
+        assert_eq!(next_delay(20).whole_seconds(), 3600); // capped at 1h
     }
 
     #[test]

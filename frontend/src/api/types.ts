@@ -88,16 +88,6 @@ export type PullRequest = Omit<components['schemas']['PullRequest'], 'status'> &
   merge_commit_sha: string | null
 }
 
-export interface CreatePullRequestInput {
-  primary_task: { tracker_instance_id: string; task_id: string }
-  repository_name: string
-  title: string
-  description?: string
-  source_branch: string
-  target_branch: string
-  author?: string
-}
-
 // --- Platform: runners / secrets / artifacts / environments / schedules / webhooks / reports / audit / users / tokens ---
 
 export interface ResourcePage<T> {

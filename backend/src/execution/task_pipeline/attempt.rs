@@ -9,7 +9,6 @@ use crate::{
     runner_workspace::{OwnedWorkspace, preparation},
     store::sdlc_workspace as ledger,
 };
-use chrono::Utc;
 use cicd_app::workspace_receipt::{matches_original_request, request_hash};
 use cicd_domain::sdlc_workspace::{
     WorkspaceOperationBlocker, WorkspaceOperationReceipt, WorkspaceOperationRequest,
@@ -17,6 +16,7 @@ use cicd_domain::sdlc_workspace::{
 };
 use sqlx::PgPool;
 use std::{path::Path, time::Instant};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// Read the persistent submission claim before choosing an execution path.
@@ -199,7 +199,7 @@ pub(crate) async fn prepare(
             request_hash: request_hash(&request)
                 .map_err(|_| TaskPipelineError::Conflict("Task intent невалиден"))?,
             request,
-            recorded_at: Utc::now(),
+            recorded_at: OffsetDateTime::now_utc(),
             status: WorkspaceOperationStatus::Blocked,
             blockers: vec![
                 WorkspaceOperationBlocker::TrackerAdmissionUnavailable,

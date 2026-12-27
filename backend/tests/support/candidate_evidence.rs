@@ -144,6 +144,7 @@ async fn sdlc_candidate_actual_runner_pipeline_artifacts_and_blocked_delivery() 
     sqlx::query("INSERT INTO runners(id,name,tags,status,last_seen_at,credential_hash,credential_expires_at,capabilities) VALUES($1,$2,$3,'online',now(),$4,now()+interval '1 hour','{}')")
         .bind(runner_id).bind(format!("actual-{runner_id}")).bind(vec![tag.clone()])
         .bind(cicd_app::auth::hash_token(&credential)).execute(&f.pool).await.unwrap();
+    crate::runner_dispatch_grant::grant(&f.pool, runner_id, f.project, true, &[], &[]).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let app = f.app.clone();

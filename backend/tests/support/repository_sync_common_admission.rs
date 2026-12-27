@@ -92,8 +92,13 @@ pub(super) async fn verify(
         };
         let slug = format!("sync-group-{group}");
         space_fixture::attach(
-            space_fixture::state(pool), space.space_id, group, &slug, "Sync admission fixture",
-        ).await;
+            space_fixture::state(pool),
+            space.space_id,
+            group,
+            &slug,
+            "Sync admission fixture",
+        )
+        .await;
         sqlx::query("UPDATE repository_catalog SET group_id=$1 WHERE id=$2")
             .bind(group)
             .bind(id)

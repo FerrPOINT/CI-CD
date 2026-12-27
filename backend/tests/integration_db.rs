@@ -6,17 +6,17 @@
 //! Every test gets its own PostgreSQL schema: `test_pool()` creates a
 //! UUID-named schema, runs the full migration chain inside it and pins the
 //! pool `search_path` to it, so tests are fully isolated and can run in
-//! parallel. Schemas are dropped on pool close.
+//! parallel. The disposable test database is removed after the suite.
 
 #![cfg(feature = "integration")]
 
 #[path = "support/pull_fixture.rs"]
 mod pull_fixture;
 
-#[path = "support/pipeline_reports.rs"]
-mod pipeline_reports;
 #[path = "support/pipeline_recipe_fixture.rs"]
 mod pipeline_recipe_fixture;
+#[path = "support/pipeline_reports.rs"]
+mod pipeline_reports;
 
 #[path = "support/runner_dispatch_grant.rs"]
 mod runner_dispatch_grant;
@@ -26,12 +26,12 @@ use axum::{
     http::{HeaderMap, Request, StatusCode},
 };
 use base64::Engine;
-use chrono::{Duration, Timelike, Utc};
 use pdlc_shared::space_lifecycle::DesiredSpaceState;
 use pipeline_recipe_fixture::{commit_pipeline_recipe, run_git};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgPoolOptions;
 use std::str::FromStr;
+use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
 use uuid::Uuid;
 #[path = "support/fixture_cleanup.rs"]
@@ -56,10 +56,10 @@ mod task_pipeline_migration;
 #[path = "support/current_repository_name.rs"]
 mod current_repository_name;
 
-#[path = "support/repository_browsing.rs"]
-mod repository_browsing;
 #[path = "support/current_space_group_migration.rs"]
 mod current_space_group_migration;
+#[path = "support/repository_browsing.rs"]
+mod repository_browsing;
 
 #[path = "support/space_group_fixture.rs"]
 mod space_group_fixture;
@@ -89,8 +89,8 @@ type CanceledExternalLeaseState = (
     String,
     String,
     Option<String>,
-    Option<chrono::DateTime<chrono::Utc>>,
-    Option<chrono::DateTime<chrono::Utc>>,
+    Option<time::OffsetDateTime>,
+    Option<time::OffsetDateTime>,
 );
 
 type RequeuedExternalLeaseState = (
@@ -98,7 +98,7 @@ type RequeuedExternalLeaseState = (
     String,
     String,
     Option<Uuid>,
-    Option<chrono::DateTime<chrono::Utc>>,
+    Option<time::OffsetDateTime>,
     String,
     Option<String>,
 );
@@ -116,12 +116,13 @@ type NotificationPolicyState = (
 );
 
 async fn test_pool() -> sqlx::PgPool {
+    pull_fixture::configure_fixture_environment();
     test_pool_in_schema(&format!("it_{}", Uuid::new_v4().simple())).await
 }
 
 /// Connects with `search_path` pinned to a fresh per-test schema and runs the
-/// full migration chain inside it. The schema is dropped when the pool closes,
-/// leaving nothing behind for the next test.
+/// full migration chain inside it. Each test is isolated; the test database
+/// owner removes the database after the suite.
 async fn test_pool_in_schema(schema: &str) -> sqlx::PgPool {
     let url = std::env::var("CICD_TEST_DATABASE_URL")
         .expect("CICD_TEST_DATABASE_URL must point at the test-compose PostgreSQL");
@@ -159,16 +160,6 @@ async fn test_pool_in_schema(schema: &str) -> sqlx::PgPool {
         .run(&pool)
         .await
         .expect("run migrations");
-
-    // Register a drop hook so the schema is cleaned up when the test ends.
-    let schema_owned = schema.to_string();
-    let cleanup_url = url.clone();
-    tokio::spawn(async move {
-        // Best-effort: drop the schema when the pool is dropped.  We rely on
-        // the test harness dropping the pool; for tests that leak the pool the
-        // CREATE/DROP at the start of the next run handles it.
-        drop((schema_owned, cleanup_url));
-    });
 
     pool
 }
@@ -364,7 +355,10 @@ async fn manual_runner_inventory_registers_lists_and_deletes_without_heartbeat_a
     assert_eq!(audit[1].0, "runner.registered");
     assert_eq!(audit[0].1, audit[1].1);
     for (_, actor, refs) in audit {
-        assert_eq!(refs, serde_json::json!([{"kind":"local_user_id","alias":actor}]));
+        assert_eq!(
+            refs,
+            serde_json::json!([{"kind":"local_user_id","alias":actor}])
+        );
     }
 }
 
@@ -387,11 +381,17 @@ async fn runner_list_applies_search_and_status_before_limit_and_offset() {
     .unwrap();
     let app = authenticated_app(pool).await;
     for (offset, expected) in [(0, Some("Alpha")), (1, Some("Delta")), (2, None)] {
-        let response = app.clone().oneshot(
-            Request::get(format!("/api/v1/runners?q=LINUX&status=offline&limit=1&offset={offset}"))
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/api/v1/runners?q=LINUX&status=offline&limit=1&offset={offset}"
+                ))
                 .body(Body::empty())
                 .unwrap(),
-        ).await.unwrap();
+            )
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let body = response_json(response).await;
         assert_eq!(body["total"], 2);
@@ -655,7 +655,10 @@ async fn project_crud_roundtrip() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert!(!persisted, "failed creator grant must roll back the project");
+    assert!(
+        !persisted,
+        "failed creator grant must roll back the project"
+    );
 
     sqlx::raw_sql(
         "DROP TRIGGER reject_creator_membership ON project_memberships; \
@@ -670,11 +673,12 @@ async fn project_crud_roundtrip() {
     assert_eq!(project["name"], "it-project-crud");
     assert_eq!(project["default_branch"], "main");
     let project_id = project["id"].as_str().unwrap();
-    let role: String = sqlx::query_scalar("SELECT role FROM project_memberships WHERE project_id = $1")
-        .bind(Uuid::parse_str(project_id).unwrap())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let role: String =
+        sqlx::query_scalar("SELECT role FROM project_memberships WHERE project_id = $1")
+            .bind(Uuid::parse_str(project_id).unwrap())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(role, "maintainer");
 
     let path = format!("/api/v1/projects/{project_id}");
@@ -1446,18 +1450,29 @@ async fn scoped_api_tokens_limit_project_routes_and_soft_revoke() {
         ("GET", releases.as_str(), StatusCode::OK),
         ("GET", tag.as_str(), StatusCode::NOT_FOUND),
         ("POST", releases.as_str(), StatusCode::FORBIDDEN),
+        ("PUT", tag.as_str(), StatusCode::FORBIDDEN),
         ("DELETE", tag.as_str(), StatusCode::FORBIDDEN),
     ] {
         let response = app
             .clone()
-            .oneshot(release_request(method, uri, &pat, Body::from(r#"{"tag_name":"v1","name":"Release"}"#)))
+            .oneshot(release_request(
+                method,
+                uri,
+                &pat,
+                Body::from(r#"{"tag_name":"v1","name":"Release"}"#),
+            ))
             .await
             .unwrap();
         assert_eq!(response.status(), status, "{method} {uri}");
     }
     let response = app
         .clone()
-        .oneshot(release_request("GET", &format!("/api/v1/repos/{repo_b}/releases"), &pat, Body::empty()))
+        .oneshot(release_request(
+            "GET",
+            &format!("/api/v1/repos/{repo_b}/releases"),
+            &pat,
+            Body::empty(),
+        ))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -1466,17 +1481,30 @@ async fn scoped_api_tokens_limit_project_routes_and_soft_revoke() {
         let input = serde_json::json!({"tag_name":tag_name,"name":name});
         let response = app
             .clone()
-            .oneshot(release_request("POST", &releases, &admin_access, Body::from(input.to_string())))
+            .oneshot(release_request(
+                "POST",
+                &releases,
+                &admin_access,
+                Body::from(input.to_string()),
+            ))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
     let mut versions = Vec::new();
-    for (name, prerelease) in [("Initial", true), ("Updated", false)] {
+    for (method, uri, name, prerelease) in [
+        ("POST", &releases, "Initial", true),
+        ("PUT", &tag, "Updated", false),
+    ] {
         let input = serde_json::json!({"tag_name":" v1 ","name":format!(" {name} "),"prerelease":prerelease});
         let response = app
             .clone()
-            .oneshot(release_request("POST", &releases, &admin_access, Body::from(input.to_string())))
+            .oneshot(release_request(
+                method,
+                uri,
+                &admin_access,
+                Body::from(input.to_string()),
+            ))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
@@ -1489,13 +1517,33 @@ async fn scoped_api_tokens_limit_project_routes_and_soft_revoke() {
     }
     assert_eq!(versions[0]["id"], versions[1]["id"]);
     assert_eq!(versions[0]["created_at"], versions[1]["created_at"]);
-    let response = app.clone().oneshot(release_request("GET", &releases, &pat, Body::empty())).await.unwrap();
+    let response = app
+        .clone()
+        .oneshot(release_request("GET", &releases, &pat, Body::empty()))
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response_json(response).await, serde_json::json!([versions[1]]));
-    let response = app.clone().oneshot(release_request("DELETE", &tag, &admin_access, Body::empty())).await.unwrap();
+    assert_eq!(
+        response_json(response).await,
+        serde_json::json!({"items": [versions[1]], "total": 1})
+    );
+    let response = app
+        .clone()
+        .oneshot(release_request(
+            "DELETE",
+            &tag,
+            &admin_access,
+            Body::empty(),
+        ))
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response_json(response).await["deleted"], versions[1]["id"]);
-    let response = app.clone().oneshot(release_request("GET", &tag, &pat, Body::empty())).await.unwrap();
+    let response = app
+        .clone()
+        .oneshot(release_request("GET", &tag, &pat, Body::empty()))
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
     let response = app
@@ -1595,17 +1643,32 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
     let repository_id = Uuid::new_v4();
     let primary_repo = format!("runner-{namespace}");
     let other_repo = format!("other-{namespace}");
-    for (id, name) in [(repository_id, &primary_repo), (Uuid::new_v4(), &other_repo)] {
-        assert!(tokio::process::Command::new("git")
-            .args(["init", "--bare", "--quiet"])
-            .arg(git_root.path().join(format!("{name}.git")))
-            .status().await.unwrap().success());
+    for (id, name) in [
+        (repository_id, &primary_repo),
+        (Uuid::new_v4(), &other_repo),
+    ] {
+        assert!(
+            tokio::process::Command::new("git")
+                .args(["init", "--bare", "--quiet"])
+                .arg(git_root.path().join(format!("{name}.git")))
+                .status()
+                .await
+                .unwrap()
+                .success()
+        );
         sqlx::query("INSERT INTO repositories (id, name, visibility) VALUES ($1, $2, 'private')")
-            .bind(id).bind(name).execute(&pool).await.unwrap();
+            .bind(id)
+            .bind(name)
+            .execute(&pool)
+            .await
+            .unwrap();
     }
     let app = cicd::api::app_with_git_and_auth_secret(
         Some(pool.clone()),
-        cicd::git_host::GitConfig { root: git_root.path().to_owned(), internal_token: None },
+        cicd::git_host::GitConfig {
+            root: git_root.path().to_owned(),
+            internal_token: None,
+        },
         Some(format!("runner-protocol-secret-{namespace}")),
     );
 
@@ -1702,14 +1765,16 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
     assert_eq!(total_slots, Some(2));
     assert_eq!(busy_slots, Some(0));
 
-    sqlx::query("INSERT INTO projects (id, name, repository_url, repository_id) VALUES ($1, $2, $3, $4)")
-        .bind(project_id)
-        .bind(&project_name)
-        .bind(format!("http://forge.invalid/git/{primary_repo}.git"))
-        .bind(repository_id)
-        .execute(&pool)
-        .await
-        .expect("insert project");
+    sqlx::query(
+        "INSERT INTO projects (id, name, repository_url, repository_id) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(project_id)
+    .bind(&project_name)
+    .bind(format!("http://forge.invalid/git/{primary_repo}.git"))
+    .bind(repository_id)
+    .execute(&pool)
+    .await
+    .expect("insert project");
     let webhook_id = Uuid::new_v4();
     let grant_path = format!("/api/v1/runners/{runner_id}/dispatch-grant");
     let project_grant_path = format!("{grant_path}?project_id={project_id}");
@@ -1726,7 +1791,10 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response_json(response).await["project_id"], project_id.to_string());
+    assert_eq!(
+        response_json(response).await["project_id"],
+        project_id.to_string()
+    );
     let sibling_project = Uuid::new_v4();
     sqlx::query("INSERT INTO projects (id, name, repository_url) VALUES ($1, $2, $3)")
         .bind(sibling_project)
@@ -1764,7 +1832,10 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response_json(response).await["project_id"], expected.to_string());
+        assert_eq!(
+            response_json(response).await["project_id"],
+            expected.to_string()
+        );
     }
     sqlx::query(
         "INSERT INTO webhooks (id, project_id, url, events)
@@ -2030,21 +2101,37 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
     let admin = authenticated_app(pool.clone()).await;
     let response = admin
         .clone()
-        .oneshot(Request::delete(&project_grant_path).body(Body::empty()).unwrap())
+        .oneshot(
+            Request::delete(&project_grant_path)
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    let response = admin.clone()
-        .oneshot(Request::get(&project_grant_path).body(Body::empty()).unwrap())
+    let response = admin
+        .clone()
+        .oneshot(
+            Request::get(&project_grant_path)
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let response = admin
-        .oneshot(Request::get(&sibling_grant_path).body(Body::empty()).unwrap())
+        .oneshot(
+            Request::get(&sibling_grant_path)
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response_json(response).await["project_id"], sibling_project.to_string());
+    assert_eq!(
+        response_json(response).await["project_id"],
+        sibling_project.to_string()
+    );
     let runner_artifact_body = b"runner artifact bytes".to_vec();
     let checkout_request = |repo: &str, service: &str, fence: &str| {
         Request::get(format!("/git/{repo}.git/info/refs?service={service}"))
@@ -2052,11 +2139,15 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
             .header("x-runner-lease-id", lease_id.to_string())
             .header("x-lease-token", &lease_token)
             .header("x-fencing-token", fence)
-            .body(Body::empty()).unwrap()
+            .body(Body::empty())
+            .unwrap()
     };
     assert_eq!(
-        app.clone().oneshot(checkout_request(&primary_repo, "git-upload-pack", "1"))
-            .await.unwrap().status(),
+        app.clone()
+            .oneshot(checkout_request(&primary_repo, "git-upload-pack", "1"))
+            .await
+            .unwrap()
+            .status(),
         StatusCode::FORBIDDEN
     );
 
@@ -2094,7 +2185,7 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
                         "fencingToken": 1,
                         "attemptId": attempt_id,
                         "outcome": "success",
-                        "finishedAt": chrono::Utc::now()
+                        "finishedAt": time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")
                     })
                     .to_string(),
                 ))
@@ -2196,12 +2287,20 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
     for (repo, service, fence, expected_status) in [
         (&primary_repo, "git-upload-pack", "1", StatusCode::OK),
         (&other_repo, "git-upload-pack", "1", StatusCode::FORBIDDEN),
-        (&primary_repo, "git-receive-pack", "1", StatusCode::FORBIDDEN),
+        (
+            &primary_repo,
+            "git-receive-pack",
+            "1",
+            StatusCode::FORBIDDEN,
+        ),
         (&primary_repo, "git-upload-pack", "2", StatusCode::FORBIDDEN),
     ] {
         assert_eq!(
-            app.clone().oneshot(checkout_request(repo, service, fence))
-                .await.unwrap().status(),
+            app.clone()
+                .oneshot(checkout_request(repo, service, fence))
+                .await
+                .unwrap()
+                .status(),
             expected_status
         );
     }
@@ -2399,7 +2498,7 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
         "attemptId": attempt_id,
         "outcome": "success",
         "exitCode": 0,
-        "finishedAt": Utc::now()
+        "finishedAt": OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")
     })
     .to_string();
     let complete_request = || {
@@ -2409,11 +2508,7 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
             .body(Body::from(completion.clone()))
             .unwrap()
     };
-    let response = app
-        .clone()
-        .oneshot(complete_request())
-        .await
-        .unwrap();
+    let response = app.clone().oneshot(complete_request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let completed = response_json(response).await;
     assert_eq!(completed["accepted"], true);
@@ -2434,7 +2529,7 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
         Option<String>,
         String,
         String,
-        Option<chrono::DateTime<chrono::Utc>>,
+        Option<time::OffsetDateTime>,
     ) = sqlx::query_as(
         "SELECT j.status, a.status, l.lease_status, l.terminal_status, p.status, \
                 q.state, q.completed_at \
@@ -2476,8 +2571,11 @@ async fn external_runner_protocol_claims_acknowledges_renews_and_completes_job()
     .expect("fetch terminal pipeline event and delivery counts");
     assert_eq!((events, deliveries), (1, 1));
     assert_eq!(
-        app.clone().oneshot(checkout_request(&primary_repo, "git-upload-pack", "1"))
-            .await.unwrap().status(),
+        app.clone()
+            .oneshot(checkout_request(&primary_repo, "git-upload-pack", "1"))
+            .await
+            .unwrap()
+            .status(),
         StatusCode::FORBIDDEN
     );
 
@@ -2616,7 +2714,7 @@ async fn runner_terminal_receipt_is_owned_durable_and_does_not_acknowledge_expir
                     serde_json::json!({
                         "protocolVersion": 1, "leaseToken": "receipt-lease-fixture",
                         "fencingToken": 1, "attemptId": attempt, "outcome": "success",
-                        "finishedAt": Utc::now()
+                        "finishedAt": OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")
                     })
                     .to_string(),
                 ))
@@ -3524,7 +3622,12 @@ async fn git_smart_http_uses_project_membership_when_auth_enabled() {
 async fn pipeline_recipe_project(
     pool: &sqlx::PgPool,
     recipe: &str,
-) -> (tempfile::TempDir, Uuid, std::path::PathBuf, std::path::PathBuf) {
+) -> (
+    tempfile::TempDir,
+    Uuid,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
     let root = tempfile::tempdir().expect("owned Git fixture");
     let (project_id, worktree, bare_repo) =
         pipeline_recipe_fixture::project(pool, root.path(), recipe).await;
@@ -3538,10 +3641,14 @@ async fn pipeline_trigger_replays_same_idempotency_key() {
         &pool,
         "version: 1\njobs:\n  build:\n    commands: [echo build]\n  test:\n    needs: [build]\n    commands: [echo test]\n",
     ).await;
-    let app = authenticated_app_with_git(pool.clone(), cicd::git_host::GitConfig {
-        root: root.path().to_owned(),
-        ..Default::default()
-    }).await;
+    let app = authenticated_app_with_git(
+        pool.clone(),
+        cicd::git_host::GitConfig {
+            root: root.path().to_owned(),
+            ..Default::default()
+        },
+    )
+    .await;
     let key = Uuid::new_v4().to_string();
     let body = r#"{"git_ref":"main","variables":{"deploy_env":"staging"}}"#;
     let first = app
@@ -3574,15 +3681,28 @@ async fn pipeline_trigger_replays_same_idempotency_key() {
 
     commit_pipeline_recipe(&worktree, "stages: []\n").await;
     run_git(
-        &["-C", worktree.to_str().unwrap(), "push", "--quiet", bare_repo.to_str().unwrap(), "main"],
+        &[
+            "-C",
+            worktree.to_str().unwrap(),
+            "push",
+            "--quiet",
+            bare_repo.to_str().unwrap(),
+            "main",
+        ],
         None,
-    ).await;
-    let refused = app.clone().oneshot(
-        Request::post(format!("/api/v1/projects/{project_id}/pipelines"))
-            .header("content-type", "application/json")
-            .header("Idempotency-Key", Uuid::new_v4().to_string())
-            .body(Body::from(body)).unwrap()
-    ).await.unwrap();
+    )
+    .await;
+    let refused = app
+        .clone()
+        .oneshot(
+            Request::post(format!("/api/v1/projects/{project_id}/pipelines"))
+                .header("content-type", "application/json")
+                .header("Idempotency-Key", Uuid::new_v4().to_string())
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
     let replay = app
         .clone()
@@ -3935,10 +4055,10 @@ jobs:
     );
     assert_eq!(stages[1]["jobs"][0]["name"], "test");
 
-    let persisted_jobs = sqlx::query_as::<_, (String, Option<i32>, bool, String, Vec<String>, Vec<String>, Vec<String>, Vec<String>, bool)>(
+    let persisted_jobs = sqlx::query_as::<_, (String, Option<i32>, bool, String, Vec<String>, Vec<String>, Vec<String>, Option<Vec<String>>, bool)>(
         "SELECT j.name, j.timeout_seconds, j.allow_failure, j.command, j.required_tags, j.required_secrets, j.artifact_paths, q.required_tags, j.manual \
          FROM jobs j JOIN stages s ON s.id = j.stage_id \
-         JOIN job_queue q ON q.job_id = j.id \
+         LEFT JOIN job_queue q ON q.job_id = j.id \
          WHERE s.pipeline_id = $1 ORDER BY s.position, j.position",
     )
     .bind(pipeline_id)
@@ -3957,11 +4077,12 @@ jobs:
     assert_eq!(persisted_jobs[0].6, Vec::<String>::new());
     assert_eq!(
         persisted_jobs[0].7,
-        vec!["docker".to_string(), "linux".to_string()]
+        Some(vec!["docker".to_string(), "linux".to_string()])
     );
     assert_eq!(persisted_jobs[1].0, "lint");
     assert!(persisted_jobs[1].2);
     assert!(persisted_jobs[1].8);
+    assert_eq!(persisted_jobs[1].7, None);
     assert_eq!(
         persisted_jobs[1].4,
         vec!["docker".to_string(), "linux".to_string()]
@@ -3977,7 +4098,7 @@ jobs:
             "target/release/app.tar.gz".to_string()
         ]
     );
-    assert_eq!(persisted_jobs[2].7, vec!["linux".to_string()]);
+    assert_eq!(persisted_jobs[2].7, Some(vec!["linux".to_string()]));
     assert_eq!(
         persisted_jobs[2].3,
         "set -e\ncargo test\ncargo clippy --all-targets"
@@ -4281,7 +4402,7 @@ async fn artifact_retention_expires_download_and_purges_file() {
     assert_eq!(purged, 1);
     assert!(!std::path::Path::new(&storage_path).exists());
 
-    let purged_at: Option<chrono::DateTime<chrono::Utc>> =
+    let purged_at: Option<time::OffsetDateTime> =
         sqlx::query_scalar("SELECT purged_at FROM artifacts WHERE id = $1")
             .bind(artifact_id)
             .fetch_one(&pool)
@@ -4309,7 +4430,10 @@ async fn artifact_retention_expires_download_and_purges_file() {
     let listed = response_json(response).await;
     let artifact_id_text = artifact_id.to_string();
     assert_eq!(listed["total"], 1);
-    assert_eq!(listed["items"][0]["id"].as_str(), Some(artifact_id_text.as_str()));
+    assert_eq!(
+        listed["items"][0]["id"].as_str(),
+        Some(artifact_id_text.as_str())
+    );
     assert!(listed["items"][0]["purged_at"].as_str().is_some());
 
     fixture_cleanup::projects(&pool).await;
@@ -4352,11 +4476,13 @@ async fn project_membership_writes_keep_a_maintainer_under_concurrent_changes() 
     .await
     .unwrap();
     let second = Uuid::new_v4();
-    sqlx::query("INSERT INTO users (id, username, role) VALUES ($1, 'second-maintainer', 'maintainer')")
-        .bind(second)
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO users (id, username, role) VALUES ($1, 'second-maintainer', 'maintainer')",
+    )
+    .bind(second)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let memberships = format!("/api/v1/projects/{project}/memberships");
     let set_role = |user, role| {
@@ -4383,14 +4509,21 @@ async fn project_membership_writes_keep_a_maintainer_under_concurrent_changes() 
         );
     }
     assert_eq!(
-        app.clone().oneshot(set_role(second, "maintainer")).await.unwrap().status(),
+        app.clone()
+            .oneshot(set_role(second, "maintainer"))
+            .await
+            .unwrap()
+            .status(),
         StatusCode::OK
     );
     let (remove_response, demote_response) = tokio::join!(
         app.clone().oneshot(remove(first)),
         app.oneshot(set_role(second, "developer")),
     );
-    let mut statuses = [remove_response.unwrap().status(), demote_response.unwrap().status()];
+    let mut statuses = [
+        remove_response.unwrap().status(),
+        demote_response.unwrap().status(),
+    ];
     statuses.sort_by_key(|status| status.as_u16());
     assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
 
@@ -4861,21 +4994,18 @@ async fn manual_job_start_materializes_queue_row() {
     statuses.sort_by_key(StatusCode::as_u16);
     assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
 
-    let (manual, queue_state, queue_completed_at): (
-        bool,
-        String,
-        Option<chrono::DateTime<chrono::Utc>>,
-    ) = sqlx::query_as(
-        "SELECT j.manual, q.state, q.completed_at \
+    let (manual, queue_state, queue_completed_at): (bool, String, Option<time::OffsetDateTime>) =
+        sqlx::query_as(
+            "SELECT j.manual, q.state, q.completed_at \
          FROM jobs j \
          JOIN job_queue q ON q.job_id = j.id \
          WHERE j.id = $1 AND q.attempt_id = $2",
-    )
-    .bind(job_id)
-    .bind(attempt_id)
-    .fetch_one(&pool)
-    .await
-    .expect("fetch manual queue state");
+        )
+        .bind(job_id)
+        .bind(attempt_id)
+        .fetch_one(&pool)
+        .await
+        .expect("fetch manual queue state");
     assert!(!manual);
     assert_eq!(queue_state, "queued");
     assert!(queue_completed_at.is_none());
@@ -5357,8 +5487,9 @@ async fn cancel_pipeline_marks_open_attempts_canceled() {
     .execute(&pool)
     .await
     .unwrap();
-    let mut config =
-        cicd::runner::RuntimeRunnerConfig::from_config(&cicd::config::RuntimeConfig::test_default());
+    let mut config = cicd::runner::RuntimeRunnerConfig::from_config(
+        &cicd::config::RuntimeConfig::test_default(),
+    );
     config.mode = cicd::config::RunnerMode::HostShell;
     let worker = tokio::spawn(cicd::runner::supervisor_loop_with_config(
         pool.clone(),
@@ -5384,7 +5515,10 @@ async fn cancel_pipeline_marks_open_attempts_canceled() {
     .await;
     worker.abort();
     let _ = worker.await;
-    assert!(confirmed.is_ok(), "never-authorized dispatch was not closed");
+    assert!(
+        confirmed.is_ok(),
+        "never-authorized dispatch was not closed"
+    );
     assert_eq!(
         state().await[4]["completion_received_at"],
         serde_json::Value::Null,
@@ -5549,7 +5683,7 @@ async fn cancel_pipeline_signals_external_runner_until_confirmed() {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::CONFLICT);
-        let state: (String, Option<chrono::DateTime<Utc>>, i64) = sqlx::query_as(
+        let state: (String, Option<time::OffsetDateTime>, i64) = sqlx::query_as(
             "SELECT lease_status,completed_at,(SELECT count(*) FROM execution_attempts WHERE job_id=$2) FROM job_leases WHERE id=$1",
         )
         .bind(lease_id)
@@ -5592,7 +5726,7 @@ async fn cancel_pipeline_signals_external_runner_until_confirmed() {
                         "attemptId": attempt_id,
                         "outcome": "success",
                         "exitCode": 0,
-                        "finishedAt": Utc::now()
+                        "finishedAt": OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")
                     })
                     .to_string(),
                 ))
@@ -5615,7 +5749,7 @@ async fn cancel_pipeline_signals_external_runner_until_confirmed() {
                         "fencingToken": 1,
                         "attemptId": attempt_id,
                         "outcome": "canceled",
-                        "finishedAt": Utc::now(),
+                        "finishedAt": OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),
                         "diagnostic": "runner cancellation requested"
                     })
                     .to_string(),
@@ -5631,7 +5765,7 @@ async fn cancel_pipeline_signals_external_runner_until_confirmed() {
     let (lease_status, terminal_status, completed_at): (
         String,
         Option<String>,
-        Option<chrono::DateTime<chrono::Utc>>,
+        Option<time::OffsetDateTime>,
     ) = sqlx::query_as(
         "SELECT lease_status, terminal_status, completed_at FROM job_leases WHERE id = $1",
     )
@@ -5685,7 +5819,7 @@ async fn cancel_pipeline_signals_external_runner_until_confirmed() {
         Request::post(format!("/api/v1/runner/leases/{stale_lease_id}/complete"))
             .header("authorization",format!("Bearer {runner_credential}"))
             .header("content-type","application/json")
-            .body(Body::from(serde_json::json!({"protocolVersion":1,"leaseToken":format!("stale-{lease_token}"),"fencingToken":2,"attemptId":attempt_id,"outcome":"canceled","finishedAt":Utc::now()}).to_string())).unwrap()
+            .body(Body::from(serde_json::json!({"protocolVersion":1,"leaseToken":format!("stale-{lease_token}"),"fencingToken":2,"attemptId":attempt_id,"outcome":"canceled","finishedAt":OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")}).to_string())).unwrap()
     ).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let confirmed: bool =
@@ -5820,6 +5954,7 @@ async fn embedded_runner_closes_lease_when_prepare_fails() {
     .execute(&pool)
     .await
     .expect("insert attempt");
+    seed_current_execution_plan(&pool, pipeline_id, "compile").await;
 
     let runtime = cicd::config::RuntimeConfig::test_default();
     cicd::runner::run_job_with_config(
@@ -5830,7 +5965,7 @@ async fn embedded_runner_closes_lease_when_prepare_fails() {
     )
     .await;
 
-    let (job_status, job_finished_at): (String, Option<chrono::DateTime<chrono::Utc>>) =
+    let (job_status, job_finished_at): (String, Option<time::OffsetDateTime>) =
         sqlx::query_as("SELECT status, finished_at FROM jobs WHERE id = $1")
             .bind(job_id)
             .fetch_one(&pool)
@@ -5841,7 +5976,7 @@ async fn embedded_runner_closes_lease_when_prepare_fails() {
 
     let (attempt_status, attempt_finished_at, attempt_error): (
         String,
-        Option<chrono::DateTime<chrono::Utc>>,
+        Option<time::OffsetDateTime>,
         Option<String>,
     ) = sqlx::query_as(
         "SELECT status, finished_at, error_tail FROM execution_attempts WHERE id = $1",
@@ -5861,7 +5996,7 @@ async fn embedded_runner_closes_lease_when_prepare_fails() {
     let (lease_status, terminal_status, completed_at, lease_error, generation): (
         String,
         Option<String>,
-        Option<chrono::DateTime<chrono::Utc>>,
+        Option<time::OffsetDateTime>,
         Option<String>,
         i64,
     ) = sqlx::query_as(
@@ -5892,7 +6027,7 @@ async fn embedded_runner_closes_lease_when_prepare_fails() {
     .expect("count active leases");
     assert_eq!(active_leases, 0);
 
-    let (queue_state, queue_completed_at): (String, Option<chrono::DateTime<chrono::Utc>>) =
+    let (queue_state, queue_completed_at): (String, Option<time::OffsetDateTime>) =
         sqlx::query_as("SELECT state, completed_at FROM job_queue WHERE attempt_id = $1")
             .bind(attempt_id)
             .fetch_one(&pool)
@@ -5964,6 +6099,7 @@ async fn embedded_workspace_uses_pin_and_retains_failed_attempt_without_deleting
         .execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO execution_attempts (id, job_id, attempt_no, status, trigger) VALUES ($1, $2, 1, 'queued', 'initial')")
         .bind(attempt_id).bind(job_id).execute(&pool).await.unwrap();
+    seed_current_execution_plan(&pool, pipeline_id, "pinned-check").await;
     let old_directory = std::env::temp_dir().join(format!("forge-runner-{job_id}"));
     std::fs::create_dir(&old_directory).unwrap();
     std::fs::write(
@@ -6180,7 +6316,7 @@ async fn expired_job_lease_is_reconciled_to_failed_attempt() {
         Option<String>,
         String,
         String,
-        Option<chrono::DateTime<chrono::Utc>>,
+        Option<time::OffsetDateTime>,
     ) = sqlx::query_as(
         "SELECT j.status, a.status, l.lease_status, l.terminal_status, p.status, \
                 q.state, q.completed_at \
@@ -6606,7 +6742,7 @@ async fn queue_repair_only_inserts_missing_rows_from_unlocked_active_pipelines()
     .fetch_one(&pool)
     .await
     .unwrap();
-    let closed: (Uuid, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+    let closed: (Uuid, time::OffsetDateTime) = sqlx::query_as(
         "UPDATE job_queue q SET state='canceled', completed_at=now() FROM jobs j \
          WHERE q.job_id=j.id AND q.pipeline_id=$1 AND j.name='closed' RETURNING q.id,q.completed_at",
     )
@@ -6649,7 +6785,7 @@ async fn queue_repair_only_inserts_missing_rows_from_unlocked_active_pipelines()
         .await
         .unwrap();
     assert_eq!(repaired, "queued");
-    let (closed_state, completed_at): (String, chrono::DateTime<chrono::Utc>) =
+    let (closed_state, completed_at): (String, time::OffsetDateTime) =
         sqlx::query_as("SELECT state,completed_at FROM job_queue WHERE id=$1")
             .bind(closed.0)
             .fetch_one(&pool)
@@ -7031,21 +7167,16 @@ async fn list_attempts_returns_not_found_for_unknown_job() {
 #[tokio::test]
 async fn cron_schedule_materializes_unique_fire_slots() {
     let pool = test_pool().await;
-    let project_id = Uuid::new_v4();
-    let project_name = format!("it-schedule-{}", project_id.simple());
-    let due_slot = (Utc::now() - Duration::minutes(1))
-        .with_second(0)
-        .and_then(|value| value.with_nanosecond(0))
+    let (root, project_id, _, _) = pipeline_recipe_project(
+        &pool,
+        "version: 1\njobs:\n  build:\n    commands: [echo ok]\n",
+    )
+    .await;
+    let due_slot = (OffsetDateTime::now_utc() - Duration::minutes(1))
+        .replace_second(0)
+        .and_then(|value| value.replace_nanosecond(0))
         .unwrap();
-    let cron = due_slot.format("%M %H * * *").to_string();
-
-    sqlx::query("INSERT INTO projects (id, name, repository_url) VALUES ($1, $2, $3)")
-        .bind(project_id)
-        .bind(&project_name)
-        .bind("https://example.invalid/schedule.git")
-        .execute(&pool)
-        .await
-        .expect("insert project");
+    let cron = format!("{:02} {:02} * * *", due_slot.minute(), due_slot.hour());
 
     let app = authenticated_app(pool.clone()).await;
     let response = app
@@ -7066,7 +7197,7 @@ async fn cron_schedule_materializes_unique_fire_slots() {
     assert!(schedule["last_fire_error"].is_null());
     let schedule_id = Uuid::parse_str(schedule["id"].as_str().unwrap()).unwrap();
 
-    let _ = cicd::outbox::fire_due_schedules(&pool).await;
+    let _ = cicd::outbox::fire_due_schedules_with_git_root(&pool, root.path()).await;
     let (pipeline_count_before_due,): (i64,) =
         sqlx::query_as("SELECT count(*) FROM pipelines WHERE project_id = $1")
             .bind(project_id)
@@ -7082,7 +7213,7 @@ async fn cron_schedule_materializes_unique_fire_slots() {
         .await
         .expect("force due schedule slot");
 
-    let _ = cicd::outbox::fire_due_schedules(&pool).await;
+    let _ = cicd::outbox::fire_due_schedules_with_git_root(&pool, root.path()).await;
 
     let (fire_count,): (i64,) =
         sqlx::query_as("SELECT count(*) FROM schedule_fires WHERE schedule_id = $1")
@@ -7092,7 +7223,7 @@ async fn cron_schedule_materializes_unique_fire_slots() {
             .expect("count schedule fires");
     assert_eq!(fire_count, 1);
 
-    let (scheduled_for, pipeline_id, status): (chrono::DateTime<Utc>, Uuid, String) =
+    let (scheduled_for, pipeline_id, status): (time::OffsetDateTime, Uuid, String) =
         sqlx::query_as(
             "SELECT scheduled_for, pipeline_id, status FROM schedule_fires WHERE schedule_id = $1",
         )
@@ -7114,7 +7245,7 @@ async fn cron_schedule_materializes_unique_fire_slots() {
     .expect("count schedule pipeline trigger");
     assert_eq!(trigger_count, 1);
 
-    let (last_fired_at, next_fire_at): (chrono::DateTime<Utc>, chrono::DateTime<Utc>) =
+    let (last_fired_at, next_fire_at): (time::OffsetDateTime, time::OffsetDateTime) =
         sqlx::query_as("SELECT last_fired_at, next_fire_at FROM schedules WHERE id = $1")
             .bind(schedule_id)
             .fetch_one(&pool)
@@ -7123,7 +7254,7 @@ async fn cron_schedule_materializes_unique_fire_slots() {
     assert_eq!(last_fired_at, due_slot);
     assert!(next_fire_at > due_slot);
 
-    let _ = cicd::outbox::fire_due_schedules(&pool).await;
+    let _ = cicd::outbox::fire_due_schedules_with_git_root(&pool, root.path()).await;
 
     let (pipeline_count,): (i64,) =
         sqlx::query_as("SELECT count(*) FROM pipelines WHERE project_id = $1")
@@ -7190,7 +7321,7 @@ async fn outbox_retention_sweeps_old_delivered_messages() {
         .expect("insert attempt row");
     }
 
-    let swept = cicd::outbox::retention_sweep(&pool, chrono::Duration::days(30)).await;
+    let swept = cicd::outbox::retention_sweep(&pool, time::Duration::days(30)).await;
 
     assert_eq!(swept, 1, "only the old message is swept");
     let remaining: i64 =
@@ -7258,7 +7389,7 @@ async fn egress_allowlist_blocks_disallowed_webhook_host() {
     .await;
     unsafe { std::env::remove_var("CICD_WEBHOOK_ALLOWLIST") };
 
-    let (last_error, delivered_at): (Option<String>, Option<chrono::DateTime<chrono::Utc>>) =
+    let (last_error, delivered_at): (Option<String>, Option<time::OffsetDateTime>) =
         sqlx::query_as("SELECT last_error, delivered_at FROM outbox_messages WHERE id = $1")
             .bind(message_id)
             .fetch_one(&pool)
@@ -7360,7 +7491,7 @@ async fn parallel_delivery_claims_message_exactly_once() {
     );
     let _ = (a, b);
 
-    let (attempts, delivered_at): (i32, Option<chrono::DateTime<chrono::Utc>>) =
+    let (attempts, delivered_at): (i32, Option<time::OffsetDateTime>) =
         sqlx::query_as("SELECT attempts, delivered_at FROM outbox_messages WHERE id = $1")
             .bind(message_id)
             .fetch_one(&pool)
@@ -7769,13 +7900,19 @@ async fn webhook_pages_keep_project_scope_and_stable_order() {
     expected.sort_unstable_by(|a, b| b.cmp(a));
 
     let app = authenticated_app(pool).await;
-    for (offset, expected_ids) in [(0, &expected[..2]), (2, &expected[2..]), (4, &expected[..0])] {
+    for (offset, expected_ids) in [
+        (0, &expected[..2]),
+        (2, &expected[2..]),
+        (4, &expected[..0]),
+    ] {
         let response = app
             .clone()
             .oneshot(
-                Request::get(format!("/api/v1/projects/{project}/webhooks?limit=2&offset={offset}"))
-                    .body(Body::empty())
-                    .unwrap(),
+                Request::get(format!(
+                    "/api/v1/projects/{project}/webhooks?limit=2&offset={offset}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
             )
             .await
             .unwrap();
@@ -7882,14 +8019,35 @@ async fn in_app_notification_events_are_fanned_out_and_delivered() {
     assert!(events[0]["last_error"].is_null());
 
     let next_pipeline = Uuid::new_v4();
-    sqlx::query("INSERT INTO pipelines (id, project_id, git_ref, status) VALUES ($1, $2, 'main', 'failed')")
-        .bind(next_pipeline).bind(project_id).execute(&pool).await.unwrap();
-    let newer = cicd::outbox::emit_pipeline_event(&pool, project_id, next_pipeline, "pipeline.failed", "failed")
-        .await.unwrap();
+    sqlx::query(
+        "INSERT INTO pipelines (id, project_id, git_ref, status) VALUES ($1, $2, 'main', 'failed')",
+    )
+    .bind(next_pipeline)
+    .bind(project_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let newer = cicd::outbox::emit_pipeline_event(
+        &pool,
+        project_id,
+        next_pipeline,
+        "pipeline.failed",
+        "failed",
+    )
+    .await
+    .unwrap();
     for (offset, expected) in [Some(newer), Some(event_id), None].into_iter().enumerate() {
-        let response = app.clone().oneshot(Request::get(format!(
-            "/api/v1/projects/{project_id}/notification-events?limit=1&offset={offset}"
-        )).body(Body::empty()).unwrap()).await.unwrap();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/api/v1/projects/{project_id}/notification-events?limit=1&offset={offset}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let page = response_json(response).await;
         assert_eq!(page["total"], 2);
@@ -7964,7 +8122,7 @@ async fn email_notification_channel_fans_out_and_delivers_when_smtp_disabled() {
     let smtp = cicd::config::SmtpConfig::default();
     assert!(!smtp.enabled);
     let _ = cicd::outbox::deliver_due(&pool, &reqwest::Client::new(), &smtp).await;
-    let delivered: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+    let delivered: Option<time::OffsetDateTime> = sqlx::query_scalar(
         "SELECT delivered_at FROM outbox_messages WHERE event_id = $1 AND channel = 'email'",
     )
     .bind(event_id)
@@ -8210,15 +8368,12 @@ async fn failed_outbox_delivery_records_attempt_and_can_be_requeued() {
     )
     .await;
 
-    let (attempts, failed_at, last_error): (
-        i32,
-        Option<chrono::DateTime<chrono::Utc>>,
-        Option<String>,
-    ) = sqlx::query_as("SELECT attempts, failed_at, last_error FROM outbox_messages WHERE id = $1")
-        .bind(message_id)
-        .fetch_one(&pool)
-        .await
-        .expect("fetch failed delivery");
+    let (attempts, failed_at, last_error): (i32, Option<time::OffsetDateTime>, Option<String>) =
+        sqlx::query_as("SELECT attempts, failed_at, last_error FROM outbox_messages WHERE id = $1")
+            .bind(message_id)
+            .fetch_one(&pool)
+            .await
+            .expect("fetch failed delivery");
     assert_eq!(attempts, cicd::outbox::MAX_ATTEMPTS);
     assert!(failed_at.is_some());
     assert_eq!(
@@ -8301,7 +8456,7 @@ async fn failed_outbox_delivery_records_attempt_and_can_be_requeued() {
         i32,
         Option<Uuid>,
         i32,
-        Option<chrono::DateTime<chrono::Utc>>,
+        Option<time::OffsetDateTime>,
     ) = sqlx::query_as(
         "SELECT generation, replay_of_id, attempts, failed_at FROM outbox_messages WHERE id = $1",
     )
@@ -8374,16 +8529,19 @@ async fn failed_outbox_delivery_records_attempt_and_can_be_requeued() {
 #[tokio::test]
 async fn protected_environment_deployment_requires_approval_before_pipeline() {
     let pool = test_pool().await;
-    let namespace = Uuid::new_v4();
-    let project_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO projects (id, name, repository_url) VALUES ($1, $2, $3)")
-        .bind(project_id)
-        .bind(format!("it-env-approval-{}", namespace.simple()))
-        .bind("https://example.invalid/env-approval.git")
-        .execute(&pool)
-        .await
-        .expect("insert project");
-    let app = authenticated_app(pool.clone()).await;
+    let (root, project_id, _, _) = pipeline_recipe_project(
+        &pool,
+        "version: 1\njobs:\n  deploy:\n    commands: [echo deploy]\n",
+    )
+    .await;
+    let app = authenticated_app_with_git(
+        pool.clone(),
+        cicd::git_host::GitConfig {
+            root: root.path().to_owned(),
+            ..Default::default()
+        },
+    )
+    .await;
 
     let environment_response = app
         .clone()
@@ -9095,7 +9253,11 @@ async fn project_dispatch_limit_defers_work_beyond_cap() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
         credentials.push((
-            registered["runnerId"].as_str().unwrap().parse::<Uuid>().unwrap(),
+            registered["runnerId"]
+                .as_str()
+                .unwrap()
+                .parse::<Uuid>()
+                .unwrap(),
             credential,
         ));
     }
@@ -9343,10 +9505,11 @@ async fn audit_migration_preserves_populated_production_baseline() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let heap: i64 = sqlx::query_scalar("SELECT pg_relation_filenode('audit_log'::regclass)::bigint")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let heap: i64 =
+        sqlx::query_scalar("SELECT pg_relation_filenode('audit_log'::regclass)::bigint")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     catalog.run(&pool).await.unwrap();
     let preserved: (String, bool, bool, i64) = sqlx::query_as(
         "SELECT action, inserted_xid = '0'::xid8, inserted_epoch = '-infinity',
@@ -9454,9 +9617,11 @@ async fn audit_cursor_continues_through_original_rows_during_repeated_writes() {
             let stale = app
                 .clone()
                 .oneshot(
-                    Request::get(format!("/api/v1/audit-log/page?limit=2&q={marker}&cursor=1:{rest}"))
-                        .body(Body::empty())
-                        .unwrap(),
+                    Request::get(format!(
+                        "/api/v1/audit-log/page?limit=2&q={marker}&cursor=1:{rest}"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
                 )
                 .await
                 .unwrap();
@@ -9509,18 +9674,20 @@ async fn audit_avatar_uses_actor_binding_instead_of_affected_identity() {
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO audit_log (action, resource_type, actor, identity_refs)
+    sqlx::query(
+        "INSERT INTO audit_log (action, resource_type, actor, identity_refs)
                  VALUES ('avatar', 'fixture', $1, $2), ('avatar', 'fixture', 'unknown-actor', $3),
-                        ('avatar', 'fixture', 'historical-actor', NULL)")
-        .bind(&actor)
-        .bind(serde_json::json!([
-            {"kind": "local_user_id", "alias": target},
-            {"kind": "local_user_id", "alias": actor},
-        ]))
-        .bind(serde_json::json!([{"kind": "local_user_id", "alias": target}]))
-        .execute(&pool)
-        .await
-        .unwrap();
+                        ('avatar', 'fixture', 'historical-actor', NULL)",
+    )
+    .bind(&actor)
+    .bind(serde_json::json!([
+        {"kind": "local_user_id", "alias": target},
+        {"kind": "local_user_id", "alias": actor},
+    ]))
+    .bind(serde_json::json!([{"kind": "local_user_id", "alias": target}]))
+    .execute(&pool)
+    .await
+    .unwrap();
 
     use cicd_infra::audit_log::{page, recent};
     let events = page(&pool, 20, 0, Some("avatar"), None, None)
@@ -9529,11 +9696,11 @@ async fn audit_avatar_uses_actor_binding_instead_of_affected_identity() {
         .unwrap();
     let recent_events = recent(&pool).await.unwrap();
     assert_eq!(events.items.len(), 3);
-    for event in events
-        .items
-        .iter()
-        .chain(recent_events.iter().filter(|event| event.action == "avatar"))
-    {
+    for event in events.items.iter().chain(
+        recent_events
+            .iter()
+            .filter(|event| event.action == "avatar"),
+    ) {
         let expected =
             (event.actor.as_deref() != Some("unknown-actor")).then_some(actor_subject.as_str());
         assert_eq!(event.actor_avatar_subject.as_deref(), expected);
@@ -10218,7 +10385,12 @@ async fn repository_release_pages_preserve_tag_uniqueness() {
             .await
             .unwrap();
     }
-    for (repo, n) in [(&repository, 1), (&repository, 2), (&repository, 3), (&neighbor, 1)] {
+    for (repo, n) in [
+        (&repository, 1),
+        (&repository, 2),
+        (&repository, 3),
+        (&neighbor, 1),
+    ] {
         sqlx::query(
             "INSERT INTO releases (id,repository_name,tag_name,name,created_at) \
              VALUES ($1,$2,$3,$3,now()+$4::integer*interval '1 second')",
@@ -10236,36 +10408,63 @@ async fn repository_release_pages_preserve_tag_uniqueness() {
     for (offset, expected) in [(0, Some("v3")), (2, Some("v1")), (3, None)] {
         let response = app
             .clone()
-            .oneshot(Request::get(format!("{releases}?limit=1&offset={offset}"))
-                .body(Body::empty()).unwrap())
-            .await.unwrap();
+            .oneshot(
+                Request::get(format!("{releases}?limit=1&offset={offset}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let page = response_json(response).await;
         assert_eq!(page["total"], 3);
         let items = page["items"].as_array().unwrap();
         assert_eq!(items.len(), usize::from(expected.is_some()));
-        assert_eq!(items.first().and_then(|item| item["tag_name"].as_str()), expected);
+        assert_eq!(
+            items.first().and_then(|item| item["tag_name"].as_str()),
+            expected
+        );
     }
 
-    let duplicate = app.clone().oneshot(
-        Request::post(&releases)
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{"tag_name":" v1 ","name":"Unexpected replacement"}"#))
-            .unwrap(),
-    ).await.unwrap();
+    let duplicate = app
+        .clone()
+        .oneshot(
+            Request::post(&releases)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"tag_name":" v1 ","name":"Unexpected replacement"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(duplicate.status(), StatusCode::CONFLICT);
-    assert_eq!(response_json(duplicate).await["error"]["message"], "release_tag_already_exists");
-    let unchanged = app.clone().oneshot(Request::get(format!("{releases}/v1"))
-        .body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(
+        response_json(duplicate).await["error"]["message"],
+        "release_tag_already_exists"
+    );
+    let unchanged = app
+        .clone()
+        .oneshot(
+            Request::get(format!("{releases}/v1"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(response_json(unchanged).await["name"], "v1");
 
     for (tag, expected) in [("v1", StatusCode::OK), ("missing", StatusCode::NOT_FOUND)] {
-        let response = app.clone().oneshot(
-            Request::put(format!("{releases}/{tag}"))
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"name":"Updated metadata"}"#))
-                .unwrap(),
-        ).await.unwrap();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::put(format!("{releases}/{tag}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"name":"Updated metadata"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(response.status(), expected);
         if expected == StatusCode::OK {
             let updated = response_json(response).await;
@@ -10299,13 +10498,33 @@ async fn pull_review_pages_count_selected_pull_head_and_author() {
     assert!(head.status.success());
     let head = std::str::from_utf8(&head.stdout).unwrap().trim();
     let other_head = "e".repeat(40);
-    let pull = pull_fixture::insert(&pool, &storage, 1, "Review", ("main", "main"), "open", "fixture").await;
-    let neighbor = pull_fixture::insert(&pool, &storage, 2, "Neighbor", ("main", "main"), "open", "fixture").await;
-    let author: Uuid = sqlx::query_scalar("SELECT created_by_user_id FROM pull_task_links WHERE pull_request_id=$1")
-        .bind(pull)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let pull = pull_fixture::insert(
+        &pool,
+        &storage,
+        1,
+        "Review",
+        ("main", "main"),
+        "open",
+        "fixture",
+    )
+    .await;
+    let neighbor = pull_fixture::insert(
+        &pool,
+        &storage,
+        2,
+        "Neighbor",
+        ("main", "main"),
+        "open",
+        "fixture",
+    )
+    .await;
+    let author: Uuid = sqlx::query_scalar(
+        "SELECT created_by_user_id FROM pull_task_links WHERE pull_request_id=$1",
+    )
+    .bind(pull)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let operation = Uuid::new_v4();
     for (pull_id, count) in [(pull, 3), (neighbor, 1)] {
         for number in 1..=count {
@@ -10339,15 +10558,25 @@ async fn pull_review_pages_count_selected_pull_head_and_author() {
     }
     let app = authenticated_app_with_git(
         pool,
-        cicd::git_host::GitConfig { root: root.path().into(), ..Default::default() },
+        cicd::git_host::GitConfig {
+            root: root.path().into(),
+            ..Default::default()
+        },
     )
     .await;
     let read = |path: String| {
         let app = app.clone();
-        async move { app.oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap() }
+        async move {
+            app.oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+        }
     };
     let route = format!("/api/v1/catalog/repositories/{repository}/pulls/1");
-    for list in [format!("{route}/comments?"), format!("{route}/checks?head_sha={head}&")] {
+    for list in [
+        format!("{route}/comments?"),
+        format!("{route}/checks?head_sha={head}&"),
+    ] {
         for (offset, expected) in [(0, 2), (2, 1), (4, 0)] {
             let response = read(format!("{list}limit=2&offset={offset}")).await;
             assert_eq!(response.status(), StatusCode::OK, "{list}");
@@ -10355,11 +10584,17 @@ async fn pull_review_pages_count_selected_pull_head_and_author() {
             assert_eq!(page["total"], 3);
             assert_eq!(page["items"].as_array().unwrap().len(), expected);
         }
-        assert_eq!(read(format!("{list}limit=101")).await.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            read(format!("{list}limit=101")).await.status(),
+            StatusCode::BAD_REQUEST
+        );
     }
     let foreign_readback = read(format!("{route}/comments?operation_id={operation}")).await;
     assert_eq!(foreign_readback.status(), StatusCode::OK);
-    assert_eq!(response_json(foreign_readback).await, serde_json::json!({"items": [], "total": 0}));
+    assert_eq!(
+        response_json(foreign_readback).await,
+        serde_json::json!({"items": [], "total": 0})
+    );
     let stale = read(format!("{route}/checks?head_sha={other_head}")).await;
     assert_eq!(stale.status(), StatusCode::CONFLICT);
 }
@@ -10394,6 +10629,9 @@ async fn pull_requests_are_paged_filtered_and_readable_by_number() {
         .await;
     }
 
+    let repository_name: String = sqlx::query_scalar("SELECT g.slug||'/'||r.slug FROM repository_catalog r JOIN git_groups g ON r.group_id=g.id WHERE r.storage_name=$1")
+        .bind(&repository_name).fetch_one(&pool).await.unwrap();
+    let repository_name = repository_name.replace('/', "%2F");
     let app = authenticated_app(pool).await;
     let default_page = app
         .clone()
@@ -10574,7 +10812,7 @@ async fn migration_catalog_contains_exact_historical_36_and_37() {
     let released = sqlx::migrate::Migrator::new(path.as_path()).await.unwrap();
     assert_eq!(
         catalog.iter().map(|m| m.version).collect::<Vec<_>>(),
-        (1..=40).chain(90..=118).collect::<Vec<_>>()
+        (1..=40).chain(90..=133).collect::<Vec<_>>()
     );
     for (version, description, sql, checksum) in HISTORICAL_DEPLOYMENT_MIGRATIONS {
         let migration = catalog
@@ -10611,7 +10849,7 @@ async fn migration_catalog_fresh_and_prior_35_or_37_upgrade() {
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-        assert_eq!(versions, (1..=40).chain(90..=118).collect::<Vec<_>>());
+        assert_eq!(versions, (1..=40).chain(90..=133).collect::<Vec<_>>());
         let history = migration_catalog_history(&pool).await;
         catalog.run(&pool).await.unwrap();
         assert_eq!(migration_catalog_history(&pool).await, history);
@@ -10909,7 +11147,7 @@ async fn migration_catalog_39_does_not_backfill_historical_terminal_authority() 
     catalog.run(&pool).await.unwrap();
     catalog.run(&pool).await.unwrap();
     let preserved: serde_json::Value = sqlx::query_scalar(
-        "SELECT to_jsonb(l) - 'completion_received_at' FROM job_leases l WHERE id=$1",
+        "SELECT to_jsonb(l) - ARRAY['completion_received_at','embedded_dispatch','host_process'] FROM job_leases l WHERE id=$1",
     )
     .bind(lease)
     .fetch_one(&pool)
@@ -10918,7 +11156,7 @@ async fn migration_catalog_39_does_not_backfill_historical_terminal_authority() 
     assert_eq!(preserved, original);
     assert!(
         sqlx::query_scalar::<_, bool>(
-            "SELECT completion_received_at IS NULL FROM job_leases WHERE id=$1"
+            "SELECT completion_received_at IS NULL AND embedded_dispatch IS NULL AND host_process IS NULL FROM job_leases WHERE id=$1"
         )
         .bind(lease)
         .fetch_one(&pool)
@@ -11156,7 +11394,11 @@ async fn namespace_git_shares_human_access_without_project_memberships() {
     let schedule = response_json(response).await;
     let schedule_id = schedule["id"].as_str().unwrap();
     space_group_fixture::next(&mut command, DesiredSpaceState::Archived);
-    assert!(space_group_fixture::apply(space_group_fixture::state(&pool), command).await.drained);
+    assert!(
+        space_group_fixture::apply(space_group_fixture::state(&pool), command)
+            .await
+            .drained
+    );
     for (method, path) in [
         ("POST", format!("/api/v1/projects/{project}/schedules")),
         ("PATCH", format!("/api/v1/schedules/{schedule_id}")),
@@ -11227,12 +11469,21 @@ async fn workspace_fixture(
     pool: &sqlx::PgPool,
     namespace: Uuid,
     slug: &str,
-) -> (Uuid, Uuid, pdlc_shared::space_lifecycle::SpaceOwnerCommandV2) {
+) -> (
+    Uuid,
+    Uuid,
+    pdlc_shared::space_lifecycle::SpaceOwnerCommandV2,
+) {
     let group = Uuid::new_v4();
     let repository = Uuid::new_v4();
     let command = space_group_fixture::attach(
-        space_group_fixture::state(pool), namespace, group, slug, "Same project",
-    ).await;
+        space_group_fixture::state(pool),
+        namespace,
+        group,
+        slug,
+        "Same project",
+    )
+    .await;
     sqlx::query("INSERT INTO repositories(id,name,visibility) VALUES($1,$2,'private')")
         .bind(repository)
         .bind(format!("external_{}", repository.simple()))
@@ -11263,9 +11514,8 @@ async fn catalog_write_lease_requires_an_active_confirmed_group() {
                 .await
                 .unwrap();
         } else {
-            let error = lease
-                .err()
-                .expect("closed lifecycle must reject admission before any effect");
+            let error =
+                lease.expect_err("closed lifecycle must reject admission before any effect");
             let response = axum::response::IntoResponse::into_response(error);
             assert_eq!(response.status(), StatusCode::CONFLICT, "{lifecycle}");
             assert_eq!(
@@ -11304,8 +11554,7 @@ async fn catalog_write_lease_requires_an_active_confirmed_group() {
         .unwrap();
     let error = cicd::repository_catalog::catalog_write_lease(&state, standalone)
         .await
-        .err()
-        .expect("an unconfirmed group must not inherit standalone write admission");
+        .expect_err("an unconfirmed group must not inherit standalone write admission");
     let response = axum::response::IntoResponse::into_response(error);
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
@@ -11531,8 +11780,7 @@ async fn deployment_maintenance_follows_owned_execution_and_preserves_manual_his
 async fn delivery_configurations_replay_and_archive_preserve_identity_and_history() {
     let pool = test_pool().await;
     let namespace = Uuid::new_v4();
-    let (_, repository, mut command) =
-        workspace_fixture(&pool, namespace, "delivery-group").await;
+    let (_, repository, mut command) = workspace_fixture(&pool, namespace, "delivery-group").await;
     let app = authenticated_app(pool.clone()).await;
     let operation = Uuid::new_v4();
     let input =
@@ -11624,7 +11872,11 @@ async fn delivery_configurations_replay_and_archive_preserve_identity_and_histor
         StatusCode::CONFLICT
     );
     space_group_fixture::next(&mut command, DesiredSpaceState::Archived);
-    assert!(space_group_fixture::apply(space_group_fixture::state(&pool), command).await.drained);
+    assert!(
+        space_group_fixture::apply(space_group_fixture::state(&pool), command)
+            .await
+            .drained
+    );
     assert_eq!(
         response_json(app.clone().oneshot(create()).await.unwrap()).await,
         a,
@@ -11696,9 +11948,14 @@ async fn workspace_push_decision_survives_policy_changes_and_disabled_replays() 
         sqlx::query("INSERT INTO projects(id,name,repository_id,repository_url) VALUES($1,$2,$3,'https://example.test/api.git')").bind(id).bind(name).bind(repository).execute(&pool).await.unwrap();
     }
     assert_eq!(
-        cicd_infra::delivery_configs::push_decision(&pool, repository, Some("disabled-event"), None)
-            .await
-            .unwrap(),
+        cicd_infra::delivery_configs::push_decision(
+            &pool,
+            repository,
+            Some("disabled-event"),
+            None
+        )
+        .await
+        .unwrap(),
         None
     );
     sqlx::query(
@@ -11728,9 +11985,14 @@ async fn workspace_push_decision_survives_policy_changes_and_disabled_replays() 
         Some(first)
     );
     assert_eq!(
-        cicd_infra::delivery_configs::push_decision(&pool, repository, Some("disabled-event"), None)
-            .await
-            .unwrap(),
+        cicd_infra::delivery_configs::push_decision(
+            &pool,
+            repository,
+            Some("disabled-event"),
+            None
+        )
+        .await
+        .unwrap(),
         None
     );
     assert_eq!(
@@ -11765,7 +12027,8 @@ async fn corrupted_binding_rejects_repository_configuration_writes() {
         .execute(&pool)
         .await
         .unwrap();
-    let create = || Request::post(format!(
+    let create = || {
+        Request::post(format!(
         "/api/v1/catalog/repositories/{repository}/delivery-configs"
     ))
     .header("content-type", "application/json")
@@ -11773,7 +12036,8 @@ async fn corrupted_binding_rejects_repository_configuration_writes() {
         serde_json::json!({"operation_id":Uuid::new_v4(),"name":"Build","default_branch":"main"})
             .to_string(),
     ))
-    .unwrap();
+    .unwrap()
+    };
     assert_eq!(
         app.clone().oneshot(create()).await.unwrap().status(),
         StatusCode::SERVICE_UNAVAILABLE
@@ -11786,10 +12050,7 @@ async fn corrupted_binding_rejects_repository_configuration_writes() {
         .await
         .unwrap();
     assert_eq!(
-        app.oneshot(create())
-        .await
-        .unwrap()
-        .status(),
+        app.oneshot(create()).await.unwrap().status(),
         StatusCode::OK
     );
 }

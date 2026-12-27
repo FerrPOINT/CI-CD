@@ -63,7 +63,9 @@ impl AuditLogParams {
             ));
         }
         if self.cursor.is_some() && self.offset.is_some() {
-            return Err(ApiError::bad_request("cursor and offset cannot be combined"));
+            return Err(ApiError::bad_request(
+                "cursor and offset cannot be combined",
+            ));
         }
         let cursor = self
             .cursor
@@ -150,20 +152,24 @@ mod tests {
     #[test]
     fn audit_log_cursor_accepts_a_postgres_snapshot() {
         let value = "1:0:5:AAAAAAAAAAAAAAAMAAAAAAAAAA0";
-        assert!(AuditLogParams {
-            cursor: Some(value.into()),
-            ..Default::default()
-        }
-        .normalize()
-        .unwrap()
-        .cursor
-        .is_some());
-        assert!(AuditLogParams {
-            cursor: Some(format!("{value}A")),
-            ..Default::default()
-        }
-        .normalize()
-        .is_err());
+        assert!(
+            AuditLogParams {
+                cursor: Some(value.into()),
+                ..Default::default()
+            }
+            .normalize()
+            .unwrap()
+            .cursor
+            .is_some()
+        );
+        assert!(
+            AuditLogParams {
+                cursor: Some(format!("{value}A")),
+                ..Default::default()
+            }
+            .normalize()
+            .is_err()
+        );
     }
 
     #[test]

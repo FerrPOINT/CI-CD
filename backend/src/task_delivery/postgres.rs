@@ -279,17 +279,29 @@ pub async fn local_command(
     .map_err(|_| anyhow::anyhow!("owner credential rejected"))?
     .claims;
     let mut tx = db.begin().await?;
-    authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:read")
-        .await
-        .map_err(|_| anyhow::anyhow!("owner read rejected"))?;
+    authorize_machine(
+        &mut tx,
+        &state.config.sdlc_workspace,
+        &claims,
+        project,
+        "api:read",
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("owner read rejected"))?;
     if !read_only {
         ensure!(
             std::env::var("CICD_LOCAL_DELIVERY_MODE").ok().as_deref() == Some("local-verification"),
             "explicit local mode required"
         );
-        authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:write")
-            .await
-            .map_err(|_| anyhow::anyhow!("owner write rejected"))?;
+        authorize_machine(
+            &mut tx,
+            &state.config.sdlc_workspace,
+            &claims,
+            project,
+            "api:write",
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("owner write rejected"))?;
     }
     let original = ledger::find_receipt(
         &mut tx,
@@ -377,9 +389,15 @@ pub async fn local_command(
     let mut guard = None;
     let mut guard_pid = None;
     if !read_only {
-        authorize_machine(&mut tx, &state.config.sdlc_workspace, &claims, project, "api:write")
-            .await
-            .map_err(|_| anyhow::anyhow!("fresh owner write rejected"))?;
+        authorize_machine(
+            &mut tx,
+            &state.config.sdlc_workspace,
+            &claims,
+            project,
+            "api:write",
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("fresh owner write rejected"))?;
         let url = std::env::var("CICD_LOCAL_PG_GUARD_URL")?;
         let options = url
             .parse::<sqlx::postgres::PgConnectOptions>()?

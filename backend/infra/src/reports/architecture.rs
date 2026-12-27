@@ -1,10 +1,10 @@
 //! Durable architecture reports, independent of temporary runner artifacts.
 
-use chrono::{DateTime, Utc};
 use cicd_app::architecture_reports::{ReportError, ScanInput, SnapshotContents, normalize_inputs};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction, types::Json};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
@@ -31,7 +31,8 @@ pub struct Reservation {
 pub struct SnapshotReceipt {
     pub scan_id: Uuid,
     pub content_sha256: String,
-    pub published_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub published_at: OffsetDateTime,
 }
 
 #[derive(Debug, FromRow, Serialize, utoipa::ToSchema)]

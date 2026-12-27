@@ -4,11 +4,12 @@ import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 import {
   ActionGroup, AdaptivePageNavigation, Badge, Button, FormField, Input, NamespaceLink as Link, Notice, Prose, QueryState,
   ResourceList, ResourceListDescription, ResourceListRow, SectionHeader,
-  Select, Tabs, TabsContent, TabsList, TabsTrigger, Textarea, TextLink,
+  Select, Textarea, TextLink,
 } from "@pdlc/ui/ui";
 import { isUnknownWriteOutcome, useSessionCommand, withNamespaceLocation } from "@pdlc/ui/lib";
 import { usePullReviewContext } from "./queries";
-import { api, ApiError, downloadPullPatch, saveDownloadedArtifact } from "@/api/client";
+import { api, ApiError } from "@/api/client";
+import { PullPatchDownload } from "./patch-download";
 import type { components } from "@/api/schema";
 import { useAuth } from "@/shared/auth/auth-provider";
 import { useOffsetResults } from "@/shared/lib/offset-results";
@@ -23,7 +24,8 @@ type CommentPage = components["schemas"]["PullCommentPage"];
 type CheckPage = components["schemas"]["PullCheckPage"];
 
 type PullCommentsProps = {
-  repositoryId: string; number: number; repo: string;
+  repositoryId: string; number: number; section: "comments" | "checks";
+  compareHref: (base: string, head: string) => string;
   namespace?: { registry_instance_id: string; namespace_id: string } | null;
 };
 
@@ -94,25 +96,13 @@ function PullReviewList<Row extends { id: string }>({
   </div>;
 }
 
-function ActorPullComments({ repositoryId, number, repo, namespace, actor }: PullCommentsProps & { actor: string }) {
+function ActorPullComments({ repositoryId, number, section, compareHref, namespace, actor }: PullCommentsProps & { actor: string }) {
   const { t } = useTranslation();
   const root = `/catalog/repositories/${repositoryId}/pulls/${number}`;
   const cache = useQueryClient();
   const queryKey = ["pull-comments", repositoryId, number];
   const context = usePullReviewContext(repositoryId, number);
   const headSha = context.data?.head_sha;
-  const [downloading, setDownloading] = useState(false);
-  const [downloadError, setDownloadError] = useState<string>();
-  async function downloadPatch() {
-    if (!context.data || downloading) return;
-    setDownloading(true); setDownloadError(undefined);
-    try {
-      const patch = await downloadPullPatch(repositoryId, number, context.data.base_sha, context.data.head_sha);
-      saveDownloadedArtifact(patch);
-    } catch (failure) {
-      setDownloadError(failure instanceof Error ? failure.message : "Не удалось скачать diff");
-    } finally { setDownloading(false); }
-  }
   const journal = useSessionCommand<CommentInput>(`forge:pull-comment:${actor}:${repositoryId}:${number}`);
   const pending = journal.command;
   const [composing, setComposing] = useState(Boolean(pending));
@@ -156,25 +146,17 @@ function ActorPullComments({ repositoryId, number, repo, namespace, actor }: Pul
     } finally { setSaving(false); }
   }
 
-  return <section className="space-y-4" aria-label="Замечания к PR">
-    <SectionHeader title="Замечания к PR" />
+  return <section className="space-y-4" aria-label={section === "comments" ? "Замечания к PR" : "Проверки PR"}>
+    <SectionHeader title={section === "comments" ? "Замечания к PR" : "Проверки PR"} />
     {context.data && <ResourceListDescription technical>
       <TextLink asChild>
-        <Link to={withNamespaceLocation(`/repositories/${encodeURIComponent(repo)}/compare?from=${context.data.base_sha}&to=${context.data.head_sha}`, namespace ?? null)}>
+        <Link to={compareHref(context.data.base_sha, context.data.head_sha)}>
           Открыть diff проверяемой версии
         </Link>
       </TextLink> · {context.data.head_sha}
     </ResourceListDescription>}
-    <ActionGroup align="start"><Button variant="outline" disabled={!context.data || downloading} onClick={() => void downloadPatch()}>
-      {downloading ? "Скачиваем…" : "Скачать полный diff"}
-    </Button></ActionGroup>
-    {downloadError && <Notice tone="danger" appearance="inline" role="alert">{downloadError}</Notice>}
-    <Tabs defaultValue="comments">
-      <TabsList aria-label="Обсуждение и проверки PR">
-        <TabsTrigger value="comments">Замечания</TabsTrigger>
-        <TabsTrigger value="checks">Проверки</TabsTrigger>
-      </TabsList>
-      <TabsContent value="checks">
+    <PullPatchDownload repositoryId={repositoryId} number={number} />
+    {section === "checks" && <>
         {context.isError && <Notice tone="danger" appearance="inline">Версия PR недоступна.</Notice>}
         {headSha && (
           <PullReviewList
@@ -196,8 +178,8 @@ function ActorPullComments({ repositoryId, number, repo, namespace, actor }: Pul
             </div>}
           />
         )}
-      </TabsContent>
-      <TabsContent value="comments" className="space-y-4">
+    </>}
+    {section === "comments" && <div className="space-y-4">
         {context.isError && <Notice tone="danger" appearance="inline">Версия PR недоступна. Сохранённые замечания остаются в истории.</Notice>}
         {!composing && <ActionGroup align="start"><Button type="button" variant="outline" onClick={() => setComposing(true)}>
           Новое замечание
@@ -251,7 +233,7 @@ function ActorPullComments({ repositoryId, number, repo, namespace, actor }: Pul
               <p>{comment.author ?? "Участник"} · {new Date(comment.created_at).toLocaleString("ru-RU")} · <Badge>{comment.severity === "note" ? "Примечание" : comment.severity}</Badge>
                 {outdated && <Badge>Предыдущая версия</Badge>}</p>
               {comment.anchor && <TextLink asChild>
-                <Link to={withNamespaceLocation(`/repositories/${encodeURIComponent(repo)}/compare?from=${comment.base_sha}&to=${comment.head_sha}`, namespace ?? null)}>
+                <Link to={compareHref(comment.base_sha, comment.head_sha)}>
                   {comment.anchor.path}:{comment.anchor.line} · {comment.anchor.side === "old" ? "до изменения" : "после изменения"}
                 </Link>
               </TextLink>}
@@ -260,7 +242,6 @@ function ActorPullComments({ repositoryId, number, repo, namespace, actor }: Pul
             </div>;
           }}
         />
-      </TabsContent>
-    </Tabs>
+    </div>}
   </section>;
 }

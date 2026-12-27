@@ -1,7 +1,7 @@
-use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::PgConnection;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -14,7 +14,8 @@ pub struct RenewalReadback {
     pub predecessor_fingerprint: String,
     pub fingerprint: String,
     pub context_hash: String,
-    pub recorded_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub recorded_at: OffsetDateTime,
     /// A historical ACK is not permission to republish a superseded credential.
     pub current: bool,
 }

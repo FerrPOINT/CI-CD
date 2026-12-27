@@ -61,7 +61,7 @@ pub(crate) fn fixture() -> (
             Sha256::digest(serde_json::to_vec(&request).unwrap())
         ),
         request,
-        recorded_at: chrono::Utc::now(),
+        recorded_at: time::OffsetDateTime::now_utc(),
         status: WorkspaceOperationStatus::Blocked,
         blockers: vec![WorkspaceOperationBlocker::TrackerAdmissionUnavailable],
         physical_source_observed: false,
@@ -210,7 +210,7 @@ fn configuration_readback_requires_exact_project_and_repository() {
         base_ref: query.base_ref.clone(),
         default_ref: query.base_ref.clone(),
         protected_refs: vec![],
-        observed_at: chrono::Utc::now(),
+        observed_at: time::OffsetDateTime::now_utc(),
         delivery_configuration: Some(crate::registered_source::DeliveryConfigurationReadback {
             id: query.project_id,
             name: query.delivery_configuration_name.clone(),
@@ -239,7 +239,7 @@ fn candidate_requires_actual_observed_artifacts_and_never_dispatch_authority() {
         schema: "forge/candidate-evidence-readback/v1".into(),
         operation_receipt: receipt,
         pipeline_id: query.source_pipeline_id,
-        observed_at: chrono::Utc::now(),
+        observed_at: time::OffsetDateTime::now_utc(),
         source_commit: query.source_commit.clone(),
         config_sha256: Some("a".repeat(64)),
         plan_sha256: Some("b".repeat(64)),

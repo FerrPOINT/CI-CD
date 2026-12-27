@@ -71,9 +71,7 @@ async fn prove_restart_child_custody(f: &Live, gate: &RestartGitGate) -> i32 {
 }
 
 #[cfg(unix)]
-async fn restart_database_identity(
-    pool: &sqlx::PgPool,
-) -> (chrono::DateTime<chrono::Utc>, String, String) {
+async fn restart_database_identity(pool: &sqlx::PgPool) -> (time::OffsetDateTime, String, String) {
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
             match sqlx::query_as(

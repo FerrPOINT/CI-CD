@@ -2,9 +2,9 @@
 
 pub mod memberships;
 
-use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{FromRow, PgConnection, PgPool};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
@@ -15,7 +15,8 @@ pub struct Project {
     pub default_branch: String,
     /// K4.3 dispatch cap: null = unlimited.
     pub max_running_jobs: Option<i32>,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

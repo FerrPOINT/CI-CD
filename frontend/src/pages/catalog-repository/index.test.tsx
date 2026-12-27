@@ -29,6 +29,7 @@ beforeEach(() => {
     if (path.startsWith(`/catalog/repositories/${repository}/pulls?`)) return { items: [], total: 0 }
     if (path.split('?')[0] === '/repos/project%2Fapi/refs')
       return { items: [{ name: 'main', kind: 'branch', sha: 'a'.repeat(40) }], total: 1 }
+    if (path.split('?')[0] === '/repos/project%2Fapi/revision') return {default_branch:'main',commit:{sha:'a'.repeat(40),short_sha:'aaaaaaa',message:'Latest',author:'User',date:'2026-09-19T00:00:00Z'}}
     if (path.split('?')[0] === '/repos/project%2Fapi/tree')
       return { items: [{ name: 'main.rs', path: 'main.rs', kind: 'blob', sha: 'a'.repeat(40) }], total: 1 }
     if (path.startsWith('/workspace-spaces/'))
@@ -59,7 +60,7 @@ function mount(selectedNamespace: string, tab: string, suffix = '') {
 
 it('opens project CI/CD with the precise space, project and repository selection', async () => {
   const project = registry + '/' + repository
-  mount(namespace, 'git', `&project=${project}&view_spaces=all`)
+  mount(namespace, 'code', `&project=${project}&view_spaces=all`)
   await screen.findByRole('heading', { name: 'project/api' })
   const link = screen.getByRole('link', { name: 'CI/CD' })
   const url = new URL(link.getAttribute('href')!, 'https://forge.test')
@@ -73,7 +74,7 @@ it('opens project CI/CD with the precise space, project and repository selection
 })
 
 it('rejects a foreign namespace before opening repository CI/CD', async () => {
-  mount('44444444-4444-4444-8444-444444444444', 'git')
+  mount('44444444-4444-4444-8444-444444444444', 'code')
   expect(await screen.findByRole('alert')).toHaveTextContent(
     'Репозиторий принадлежит другому проекту',
   )
@@ -82,7 +83,7 @@ it('rejects a foreign namespace before opening repository CI/CD', async () => {
 
 it('reads hosted files using the current public name', async () => {
   kind = 'hosted'
-  mount(namespace, 'files')
+  mount(namespace, 'code')
   expect(await screen.findByText('main.rs')).toBeInTheDocument()
   expect(vi.mocked(api).mock.calls.some(([path]) => path.startsWith('/repos/project%2Fapi/tree'))).toBe(true)
   expect(vi.mocked(api).mock.calls.some(([path]) => path.includes('/repos/private-storage-id'))).toBe(false)

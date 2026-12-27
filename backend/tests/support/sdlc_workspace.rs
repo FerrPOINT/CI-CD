@@ -248,7 +248,7 @@ async fn sdlc_workspace_replay_conflict_restart_and_expiry_readback() {
         .execute(&f.pool)
         .await
         .unwrap();
-    let expiry: chrono::DateTime<Utc> =
+    let expiry: time::OffsetDateTime =
         sqlx::query_scalar("SELECT lease_expires_at FROM job_leases WHERE id=$1")
             .bind(f.request.lease_id)
             .fetch_one(&f.pool)
@@ -261,7 +261,7 @@ async fn sdlc_workspace_replay_conflict_restart_and_expiry_readback() {
     assert_eq!(read["expired"], true);
     assert_eq!(read["reconciliationNeeded"], true);
     assert_eq!(
-        sqlx::query_scalar::<_, chrono::DateTime<Utc>>(
+        sqlx::query_scalar::<_, time::OffsetDateTime>(
             "SELECT lease_expires_at FROM job_leases WHERE id=$1"
         )
         .bind(f.request.lease_id)

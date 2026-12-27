@@ -70,7 +70,10 @@ pub(crate) async fn bearer_identity(
             .await
             .map_err(ApiError::internal)?
             .ok_or_else(ApiError::unauthorized)?;
-        return Ok(opaque_claims(identity, chrono::Utc::now().timestamp()));
+        return Ok(opaque_claims(
+            identity,
+            time::OffsetDateTime::now_utc().unix_timestamp(),
+        ));
     }
 
     if std::env::var_os("CICD_AUTH__CENTRAL_JWKS_URI").is_some() {

@@ -92,11 +92,18 @@ pub(crate) async fn update_release(
     if name.is_empty() {
         return Err(ApiError::bad_request("name is required"));
     }
-    releases::update(pool(&state)?, &repo, &tag, name, &input.description, input.prerelease)
-        .await
-        .map_err(ApiError::internal)?
-        .map(Json)
-        .ok_or_else(ApiError::not_found)
+    releases::update(
+        pool(&state)?,
+        &repo,
+        &tag,
+        name,
+        &input.description,
+        input.prerelease,
+    )
+    .await
+    .map_err(ApiError::internal)?
+    .map(Json)
+    .ok_or_else(ApiError::not_found)
 }
 
 #[utoipa::path(get, path="/api/v1/repos/{repo}/releases/{tag}", tag="releases", params(("repo"=String, Path), ("tag"=String, Path)), responses((status=200, body=Release), (status=404)))]

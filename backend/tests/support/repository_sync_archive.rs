@@ -1,7 +1,7 @@
 //! Opt-in namespace/Git interleavings using the real owner handler and OS workers.
 use super::*;
-use cicd_app::repository_sync::Store;
 use crate::space_group_fixture as space_fixture;
+use cicd_app::repository_sync::Store;
 use pdlc_shared::space_lifecycle::{DesiredSpaceState, SpaceOwnerCommandV2};
 use std::{os::unix::fs::PermissionsExt, time::Duration};
 
@@ -43,14 +43,25 @@ impl Namespace {
         let group = Uuid::new_v4();
         let slug = format!("archive-{}", group.simple());
         let state = space_fixture::state(&f.pool);
-        let command = space_fixture::attach(state.clone(), Uuid::new_v4(), group, &slug, "Sync archive QA").await;
+        let command = space_fixture::attach(
+            state.clone(),
+            Uuid::new_v4(),
+            group,
+            &slug,
+            "Sync archive QA",
+        )
+        .await;
         sqlx::query("UPDATE repository_catalog SET group_id=$2 WHERE id=$1")
             .bind(f.repository)
             .bind(group)
             .execute(&f.pool)
             .await
             .unwrap();
-        Self { state, group, command }
+        Self {
+            state,
+            group,
+            command,
+        }
     }
 
     async fn change(&mut self, lifecycle: DesiredSpaceState) {
@@ -62,7 +73,9 @@ impl Namespace {
         let state = self.state.clone();
         space_fixture::next(&mut self.command, DesiredSpaceState::Archived);
         let command = self.command.clone();
-        tokio::spawn(async move { space_fixture::apply(state, command).await; })
+        tokio::spawn(async move {
+            space_fixture::apply(state, command).await;
+        })
     }
 }
 
@@ -273,10 +286,7 @@ async fn namespace_admission_connection_loss_during_gated_push_prevents_archived
         .bind(pid).bind(&group).fetch_optional(&f.pool).await.unwrap();
     assert_eq!(terminated, Some(true));
     namespace.change(DesiredSpaceState::Archived).await;
-    assert_eq!(
-        lifecycle(&f, namespace.group).await,
-        "archived"
-    );
+    assert_eq!(lifecycle(&f, namespace.group).await, "archived");
     let stopped_without_release = canceled_gate(&control).await;
     if !stopped_without_release {
         // Allow the suspected violation only on this new, isolated owned QA ref.
@@ -568,10 +578,7 @@ exec /usr/bin/git "$@"
     assert_eq!(generation(&f, run.id).await, 2);
     f.ref_result(run.id, &name, "applied").await;
     f.same(&name, &sha).await;
-    assert_eq!(
-        lifecycle(&f, namespace.group).await,
-        "archived"
-    );
+    assert_eq!(lifecycle(&f, namespace.group).await, "archived");
     let mut after = f.remote.as_ref().unwrap().refs(true).await.unwrap();
     assert_eq!(after.remove(&name).as_deref(), Some(sha.as_str()));
     assert_eq!(after, remote_before);
@@ -953,10 +960,7 @@ exec /usr/bin/git "$@"
     assert_eq!(after["has_credential"], true);
     assert_eq!(after["last_run"]["id"], run.id.to_string());
     assert_eq!(f.store.runs(f.repository, 20, 0).await.unwrap().1, 1);
-    assert_eq!(
-        lifecycle(&f, namespace.group).await,
-        "active"
-    );
+    assert_eq!(lifecycle(&f, namespace.group).await, "active");
     stop(&mut child).await;
     println!(
         "LIVE_DISABLE_FETCH_OK provider={:?} prefix={} run={} no_gate_release=true",
@@ -1014,10 +1018,7 @@ exec /usr/bin/git "$@"
     let archive = namespace.archive();
     waiting_archive(&f, &namespace).await;
     assert!(!archive.is_finished());
-    assert_eq!(
-        lifecycle(&f, namespace.group).await,
-        "active"
-    );
+    assert_eq!(lifecycle(&f, namespace.group).await, "active");
     if phase == "push" {
         f.ref_result(run.id, &name, "planned").await;
     } else {
@@ -1029,10 +1030,7 @@ exec /usr/bin/git "$@"
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        lifecycle(&f, namespace.group).await,
-        "archived"
-    );
+    assert_eq!(lifecycle(&f, namespace.group).await, "archived");
     f.same(&name, &sha).await;
     f.ref_result(run.id, &name, "applied").await;
     assert_eq!(lines(&control, "effects"), 1);

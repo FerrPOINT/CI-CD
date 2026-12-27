@@ -15,7 +15,7 @@ import {
 import { ForgeViewSelection } from "./view-selection-header";
 import { transportViewSelection, useProjectDisclosures } from "@pdlc/ui/lib";
 import { ProjectNavigation } from "./project-navigation";
-import { Link, NavLink, Outlet, useLocation, useMatch } from "react-router";
+import { Link, Outlet, useLocation, useMatch } from "react-router";
 import {
   Cpu,
   FolderGit2,
@@ -68,20 +68,22 @@ function NavigationList({
   const links = (items: typeof navItems) => (
     <SidebarList asChild>
       <nav aria-label={t('navigation.main')}>
-        {items.map(({ to, icon: Icon, label }) => (
-          <SidebarItem key={to} asChild compact={compact}>
-            <NavLink
+        {items.map(({ to, icon: Icon, label }) => {
+          const active = location.pathname === to || (to !== "/" && location.pathname.startsWith(`${to}/`))
+            || (to === "/repositories" && location.pathname.startsWith("/catalog/repositories/"));
+          return <SidebarItem key={to} asChild active={active} compact={compact}>
+            <Link
               to={transportViewSelection(to, location.search)}
-              end={to === '/'}
+              aria-current={active ? "page" : undefined}
               onClick={onNavigate}
               aria-label={label}
               title={label}
             >
               <Icon aria-hidden />
               <SidebarItemLabel>{label}</SidebarItemLabel>
-            </NavLink>
-          </SidebarItem>
-        ))}
+            </Link>
+          </SidebarItem>;
+        })}
       </nav>
     </SidebarList>
   )
@@ -126,13 +128,10 @@ export function AppShell() {
   );
   const projects = useProjectDisclosures("forge:project-disclosures");
   const username = session?.username ?? t("navigation.profileFallback");
-  const pageLayout =
-    location.pathname === "/settings"
-      ? "reading"
-      : /^\/repositories\/[^/]+\/pulls\/[^/]+$/.test(location.pathname) &&
-          new URLSearchParams(location.search).get("view") !== "diff"
-        ? "detail-with-aside"
-        : "wide";
+  const pullView = new URLSearchParams(location.search).get("view") ?? "overview";
+  const pageLayout = location.pathname === "/settings" ? "reading"
+    : /^\/catalog\/repositories\/[^/]+\/pulls\/[^/]+$/.test(location.pathname) && pullView === "overview"
+      ? "detail-with-aside" : "wide";
 
   return (
     <BaseAppShell

@@ -223,14 +223,16 @@ async fn request_and_pipeline_binding_commit_together() {
         (source_project, repository_id),
         (sibling_project, sibling_repository),
     ] {
-        sqlx::query("INSERT INTO projects(id,name,repository_url,repository_id) VALUES($1,$2,$3,$4)")
-            .bind(project)
-            .bind(format!("Architecture source {project}"))
-            .bind(format!("https://example.test/{repository}"))
-            .bind(repository)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO projects(id,name,repository_url,repository_id) VALUES($1,$2,$3,$4)",
+        )
+        .bind(project)
+        .bind(format!("Architecture source {project}"))
+        .bind(format!("https://example.test/{repository}"))
+        .bind(repository)
+        .execute(&pool)
+        .await
+        .unwrap();
     }
     let input = ScanInput {
         repository_id,

@@ -187,10 +187,19 @@ mod tests {
     #[test]
     fn readiness_distinguishes_up_to_date_pending_and_divergent_history() {
         let expected = [
-            ExpectedMigration { version: 1, checksum: vec![1] },
-            ExpectedMigration { version: 2, checksum: vec![2] },
+            ExpectedMigration {
+                version: 1,
+                checksum: vec![1],
+            },
+            ExpectedMigration {
+                version: 2,
+                checksum: vec![2],
+            },
         ];
-        let healthy = report("ok", compare_history(&expected, vec![(1, vec![1]), (2, vec![2])]));
+        let healthy = report(
+            "ok",
+            compare_history(&expected, vec![(1, vec![1]), (2, vec![2])]),
+        );
         assert_eq!(healthy.status, "ready");
         assert_eq!(healthy.migrations.latest_applied_version, Some(2));
         assert_eq!(healthy.migrations.latest_required_version, 2);
@@ -200,7 +209,10 @@ mod tests {
         assert_eq!(pending.migrations.status, "pending");
         assert_eq!(pending.migrations.pending_versions, [2]);
 
-        let different = report("ok", compare_history(&expected, vec![(1, vec![3]), (4, vec![4])]));
+        let different = report(
+            "ok",
+            compare_history(&expected, vec![(1, vec![3]), (4, vec![4])]),
+        );
         assert_eq!(different.status, "not_ready");
         assert_eq!(different.migrations.status, "mismatch");
         assert_eq!(different.migrations.checksum_mismatches, [1]);

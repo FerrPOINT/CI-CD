@@ -1,12 +1,12 @@
 use super::*;
 use axum::Json;
-use chrono::Utc;
 use cicd_app::workspace_receipt::{matches_original_request, request_hash};
 use cicd_domain::sdlc_workspace::{
     WorkspaceAccess, WorkspaceOperationReceipt, WorkspaceOperationStatus, WorkspaceTaskBinding,
 };
 use sha2::{Digest, Sha256};
 use std::time::Duration;
+use time::OffsetDateTime;
 
 #[test]
 fn receipt_requires_the_exact_original_request_and_its_persisted_hash() {
@@ -26,7 +26,7 @@ fn receipt_requires_the_exact_original_request_and_its_persisted_hash() {
             Sha256::digest(serde_json::to_vec(&request).unwrap())
         ),
         request: request.clone(),
-        recorded_at: Utc::now(),
+        recorded_at: OffsetDateTime::now_utc(),
         status: WorkspaceOperationStatus::Blocked,
         blockers: vec![],
         physical_source_observed: true,
@@ -82,7 +82,12 @@ async fn delegated_authority_deadline_is_minimum_of_child_and_owner() {
             .unwrap(),
         soon
     );
-    assert_eq!(bound_child_authority(soon, async { Ok(None) }).await.unwrap(), soon);
+    assert_eq!(
+        bound_child_authority(soon, async { Ok(None) })
+            .await
+            .unwrap(),
+        soon
+    );
 }
 
 #[tokio::test]
@@ -152,7 +157,7 @@ async fn delegated_tracker_readback_requires_exact_native_tuple_and_current_assi
 
 pub(crate) fn fixture(role: WorkspaceRole, stage: &str) -> (TaskWorkspaceIntent, Value) {
     let task = Uuid::new_v4();
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let mut intent = TaskWorkspaceIntent {
         operation_key: "workspace:original".into(),
         repository_id: Uuid::new_v4(),
@@ -191,12 +196,12 @@ pub(crate) fn fixture(role: WorkspaceRole, stage: &str) -> (TaskWorkspaceIntent,
     intent.binding.assignment_hash =
         crate::task_delivery::tracker::assignment_hash(&assignment).unwrap();
     assignment["assignment_hash"] = json!(intent.binding.assignment_hash);
-    let value = json!({"observed_at":now,"runtime_state":"running","receipt":{
+    let value = json!({"observed_at":now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"runtime_state":"running","receipt":{
         "task":{"task_id":task,"stage":stage,"status":"InProgress","runtime":"running",
             "owner_subject":"owner","cycle":0,"waiting_reason":null,"routing":routing},
         "assignment":assignment,"lease":{"lease_id":intent.tracker_lease_id,"version":2,
-            "holder_subject":"fleet-scheduler","claimed_at":now,"heartbeat_at":now,
-            "expires_at":now+chrono::Duration::seconds(30)},
+            "holder_subject":"fleet-scheduler","claimed_at":now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"heartbeat_at":now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),
+            "expires_at":(now+time::Duration::seconds(30)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")},
         "binding":{"run_id":Uuid::new_v4(),"chat_id":Uuid::new_v4(),"machine_subject":"role-agent"}}});
     (intent, value)
 }
@@ -352,6 +357,11 @@ async fn tracker_transport_is_readonly_bounded_and_has_no_task_expiry() {
         }),
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    assert!(tracker_bound(&config, &intent, None).await.unwrap().is_none());
+    assert!(
+        tracker_bound(&config, &intent, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
     server.abort();
 }

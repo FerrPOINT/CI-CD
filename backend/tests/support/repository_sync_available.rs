@@ -11,10 +11,20 @@ impl Drop for OwnedStorage {
     }
 }
 
-async fn group(state: &Arc<cicd::api::AppState>, prefix: &str) -> (Uuid, pdlc_shared::space_lifecycle::SpaceOwnerCommandV2) {
+async fn group(
+    state: &Arc<cicd::api::AppState>,
+    prefix: &str,
+) -> (Uuid, pdlc_shared::space_lifecycle::SpaceOwnerCommandV2) {
     let group = Uuid::new_v4();
     let slug = format!("available-{prefix}-{}", group.simple());
-    let command = space_fixture::attach(state.clone(), Uuid::new_v4(), group, &slug, "Available sync fixture").await;
+    let command = space_fixture::attach(
+        state.clone(),
+        Uuid::new_v4(),
+        group,
+        &slug,
+        "Available sync fixture",
+    )
+    .await;
     (group, command)
 }
 
@@ -92,51 +102,16 @@ async fn available_hosted_catalog_pages_filter_exclusions_and_save_by_exact_uuid
         for index in 0..count {
             let slug = format!("same-{index:03}");
             let id = repository(&state, owner.0, &slug, "hosted", true).await;
-            expected.insert(
-                id,
-                (
-                    owner.0,
-                    owner.1.space.space_id,
-                    slug,
-                ),
-            );
+            expected.insert(id, (owner.0, owner.1.space.space_id, slug));
             if index == 0 {
                 duplicates[position] = id;
             }
         }
     }
-    let connected = repository(
-        &state,
-        a.0,
-        "omit-connected",
-        "hosted",
-        true,
-    )
-    .await;
-    let external = repository(
-        &state,
-        a.0,
-        "omit-external",
-        "external",
-        true,
-    )
-    .await;
-    let pending = repository(
-        &state,
-        a.0,
-        "omit-pending",
-        "hosted",
-        false,
-    )
-    .await;
-    let archived_repo = repository(
-        &state,
-        archived.0,
-        "omit-archived",
-        "hosted",
-        true,
-    )
-    .await;
+    let connected = repository(&state, a.0, "omit-connected", "hosted", true).await;
+    let external = repository(&state, a.0, "omit-external", "external", true).await;
+    let pending = repository(&state, a.0, "omit-pending", "hosted", false).await;
+    let archived_repo = repository(&state, archived.0, "omit-archived", "hosted", true).await;
     space_fixture::next(&mut archived.1, DesiredSpaceState::Archived);
     let receipt = space_fixture::apply(state.clone(), archived.1).await;
     assert!(receipt.drained);
@@ -224,11 +199,7 @@ async fn available_hosted_catalog_pages_filter_exclusions_and_save_by_exact_uuid
     }
     expected.insert(
         connected,
-        (
-            a.0,
-            a.1.space.space_id,
-            "omit-connected".into(),
-        ),
+        (a.0, a.1.space.space_id, "omit-connected".into()),
     );
     assert_eq!(actual, expected);
     for excluded in [external, pending, archived_repo] {
@@ -238,11 +209,7 @@ async fn available_hosted_catalog_pages_filter_exclusions_and_save_by_exact_uuid
     assert_eq!(search["total"], 2);
     assert_eq!(search["items"].as_array().unwrap().len(), 2);
     for (owner, count) in [(&a, 24), (&b, 22)] {
-        let result = page(
-            &router,
-            &format!("group_id={}&limit=100", owner.0),
-        )
-        .await;
+        let result = page(&router, &format!("group_id={}&limit=100", owner.0)).await;
         assert_eq!(result["total"], count);
         assert!(
             result["items"]
@@ -256,8 +223,9 @@ async fn available_hosted_catalog_pages_filter_exclusions_and_save_by_exact_uuid
     let response = router.clone().oneshot(Request::put(format!("/api/v1/catalog/repositories/{selected}/sync"))
         .header("content-type", "application/json").header("Idempotency-Key", Uuid::new_v4().to_string())
         .body(Body::from(serde_json::json!({"expected_version":0,"settings":{"provider":"github","instance_url":"https://github.com","repository_path":"fixture/new-selection","direction":"disabled","automatic":false},"token":"fixture-available-credential"}).to_string())).unwrap()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    let status = response.status();
     let saved = response_json(response).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
     assert_eq!(saved["repository_id"], selected.to_string());
     assert_eq!(saved["version"], 1);
     assert_eq!(page(&router, "limit=100").await["total"], 46);
@@ -265,11 +233,7 @@ async fn available_hosted_catalog_pages_filter_exclusions_and_save_by_exact_uuid
     assert_eq!(remaining["total"], 2);
     assert_eq!(remaining["items"][0]["id"], duplicates[0].to_string());
     assert_eq!(
-        page(
-            &router,
-            &format!("group_id={}&limit=100", b.0)
-        )
-        .await["total"],
+        page(&router, &format!("group_id={}&limit=100", b.0)).await["total"],
         22
     );
     assert_eq!(

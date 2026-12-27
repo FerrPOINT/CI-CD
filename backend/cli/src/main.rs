@@ -1238,7 +1238,9 @@ async fn job(api: &ApiClient, command: JobCommand) -> anyhow::Result<Value> {
             )
             .await
         }
-        JobCommand::Attempts { id } => list_resource_rows(api, &format!("/jobs/{id}/attempts")).await,
+        JobCommand::Attempts { id } => {
+            list_resource_rows(api, &format!("/jobs/{id}/attempts")).await
+        }
     }
 }
 
@@ -1280,7 +1282,9 @@ async fn job_log_snapshot(
             .filter(|next| *next > after && !items.is_empty())
             .ok_or_else(|| anyhow::anyhow!("Log page stopped before the snapshot was complete"))?;
         if attempt.is_none() {
-            let attempt_id = items.first().and_then(|item| item["attempt_id"].as_str())
+            let attempt_id = items
+                .first()
+                .and_then(|item| item["attempt_id"].as_str())
                 .ok_or_else(|| anyhow::anyhow!("Expected the snapshot attempt ID"))?;
             attempt = Some(uuid::Uuid::parse_str(attempt_id)?.to_string());
         }
@@ -1300,15 +1304,25 @@ async fn list_resource_rows(api: &ApiClient, path: &str) -> anyhow::Result<Value
     let limit = 100;
     loop {
         let page = api
-            .json(api.get(path)?.query(&[("limit", limit), ("offset", rows.len())]))
+            .json(
+                api.get(path)?
+                    .query(&[("limit", limit), ("offset", rows.len())]),
+            )
             .await?;
-        let items = page["items"].as_array().ok_or_else(|| anyhow::anyhow!("Expected resource page items"))?;
-        let total = page["total"].as_u64().ok_or_else(|| anyhow::anyhow!("Expected resource page total"))?;
+        let items = page["items"]
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("Expected resource page items"))?;
+        let total = page["total"]
+            .as_u64()
+            .ok_or_else(|| anyhow::anyhow!("Expected resource page total"))?;
         rows.extend_from_slice(items);
         if rows.len() as u64 >= total {
             return Ok(Value::Array(rows));
         }
-        anyhow::ensure!(!items.is_empty(), "Resource page ended before the reported total");
+        anyhow::ensure!(
+            !items.is_empty(),
+            "Resource page ended before the reported total"
+        );
     }
 }
 

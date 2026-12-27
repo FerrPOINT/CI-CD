@@ -67,18 +67,18 @@ impl RequiredOwner {
             assert!([state.subject,state.denied_subject].contains(&subject));
             assert_eq!(request,json!({"schema_version":1,"subjects":[subject]}));
             state.calls.fetch_add(1,Ordering::SeqCst);
-            let now=chrono::Utc::now();
+            let now=time::OffsetDateTime::now_utc();
             // Admin grants every application; revocation also removes that role.
             Json(json!({"schema_version":1,"decisions":[{
                 "schema_version":1,"issuer":state.issuer,"subject":subject,"role":if state.allowed.load(Ordering::SeqCst){"admin"}else{"user"},
                 "applications":if state.allowed.load(Ordering::SeqCst){vec!["ci-cd"]}else{vec![]},
-                "revision":1,"enforced":true,"observed_at":now,"expires_at":now+chrono::Duration::seconds(30)
+                "revision":1,"enforced":true,"observed_at":now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"expires_at":(now+time::Duration::seconds(30)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")
             }]}))
         })).route("/admission",post(|State(state):State<Decision>, headers:HeaderMap, Json(request):Json<SpaceAdmissionRequest>|async move {
             assert_eq!(headers["authorization"],"Bearer fixture-sync-space-reader");
             let subject:Uuid=request.identity.subject.parse().unwrap();
             assert!([state.subject,state.denied_subject].contains(&subject));
-            let now=chrono::Utc::now().timestamp();
+            let now=time::OffsetDateTime::now_utc().unix_timestamp();
             Json(SpaceAdmission {
                 schema_version:1,identity:request.identity,identity_active:true,policy_revision:1,
                 policy:SpaceAccessPolicy::Selected { spaces:if subject==state.subject{state.spaces.read().unwrap().clone()}else{vec![]} },inheritance:None,

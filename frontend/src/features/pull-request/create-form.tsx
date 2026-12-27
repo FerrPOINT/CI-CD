@@ -4,11 +4,11 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "@/api/client";
 import { useRepositoryRefs } from "@/api/hooks";
-import { currentSession } from "@/api/auth";
 import { useCreatePullRequest } from "./queries";
 
 export function CreatePullRequestForm({
   repo,
+  repositoryId,
   onClose,
   initialSource = "",
   initialTarget = "",
@@ -16,6 +16,7 @@ export function CreatePullRequestForm({
   onPendingChange,
 }: {
   repo: string;
+  repositoryId: string;
   onClose: () => void;
   initialSource?: string;
   initialTarget?: string;
@@ -23,7 +24,7 @@ export function CreatePullRequestForm({
   onPendingChange?: (pending: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const createPullRequest = useCreatePullRequest(repo);
+  const createPullRequest = useCreatePullRequest(repositoryId);
   const [form, setForm] = useState({
     task: "",
     title: "",
@@ -73,12 +74,10 @@ export function CreatePullRequestForm({
       createPullRequest.mutate(
         {
           primary_task: selected.task,
-          repository_name: repo,
           title: form.title.trim(),
           description: form.description.trim() || undefined,
           source_branch: form.source_branch.trim(),
           target_branch: form.target_branch.trim(),
-          author: currentSession()?.username,
         },
         {
           onSuccess: () => {

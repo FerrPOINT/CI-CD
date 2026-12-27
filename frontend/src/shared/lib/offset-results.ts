@@ -24,6 +24,13 @@ function isTransient(error: unknown) {
   return error instanceof ApiError && (error.kind === "network" || error.status >= 500);
 }
 
+export function parseOffset(value: string | null) {
+  const offset = Number(value);
+  return Number.isSafeInteger(offset) && offset >= 0 && offset <= 0xffffffff
+    ? offset
+    : 0;
+}
+
 export function useOffsetResults<
   Page extends OffsetPage<{ id: string | number }>,
 >({

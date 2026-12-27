@@ -149,7 +149,7 @@ async fn populated_0091_to_0092_preserves_workspace_pipeline_history_and_old_gua
             Sha256::digest(serde_json::to_vec(&request).unwrap())
         ),
         request,
-        recorded_at: Utc::now(),
+        recorded_at: time::OffsetDateTime::now_utc(),
         status: WorkspaceOperationStatus::Blocked,
         blockers: vec![
             WorkspaceOperationBlocker::TrackerAdmissionUnavailable,

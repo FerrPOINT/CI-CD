@@ -90,11 +90,11 @@ mod tests {
         if owner.unavailable {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
-        let now = chrono::Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         *owner.observed_until.lock().unwrap() =
             Some(Instant::now() + Duration::from_millis(owner.expiry_ms.try_into().unwrap()));
         tokio::time::sleep(Duration::from_millis(owner.delay_ms)).await;
-        Json(serde_json::json!({"schema_version":1,"decisions":[{"schema_version":1,"issuer":owner.issuer,"subject":owner.subject,"role":owner.role,"applications":owner.apps,"revision":1,"enforced":true,"observed_at":now,"expires_at":now+chrono::Duration::milliseconds(owner.expiry_ms)}]})).into_response()
+        Json(serde_json::json!({"schema_version":1,"decisions":[{"schema_version":1,"issuer":owner.issuer,"subject":owner.subject,"role":owner.role,"applications":owner.apps,"revision":1,"enforced":true,"observed_at":now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"expires_at":(now+time::Duration::milliseconds(owner.expiry_ms)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")}]})).into_response()
     }
     #[tokio::test]
     async fn confirmed_task_owner_limits_native_stages_and_each_required_application() {

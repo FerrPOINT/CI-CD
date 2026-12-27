@@ -6,10 +6,13 @@ use std::{
 };
 
 use anyhow::{Context, bail, ensure};
-use chrono::Utc;
 use clap::Parser;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use time::{
+    OffsetDateTime,
+    format_description::well_known::{Rfc2822, Rfc3339},
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
     process::Command,
@@ -210,7 +213,8 @@ struct LeaseReceipt {
     fencing_token: i64,
     lease_status: String,
     terminal_status: Option<String>,
-    completed_at: Option<chrono::DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    completed_at: Option<time::OffsetDateTime>,
     terminal_acknowledged: bool,
 }
 
@@ -975,6 +979,9 @@ async fn complete_lease(
     } else {
         None
     };
+    let finished_at = OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .context("format lease completion timestamp")?;
     let response = client
         .post(format!(
             "{base}/api/v1/runner/leases/{}/complete",
@@ -987,7 +994,7 @@ async fn complete_lease(
             "fencingToken": offer.fencing_token,
             "attemptId": offer.attempt.id,
             "outcome": result.outcome,
-            "finishedAt": Utc::now(),
+            "finishedAt": finished_at,
             "exitCode": result.exit_code,
             "diagnostic": result.diagnostic,
             "deploymentObservation": deployment_observation,
@@ -1095,7 +1102,9 @@ async fn execute_attempt(
             .collect::<Vec<_>>(),
     )
     .map_err(anyhow::Error::msg)?;
-    let credential = log_context.as_ref().map(|context| context.credential.as_str());
+    let credential = log_context
+        .as_ref()
+        .map(|context| context.credential.as_str());
     let owned_workspace = prepare_workspace(cli, offer, credential).await?;
     let workspace = owned_workspace.checkout();
     if kubernetes_mode() {
@@ -1245,7 +1254,8 @@ async fn prepare_workspace(
         let snapshot = offer.attempt.image_publish.is_some() || offer.attempt.helm_deploy.is_some();
         if url.starts_with("/git/") {
             let url = hosted_checkout_url(&cli.api_url, url)?;
-            let credential = credential.context("hosted checkout requires runner authentication")?;
+            let credential =
+                credential.context("hosted checkout requires runner authentication")?;
             let headers = [
                 format!("Authorization: Bearer {credential}"),
                 format!("X-Runner-Lease-Id: {}", offer.lease_id),
@@ -1876,16 +1886,14 @@ struct LogAppendAck {
 
 fn log_retry_delay(
     value: Option<&reqwest::header::HeaderValue>,
-    now: chrono::DateTime<Utc>,
+    now: time::OffsetDateTime,
 ) -> Duration {
     if let Some(value) = value.and_then(|value| value.to_str().ok()) {
         if let Ok(seconds) = value.parse::<u64>() {
             return Duration::from_secs(seconds);
         }
-        if let Ok(date) = chrono::DateTime::parse_from_rfc2822(value) {
-            return (date.with_timezone(&Utc) - now)
-                .to_std()
-                .unwrap_or_default();
+        if let Ok(date) = OffsetDateTime::parse(value, &Rfc2822) {
+            return Duration::try_from(date - now).unwrap_or_default();
         }
     }
     // The current shared runner-protocol bucket has a 60-second window.
@@ -1946,7 +1954,7 @@ async fn append_log_batch(
             // transport loss or 5xx after a partial append) are never replayed.
             let delay = log_retry_delay(
                 response.headers().get(reqwest::header::RETRY_AFTER),
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             );
             drop(response);
             ensure!(
@@ -2116,7 +2124,7 @@ mod tests {
             fencing_token: record.generation,
             lease_status: "canceled".into(),
             terminal_status: Some("canceled".into()),
-            completed_at: Some(Utc::now()),
+            completed_at: Some(OffsetDateTime::now_utc()),
             terminal_acknowledged: false,
         };
         validate_unsubmitted_owner_readback(&record, &receipt).unwrap();
@@ -2409,7 +2417,7 @@ mod tests {
         json!({
             "protocolVersion": 1, "leaseId": offer.lease_id, "attemptId": offer.attempt.id,
             "fencingToken": offer.fencing_token, "leaseStatus": "completed",
-            "terminalStatus": "success", "completedAt": Utc::now(), "terminalAcknowledged": true
+            "terminalStatus": "success", "completedAt": OffsetDateTime::now_utc().format(&Rfc3339).expect("UTC timestamp"), "terminalAcknowledged": true
         })
     }
 
@@ -2459,20 +2467,31 @@ mod tests {
         .await
         .unwrap();
         assert!(polls.load(Ordering::SeqCst) >= 2);
-        assert!(cicd::runner_workspace::OwnedWorkspace::inventory(root.path()).unwrap().is_empty());
+        assert!(
+            cicd::runner_workspace::OwnedWorkspace::inventory(root.path())
+                .unwrap()
+                .is_empty()
+        );
         server.abort();
     }
 
     #[tokio::test]
     async fn startup_polls_only_after_the_original_workspace_is_confirmed() {
-        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
 
         for acknowledged in [false, true] {
             let root = tempfile::tempdir().unwrap();
             let offer = test_offer("this-must-never-run", 5);
             let workspace = cicd::runner_workspace::OwnedWorkspace::create(
-                root.path(), offer.attempt.id, offer.lease_id, offer.fencing_token,
-            ).unwrap();
+                root.path(),
+                offer.attempt.id,
+                offer.lease_id,
+                offer.fencing_token,
+            )
+            .unwrap();
             workspace.create_empty_checkout().unwrap();
             workspace.record_completion("success").unwrap();
             drop(workspace);
@@ -2487,14 +2506,22 @@ mod tests {
                     &format!("/api/v1/runner/leases/{}/receipt", offer.lease_id),
                     axum::routing::get(move || async { axum::Json(receipt) }),
                 )
-                .route("/api/v1/runner/heartbeat", axum::routing::post(|| async {
-                    axum::http::StatusCode::NO_CONTENT
-                }))
-                .route("/api/v1/runner/work:poll", axum::routing::post(move || async move {
-                    assert!(cicd::runner_workspace::OwnedWorkspace::inventory(&owner).unwrap().is_empty());
-                    observed.store(true, Ordering::SeqCst);
-                    axum::http::StatusCode::NO_CONTENT
-                }));
+                .route(
+                    "/api/v1/runner/heartbeat",
+                    axum::routing::post(|| async { axum::http::StatusCode::NO_CONTENT }),
+                )
+                .route(
+                    "/api/v1/runner/work:poll",
+                    axum::routing::post(move || async move {
+                        assert!(
+                            cicd::runner_workspace::OwnedWorkspace::inventory(&owner)
+                                .unwrap()
+                                .is_empty()
+                        );
+                        observed.store(true, Ordering::SeqCst);
+                        axum::http::StatusCode::NO_CONTENT
+                    }),
+                );
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let mut cli = test_cli(root.path().to_owned());
             cli.api_url = format!("http://{}", listener.local_addr().unwrap());
@@ -2502,7 +2529,9 @@ mod tests {
             assert_eq!(run(cli).await.is_ok(), acknowledged);
             assert_eq!(polled.load(Ordering::SeqCst), acknowledged);
             assert_eq!(
-                cicd::runner_workspace::OwnedWorkspace::inventory(root.path()).unwrap().is_empty(),
+                cicd::runner_workspace::OwnedWorkspace::inventory(root.path())
+                    .unwrap()
+                    .is_empty(),
                 acknowledged,
             );
             server.abort();
@@ -2953,7 +2982,9 @@ mod tests {
     fn hosted_checkout_does_not_change_origin_or_escape_git() {
         let api = "http://forge.internal:22801/api/v1/";
         assert_eq!(
-            hosted_checkout_url(api, "/git/marketplace/store.git").unwrap().as_str(),
+            hosted_checkout_url(api, "/git/marketplace/store.git")
+                .unwrap()
+                .as_str(),
             "http://forge.internal:22801/git/marketplace/store.git",
         );
         for path in [
@@ -4197,9 +4228,7 @@ mod runner_log_forwarding_tests {
 
     #[test]
     fn log_rate_limit_delay_honors_seconds_http_date_and_window_default() {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-10-27T15:44:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = time::macros::datetime!(2026-10-27 15:44:00 UTC);
         let seconds = reqwest::header::HeaderValue::from_static("7");
         assert_eq!(log_retry_delay(Some(&seconds), now), Duration::from_secs(7));
         let date = reqwest::header::HeaderValue::from_static("Tue, 27 Oct 2026 15:44:09 GMT");

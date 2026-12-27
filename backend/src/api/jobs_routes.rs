@@ -128,7 +128,9 @@ pub(crate) async fn list_job_attempts(
 ) -> ApiResult<JobAttemptPage> {
     let (limit, offset, search) = page.bounds()?;
     let search = search.trim_start_matches('#').trim();
-    Ok(Json(job_logs::list_attempts(pool(&state)?, job_id, limit, offset, search).await?))
+    Ok(Json(
+        job_logs::list_attempts(pool(&state)?, job_id, limit, offset, search).await?,
+    ))
 }
 
 #[utoipa::path(get, path="/api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page", tag="jobs", params(("job_id"=Uuid, Path), ("attempt_id"=Uuid, Path), LogPageParams), responses((status=200, body=JobLogPage), (status=400), (status=404)))]

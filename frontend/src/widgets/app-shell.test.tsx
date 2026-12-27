@@ -142,7 +142,7 @@ describe("AppShell navigation", () => {
   });
 
   it("marks the parent section active on a direct nested route", () => {
-    renderShell("/repositories/platform-core/compare");
+    renderShell("/catalog/repositories/platform-core?tab=compare");
 
     expect(
       screen.getByRole("link", { name: "Все репозитории" }),
@@ -167,10 +167,10 @@ describe("AppShell navigation", () => {
 
   it.each([
     ["/pipelines/pipeline-1", "wide"],
-    ["/repositories/platform/pulls/1", "detail-with-aside"],
-    ["/repositories/platform/pulls/1?view=diff", "wide"],
-    ["/repositories/platform/pulls/1?view=summary", "detail-with-aside"],
-    ["/repositories/platform/pulls", "wide"],
+    ["/catalog/repositories/platform/pulls/1", "detail-with-aside"],
+    ["/catalog/repositories/platform/pulls/1?view=files", "wide"],
+    ["/catalog/repositories/platform/pulls/1?view=overview", "detail-with-aside"],
+    ["/catalog/repositories/platform?tab=pulls", "wide"],
     ["/delivery-configs/project-1/pipelines", "wide"],
   ])("uses the semantic mode %s -> %s", (path, mode) => {
     renderShell(path);

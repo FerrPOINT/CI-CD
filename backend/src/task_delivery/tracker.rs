@@ -75,7 +75,9 @@ fn validate(
             && policy.tracker_project_id == b.tracker_project_id
             && b.task_id == b.root_task_id
             && task["task_id"] == json!(b.task_id)
-            && task["stage"].as_str().is_some_and(|stage| !stage.is_empty())
+            && task["stage"]
+                .as_str()
+                .is_some_and(|stage| !stage.is_empty())
             && task["status"] == "InProgress"
             && task["runtime"] == "running"
             && value["runtime_state"] == "running"
@@ -164,7 +166,9 @@ fn validate_source(
             && accepted["output"]["role"] == "developer"
             && accepted["output"]["commit_sha"] == original.request.source_commit
             && accepted["next_status"] == "Ready"
-            && accepted["next_stage"].as_str().is_some_and(|stage| !stage.is_empty()),
+            && accepted["next_stage"]
+                .as_str()
+                .is_some_and(|stage| !stage.is_empty()),
         "accepted Developer result does not bind this build"
     );
     match original.request.role {
@@ -342,8 +346,8 @@ pub(super) async fn read_bound(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
     use cicd_domain::sdlc_workspace::*;
+    use time::OffsetDateTime;
     use uuid::Uuid;
 
     fn fixture() -> (
@@ -378,7 +382,7 @@ mod tests {
             operation_id: Uuid::new_v4(),
             project_id: Uuid::new_v4(),
             request_hash: "a".repeat(64),
-            recorded_at: Utc::now(),
+            recorded_at: OffsetDateTime::now_utc(),
             status: WorkspaceOperationStatus::Blocked,
             dispatch_allowed: false,
             physical_source_observed: true,
@@ -412,7 +416,7 @@ mod tests {
                 },
             },
         };
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let route = json!({"agent_id":agent,"fleet_config_revision":1,"package_commit":"a".repeat(40),
             "package_manifest_sha256":"b".repeat(64),"namespace_id":"1","namespace_name":"QA",
             "workflow_id":"1","workflow_key":"hermes-sdlc:devops","profile":"hermes-sdlc-operations",
@@ -432,22 +436,22 @@ mod tests {
         let routing = json!({"contract_version":1,"snapshot_id":original.request.binding.routing_snapshot_id,
             "tracker_instance_id":policy.tracker_instance_id,"project_id":policy.tracker_project_id,
             "task_id":task,"root_task_id":task,"confirmation_id":Uuid::new_v4(),"requirement_revision":1,
-            "content_hash":"e".repeat(64),"created_at":now,"policy":{"contract_version":1,
+            "content_hash":"e".repeat(64),"created_at":now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"policy":{"contract_version":1,
                 "tracker_instance_id":policy.tracker_instance_id,"project_id":policy.tracker_project_id,
                 "version":1,"routing_hash":sha(&serde_json::to_vec(&canonical(json!(routes))).unwrap()),
                 "routes":routes,"verification":"declared","native_ready":false,"dispatch_allowed":false,
-                "author_subject":"owner","created_at":now}});
+                "author_subject":"owner","created_at":now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")}});
         let mut assignment = json!({"assignment_id":fence.assignment_id,"execution_id":fence.execution_id,
             "task_id":task,"owner_subject":"owner","role":"devops","stage":"publish-to-preview","cycle":0,
             "attempt":1,"agent_id":agent,"routing":routing,"previous_result_id":Uuid::new_v4(),
             "fencing_token":fence.fencing_token,"lease_id":fence.lease_id});
         fence.assignment_hash = sha(&serde_json::to_vec(&canonical(assignment.clone())).unwrap());
         assignment["assignment_hash"] = json!(fence.assignment_hash);
-        let value = json!({"observed_at":now,"runtime_state":"running","receipt":{"task":{"task_id":task,"owner_subject":"owner",
+        let value = json!({"observed_at":now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"runtime_state":"running","receipt":{"task":{"task_id":task,"owner_subject":"owner",
             "version":1,"stage":"publish-to-preview","status":"InProgress","cycle":0,"transient_retries":0,
             "waiting_reason":null,"runtime":"running","routing":routing,"previous_result_id":assignment["previous_result_id"]},
             "assignment":assignment,"lease":{"lease_id":fence.lease_id,"version":3,"holder_subject":policy.holder_subject,
-                "claimed_at":now,"heartbeat_at":now,"expires_at":now+chrono::Duration::seconds(30)},
+                "claimed_at":now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"heartbeat_at":now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"expires_at":(now+time::Duration::seconds(30)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")},
             "binding":{"chat_id":Uuid::new_v4(),"run_id":Uuid::new_v4(),"machine_subject":"devops-agent",
                 "dispatch_receipt":{"reference":"fleet:original","sha256":"f".repeat(64)}},"result":null}});
         (value, policy, original, fence)
@@ -690,8 +694,11 @@ mod tests {
     async fn persistent_current_readback_does_not_add_a_task_clock() {
         use axum::{Json, Router, routing::get};
         let (mut value, policy, original, fence) = fixture();
-        let now = Utc::now();
-        value["observed_at"] = json!(now);
+        let now = OffsetDateTime::now_utc();
+        value["observed_at"] = json!(
+            now.format(&time::format_description::well_known::Rfc3339)
+                .expect("UTC timestamp")
+        );
         value["receipt"]["lease"]["expires_at"] = Value::Null;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());

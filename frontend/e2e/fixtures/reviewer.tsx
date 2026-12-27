@@ -6,7 +6,7 @@ import { ThemeProvider } from '@pdlc/ui/lib'
 import { ActionGroup, Button, Notice, Toaster } from '@pdlc/ui/ui'
 import { acceptSso } from '../../src/api/auth'
 import { PullComments } from '../../src/features/pull-request'
-import { PullRequestsPage } from '../../src/pages/pull-requests'
+import { CatalogRepositoryPage } from '../../src/pages/catalog-repository'
 import '../../src/shared/i18n/config'
 import '../../src/index.css'
 
@@ -35,9 +35,10 @@ window.fetch=async (input,init) => {
     if (!saved) comments.push(data as Record<string,unknown>)
     document.getElementById('fixture-count')!.textContent=String(comments.length)
     if (loseResponse) {loseResponse=false;throw new TypeError('Fixture: response lost after acceptance')}
-  } else if (path.endsWith('/refs')) data=[{name:'main',kind:'branch',target:base},{name:'feature',kind:'branch',target:head}]
+  } else if (path.endsWith('/refs')) data={items:[{name:'main',kind:'branch',sha:base,target:'Main'},{name:'feature',kind:'branch',sha:head,target:'Feature'}],total:2}
   else if (path.endsWith('/task')) data={task,task_key:'RV-1'}
-  else if (path.endsWith('/pulls/page')) data={items:pulls,total:pulls.length,limit:20,offset:0}
+  else if (path.endsWith('/catalog/repositories/fixture')) data={id:'fixture',public_name:'fixture',storage_name:'fixture',kind:'hosted',ready:true,state:'active',namespace:null}
+  else if (path.endsWith('/pulls') && method==='GET') data={items:pulls,total:pulls.length,limit:20,offset:0}
   else if (path.endsWith('/pulls') && method==='POST') {
     const value=JSON.parse(String(init?.body))
     if (JSON.stringify(value.primary_task)!==JSON.stringify(task)) return Response.json({error:'Task required'},{status:422})
@@ -54,10 +55,10 @@ function Fixture() {
   return <main className="mx-auto max-w-5xl space-y-4 p-4">
     <Notice>Изолированная UI-фикстура. Записи остаются в памяти этой страницы.</Notice>
     <ActionGroup><Button onClick={()=>navigate('/e2e/fixtures/reviewer.html')}>Замечания</Button>
-      <Button onClick={()=>navigate('/repositories/fixture/pulls')}>Создание PR</Button></ActionGroup>
+      <Button onClick={()=>navigate('/catalog/repositories/fixture?tab=pulls')}>Создание PR</Button></ActionGroup>
     <p>Записей в фикстуре: <output id="fixture-count">1</output></p>
-    <Routes><Route path="/repositories/:repo/pulls" element={<PullRequestsPage/>}/>
-      <Route path="*" element={<PullComments repositoryId="fixture" number={1} repo="fixture"/>}/></Routes>
+    <Routes><Route path="/catalog/repositories/:id" element={<CatalogRepositoryPage/>}/>
+      <Route path="*" element={<PullComments repositoryId="fixture" number={1} section="comments" compareHref={(base,head)=>`/catalog/repositories/fixture?tab=compare&from=${base}&to=${head}&compareView=files`}/>}/></Routes>
   </main>
 }
 const cache=new QueryClient({defaultOptions:{queries:{retry:false}}})

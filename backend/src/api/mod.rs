@@ -228,6 +228,7 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::development_workspaces::machine_git::callback,
         crate::pulls::list_refs, crate::pulls::list_tree, crate::pulls::get_blob,
         crate::pulls::list_tags, crate::pulls::list_commits, crate::pulls::compare_refs, crate::pulls::compare_files,
+        crate::pulls::browser::revision_info, crate::pulls::browser::commit_detail, crate::pulls::browser::compare_commits,
         crate::pulls::list_pull_requests,
         crate::pulls::get_pull_request,
         crate::pulls::create_pull_request, crate::pulls::pr_action,
@@ -332,6 +333,7 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::git_host::DeletedRepository, crate::git_host::GitPushEvent,
         crate::pulls::RefInfo, crate::pulls::TreeEntry, crate::pulls::BlobContent,
         crate::pulls::TagInfo, crate::pulls::CommitInfo, crate::pulls::DiffResult, crate::pulls::DiffFile,
+        crate::pulls::browser::RevisionInfo, crate::pulls::browser::CommitMetadata, crate::pulls::browser::CommitDetail,
         crate::pulls::PullRequest, crate::pulls::PullRequestPage,
         crate::pulls::CreatePullRequest, crate::pulls::PrAction,
         crate::git_host::proposals::DiagramProposal, crate::git_host::proposals::ProposalReceipt,
@@ -371,10 +373,13 @@ struct BearerSecurity;
 impl utoipa::Modify for BearerSecurity {
     fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
         use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
-        openapi.components.get_or_insert_with(Default::default).add_security_scheme(
-            "bearer_auth",
-            SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
-        );
+        openapi
+            .components
+            .get_or_insert_with(Default::default)
+            .add_security_scheme(
+                "bearer_auth",
+                SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
+            );
     }
 }
 
@@ -821,7 +826,9 @@ impl From<crate::repository_catalog::RepositoryAccessError> for ApiError {
         match error {
             RepositoryAccessError::NotFound => Self::not_found(),
             RepositoryAccessError::ReadOnly => Self::conflict(error.to_string()),
-            RepositoryAccessError::InitializationPending => Self::service_unavailable(error.to_string()),
+            RepositoryAccessError::InitializationPending => {
+                Self::service_unavailable(error.to_string())
+            }
             RepositoryAccessError::InvalidStorageName(message) => Self::bad_request(message),
             RepositoryAccessError::InvalidMetadata => Self::service_unavailable(error.to_string()),
             RepositoryAccessError::Origin(source) => source.into(),
@@ -885,11 +892,13 @@ impl IntoResponse for ApiError {
             .unwrap_or_else(|_| uuid::Uuid::nil().to_string());
         pdlc_shared::error::error_response(
             self.status,
-            ApiErrorEnvelope { error: ApiErrorDetail {
-                code: self.code().to_owned(),
-                message: self.message,
-                request_id: request_id.clone(),
-            } },
+            ApiErrorEnvelope {
+                error: ApiErrorDetail {
+                    code: self.code().to_owned(),
+                    message: self.message,
+                    request_id: request_id.clone(),
+                },
+            },
             Some(&request_id),
         )
     }
@@ -943,12 +952,22 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(report["status"], "not_ready");
         assert_eq!(report["database"], "unavailable");
-        assert_eq!(report["migrations"]["error"], "database pool is not configured");
-        assert!(report["migrations"]["latest_required_version"].as_i64().unwrap() > 0);
+        assert_eq!(
+            report["migrations"]["error"],
+            "database pool is not configured"
+        );
+        assert!(
+            report["migrations"]["latest_required_version"]
+                .as_i64()
+                .unwrap()
+                > 0
+        );
     }
 
     #[tokio::test]
@@ -1175,39 +1194,55 @@ mod tests {
 
         assert_eq!(
             project_scope_ref(&format!("/api/v1/projects/{project_id}/secrets")),
-            Some(ProjectScopeRef::Resource(ProjectResource::Project(project_id)))
+            Some(ProjectScopeRef::Resource(ProjectResource::Project(
+                project_id
+            )))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/projects/{project_id}/memberships")),
-            Some(ProjectScopeRef::Resource(ProjectResource::Project(project_id)))
+            Some(ProjectScopeRef::Resource(ProjectResource::Project(
+                project_id
+            )))
         );
         assert_eq!(
             project_scope_ref(&format!(
                 "/api/v1/projects/{project_id}/notification-events"
             )),
-            Some(ProjectScopeRef::Resource(ProjectResource::Project(project_id)))
+            Some(ProjectScopeRef::Resource(ProjectResource::Project(
+                project_id
+            )))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/projects/{project_id}/outbox-deliveries")),
-            Some(ProjectScopeRef::Resource(ProjectResource::Project(project_id)))
+            Some(ProjectScopeRef::Resource(ProjectResource::Project(
+                project_id
+            )))
         );
         assert_eq!(
             project_scope_ref(&format!(
                 "/api/v1/projects/{project_id}/notifications/stream"
             )),
-            Some(ProjectScopeRef::Resource(ProjectResource::Project(project_id)))
+            Some(ProjectScopeRef::Resource(ProjectResource::Project(
+                project_id
+            )))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/outbox-deliveries/{webhook_id}")),
-            Some(ProjectScopeRef::Resource(ProjectResource::OutboxDelivery(webhook_id)))
+            Some(ProjectScopeRef::Resource(ProjectResource::OutboxDelivery(
+                webhook_id
+            )))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/outbox-deliveries/{webhook_id}/requeue")),
-            Some(ProjectScopeRef::Resource(ProjectResource::OutboxDelivery(webhook_id)))
+            Some(ProjectScopeRef::Resource(ProjectResource::OutboxDelivery(
+                webhook_id
+            )))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/pipelines/{pipeline_id}/retry")),
-            Some(ProjectScopeRef::Resource(ProjectResource::Pipeline(pipeline_id)))
+            Some(ProjectScopeRef::Resource(ProjectResource::Pipeline(
+                pipeline_id
+            )))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/jobs/{job_id}/attempts")),
@@ -1215,33 +1250,47 @@ mod tests {
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/artifacts/{artifact_id}/download")),
-            Some(ProjectScopeRef::Resource(ProjectResource::Artifact(artifact_id)))
+            Some(ProjectScopeRef::Resource(ProjectResource::Artifact(
+                artifact_id
+            )))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/secrets/{secret_id}")),
-            Some(ProjectScopeRef::Resource(ProjectResource::Secret(secret_id)))
+            Some(ProjectScopeRef::Resource(ProjectResource::Secret(
+                secret_id
+            )))
         );
         assert_eq!(
             project_scope_ref(&format!(
                 "/api/v1/environments/{environment_id}/deployments"
             )),
-            Some(ProjectScopeRef::Resource(ProjectResource::Environment(environment_id)))
+            Some(ProjectScopeRef::Resource(ProjectResource::Environment(
+                environment_id
+            )))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/deployments/{deployment_id}/approvals")),
-            Some(ProjectScopeRef::Resource(ProjectResource::Deployment(deployment_id)))
+            Some(ProjectScopeRef::Resource(ProjectResource::Deployment(
+                deployment_id
+            )))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/deployments/{deployment_id}/rollback")),
-            Some(ProjectScopeRef::Resource(ProjectResource::Deployment(deployment_id)))
+            Some(ProjectScopeRef::Resource(ProjectResource::Deployment(
+                deployment_id
+            )))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/schedules/{schedule_id}")),
-            Some(ProjectScopeRef::Resource(ProjectResource::Schedule(schedule_id)))
+            Some(ProjectScopeRef::Resource(ProjectResource::Schedule(
+                schedule_id
+            )))
         );
         assert_eq!(
             project_scope_ref(&format!("/api/v1/webhooks/{webhook_id}")),
-            Some(ProjectScopeRef::Resource(ProjectResource::Webhook(webhook_id)))
+            Some(ProjectScopeRef::Resource(ProjectResource::Webhook(
+                webhook_id
+            )))
         );
         assert_eq!(
             project_scope_ref("/api/v1/repos/demo/refs"),

@@ -44,7 +44,7 @@ pnpm build
 | Группа | Crates | Правило применения |
 |---|---|---|
 | Async runtime/API | `tokio`, `axum`, `tower-http`, `tokio-stream` | Только HTTP/runtime границы; domain crate не зависит от Axum/Tokio. |
-| Persistence | `sqlx`, `uuid`, `chrono` | SQL остаётся параметризованным; schema changes идут через versioned migrations; SQLx подключается с `default-features = false`, `postgres`, `derive`, `migrate` без активного MySQL/SQLite build path. |
+| Persistence | `sqlx`, `uuid`, `time` | SQL остаётся параметризованным; schema changes идут через versioned migrations; SQLx подключается с `default-features = false`, `postgres`, `derive`, `migrate` без активного MySQL/SQLite build path. |
 | Contracts/serialization | `serde`, `serde_json`, `serde_yaml` alias -> `yaml_serde`, `utoipa` | DTO и OpenAPI обновляются вместе с implementation/tests. YAML path сохраняет совместимый API, но новые DSL/parser требования требуют отдельной миграции с diagnostics/limits. |
 | Git/archives | `git2`, `flate2` | Git hosting и archive helpers; не использовать для обхода auth/RBAC boundary. |
 | Auth/crypto | `argon2`, `jsonwebtoken`, `aes-gcm`, `hmac`, `sha2`, `subtle`, `base64`, `rand_core` | Не логировать secret material; rotation/key policy документируется до production use. |

@@ -309,15 +309,21 @@ async fn job_logs_read_only_the_initial_snapshot_of_one_attempt() {
         .map(|sequence| json!({"attempt_id": attempt, "sequence": sequence}))
         .collect();
     let server = Server::start(vec![
-        (200, json!({"items": first, "total": 201, "next_after": 200})),
-        (200, json!({
-            "items": [
-                {"attempt_id": attempt, "sequence": 201},
-                {"attempt_id": attempt, "sequence": 202}
-            ],
-            "total": 2,
-            "next_after": null
-        })),
+        (
+            200,
+            json!({"items": first, "total": 201, "next_after": 200}),
+        ),
+        (
+            200,
+            json!({
+                "items": [
+                    {"attempt_id": attempt, "sequence": 201},
+                    {"attempt_id": attempt, "sequence": 202}
+                ],
+                "total": 2,
+                "next_after": null
+            }),
+        ),
     ])
     .await;
 
@@ -328,7 +334,10 @@ async fn job_logs_read_only_the_initial_snapshot_of_one_attempt() {
     assert_eq!(logs[200]["sequence"], 201);
     let requests = server.requests();
     assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0].path, "/api/v1/jobs/job/logs/page?after=0&limit=200");
+    assert_eq!(
+        requests[0].path,
+        "/api/v1/jobs/job/logs/page?after=0&limit=200"
+    );
     assert_eq!(
         requests[1].path,
         format!("/api/v1/jobs/job/attempts/{attempt}/logs/page?after=200&limit=200")

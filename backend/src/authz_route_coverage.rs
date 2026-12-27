@@ -94,6 +94,28 @@ fn view_selection_catalogs_use_existing_human_read_access() {
 }
 
 #[test]
+fn repository_browser_routes_use_existing_human_read_access() {
+    use cicd_app::{Action, Role, RouteAccess, allows};
+    for path in [
+        "/api/v1/repos/demo/revision",
+        "/api/v1/repos/demo/commits/0123456789abcdef0123456789abcdef01234567",
+        "/api/v1/repos/demo/compare/commits",
+    ] {
+        assert_eq!(
+            route_access("GET", path),
+            Some(RouteAccess::User {
+                action: Action::Read,
+                min_role: Role::Viewer
+            })
+        );
+        assert!(allows(Role::Viewer, "GET", path));
+        assert!(cicd_app::human_allows(false, "GET", path));
+        assert!(!allows(Role::Viewer, "POST", path));
+        assert!(!cicd_app::human_allows(true, "POST", path));
+    }
+}
+
+#[test]
 fn git_and_repository_operations_have_explicit_object_contracts() {
     let doc = serde_json::to_value(<ApiDoc as utoipa::OpenApi>::openapi()).unwrap();
     let paths = &doc["paths"];
@@ -141,7 +163,11 @@ fn git_and_repository_operations_have_explicit_object_contracts() {
         "#/components/schemas/VerifiedSource"
     );
     let parameters = source["parameters"].as_array().unwrap();
-    assert!(parameters.iter().any(|p| p["name"] == "base_ref" && p["required"] == true));
+    assert!(
+        parameters
+            .iter()
+            .any(|p| p["name"] == "base_ref" && p["required"] == true)
+    );
     assert!(parameters.iter().all(|p| p["name"] != "base_commit"));
     let task = &paths["/api/v1/internal/development-workspace-git-check"]["post"];
     assert_eq!(

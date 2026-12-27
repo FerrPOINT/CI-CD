@@ -9,9 +9,9 @@ use axum::{
     Extension, Json,
     extract::{Path as AxumPath, Query, State},
 };
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{Arguments, FromRow, PgPool, postgres::PgArguments};
+use time::OffsetDateTime;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::OnceCell;
@@ -21,6 +21,8 @@ use crate::api::{ApiError, AppState};
 use crate::platform::{ResourcePage, read_resource_page, resource_arguments};
 pub use crate::space_admission::RepositoryWrite;
 use crate::space_admission::require_write;
+
+pub(crate) mod browser;
 
 // ─── refs & commits ───
 
@@ -277,9 +279,18 @@ async fn read_commits(
     let commit = resolve_revision(source, &format!("{ref_spec}^{{commit}}"))
         .await?
         .ok_or_else(|| ApiError::bad_request("commit not found"))?;
+    read_commit_history(source, &commit, limit as usize, offset as usize).await
+}
+
+async fn read_commit_history(
+    source: GitRead<'_>,
+    revision: &str,
+    limit: usize,
+    offset: usize,
+) -> Result<GitPage<CommitInfo>, ApiError> {
     let count = source
         .command()
-        .args(["rev-list", "--count", &commit, "--"])
+        .args(["rev-list", "--count", revision, "--"])
         .output()
         .await
         .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
@@ -289,10 +300,15 @@ async fn read_commits(
     let total = String::from_utf8_lossy(&count.stdout)
         .trim()
         .parse::<usize>()
-        .map_err(|e| ApiError::internal(sqlx::Error::Protocol(format!("invalid commit count: {e}"))))?;
-    let size = total.saturating_sub(offset as usize).min(limit as usize);
+        .map_err(|e| {
+            ApiError::internal(sqlx::Error::Protocol(format!("invalid commit count: {e}")))
+        })?;
+    let size = total.saturating_sub(offset).min(limit);
     if size == 0 {
-        return Ok(GitPage { items: Vec::new(), total });
+        return Ok(GitPage {
+            items: Vec::new(),
+            total,
+        });
     }
     let max_count = format!("--max-count={limit}");
     let skip = format!("--skip={offset}");
@@ -303,7 +319,7 @@ async fn read_commits(
             &max_count,
             &skip,
             "--format=%H%n%an%n%ae%n%s%n%ci",
-            &commit,
+            revision,
             "--",
         ])
         .output()
@@ -335,7 +351,10 @@ async fn read_commits(
             "commit history does not match its count".into(),
         )));
     }
-    Ok(GitPage { items: commits, total })
+    Ok(GitPage {
+        items: commits,
+        total,
+    })
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -434,7 +453,9 @@ impl CompareFilesCache {
         };
         let slot = {
             let mut entries = self.entries.lock().expect("comparison cache lock");
-            let entry = entries.iter().position(|(stored, _)| stored == &key)
+            let entry = entries
+                .iter()
+                .position(|(stored, _)| stored == &key)
                 .and_then(|index| entries.remove(index))
                 .unwrap_or_else(|| (key, Arc::new(OnceCell::new())));
             let slot = entry.1.clone();
@@ -444,13 +465,20 @@ impl CompareFilesCache {
             }
             slot
         };
-        let index = slot.get_or_try_init(|| async {
-            let files = load.await?;
-            let bytes = std::mem::size_of_val(files.as_slice()) + files.iter()
-                .map(|file| file.path.capacity() + file.status.capacity())
-                .sum::<usize>();
-            Ok::<_, ApiError>(DiffIndex { files: Arc::from(files), bytes })
-        }).await?;
+        let index = slot
+            .get_or_try_init(|| async {
+                let files = load.await?;
+                let bytes = std::mem::size_of_val(files.as_slice())
+                    + files
+                        .iter()
+                        .map(|file| file.path.capacity() + file.status.capacity())
+                        .sum::<usize>();
+                Ok::<_, ApiError>(DiffIndex {
+                    files: Arc::from(files),
+                    bytes,
+                })
+            })
+            .await?;
         let mut entries = self.entries.lock().expect("comparison cache lock");
         if index.bytes > MAX_CACHED_COMPARISON_BYTES {
             entries.retain(|(_, entry)| !Arc::ptr_eq(entry, &slot));
@@ -534,27 +562,43 @@ async fn read_patch(
     merge_base: &str,
     to: &str,
 ) -> Result<(String, bool), ApiError> {
-    let mut child = GitRead::Pinned(path)
-        .command()
-        .args(["diff", "--no-renames", "--no-ext-diff", merge_base, to, "--"])
+    let mut command = GitRead::Pinned(path).command();
+    command.args([
+        "diff",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        merge_base,
+        to,
+        "--",
+    ]);
+    read_bounded_git_output(command, MAX_PATCH_LEN, "git diff --patch failed").await
+}
+
+async fn read_bounded_git_output(
+    mut command: tokio::process::Command,
+    limit: usize,
+    failure: &'static str,
+) -> Result<(String, bool), ApiError> {
+    let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
     let stdout = child.stdout.take().ok_or_else(|| {
         ApiError::internal(sqlx::Error::Io(std::io::Error::other(
-            "git diff stdout is unavailable",
+            "git stdout is unavailable",
         )))
     })?;
-    let mut bytes = Vec::with_capacity(MAX_PATCH_LEN + 1);
-    let mut bounded = stdout.take((MAX_PATCH_LEN + 1) as u64);
+    let mut bytes = Vec::with_capacity(limit + 1);
+    let mut bounded = stdout.take((limit + 1) as u64);
     bounded
         .read_to_end(&mut bytes)
         .await
         .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
-    let truncated = bytes.len() > MAX_PATCH_LEN;
+    let truncated = bytes.len() > limit;
     if truncated {
-        bytes.truncate(MAX_PATCH_LEN);
+        bytes.truncate(limit);
         let _ = child.start_kill();
     }
     let status = child
@@ -562,7 +606,7 @@ async fn read_patch(
         .await
         .map_err(|e| ApiError::internal(sqlx::Error::Io(e)))?;
     if !truncated && !status.success() {
-        return Err(ApiError::bad_request("git diff --patch failed"));
+        return Err(ApiError::bad_request(failure));
     }
     Ok((String::from_utf8_lossy(&bytes).into_owned(), truncated))
 }
@@ -595,13 +639,24 @@ pub(crate) async fn compare_refs(
     }
     let merge_base = String::from_utf8_lossy(&output.stdout).trim().to_owned();
 
+    Ok(Json(
+        read_diff_result(&path, &comparisons, merge_base, head).await?,
+    ))
+}
+
+async fn read_diff_result(
+    path: &Path,
+    comparisons: &CompareFilesCache,
+    merge_base: String,
+    head: String,
+) -> Result<DiffResult, ApiError> {
     let (files, (patch, patch_truncated)) = tokio::try_join!(
-        comparisons.read_or_insert(&path, &merge_base, &head, async {
-            read_diff_files(git, &merge_base, &head).await
+        comparisons.read_or_insert(path, &merge_base, &head, async {
+            read_diff_files(GitRead::Pinned(path), &merge_base, &head).await
         }),
-        read_patch(&path, &merge_base, &head),
+        read_patch(path, &merge_base, &head),
     )?;
-    Ok(Json(DiffResult {
+    Ok(DiffResult {
         head,
         merge_base,
         total: files.len(),
@@ -610,7 +665,7 @@ pub(crate) async fn compare_refs(
         has_text: files.iter().any(|file| !file.binary),
         patch,
         patch_truncated,
-    }))
+    })
 }
 
 async fn comparison_commit(git: GitRead<'_>, revision: &str) -> Result<String, ApiError> {
@@ -626,7 +681,17 @@ async fn read_diff_files(
 ) -> Result<Vec<DiffFile>, ApiError> {
     let read = |format| async move {
         git.command()
-            .args(["diff", format, "--no-renames", "--no-ext-diff", "-z", base, head, "--"])
+            .args([
+                "diff",
+                format,
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-z",
+                base,
+                head,
+                "--",
+            ])
             .output()
             .await
             .map_err(|error| ApiError::internal(sqlx::Error::Io(error)))
@@ -658,19 +723,24 @@ pub(crate) async fn compare_files(
 ) -> Result<Json<GitPage<DiffFile>>, ApiError> {
     let path = resolve_repo_path(&state, &repo).await?;
     let git = GitRead::Pinned(&path);
-    let (base, head) = tokio::try_join!(
-        comparison_commit(git, &params.base),
-        comparison_commit(git, &params.head),
-    )?;
+    let head = comparison_commit(git, &params.head).await?;
+    let base = browser::diff_base(git, &params.base, &head).await?;
     if base != params.base || head != params.head {
-        return Err(ApiError::bad_request("Compare files requires full commit IDs"));
+        return Err(ApiError::bad_request(
+            "Compare files requires full commit IDs",
+        ));
     }
     let limit = params.limit.unwrap_or(50).clamp(1, MAX_REF_LIMIT);
     let files = comparisons
         .read_or_insert(&path, &base, &head, read_diff_files(git, &base, &head))
         .await?;
     let total = files.len();
-    let items = files.iter().skip(params.offset.unwrap_or(0)).take(limit).cloned().collect();
+    let items = files
+        .iter()
+        .skip(params.offset.unwrap_or(0))
+        .take(limit)
+        .cloned()
+        .collect();
     Ok(Json(GitPage { items, total }))
 }
 
@@ -691,9 +761,12 @@ pub struct PullRequest {
     pub created_by: String,
     #[sqlx(default)]
     pub creator_avatar_subject: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub merged_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub merged_at: Option<OffsetDateTime>,
     pub merge_commit_sha: Option<String>,
     pub primary_tracker_instance_id: Option<Uuid>,
     pub primary_task_id: Option<Uuid>,
@@ -866,7 +939,7 @@ pub(crate) async fn get_for_repository(
                  WHERE NOT avatar.unresolved) AS creator_avatar_subject \
          FROM pull_requests WHERE repository_name = $1 AND number = $2",
     )
-    .bind(&repo)
+    .bind(repo)
     .bind(number)
     .fetch_optional(pool)
     .await
@@ -1062,7 +1135,9 @@ pub async fn pr_action(
     Json(input): Json<PrAction>,
 ) -> Result<Json<PullRequest>, ApiError> {
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let storage = crate::repository_catalog::resolve_hosted(pool, &repo).await?.storage;
+    let storage = crate::repository_catalog::resolve_hosted(pool, &repo)
+        .await?
+        .storage;
     act_in_repository(state, storage, number, extensions, input).await
 }
 
@@ -1375,7 +1450,8 @@ async fn pr_action_owned(
                 Some(&key),
                 Some(&attempt.target_ref),
             )
-            .await.map_err(ApiError::internal)?;
+            .await
+            .map_err(ApiError::internal)?;
             require_write(write.as_ref())?;
             transaction
                 .commit()
@@ -1401,7 +1477,8 @@ async fn pr_action_owned(
                     return Err(ApiError::conflict("pull request is not open"));
                 }
                 if let Some(identity) = &native {
-                    let session = machine::lock_merge_session(&mut transaction, &pr, identity, &path).await?;
+                    let session =
+                        machine::lock_merge_session(&mut transaction, &pr, identity, &path).await?;
                     let current_candidate = session.tested_head(&pr).await?;
                     if current_candidate != source.oid {
                         return Err(ApiError::conflict(
@@ -1907,7 +1984,10 @@ async fn collect_tree_entries(
         if (entry.kind == "tree") != directories_only {
             continue;
         }
-        if page.search.is_some_and(|needle| !entry.name.to_lowercase().contains(needle)) {
+        if page
+            .search
+            .is_some_and(|needle| !entry.name.to_lowercase().contains(needle))
+        {
             continue;
         }
         if result.total >= page.offset && result.items.len() < page.limit {
@@ -2158,10 +2238,10 @@ mod merge_fencing_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        CommitParams, GitListPage, GitRead, MAX_BLOB_LEN, MAX_PATCH_LEN, MAX_REF_LIMIT, MAX_TREE_LIMIT,
-        PullRequestListParams, PullRequestStatusFilter, RefsQuery, TagsQuery, TreeQuery,
-        classify_ref, parse_diff_files, parse_tree_entry, read_blob, read_commits, read_patch,
-        read_refs_page, read_tags_page, read_tree_page, tree_entry_path,
+        CommitParams, GitListPage, GitRead, MAX_BLOB_LEN, MAX_PATCH_LEN, MAX_REF_LIMIT,
+        MAX_TREE_LIMIT, PullRequestListParams, PullRequestStatusFilter, RefsQuery, TagsQuery,
+        TreeQuery, classify_ref, parse_diff_files, parse_tree_entry, read_blob, read_commits,
+        read_patch, read_refs_page, read_tags_page, read_tree_page, tree_entry_path,
     };
     use uuid::Uuid;
 
@@ -2194,16 +2274,16 @@ mod tests {
         run_git(directory, &["replace", &original.sha, "HEAD"]).await;
 
         let browse = GitRead::Browsing(&git_dir);
-        let ordinary = read_commits(&git_dir, &original.sha, 1, 0)
-            .await
-            .unwrap();
+        let ordinary = read_commits(&git_dir, &original.sha, 1, 0).await.unwrap();
         assert_eq!(ordinary.items[0].message, "Replacement");
         let page = GitListPage {
             limit: 2,
             offset: 0,
             search: None,
         };
-        let tree = read_tree_page(browse, &original.sha, "", page).await.unwrap();
+        let tree = read_tree_page(browse, &original.sha, "", page)
+            .await
+            .unwrap();
         assert!(tree.items.iter().any(|entry| entry.name == "added.txt"));
         assert_eq!(tree.total, 2);
         let tree = super::read_committed_tree(&git_dir, &original.sha, "", 2, 0)
@@ -2212,7 +2292,10 @@ mod tests {
         assert_eq!(tree.total, 1);
         assert_eq!(tree.items[0].name, "file.txt");
 
-        for (source, expected) in [(browse, "replacement"), (GitRead::Pinned(&git_dir), "original")] {
+        for (source, expected) in [
+            (browse, "replacement"),
+            (GitRead::Pinned(&git_dir), "original"),
+        ] {
             let blob = super::read_blob_content(source, &original.sha, "file.txt".into())
                 .await
                 .unwrap();
@@ -2233,13 +2316,18 @@ mod tests {
         let process = format!("/proc/{}", child.id().unwrap());
         let _input = child.stdin.take().unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-        assert!(child.try_wait().unwrap().is_none(), "git must still be waiting for its input");
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "git must still be waiting for its input"
+        );
         drop(child);
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             while std::path::Path::new(&process).exists() {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
-        }).await.expect("git child must exit while its input is still open");
+        })
+        .await
+        .expect("git child must exit while its input is still open");
     }
 
     #[test]
@@ -2345,14 +2433,20 @@ mod tests {
         .await
         .expect("read branch page");
         assert_eq!(
-            branches.items
+            branches
+                .items
                 .iter()
                 .map(|reference| reference.name.as_str())
                 .collect::<Vec<_>>(),
             ["feature/ref-0011", "feature/ref-0012", "primary"]
         );
         assert_eq!(branches.total, 13);
-        assert!(branches.items.iter().all(|reference| reference.kind == "branch"));
+        assert!(
+            branches
+                .items
+                .iter()
+                .all(|reference| reference.kind == "branch")
+        );
 
         let matches = read_refs_page(
             &git_dir,
@@ -2370,7 +2464,11 @@ mod tests {
 
         let beyond_search = read_refs_page(
             &git_dir,
-            GitListPage { limit: 10, offset: 3, search: Some("REF-001") },
+            GitListPage {
+                limit: 10,
+                offset: 3,
+                search: Some("REF-001"),
+            },
             Some("branch"),
         )
         .await
@@ -2406,7 +2504,10 @@ mod tests {
         .expect("read tag page");
         assert_eq!(tags.total, 5);
         assert_eq!(
-            tags.items.iter().map(|tag| tag.name.as_str()).collect::<Vec<_>>(),
+            tags.items
+                .iter()
+                .map(|tag| tag.name.as_str())
+                .collect::<Vec<_>>(),
             ["v1.0.0002", "v1.0.0003", "v1.0.0004"]
         );
 
@@ -2487,7 +2588,12 @@ mod tests {
             .unwrap();
         run_git(
             &directory,
-            &["update-index", "--add", "--cacheinfo", &format!("160000,{head},submodule")],
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{head},submodule"),
+            ],
         )
         .await;
         run_git(&directory, &["commit", "--quiet", "-m", "Add gitlink"]).await;
@@ -2504,7 +2610,8 @@ mod tests {
         .await
         .expect("read bounded tree page");
         assert_eq!(
-            page.items.iter()
+            page.items
+                .iter()
                 .map(|entry| entry.name.as_str())
                 .collect::<Vec<_>>(),
             [
@@ -2531,7 +2638,8 @@ mod tests {
         .expect("search bounded tree page");
         assert_eq!(matches.total, 10);
         assert!(
-            matches.items
+            matches
+                .items
                 .iter()
                 .all(|entry| entry.name.starts_with("file-001"))
         );
@@ -2540,7 +2648,11 @@ mod tests {
             GitRead::Browsing(&git_dir),
             "HEAD",
             "dir-0011",
-            GitListPage { limit: 5, offset: 50, search: Some("readme") },
+            GitListPage {
+                limit: 5,
+                offset: 50,
+                search: Some("readme"),
+            },
         )
         .await
         .expect("read beyond the last entry in the selected folder");
@@ -2551,7 +2663,11 @@ mod tests {
             GitRead::Browsing(&git_dir),
             "HEAD",
             "",
-            GitListPage { limit: 5, offset: 0, search: Some("submodule") },
+            GitListPage {
+                limit: 5,
+                offset: 0,
+                search: Some("submodule"),
+            },
         )
         .await
         .expect("count a gitlink exactly once");
@@ -2601,7 +2717,10 @@ mod tests {
         use super::{CompareFilesCache, DiffFile};
         use std::{
             path::Path,
-            sync::{Arc, atomic::{AtomicUsize, Ordering}},
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
         };
 
         let cache = CompareFilesCache::default();
@@ -2695,12 +2814,10 @@ mod tests {
             assert!(status.success());
         }
 
-        let (bytes, size, truncated) = read_blob(
-            GitRead::Browsing(&directory.join(".git")),
-            "HEAD:large.txt",
-        )
-        .await
-        .expect("read bounded blob");
+        let (bytes, size, truncated) =
+            read_blob(GitRead::Browsing(&directory.join(".git")), "HEAD:large.txt")
+                .await
+                .expect("read bounded blob");
         assert!(truncated);
         assert_eq!(size, full_size as i64);
         assert_eq!(bytes.len(), MAX_BLOB_LEN);

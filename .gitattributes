@@ -2,7 +2,7 @@
 backend/migrations/*.sql -text whitespace=cr-at-eol
 *.sh text eol=lf
 # Preserve the applied SQLx checksum in the Git blob, without EOL normalization.
-backend/tests/fixtures/historical_platform_messaging.sql text eol=crlf
+backend/tests/fixtures/historical_platform_messaging.sql -text whitespace=cr-at-eol
 scripts/task-delivery-qa.sh text eol=lf
 scripts/postgres-delivery.py text eol=lf
 # Generated API snapshots match the Linux generator byte for byte.

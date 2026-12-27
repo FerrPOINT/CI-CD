@@ -100,9 +100,9 @@ async fn coordinator_only_private_transport_and_no_store_rejections() {
                 "Bearer pdlc_pat_owner_expired"=>(coordinator,"service",vec!["ci-cd:identity-lifecycle"],true),
                 _=>return (StatusCode::UNAUTHORIZED,Json(json!({}))),
             };
-            let now=chrono::Utc::now();
+            let now=time::OffsetDateTime::now_utc();
             let mut actor = json!({"sub":subject,"subject_kind":kind,"scopes":scopes,
-                "observed_at":now,"expires_at":now+chrono::Duration::seconds(if expired{-1}else{50})});
+                "observed_at":now.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"expires_at":(now+time::Duration::seconds(if expired{-1}else{50})).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp")});
             if kind != "service" {
                 actor["email"] = json!("fixture@example.test");
                 actor["subject_role"] = json!(if kind == "agent" { "service_account" } else { "admin" });
@@ -135,7 +135,7 @@ async fn coordinator_only_private_transport_and_no_store_rejections() {
             subject: Uuid::new_v4().to_string(),
         },
     };
-    let jwt=jsonwebtoken::encode(&jsonwebtoken::Header::default(),&json!({"iss":request.identity.issuer,"aud":"pdlc","sub":coordinator,"role":"service_account","scope":["ci-cd:identity-lifecycle"],"iat":chrono::Utc::now().timestamp(),"exp":chrono::Utc::now().timestamp()+60}),&jsonwebtoken::EncodingKey::from_secret(b"fixture-unaccepted-jwt-key")).unwrap();
+    let jwt=jsonwebtoken::encode(&jsonwebtoken::Header::default(),&json!({"iss":request.identity.issuer,"aud":"pdlc","sub":coordinator,"role":"service_account","scope":["ci-cd:identity-lifecycle"],"iat":time::OffsetDateTime::now_utc().unix_timestamp(),"exp":time::OffsetDateTime::now_utc().unix_timestamp()+60}),&jsonwebtoken::EncodingKey::from_secret(b"fixture-unaccepted-jwt-key")).unwrap();
     let body = serde_json::to_value(&request).unwrap();
     let path = format!(
         "/api/internal/v1/user-deletions/{}/check",

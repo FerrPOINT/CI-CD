@@ -1,8 +1,8 @@
-use chrono::{DateTime, Utc};
 use cicd_domain::sdlc_workspace::{
     TaskWorkspaceIntent, WorkspaceOperationReceipt, WorkspaceOperationRequest,
 };
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub async fn begin_candidate_snapshot(
@@ -68,11 +68,13 @@ pub async fn matching_repository_on(
     project: Uuid,
     repository: Uuid,
 ) -> Result<Option<Uuid>, sqlx::Error> {
-    sqlx::query_scalar("SELECT repository_id FROM projects WHERE id=$1 AND repository_id=$2 FOR SHARE")
-        .bind(project)
-        .bind(repository)
-        .fetch_optional(conn)
-        .await
+    sqlx::query_scalar(
+        "SELECT repository_id FROM projects WHERE id=$1 AND repository_id=$2 FOR SHARE",
+    )
+    .bind(project)
+    .bind(repository)
+    .fetch_optional(conn)
+    .await
 }
 
 pub async fn embedded_lease_matches(
@@ -253,7 +255,7 @@ pub struct LeaseObservation {
     pub generation: i64,
     pub current_generation: i64,
     pub status: String,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: OffsetDateTime,
     pub expired: bool,
     pub acknowledged: bool,
     pub completion_received: bool,
@@ -302,7 +304,7 @@ pub struct CandidatePipelineObservation {
     pub pipeline_id: Uuid,
     pub repository_name: String,
     pub status: String,
-    pub finished_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<OffsetDateTime>,
     pub commit_sha: Option<String>,
     pub config_source: Option<String>,
     pub resolved_commit_sha: Option<String>,

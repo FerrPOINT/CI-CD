@@ -1,9 +1,9 @@
 //! PostgreSQL ownership for delivery configurations and immutable push decisions.
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{Executor, PgConnection, PgPool, Postgres};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Serialize, Deserialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -17,7 +17,8 @@ pub struct DeliveryConfig {
     pub repository_url: String,
     pub default_branch: String,
     pub max_running_jobs: Option<i32>,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct ConfigPage {

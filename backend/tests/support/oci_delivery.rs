@@ -742,14 +742,23 @@ async fn task_bound_oci_http_requires_current_authority_and_preserves_actual_rol
                     assert_eq!(headers["authorization"], "Bearer task-reader-fixture");
                     let call = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                     let mut value = value.lock().unwrap().clone();
-                    let now = Utc::now();
-                    value["observed_at"] = json!(now);
-                    value["receipt"]["lease"]["claimed_at"] =
-                        json!(now - chrono::Duration::seconds(60));
-                    value["receipt"]["lease"]["heartbeat_at"] =
-                        json!(now - chrono::Duration::seconds(1));
+                    let now = OffsetDateTime::now_utc();
+                    value["observed_at"] = json!(
+                        now.format(&time::format_description::well_known::Rfc3339)
+                            .expect("UTC timestamp")
+                    );
+                    value["receipt"]["lease"]["claimed_at"] = json!(
+                        (now - time::Duration::seconds(60))
+                            .format(&time::format_description::well_known::Rfc3339)
+                            .expect("UTC timestamp")
+                    );
+                    value["receipt"]["lease"]["heartbeat_at"] = json!(
+                        (now - time::Duration::seconds(1))
+                            .format(&time::format_description::well_known::Rfc3339)
+                            .expect("UTC timestamp")
+                    );
                     value["receipt"]["lease"]["expires_at"] = json!(
-                        now + chrono::Duration::seconds(
+                        now + time::Duration::seconds(
                             if expired.load(std::sync::atomic::Ordering::SeqCst)
                                 || call >= late_expiry.load(std::sync::atomic::Ordering::SeqCst)
                             {

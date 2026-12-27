@@ -199,7 +199,7 @@ fn root_human_session_foreign_subject_malformed_and_ambiguous_grants_fail_closed
     changed.role = Some("admin".into());
     assert!(Identity::verified(&changed, &config).is_err());
     let mut changed = central.clone();
-    changed.token = "header.payload.signature".into();
+    changed.token = "fixture.invalid.token".into();
     assert!(Identity::verified(&changed, &config).is_err());
     let mut changed = config.clone();
     changed.operation_subject = changed.delegated_subject;

@@ -121,7 +121,7 @@ async fn delegated_task_credential_variant_preserves_sat_fks_and_immutable_custo
             Sha256::digest(serde_json::to_vec(&f.request).unwrap())
         ),
         request: f.request.clone(),
-        recorded_at: Utc::now(),
+        recorded_at: time::OffsetDateTime::now_utc(),
         status: WorkspaceOperationStatus::Blocked,
         blockers: vec![
             WorkspaceOperationBlocker::TrackerAdmissionUnavailable,

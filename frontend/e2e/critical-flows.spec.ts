@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { expectedArtifactName, waitForEvidence } from './evidence'
+import { expectedArtifactName, readEvidencePullRequest, waitForEvidence } from './evidence'
 
 test.describe('critical dashboard journeys', () => {
   test('[REQ-UI-001] opens seeded project, pipeline plan, logs and artifacts on the built app', async ({ page, request }) => {
@@ -35,11 +35,12 @@ test.describe('critical dashboard journeys', () => {
 
   test('[REQ-UI-001] opens repository code and renders the committed Forge pipeline config', async ({ page, request }) => {
     await waitForEvidence(request)
+    const pull = await readEvidencePullRequest(request)
 
-    await page.goto('/repositories/platform-core')
+    await page.goto(`/catalog/repositories/${pull.repository_id}`)
     await expect(page.getByRole('heading', { name: 'platform-core' })).toBeVisible()
 
-    await page.getByRole('tab', { name: 'Код' }).click()
+    await page.getByRole('link', { name: 'Код', exact: true }).click()
     await page.getByRole('button', { name: /\.forge-ci\.yml/ }).click()
 
     await expect(page.getByText('.forge-ci.yml')).toBeVisible()

@@ -11,17 +11,16 @@ license-file = "LICENSE"
 repository = "https://github.com/FerrPOINT/CI-CD"
 
 [workspace.dependencies]
-time = "=0.3.47"
+time = { version = "=0.3.47", features = ["serde-well-known", "macros"] }
 anyhow = "1"
-chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "io-util", "fs", "time", "sync"] }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "json", "derive", "migrate"] }
-utoipa = { version = "5", features = ["axum_extras", "uuid", "chrono"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "uuid", "time", "json", "derive", "migrate"] }
+utoipa = { version = "5", features = ["axum_extras", "uuid", "time"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 jsonwebtoken = { version = "9", default-features = false }
 subtle = { version = "2", default-features = false }
@@ -90,13 +89,12 @@ aes-gcm = "0.10"
 anyhow.workspace = true
 axum = { version = "0.8", features = ["macros"] }
 base64 = "0.22"
-chrono.workspace = true
 cicd-domain = { path = "domain" }
 clap.workspace = true
 flate2 = "1"
 serde.workspace = true
 serde_json.workspace = true
-# time pinned: 0.3.42+ requires rustc 1.88; fleet toolchain is 1.86
+# Keep time within the declared Rust 1.88 MSRV.
 time = { workspace = true }
 # Fleet auth core: sibling services-base checkout (umbrella compose + CI).
 pdlc-telemetry = { path = "../../services-base/base-modules/rust/pdlc-telemetry", features = ["otlp"] }

@@ -31,9 +31,16 @@ async fn populated_catalog_retires_aliases_without_changing_identity_or_history(
             .await
             .unwrap();
     }
-    let registry = Uuid::new_v4();
+    pull_fixture::configure_fixture_environment();
+    let registry = std::env::var("CICD_NAMESPACE__REGISTRY_INSTANCE_ID")
+        .unwrap()
+        .parse::<Uuid>()
+        .unwrap();
     let space = Uuid::new_v4();
-    let instance = Uuid::new_v4();
+    let instance = std::env::var("CICD_NAMESPACE__INSTANCE_ID")
+        .unwrap()
+        .parse::<Uuid>()
+        .unwrap();
     let resource = serde_json::json!({
         "kind":"git_group", "instance_id":instance, "resource_id":group
     });
@@ -48,7 +55,11 @@ async fn populated_catalog_retires_aliases_without_changing_identity_or_history(
         .execute(&pool).await.unwrap();
     let original_binding: serde_json::Value = sqlx::query_scalar(
         "SELECT to_jsonb(b) FROM forge_namespace_bindings b WHERE resource_id=$1",
-    ).bind(group).fetch_one(&pool).await.unwrap();
+    )
+    .bind(group)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let owner_operation = Uuid::new_v4();
     let space_ref = serde_json::json!({"registry_instance_id":registry,"space_id":space});
     let owner_command = serde_json::json!({
@@ -120,7 +131,10 @@ async fn populated_catalog_retires_aliases_without_changing_identity_or_history(
     sqlx::query("INSERT INTO repository_attach_operations(operation_id,repository_id,actor_id,command,readback) VALUES($1,$2,$3,$4,$5)")
         .bind(operation).bind(first).bind(Uuid::new_v4()).bind(payload).bind(readback).execute(&pool).await.unwrap();
     let before: serde_json::Value = sqlx::query_scalar(SNAPSHOT).fetch_one(&pool).await.unwrap();
-    migration_catalog_subset(&catalog, 122).run(&pool).await.unwrap();
+    migration_catalog_subset(&catalog, 122)
+        .run(&pool)
+        .await
+        .unwrap();
     let guard: String = sqlx::query_scalar(
         "SELECT pg_get_functiondef('forge_namespace_mutation_guard()'::regprocedure)",
     )
@@ -136,9 +150,16 @@ async fn populated_catalog_retires_aliases_without_changing_identity_or_history(
     let retired_binding: serde_json::Value = sqlx::query_scalar(
         "SELECT evidence FROM audit_log WHERE action='space.group_binding_retired' AND resource_id=$1",
     ).bind(group).fetch_one(&pool).await.unwrap();
-    assert_eq!(retired_binding, original_binding, "the exact original binding remains in audit");
-    assert!(sqlx::query_scalar::<_, bool>("SELECT to_regclass('forge_namespace_bindings') IS NULL")
-        .fetch_one(&pool).await.unwrap());
+    assert_eq!(
+        retired_binding, original_binding,
+        "the exact original binding remains in audit"
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT to_regclass('forge_namespace_bindings') IS NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    );
     let updated_guard: String = sqlx::query_scalar(
         "SELECT pg_get_functiondef('forge_namespace_mutation_guard()'::regprocedure)",
     )

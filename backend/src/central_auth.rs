@@ -140,7 +140,7 @@ pub async fn link_central_user(
     if !verified.lifetime.is_current() {
         return Err(crate::api::ApiError::unauthorized());
     }
-    let now = chrono::Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     Ok(AccessClaims {
         service_account_name: None,
         sub: user_id,
@@ -157,7 +157,7 @@ pub async fn link_central_user(
         },
         role: effective_role,
         ver: 0,
-        iat: now.timestamp(),
+        iat: now.unix_timestamp(),
         exp: Some(
             verified
                 .lifetime
@@ -234,7 +234,7 @@ mod child_expiry_tests {
                     .valid_until()
                     .unwrap()
                     .unwrap()
-                    .timestamp(),
+                    .unix_timestamp(),
                 proof.valid_until,
             );
             assert_eq!(root.lifetime.local_valid_until(), None);
@@ -347,7 +347,9 @@ mod child_expiry_tests {
                 .unwrap();
             let response = crate::api::app(None).oneshot(request).await.unwrap();
             assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
-            let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
             let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(error["error"]["code"], "authority_expired");
             return;
@@ -366,9 +368,9 @@ mod child_expiry_tests {
                             "subject_role":"service_account","scopes":["ci-cd:read"],"display_name":"Fixture"});
                         assert!(uri.query().is_none());
                         identity_count.fetch_add(1, Ordering::SeqCst);
-                        let observed = chrono::Utc::now();
-                        wire["observed_at"] = json!(observed);
-                        wire["expires_at"] = json!(observed + chrono::Duration::seconds(30));
+                        let observed = time::OffsetDateTime::now_utc();
+                        wire["observed_at"] = json!(observed.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"));
+                        wire["expires_at"] = json!((observed + time::Duration::seconds(30)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"));
                         match headers.get("authorization").unwrap().to_str().unwrap() {
                             "Bearer pdlc_pat_fixture_missing" => {
                                 wire.as_object_mut().unwrap().remove("expires_at");
@@ -381,7 +383,7 @@ mod child_expiry_tests {
                                 wire.as_object_mut().unwrap().remove("observed_at");
                             }
                             "Bearer pdlc_pat_fixture_expired" => {
-                                wire["expires_at"] = json!(observed)
+                                wire["expires_at"] = json!(observed.format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"))
                             }
                             "Bearer pdlc_pat_fixture_null" => {
                                 wire["observed_at"] = serde_json::Value::Null
@@ -395,7 +397,7 @@ mod child_expiry_tests {
                             "Bearer pdlc_pat_fixture_dated_root" => (),
                             "Bearer pdlc_pat_fixture_background" => {
                                 wire["scopes"] = json!(["ci-cd:background:read"]);
-                                wire["expires_at"] = json!(observed + chrono::Duration::seconds(1));
+                                wire["expires_at"] = json!((observed + time::Duration::seconds(1)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"));
                             }
                             "Bearer pdlc_pat_fixture_human_no_bound" => {
                                 wire["subject_kind"] = json!("human");
@@ -440,9 +442,7 @@ mod child_expiry_tests {
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let root = format!("http://{}", listener.local_addr().unwrap());
-        let uri = format!(
-            "{root}/oidc/jwks?discard=this"
-        );
+        let uri = format!("{root}/oidc/jwks?discard=this");
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         // Isolate the SDK's env-configured OnceCell without mutating the test process env.
         let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());

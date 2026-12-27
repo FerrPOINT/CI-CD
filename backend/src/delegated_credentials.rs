@@ -392,7 +392,9 @@ impl StoredCredential {
     ) -> Result<std::time::Instant, CredentialError>
     where
         F: FnOnce(String) -> Fut,
-        Fut: std::future::Future<Output = Result<(AuthContext, std::time::Instant), central_auth::VerificationError>>,
+        Fut: std::future::Future<
+                Output = Result<(AuthContext, std::time::Instant), central_auth::VerificationError>,
+            >,
     {
         let token = self.open(secrets)?;
         let (central, until) = introspect(token).await?;
@@ -430,7 +432,8 @@ impl StoredCredential {
             context: TaskCredentialContext,
             token: String,
         }
-        let envelope: Envelope = serde_json::from_str(&plain).map_err(|_| CredentialError::Forbidden)?;
+        let envelope: Envelope =
+            serde_json::from_str(&plain).map_err(|_| CredentialError::Forbidden)?;
         if envelope.subject != self.subject
             || envelope.context != self.context
             || digest(&self.context)? != self.context_hash

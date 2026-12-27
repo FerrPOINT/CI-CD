@@ -38,16 +38,16 @@ it('uses the paged list contract and a dedicated detail endpoint', async () => {
 
   await waitFor(() => expect(api).toHaveBeenCalledTimes(2))
   expect(api).toHaveBeenCalledWith(
-    '/repos/platform%20core/pulls?limit=25&offset=50&status=closed&search=release+branch',
+    '/catalog/repositories/platform%20core/pulls?limit=25&offset=50&status=closed&search=release+branch',
     { signal: expect.any(AbortSignal) },
   )
-  expect(api).toHaveBeenCalledWith('/repos/platform%20core/pulls/7')
+  expect(api).toHaveBeenCalledWith('/catalog/repositories/platform%20core/pulls/7', { signal: expect.any(AbortSignal) })
 })
 
 it('refreshes the affected repository only after a confirmed action', async () => {
-  const listPath = '/repos/alpha/pulls?limit=20&offset=0'
-  const detailPath = '/repos/alpha/pulls/7'
-  const otherDetailPath = '/repos/beta/pulls/7'
+  const listPath = '/catalog/repositories/alpha/pulls?limit=20&offset=0'
+  const detailPath = '/catalog/repositories/alpha/pulls/7'
+  const otherDetailPath = '/catalog/repositories/beta/pulls/7'
   const { result } = renderHook(() => ({
     list: useQuery({
       queryKey: [...pullRequestKey('alpha'), 'list'],
@@ -73,7 +73,7 @@ it('refreshes the affected repository only after a confirmed action', async () =
   expect(requestsTo(detailPath)).toHaveLength(1)
 
   await act(async () => { await result.current.action.mutateAsync(close) })
-  expect(api).toHaveBeenCalledWith('/repos/alpha/pulls/7/action', {
+  expect(api).toHaveBeenCalledWith('/catalog/repositories/alpha/pulls/7/action', {
     method: 'POST',
     body: JSON.stringify({ action: 'close' }),
   })

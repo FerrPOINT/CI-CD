@@ -87,10 +87,12 @@ async fn representation(
     content: &str,
 ) {
     let commits = read(app, prefix, "commits", selected, StatusCode::OK).await;
-    assert_eq!(commits[0]["sha"], commit);
+    assert_eq!(commits["total"], 1);
+    assert_eq!(commits["items"][0]["sha"], commit);
     let tree = read(app, prefix, "tree", selected, StatusCode::OK).await;
-    assert_eq!(tree[0]["path"], "data.txt");
-    assert_eq!(tree[0]["sha"], blob);
+    assert_eq!(tree["total"], 1);
+    assert_eq!(tree["items"][0]["path"], "data.txt");
+    assert_eq!(tree["items"][0]["sha"], blob);
     let file = read(app, prefix, "blob", selected, StatusCode::OK).await;
     assert_eq!(file["content"], content);
 }

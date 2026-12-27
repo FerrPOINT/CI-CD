@@ -1,9 +1,9 @@
 //! HTTP readback inside an already validated, owner-local transport helper.
 use super::Owner;
-use chrono::Utc;
 use cicd_domain::task_delivery::{DeliveryProbe, DeliveryStatus, digest};
 use serde::Deserialize;
 use std::net::IpAddr;
+use time::OffsetDateTime;
 
 // Existing compatibility maximum; the extra byte and metadata fit 4 MiB /tmp.
 const MAX_BODY_BYTES: u64 = 1024 * 1024;
@@ -61,7 +61,7 @@ fn unavailable() -> DeliveryProbe {
         status: DeliveryStatus::Unavailable,
         http_status: None,
         body_sha256: None,
-        observed_at: Utc::now(),
+        observed_at: OffsetDateTime::now_utc(),
     }
 }
 
