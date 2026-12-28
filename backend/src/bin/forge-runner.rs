@@ -3451,7 +3451,7 @@ async fn execute_kubernetes(
     secrets: &[(String, String)],
     workspace: cicd::runner_workspace::OwnedWorkspace,
 ) -> anyhow::Result<(ExecutionResult, cicd::runner_workspace::OwnedWorkspace)> {
-    use cicd::execution::kubernetes::{Config, Execution, Scope};
+    use cicd::execution::kubernetes::{AdmissionClosed, Config, Execution, Scope};
     if offer.attempt.executor != "kubernetes" {
         bail!("Kubernetes runner refuses shell executor");
     }
@@ -3531,23 +3531,51 @@ async fn execute_kubernetes(
         &offer.attempt.artifacts,
         &offer.attempt.secrets,
     )?;
-    if let Err(error) = execution.start().await {
+    let deadline =
+        std::time::Instant::now() + Duration::from_secs(offer.attempt.timeout_seconds as u64);
+    let admission_failure = loop {
+        match execution.start().await {
+            Ok(()) => break None,
+            Err(error) if error.is::<AdmissionClosed>() => {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                tokio::time::sleep(remaining.min(Duration::from_secs(1))).await;
+                let canceled = match &log {
+                    Some(context) => poll_lease_cancel_requested(context)
+                        .await
+                        .map_err(|_| UnconfirmedExecution)?,
+                    None => false,
+                };
+                if canceled {
+                    break Some((
+                        "canceled",
+                        "Kubernetes Pod canceled while waiting for admission".into(),
+                    ));
+                }
+                if std::time::Instant::now() >= deadline {
+                    break Some((
+                        "failed",
+                        "Kubernetes Pod admission did not open before attempt timeout".into(),
+                    ));
+                }
+            }
+            Err(error) => {
+                break Some(("failed", format!("Kubernetes Pod not admitted: {error:#}")));
+            }
+        }
+    };
+    if let Some((outcome, diagnostic)) = admission_failure {
         if execution.close_not_submitted().await.unwrap_or(false) {
             return Ok((
                 ExecutionResult {
-                    outcome: "failed",
+                    outcome,
                     exit_code: None,
-                    diagnostic: Some(truncate_diagnostic(&format!(
-                        "Kubernetes Pod not admitted: {error:#}"
-                    ))),
+                    diagnostic: Some(truncate_diagnostic(&diagnostic)),
                 },
                 workspace,
             ));
         }
         return Err(UnconfirmedExecution.into());
     }
-    let deadline =
-        std::time::Instant::now() + Duration::from_secs(offer.attempt.timeout_seconds as u64);
     let mut timed_out = false;
     let terminal = loop {
         if let Some(terminal) = execution
