@@ -84,7 +84,8 @@ async fn matching_checks(
         if !is_reusable_recipe(&workspace.profile, recipe) {
             continue;
         }
-        let mut current = catalog::operation_plan(state, workspace, &action)?;
+        let mut current =
+            catalog::operation_plan(state, &mut connection, workspace, &action).await?;
         catalog::bind_execution_environment(&mut connection, workspace, &mut current).await?;
         if same_check_plan(receipt.execution_plan, &current) {
             operations.push(receipt.operation);

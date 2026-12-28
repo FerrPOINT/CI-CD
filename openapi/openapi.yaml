@@ -14,7 +14,6 @@ paths:
       operationId: list_service_accounts
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -33,15 +32,12 @@ paths:
         required: true
       responses:
         '201':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ServiceAccount'
-        '400':
-          description: ''
-        '403':
-          description: ''
+        '400': {}
+        '403': {}
   /api/v1/admin/service-accounts/{account_id}:
     patch:
       tags:
@@ -62,15 +58,12 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ServiceAccount'
-        '403':
-          description: ''
-        '404':
-          description: ''
+        '403': {}
+        '404': {}
   /api/v1/admin/service-accounts/{account_id}/tokens:
     post:
       tags:
@@ -91,15 +84,12 @@ paths:
         required: true
       responses:
         '201':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/IssuedServiceAccountToken'
-        '403':
-          description: ''
-        '404':
-          description: ''
+        '403': {}
+        '404': {}
   /api/v1/admin/tenants:
     get:
       tags:
@@ -107,7 +97,6 @@ paths:
       operationId: list_tenants
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -126,7 +115,6 @@ paths:
         required: true
       responses:
         '201':
-          description: ''
           content:
             application/json:
               schema:
@@ -145,7 +133,6 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -169,8 +156,7 @@ paths:
               $ref: '#/components/schemas/TenantMembershipInput'
         required: true
       responses:
-        '201':
-          description: ''
+        '201': {}
   /api/v1/admin/tenants/{tenant_id}/memberships/{user_id}:
     delete:
       tags:
@@ -190,8 +176,7 @@ paths:
           type: string
           format: uuid
       responses:
-        '204':
-          description: ''
+        '204': {}
   /api/v1/api-tokens:
     get:
       tags:
@@ -199,7 +184,6 @@ paths:
       operationId: list_tokens
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -218,13 +202,11 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/CreatedToken'
-        '400':
-          description: ''
+        '400': {}
   /api/v1/api-tokens/{token_id}:
     delete:
       tags:
@@ -238,10 +220,8 @@ paths:
           type: string
           format: uuid
       responses:
-        '200':
-          description: ''
-        '404':
-          description: ''
+        '200': {}
+        '404': {}
   /api/v1/artifacts/{artifact_id}/download:
     get:
       tags:
@@ -257,8 +237,7 @@ paths:
       responses:
         '200':
           description: Artifact download
-        '404':
-          description: ''
+        '404': {}
   /api/v1/audit-log:
     get:
       tags:
@@ -266,7 +245,6 @@ paths:
       operationId: list_audit_log
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -328,13 +306,11 @@ paths:
           maxLength: 128
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/AuditLogPage'
-        '400':
-          description: ''
+        '400': {}
   /api/v1/auth/login:
     post:
       tags:
@@ -348,13 +324,11 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/TokenPair'
-        '401':
-          description: ''
+        '401': {}
   /api/v1/auth/logout:
     post:
       tags:
@@ -368,7 +342,6 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -379,10 +352,8 @@ paths:
       - auth
       operationId: auth_principal
       responses:
-        '200':
-          description: ''
-        '401':
-          description: ''
+        '200': {}
+        '401': {}
   /api/v1/auth/refresh:
     post:
       tags:
@@ -396,13 +367,11 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/TokenPair'
-        '401':
-          description: ''
+        '401': {}
   /api/v1/background/runs/{run}/architecture:
     get:
       tags:
@@ -425,19 +394,14 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ArchitectureEvidence'
-        '401':
-          description: ''
-        '403':
-          description: ''
-        '404':
-          description: ''
-        '503':
-          description: ''
+        '401': {}
+        '403': {}
+        '404': {}
+        '503': {}
       security:
       - bearer_auth: []
   /api/v1/background/runs/{run}/repositories/{repository}/blob:
@@ -470,21 +434,15 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/SourceBlob'
-        '400':
-          description: ''
-        '401':
-          description: ''
-        '403':
-          description: ''
-        '404':
-          description: ''
-        '503':
-          description: ''
+        '400': {}
+        '401': {}
+        '403': {}
+        '404': {}
+        '503': {}
       security:
       - bearer_auth: []
   /api/v1/background/runs/{run}/repositories/{repository}/tree:
@@ -532,21 +490,15 @@ paths:
           minimum: 1
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/SourceTree'
-        '400':
-          description: ''
-        '401':
-          description: ''
-        '403':
-          description: ''
-        '404':
-          description: ''
-        '503':
-          description: ''
+        '400': {}
+        '401': {}
+        '403': {}
+        '404': {}
+        '503': {}
       security:
       - bearer_auth: []
   /api/v1/catalog/available-repositories:
@@ -616,7 +568,6 @@ paths:
           - 'null'
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -688,7 +639,6 @@ paths:
           - 'null'
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -707,7 +657,6 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -732,7 +681,6 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -820,7 +768,6 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -844,7 +791,6 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -991,7 +937,6 @@ paths:
           - 'null'
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -1017,7 +962,6 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -1080,7 +1024,6 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -1206,7 +1149,6 @@ paths:
           - 'null'
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -1257,7 +1199,6 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -1281,7 +1222,6 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -1306,7 +1246,6 @@ paths:
           format: int32
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -1337,7 +1276,6 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -1385,15 +1323,12 @@ paths:
           minimum: 0
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PullCheckPage'
-        '400':
-          description: ''
-        '409':
-          description: ''
+        '400': {}
+        '409': {}
   /api/v1/catalog/repositories/{id}/pulls/{number}/comments:
     get:
       tags:
@@ -1440,13 +1375,11 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PullCommentPage'
-        '400':
-          description: ''
+        '400': {}
     post:
       tags:
       - pulls
@@ -1472,13 +1405,11 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PullComment'
-        '409':
-          description: ''
+        '409': {}
   /api/v1/catalog/repositories/{id}/pulls/{number}/patch:
     get:
       tags:
@@ -1516,7 +1447,6 @@ paths:
           - 'null'
       responses:
         '200':
-          description: ''
           content:
             text/plain:
               schema:
@@ -1541,13 +1471,11 @@ paths:
           format: int32
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PullReviewContext'
-        '409':
-          description: ''
+        '409': {}
   /api/v1/catalog/repositories/{id}/pulls/{number}/tasks:
     get:
       tags:
@@ -1627,7 +1555,6 @@ paths:
           - 'null'
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -1659,7 +1586,6 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -1678,7 +1604,6 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -1702,7 +1627,6 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -1745,13 +1669,11 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RepositorySyncConnection'
-        '403':
-          description: ''
+        '403': {}
     put:
       tags:
       - repository-sync
@@ -1801,13 +1723,11 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RepositorySyncConnection'
-        '409':
-          description: ''
+        '409': {}
   /api/v1/catalog/repositories/{id}/sync/check:
     post:
       tags:
@@ -1852,13 +1772,11 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RepositorySyncCheckResult'
-        '503':
-          description: ''
+        '503': {}
   /api/v1/catalog/repositories/{id}/sync/runs:
     get:
       tags:
@@ -1911,7 +1829,6 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -1959,15 +1876,12 @@ paths:
           format: uuid
       responses:
         '202':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RepositorySyncSyncRun'
-        '409':
-          description: ''
-        '503':
-          description: ''
+        '409': {}
+        '503': {}
   /api/v1/catalog/repositories/{id}/sync/runs/{run_id}:
     get:
       tags:
@@ -2012,13 +1926,11 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RepositorySyncSyncRun'
-        '404':
-          description: ''
+        '404': {}
   /api/v1/catalog/repositories/{id}/sync/runs/{run_id}/refs:
     get:
       tags:
@@ -2063,7 +1975,6 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -2143,7 +2054,6 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -2162,7 +2072,6 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -2181,13 +2090,11 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Deployment'
-        '404':
-          description: ''
+        '404': {}
   /api/v1/deployments/{deployment_id}/approvals:
     get:
       tags:
@@ -2202,15 +2109,13 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/DeploymentApproval'
-        '404':
-          description: ''
+        '404': {}
     post:
       tags:
       - environments
@@ -2230,17 +2135,13 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Deployment'
-        '400':
-          description: ''
-        '404':
-          description: ''
-        '409':
-          description: ''
+        '400': {}
+        '404': {}
+        '409': {}
   /api/v1/deployments/{deployment_id}/cancel:
     post:
       tags:
@@ -2266,8 +2167,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Deployment'
-        '404':
-          description: ''
+        '404': {}
         '409':
           description: Already failed without an accepted cancellation, or pipeline ownership is unconfirmed
   /api/v1/deployments/{deployment_id}/rollback:
@@ -2290,17 +2190,13 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Deployment'
-        '400':
-          description: ''
-        '404':
-          description: ''
-        '409':
-          description: ''
+        '400': {}
+        '404': {}
+        '409': {}
   /api/v1/destination-alerts/{alert_id}/acknowledge:
     post:
       tags:
@@ -2315,13 +2211,11 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/DestinationAlert'
-        '404':
-          description: ''
+        '404': {}
   /api/v1/development-workspaces/{workspace_id}:
     get:
       tags:
@@ -2344,7 +2238,6 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -2379,7 +2272,6 @@ paths:
           format: int64
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -2405,7 +2297,6 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -2435,7 +2326,6 @@ paths:
           type: boolean
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -2460,7 +2350,6 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -2478,10 +2367,8 @@ paths:
           type: string
           format: uuid
       responses:
-        '200':
-          description: ''
-        '404':
-          description: ''
+        '200': {}
+        '404': {}
     patch:
       tags:
       - environments
@@ -2501,13 +2388,11 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Environment'
-        '404':
-          description: ''
+        '404': {}
   /api/v1/environments/{environment_id}/deployment-requests/{request_key}:
     get:
       tags:
@@ -2528,13 +2413,11 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Deployment'
-        '404':
-          description: ''
+        '404': {}
   /api/v1/environments/{environment_id}/deployments:
     get:
       tags:
@@ -2575,13 +2458,11 @@ paths:
           type: boolean
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ResourcePage_Deployment'
-        '400':
-          description: ''
+        '400': {}
     post:
       tags:
       - environments
@@ -2601,13 +2482,11 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Deployment'
-        '400':
-          description: ''
+        '400': {}
   /api/v1/git-groups/{id}/repositories:
     get:
       tags:
@@ -2681,7 +2560,6 @@ paths:
           - 'null'
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -2729,23 +2607,16 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/CandidateCheckReadback'
-        '400':
-          description: ''
-        '401':
-          description: ''
-        '403':
-          description: ''
-        '409':
-          description: ''
-        '422':
-          description: ''
-        '503':
-          description: ''
+        '400': {}
+        '401': {}
+        '403': {}
+        '409': {}
+        '422': {}
+        '503': {}
   /api/v1/internal/git-push:
     post:
       tags:
@@ -2763,10 +2634,8 @@ paths:
       responses:
         '200':
           description: Pipeline trigger decision
-        '400':
-          description: ''
-        '401':
-          description: ''
+        '400': {}
+        '401': {}
   /api/v1/jobs/{job_id}/artifacts:
     get:
       tags:
@@ -2807,13 +2676,11 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ResourcePage_Artifact'
-        '400':
-          description: ''
+        '400': {}
     post:
       tags:
       - artifacts
@@ -2842,13 +2709,11 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Artifact'
-        '400':
-          description: ''
+        '400': {}
         '413':
           description: artifact body exceeds 50 MiB
   /api/v1/jobs/{job_id}/attempts:
@@ -2886,15 +2751,12 @@ paths:
           maxLength: 200
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/JobAttemptPage'
-        '400':
-          description: ''
-        '404':
-          description: ''
+        '400': {}
+        '404': {}
   /api/v1/jobs/{job_id}/attempts/{attempt_id}/logs/page:
     get:
       tags:
@@ -2953,15 +2815,12 @@ paths:
           - 'null'
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/JobLogPage'
-        '400':
-          description: ''
-        '404':
-          description: ''
+        '400': {}
+        '404': {}
   /api/v1/jobs/{job_id}/logs:
     post:
       tags:
@@ -2982,7 +2841,6 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -3041,15 +2899,12 @@ paths:
           - 'null'
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/JobLogPage'
-        '400':
-          description: ''
-        '404':
-          description: ''
+        '400': {}
+        '404': {}
   /api/v1/jobs/{job_id}/logs/stream:
     get:
       tags:
@@ -3086,15 +2941,12 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Job'
-        '404':
-          description: ''
-        '409':
-          description: ''
+        '404': {}
+        '409': {}
   /api/v1/jobs/{job_id}/start:
     post:
       tags:
@@ -3110,13 +2962,11 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ManualJobStartResult'
-        '404':
-          description: ''
+        '404': {}
         '409':
           description: job is not a waiting manual job
   /api/v1/jobs/{job_id}/status:
@@ -3139,13 +2989,11 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Job'
-        '404':
-          description: ''
+        '404': {}
         '409':
           description: transition or execution custody conflict
   /api/v1/jobs/{job_id}/test-report:
@@ -3183,13 +3031,11 @@ paths:
           maxLength: 200
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/TestReportPage'
-        '400':
-          description: ''
+        '400': {}
     post:
       tags:
       - jobs
@@ -3210,7 +3056,6 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -3254,7 +3099,6 @@ paths:
           minimum: 0
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -3354,7 +3198,6 @@ paths:
           format: int64
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -3433,23 +3276,16 @@ paths:
           - 'null'
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/VerifiedSource'
-        '400':
-          description: ''
-        '401':
-          description: ''
-        '403':
-          description: ''
-        '404':
-          description: ''
-        '409':
-          description: ''
-        '503':
-          description: ''
+        '400': {}
+        '401': {}
+        '403': {}
+        '404': {}
+        '409': {}
+        '503': {}
   /api/v1/openapi.json:
     get:
       tags:
@@ -3472,13 +3308,11 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/OutboxDeliveryDetail'
-        '404':
-          description: ''
+        '404': {}
   /api/v1/outbox-deliveries/{delivery_id}/requeue:
     post:
       tags:
@@ -3493,15 +3327,12 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RequeuedOutboxDelivery'
-        '400':
-          description: ''
-        '404':
-          description: ''
+        '400': {}
+        '404': {}
   /api/v1/pipelines/{pipeline_id}:
     get:
       tags:
@@ -3516,13 +3347,11 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PipelineDetail'
-        '404':
-          description: ''
+        '404': {}
   /api/v1/pipelines/{pipeline_id}/badge.svg:
     get:
       tags:
@@ -3552,15 +3381,12 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/CanceledPipelineResult'
-        '404':
-          description: ''
-        '409':
-          description: ''
+        '404': {}
+        '409': {}
   /api/v1/pipelines/{pipeline_id}/retry:
     post:
       tags:
@@ -3575,15 +3401,12 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RetriedPipelineResult'
-        '404':
-          description: ''
-        '409':
-          description: ''
+        '404': {}
+        '409': {}
   /api/v1/pipelines/{pipeline_id}/variables:
     get:
       tags:
@@ -3597,8 +3420,7 @@ paths:
           type: string
           format: uuid
       responses:
-        '200':
-          description: ''
+        '200': {}
   /api/v1/projects:
     get:
       tags:
@@ -3625,7 +3447,6 @@ paths:
           format: int64
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -3644,7 +3465,6 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -3665,13 +3485,11 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Project'
-        '404':
-          description: ''
+        '404': {}
     delete:
       tags:
       - projects
@@ -3684,10 +3502,8 @@ paths:
           type: string
           format: uuid
       responses:
-        '200':
-          description: ''
-        '404':
-          description: ''
+        '200': {}
+        '404': {}
         '409':
           description: Resource retained by immutable SDLC workspace history
     patch:
@@ -3709,13 +3525,11 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Project'
-        '404':
-          description: ''
+        '404': {}
   /api/v1/projects/{project_id}/destination-alerts:
     get:
       tags:
@@ -3730,7 +3544,6 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -3751,7 +3564,6 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -3793,7 +3605,6 @@ paths:
           - 'null'
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -3835,7 +3646,6 @@ paths:
           - 'null'
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -3859,7 +3669,6 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -3915,13 +3724,11 @@ paths:
           type: boolean
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ResourcePage_Environment'
-        '400':
-          description: ''
+        '400': {}
     post:
       tags:
       - environments
@@ -3941,13 +3748,11 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Environment'
-        '400':
-          description: ''
+        '400': {}
   /api/v1/projects/{project_id}/memberships:
     get:
       tags:
@@ -3962,15 +3767,13 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/ProjectMembership'
-        '404':
-          description: ''
+        '404': {}
     post:
       tags:
       - memberships
@@ -3990,15 +3793,12 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ProjectMembership'
-        '400':
-          description: ''
-        '404':
-          description: ''
+        '400': {}
+        '404': {}
         '409':
           description: Project must keep at least one maintainer
   /api/v1/projects/{project_id}/memberships/{user_id}:
@@ -4020,12 +3820,9 @@ paths:
           type: string
           format: uuid
       responses:
-        '200':
-          description: ''
-        '404':
-          description: ''
-        '409':
-          description: ''
+        '200': {}
+        '404': {}
+        '409': {}
   /api/v1/projects/{project_id}/notification-events:
     get:
       tags:
@@ -4058,13 +3855,11 @@ paths:
           minimum: 0
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ResourcePage_NotificationEvent'
-        '400':
-          description: ''
+        '400': {}
   /api/v1/projects/{project_id}/notification-preferences:
     get:
       tags:
@@ -4079,13 +3874,12 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 oneOf:
-                - type: 'null'
                 - $ref: '#/components/schemas/NotificationPreference'
+                - type: 'null'
     put:
       tags:
       - notifications
@@ -4105,13 +3899,11 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/NotificationPreference'
-        '400':
-          description: ''
+        '400': {}
   /api/v1/projects/{project_id}/notification-rules:
     get:
       tags:
@@ -4126,7 +3918,6 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -4154,15 +3945,13 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/NotificationRule'
-        '400':
-          description: ''
+        '400': {}
   /api/v1/projects/{project_id}/notification-templates:
     get:
       tags:
@@ -4177,7 +3966,6 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -4205,15 +3993,13 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/NotificationTemplate'
-        '400':
-          description: ''
+        '400': {}
   /api/v1/projects/{project_id}/notifications:
     get:
       tags:
@@ -4228,7 +4014,6 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -4256,15 +4041,13 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/Notification'
-        '400':
-          description: ''
+        '400': {}
   /api/v1/projects/{project_id}/notifications/stream:
     get:
       tags:
@@ -4331,13 +4114,11 @@ paths:
           - 'null'
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ResourcePage_OutboxDelivery'
-        '400':
-          description: ''
+        '400': {}
   /api/v1/projects/{project_id}/pipelines:
     get:
       tags:
@@ -4382,17 +4163,13 @@ paths:
           - 'null'
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PipelinePage'
-        '400':
-          description: ''
-        '403':
-          description: ''
-        '503':
-          description: ''
+        '400': {}
+        '403': {}
+        '503': {}
     post:
       tags:
       - pipelines
@@ -4421,17 +4198,13 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PipelineDetail'
-        '400':
-          description: ''
-        '404':
-          description: ''
-        '409':
-          description: ''
+        '400': {}
+        '404': {}
+        '409': {}
   /api/v1/projects/{project_id}/pipelines/{pipeline_id}/credential-renewals:
     post:
       tags:
@@ -4458,17 +4231,13 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RenewalReadback'
-        '401':
-          description: ''
-        '403':
-          description: ''
-        '409':
-          description: ''
+        '401': {}
+        '403': {}
+        '409': {}
   /api/v1/projects/{project_id}/pipelines/{pipeline_id}/credential-renewals/{renewal_key}:
     get:
       tags:
@@ -4494,17 +4263,13 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RenewalReadback'
-        '401':
-          description: ''
-        '403':
-          description: ''
-        '404':
-          description: ''
+        '401': {}
+        '403': {}
+        '404': {}
   /api/v1/projects/{project_id}/pipelines/{pipeline_id}/task-workspace:
     get:
       tags:
@@ -4526,17 +4291,14 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 oneOf:
-                - type: 'null'
                 - $ref: '#/components/schemas/WorkspaceOperationReceipt'
-        '403':
-          description: ''
-        '404':
-          description: ''
+                - type: 'null'
+        '403': {}
+        '404': {}
   /api/v1/projects/{project_id}/reports/architecture:
     get:
       tags:
@@ -4567,17 +4329,14 @@ paths:
           - 'null'
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 oneOf:
-                - type: 'null'
                 - $ref: '#/components/schemas/Snapshot'
-        '403':
-          description: ''
-        '404':
-          description: ''
+                - type: 'null'
+        '403': {}
+        '404': {}
   /api/v1/projects/{project_id}/reports/architecture/configurations:
     get:
       tags:
@@ -4619,13 +4378,11 @@ paths:
           maxLength: 200
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConfigurationChoices'
-        '403':
-          description: ''
+        '403': {}
   /api/v1/projects/{project_id}/reports/architecture/scans:
     post:
       tags:
@@ -4652,19 +4409,14 @@ paths:
         required: true
       responses:
         '202':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Reservation'
-        '400':
-          description: ''
-        '403':
-          description: ''
-        '409':
-          description: ''
-        '503':
-          description: ''
+        '400': {}
+        '403': {}
+        '409': {}
+        '503': {}
   /api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}:
     get:
       tags:
@@ -4685,15 +4437,12 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ScanProgress'
-        '403':
-          description: ''
-        '404':
-          description: ''
+        '403': {}
+        '404': {}
   /api/v1/projects/{project_id}/reports/architecture/scans/{scan_id}/repositories/{repository_id}:
     get:
       tags:
@@ -4720,14 +4469,11 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema: {}
-        '403':
-          description: ''
-        '404':
-          description: ''
+        '403': {}
+        '404': {}
   /api/v1/projects/{project_id}/reports/summary:
     get:
       tags:
@@ -4742,7 +4488,6 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -4782,13 +4527,11 @@ paths:
           maxLength: 200
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ResourcePage_Schedule'
-        '400':
-          description: ''
+        '400': {}
     post:
       tags:
       - schedules
@@ -4808,13 +4551,11 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Schedule'
-        '400':
-          description: ''
+        '400': {}
         '409':
           description: Namespace resource is read-only
   /api/v1/projects/{project_id}/sdlc/workspace-operations:
@@ -4989,18 +4730,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CandidateEvidenceReadback'
-        '400':
-          description: ''
-        '401':
-          description: ''
-        '403':
-          description: ''
-        '404':
-          description: ''
-        '409':
-          description: ''
-        '503':
-          description: ''
+        '400': {}
+        '401': {}
+        '403': {}
+        '404': {}
+        '409': {}
+        '503': {}
   /api/v1/projects/{project_id}/sdlc/workspace-operations/{operation_key}/delivery-operations:
     post:
       tags:
@@ -5027,21 +4762,15 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/TaskDeliveryReadback'
-        '400':
-          description: ''
-        '401':
-          description: ''
-        '403':
-          description: ''
-        '404':
-          description: ''
-        '409':
-          description: ''
+        '400': {}
+        '401': {}
+        '403': {}
+        '404': {}
+        '409': {}
         '503':
           description: Owner task target or Tracker readback unavailable
   /api/v1/projects/{project_id}/sdlc/workspace-operations/{operation_key}/delivery-operations/{delivery_key}:
@@ -5103,23 +4832,16 @@ paths:
           format: int64
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/TaskDeliveryReadback'
-        '400':
-          description: ''
-        '401':
-          description: ''
-        '403':
-          description: ''
-        '404':
-          description: ''
-        '409':
-          description: ''
-        '503':
-          description: ''
+        '400': {}
+        '401': {}
+        '403': {}
+        '404': {}
+        '409': {}
+        '503': {}
   /api/v1/projects/{project_id}/secrets:
     get:
       tags:
@@ -5160,13 +4882,11 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ResourcePage_SecretMetadata'
-        '400':
-          description: ''
+        '400': {}
     post:
       tags:
       - secrets
@@ -5186,13 +4906,11 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/SecretMetadata'
-        '400':
-          description: ''
+        '400': {}
   /api/v1/projects/{project_id}/webhooks:
     get:
       tags:
@@ -5225,7 +4943,6 @@ paths:
           format: int64
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -5249,13 +4966,11 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Webhook'
-        '400':
-          description: ''
+        '400': {}
   /api/v1/readiness:
     get:
       tags:
@@ -5297,7 +5012,6 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -5340,15 +5054,12 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/GitPage_CommitInfo'
-        '400':
-          description: ''
-        '404':
-          description: ''
+        '400': {}
+        '404': {}
   /api/v1/repos/{repo}/commits/{sha}:
     get:
       tags:
@@ -5367,15 +5078,12 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/CommitDetail'
-        '400':
-          description: ''
-        '404':
-          description: ''
+        '400': {}
+        '404': {}
   /api/v1/repos/{repo}/compare:
     get:
       tags:
@@ -5400,15 +5108,12 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/DiffResult'
-        '400':
-          description: ''
-        '404':
-          description: ''
+        '400': {}
+        '404': {}
   /api/v1/repos/{repo}/compare/commits:
     get:
       tags:
@@ -5445,15 +5150,12 @@ paths:
           minimum: 0
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/GitPage_CommitInfo'
-        '400':
-          description: ''
-        '404':
-          description: ''
+        '400': {}
+        '404': {}
   /api/v1/repos/{repo}/compare/files:
     get:
       tags:
@@ -5491,15 +5193,12 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/GitPage_DiffFile'
-        '400':
-          description: ''
-        '404':
-          description: ''
+        '400': {}
+        '404': {}
   /api/v1/repos/{repo}/pulls:
     get:
       tags:
@@ -5546,15 +5245,12 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ResourcePage_PullRequest'
-        '400':
-          description: ''
-        '404':
-          description: ''
+        '400': {}
+        '404': {}
     post:
       tags:
       - pulls
@@ -5574,13 +5270,11 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PullRequest'
-        '400':
-          description: ''
+        '400': {}
   /api/v1/repos/{repo}/pulls/{number}:
     get:
       tags:
@@ -5602,13 +5296,11 @@ paths:
           format: int32
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PullRequest'
-        '404':
-          description: ''
+        '404': {}
   /api/v1/repos/{repo}/pulls/{number}/action:
     post:
       tags:
@@ -5636,17 +5328,13 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PullRequest'
-        '400':
-          description: ''
-        '404':
-          description: ''
-        '409':
-          description: ''
+        '400': {}
+        '404': {}
+        '409': {}
   /api/v1/repos/{repo}/refs:
     get:
       tags:
@@ -5683,15 +5371,12 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/GitPage_RefInfo'
-        '400':
-          description: ''
-        '404':
-          description: ''
+        '400': {}
+        '404': {}
   /api/v1/repos/{repo}/releases:
     get:
       tags:
@@ -5722,13 +5407,11 @@ paths:
           minimum: 0
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReleasePage'
-        '400':
-          description: ''
+        '400': {}
     post:
       tags:
       - releases
@@ -5747,7 +5430,6 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -5770,13 +5452,11 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Release'
-        '404':
-          description: ''
+        '404': {}
     put:
       tags:
       - releases
@@ -5800,13 +5480,11 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Release'
-        '404':
-          description: ''
+        '404': {}
     delete:
       tags:
       - releases
@@ -5823,10 +5501,8 @@ paths:
         schema:
           type: string
       responses:
-        '200':
-          description: ''
-        '404':
-          description: ''
+        '200': {}
+        '404': {}
   /api/v1/repos/{repo}/revision:
     get:
       tags:
@@ -5845,13 +5521,11 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RevisionInfo'
-        '404':
-          description: ''
+        '404': {}
   /api/v1/repos/{repo}/tags:
     get:
       tags:
@@ -5882,13 +5556,11 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/GitPage_TagInfo'
-        '404':
-          description: ''
+        '404': {}
   /api/v1/repos/{repo}/task:
     get:
       tags:
@@ -5907,7 +5579,6 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -5952,7 +5623,6 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -5966,15 +5636,13 @@ paths:
       operationId: list_repositories
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/Repository'
-        '503':
-          description: ''
+        '503': {}
     post:
       tags:
       - repos
@@ -5987,15 +5655,12 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Repository'
-        '400':
-          description: ''
-        '503':
-          description: ''
+        '400': {}
+        '503': {}
   /api/v1/repositories/{name}:
     delete:
       tags:
@@ -6010,17 +5675,14 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/DeletedRepository'
-        '404':
-          description: ''
+        '404': {}
         '409':
           description: Resource retained by immutable SDLC workspace history
-        '503':
-          description: ''
+        '503': {}
   /api/v1/repository-sync-schedule:
     get:
       tags:
@@ -6028,13 +5690,11 @@ paths:
       operationId: forge_repository_sync_schedule_get
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RepositorySyncScheduleStatus'
-        '403':
-          description: ''
+        '403': {}
     put:
       tags:
       - repository-sync
@@ -6054,17 +5714,13 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RepositorySyncScheduleStatus'
-        '400':
-          description: ''
-        '403':
-          description: ''
-        '409':
-          description: ''
+        '400': {}
+        '403': {}
+        '409': {}
   /api/v1/repository-syncs:
     get:
       tags:
@@ -6140,13 +5796,11 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConnectionPage'
-        '403':
-          description: ''
+        '403': {}
   /api/v1/runner/heartbeat:
     post:
       tags:
@@ -6159,12 +5813,9 @@ paths:
               $ref: '#/components/schemas/RunnerHeartbeatRequest'
         required: true
       responses:
-        '204':
-          description: ''
-        '400':
-          description: ''
-        '401':
-          description: ''
+        '204': {}
+        '400': {}
+        '401': {}
   /api/v1/runner/leases/{lease_id}/ack:
     post:
       tags:
@@ -6185,17 +5836,13 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RunnerLeaseControlResponse'
-        '401':
-          description: ''
-        '409':
-          description: ''
-        '410':
-          description: ''
+        '401': {}
+        '409': {}
+        '410': {}
   /api/v1/runner/leases/{lease_id}/artifact-sessions/{session_id}/abort:
     post:
       tags:
@@ -6222,17 +5869,13 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ArtifactSessionStatusResponse'
-        '401':
-          description: ''
-        '404':
-          description: ''
-        '410':
-          description: ''
+        '401': {}
+        '404': {}
+        '410': {}
   /api/v1/runner/leases/{lease_id}/artifact-sessions/{session_id}/chunks:
     post:
       tags:
@@ -6297,23 +5940,17 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ArtifactSessionStatusResponse'
-        '400':
-          description: ''
-        '401':
-          description: ''
-        '403':
-          description: ''
+        '400': {}
+        '401': {}
+        '403': {}
         '409':
           description: chunk index regression
-        '410':
-          description: ''
-        '413':
-          description: ''
+        '410': {}
+        '413': {}
   /api/v1/runner/leases/{lease_id}/artifact-sessions/{session_id}/complete:
     post:
       tags:
@@ -6340,19 +5977,15 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Artifact'
-        '400':
-          description: ''
-        '401':
-          description: ''
+        '400': {}
+        '401': {}
         '409':
           description: received bytes != declared size
-        '410':
-          description: ''
+        '410': {}
   /api/v1/runner/leases/{lease_id}/artifact-sessions:begin:
     post:
       tags:
@@ -6373,21 +6006,15 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ArtifactSessionBeginResponse'
-        '400':
-          description: ''
-        '401':
-          description: ''
-        '403':
-          description: ''
-        '409':
-          description: ''
-        '410':
-          description: ''
+        '400': {}
+        '401': {}
+        '403': {}
+        '409': {}
+        '410': {}
   /api/v1/runner/leases/{lease_id}/artifacts:
     post:
       tags:
@@ -6445,21 +6072,15 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Artifact'
-        '400':
-          description: ''
-        '401':
-          description: ''
-        '403':
-          description: ''
-        '409':
-          description: ''
-        '410':
-          description: ''
+        '400': {}
+        '401': {}
+        '403': {}
+        '409': {}
+        '410': {}
         '413':
           description: artifact body exceeds 50 MiB
   /api/v1/runner/leases/{lease_id}/complete:
@@ -6482,19 +6103,14 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RunnerCompleteResponse'
-        '400':
-          description: ''
-        '401':
-          description: ''
-        '409':
-          description: ''
-        '410':
-          description: ''
+        '400': {}
+        '401': {}
+        '409': {}
+        '410': {}
   /api/v1/runner/leases/{lease_id}/control:
     get:
       tags:
@@ -6526,19 +6142,14 @@ paths:
           format: int64
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RunnerLeaseControlResponse'
-        '400':
-          description: ''
-        '401':
-          description: ''
-        '409':
-          description: ''
-        '410':
-          description: ''
+        '400': {}
+        '401': {}
+        '409': {}
+        '410': {}
   /api/v1/runner/leases/{lease_id}/logs:
     post:
       tags:
@@ -6559,19 +6170,14 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RunnerLogAppendResponse'
-        '400':
-          description: ''
-        '401':
-          description: ''
-        '409':
-          description: ''
-        '410':
-          description: ''
+        '400': {}
+        '401': {}
+        '409': {}
+        '410': {}
         '413':
           description: log append body exceeds 1 MiB
   /api/v1/runner/leases/{lease_id}/receipt:
@@ -6588,17 +6194,13 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RunnerLeaseReceipt'
-        '401':
-          description: ''
-        '404':
-          description: ''
-        '503':
-          description: ''
+        '401': {}
+        '404': {}
+        '503': {}
   /api/v1/runner/leases/{lease_id}/renew:
     post:
       tags:
@@ -6619,17 +6221,13 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RunnerLeaseControlResponse'
-        '401':
-          description: ''
-        '409':
-          description: ''
-        '410':
-          description: ''
+        '401': {}
+        '409': {}
+        '410': {}
   /api/v1/runner/leases/{lease_id}/secrets:resolve:
     post:
       tags:
@@ -6650,21 +6248,15 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RunnerSecretResolveResponse'
-        '400':
-          description: ''
-        '401':
-          description: ''
-        '403':
-          description: ''
-        '409':
-          description: ''
-        '410':
-          description: ''
+        '400': {}
+        '401': {}
+        '403': {}
+        '409': {}
+        '410': {}
   /api/v1/runner/register:
     post:
       tags:
@@ -6678,17 +6270,13 @@ paths:
         required: true
       responses:
         '201':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RunnerRegisterResponse'
-        '400':
-          description: ''
-        '401':
-          description: ''
-        '503':
-          description: ''
+        '400': {}
+        '401': {}
+        '503': {}
   /api/v1/runner/work:poll:
     post:
       tags:
@@ -6702,19 +6290,14 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RunnerLeaseOffer'
-        '204':
-          description: ''
-        '400':
-          description: ''
-        '401':
-          description: ''
-        '410':
-          description: ''
+        '204': {}
+        '400': {}
+        '401': {}
+        '410': {}
   /api/v1/runners:
     get:
       tags:
@@ -6749,13 +6332,11 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ResourcePage_Runner'
-        '400':
-          description: ''
+        '400': {}
     post:
       tags:
       - runners
@@ -6768,13 +6349,11 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Runner'
-        '400':
-          description: ''
+        '400': {}
   /api/v1/runners/{runner_id}:
     delete:
       tags:
@@ -6788,10 +6367,8 @@ paths:
           type: string
           format: uuid
       responses:
-        '200':
-          description: ''
-        '404':
-          description: ''
+        '200': {}
+        '404': {}
   /api/v1/runners/{runner_id}/dispatch-grant:
     get:
       tags:
@@ -6812,13 +6389,11 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/DispatchGrant'
-        '404':
-          description: ''
+        '404': {}
     put:
       tags:
       - runners
@@ -6838,15 +6413,12 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/DispatchGrant'
-        '400':
-          description: ''
-        '404':
-          description: ''
+        '400': {}
+        '404': {}
     delete:
       tags:
       - runners
@@ -6865,10 +6437,8 @@ paths:
           type: string
           format: uuid
       responses:
-        '204':
-          description: ''
-        '404':
-          description: ''
+        '204': {}
+        '404': {}
   /api/v1/schedules/{schedule_id}:
     delete:
       tags:
@@ -6882,10 +6452,8 @@ paths:
           type: string
           format: uuid
       responses:
-        '200':
-          description: ''
-        '404':
-          description: ''
+        '200': {}
+        '404': {}
         '409':
           description: Namespace resource is read-only
     patch:
@@ -6907,15 +6475,12 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Schedule'
-        '400':
-          description: ''
-        '404':
-          description: ''
+        '400': {}
+        '404': {}
         '409':
           description: Namespace resource is read-only
   /api/v1/secrets/{secret_id}:
@@ -6931,10 +6496,8 @@ paths:
           type: string
           format: uuid
       responses:
-        '200':
-          description: ''
-        '404':
-          description: ''
+        '200': {}
+        '404': {}
   /api/v1/task-pulls:
     get:
       tags:
@@ -6971,7 +6534,6 @@ paths:
           format: int64
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -6983,7 +6545,6 @@ paths:
       operationId: list_users
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -7002,13 +6563,11 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/User'
-        '400':
-          description: ''
+        '400': {}
   /api/v1/users/{user_id}:
     patch:
       tags:
@@ -7029,15 +6588,12 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/User'
-        '400':
-          description: ''
-        '404':
-          description: ''
+        '400': {}
+        '404': {}
   /api/v1/view-projects:
     get:
       tags:
@@ -7085,17 +6641,13 @@ paths:
           minimum: 0
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ViewProjectPage'
-        '400':
-          description: ''
-        '403':
-          description: ''
-        '503':
-          description: ''
+        '400': {}
+        '403': {}
+        '503': {}
   /api/v1/view-spaces:
     get:
       tags:
@@ -7131,17 +6683,13 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/VisibleSpaceCatalogV2'
-        '400':
-          description: ''
-        '403':
-          description: ''
-        '503':
-          description: ''
+        '400': {}
+        '403': {}
+        '503': {}
   /api/v1/webhooks/{webhook_id}:
     delete:
       tags:
@@ -7155,10 +6703,8 @@ paths:
           type: string
           format: uuid
       responses:
-        '200':
-          description: ''
-        '404':
-          description: ''
+        '200': {}
+        '404': {}
   /api/v1/workspace-pipelines:
     get:
       tags:
@@ -7272,7 +6818,6 @@ paths:
           - 'null'
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -7330,7 +6875,6 @@ paths:
           - 'null'
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -7363,7 +6907,6 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -7495,7 +7038,6 @@ paths:
           - 'null'
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -7554,15 +7096,12 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkspaceDevelopmentPage'
-        '404':
-          description: ''
-        '503':
-          description: ''
+        '404': {}
+        '503': {}
   /api/v1/workspace-spaces/{registry}/{space}/pipelines:
     get:
       tags:
@@ -7688,7 +7227,6 @@ paths:
           - 'null'
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -7741,15 +7279,12 @@ paths:
           format: int64
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkspaceStandPage'
-        '404':
-          description: ''
-        '503':
-          description: ''
+        '404': {}
+        '503': {}
   /api/v1/workspace-spaces/{registry}/{space}/summary:
     get:
       tags:
@@ -7782,7 +7317,6 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -7807,11 +7341,30 @@ paths:
           type: string
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkspaceSummary'
+  /api/v2/project-repositories/planned-source:
+    post:
+      tags:
+      - namespaces
+      operationId: forge_create_approved_planned_repository
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlannedSourceQuery'
+        required: true
+      responses:
+        '200':
+          description: Exact approved hosted repository
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProvisionedSource'
+        '403':
+          description: Registered provisioning service and owner approval required
   /api/v2/spaces/{registry}/{space}/git-group:
     put:
       tags:
@@ -7838,7 +7391,6 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -7867,7 +7419,6 @@ paths:
           format: uuid
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -7899,7 +7450,6 @@ paths:
         required: true
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -7947,7 +7497,6 @@ paths:
           minimum: 1
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -8005,17 +7554,14 @@ paths:
           minimum: 1
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/TaskDeploymentEvidencePage'
-        '400':
-          description: ''
+        '400': {}
         '403':
           description: Registered namespace reader required
-        '503':
-          description: ''
+        '503': {}
   /api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}:
     get:
       tags:
@@ -8067,7 +7613,6 @@ paths:
           minimum: 1
       responses:
         '200':
-          description: ''
           content:
             application/json:
               schema:
@@ -8099,10 +7644,8 @@ paths:
           description: git-receive-pack result payload
         '400':
           description: Unsupported git service
-        '401':
-          description: ''
-        '404':
-          description: ''
+        '401': {}
+        '404': {}
         '413':
           description: git rpc body exceeds 100 MiB
   /git/{repo}/git-upload-pack:
@@ -8132,10 +7675,8 @@ paths:
           description: git-upload-pack or git-receive-pack result payload
         '400':
           description: Unsupported git service
-        '401':
-          description: ''
-        '404':
-          description: ''
+        '401': {}
+        '404': {}
         '413':
           description: git rpc body exceeds 100 MiB
   /git/{repo}/info/refs:
@@ -8161,10 +7702,8 @@ paths:
           description: Git Smart HTTP ref advertisement
         '400':
           description: Missing or unsupported service
-        '401':
-          description: ''
-        '404':
-          description: ''
+        '401': {}
+        '404': {}
   /metrics:
     get:
       tags:
@@ -8752,8 +8291,8 @@ components:
           type: string
         namespace:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/NamespaceRef'
+          - type: 'null'
         provider_refs: {}
         public_name:
           type: string
@@ -8962,8 +8501,8 @@ components:
       properties:
         kubernetes_target:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/KubernetesTarget'
+          - type: 'null'
         name:
           type: string
         protected:
@@ -9031,8 +8570,8 @@ components:
       properties:
         anchor:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/CommentAnchor'
+          - type: 'null'
         base_sha:
           type: string
         body:
@@ -9097,6 +8636,8 @@ components:
         id:
           type: string
           format: uuid
+        initialize_default_branch:
+          type: boolean
         kind:
           type: string
         provider_refs: {}
@@ -9261,9 +8802,9 @@ components:
           $ref: '#/components/schemas/WorkspaceOperationLookup'
         taskFence:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/TaskDeliveryFence'
             description: Current Tracker DevOps context, not a caller-issued admission receipt.
+          - type: 'null'
         workspaceOperationKey:
           type: string
       additionalProperties: false
@@ -9400,8 +8941,8 @@ components:
           $ref: '#/components/schemas/DeliveryReceipt'
         reconciledReceipt:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/DeliveryReceipt'
+          - type: 'null'
         reconciliationNeeded:
           type: boolean
       additionalProperties: false
@@ -9421,8 +8962,8 @@ components:
       properties:
         acceptance:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/DeliveryProbe'
+          - type: 'null'
         command:
           $ref: '#/components/schemas/DeliveryCommand'
         commandSha256:
@@ -9431,8 +8972,8 @@ components:
           type: boolean
         health:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/DeliveryProbe'
+          - type: 'null'
         manifestSha256:
           type:
           - string
@@ -9456,14 +8997,14 @@ components:
           type: boolean
         servedArtifact:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/DeliveryProbe'
+          - type: 'null'
         status:
           $ref: '#/components/schemas/DeliveryStatus'
         version:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/DeliveryProbe'
+          - type: 'null'
       additionalProperties: false
     DeliveryStatus:
       type: string
@@ -9589,8 +9130,8 @@ components:
           format: uuid
         receipt:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/DeploymentReceipt'
+          - type: 'null'
         releaseRevision:
           type:
           - integer
@@ -9652,11 +9193,16 @@ components:
           type: string
         rollback:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/RollbackRelease'
+          - type: 'null'
         sourceCommit:
           type: string
         sourcePipelineId:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        standEnvironmentId:
           type:
           - string
           - 'null'
@@ -9665,8 +9211,8 @@ components:
           $ref: '#/components/schemas/KubernetesTarget'
         workspaceBootstrap:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/WorkspaceBootstrap'
+          - type: 'null'
       additionalProperties: false
     DeploymentReceipt:
       type: object
@@ -9879,6 +9425,7 @@ components:
       - actor_id
       - busy
       - actions
+      - ci_images
       properties:
         actions:
           type: array
@@ -9889,18 +9436,22 @@ components:
           format: uuid
         busy:
           type: boolean
+        ci_images:
+          type: array
+          items:
+            type: string
         current_session_checks:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/CurrentSessionChecks'
+          - type: 'null'
         latest_operation:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/DevelopmentWorkspaceOperation'
+          - type: 'null'
         session:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/DevelopmentWorkspaceSession'
+          - type: 'null'
         workspace:
           $ref: '#/components/schemas/DevelopmentWorkspace'
     DevelopmentWorkspaceGitCheck:
@@ -10239,8 +9790,8 @@ components:
           format: uuid
         kubernetes_target:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/KubernetesTarget'
+          - type: 'null'
         name:
           type: string
         project_id:
@@ -10253,6 +9804,10 @@ components:
         required_approvals:
           type: integer
           format: int32
+        stand_binding:
+          oneOf:
+          - $ref: '#/components/schemas/StandBinding'
+          - type: 'null'
         status:
           type: string
         url:
@@ -10532,6 +10087,19 @@ components:
           type: string
           format: uuid
       additionalProperties: false
+    HealthService:
+      type: object
+      required:
+      - name
+      - port
+      properties:
+        name:
+          type: string
+        port:
+          type: integer
+          format: int32
+          minimum: 0
+      additionalProperties: false
     ImageBinding:
       type: object
       required:
@@ -10736,8 +10304,8 @@ components:
             $ref: '#/components/schemas/JobAttempt'
         latest:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/JobAttempt'
+          - type: 'null'
         latest_diagnostic:
           type:
           - string
@@ -10823,6 +10391,10 @@ components:
             type: string
           propertyNames:
             type: string
+        health_service:
+          oneOf:
+          - $ref: '#/components/schemas/HealthService'
+          - type: 'null'
         health_url:
           type: string
         namespace:
@@ -11351,8 +10923,8 @@ components:
           $ref: '#/components/schemas/OciDeliveryReceipt'
         reconciledReceipt:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/OciDeliveryReceipt'
+          - type: 'null'
         reconciliationNeeded:
           type: boolean
     OciDeliveryReceipt:
@@ -11370,16 +10942,16 @@ components:
       properties:
         acceptance:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/DeliveryProbe'
+          - type: 'null'
         command:
           $ref: '#/components/schemas/DeliveryCommand'
         commandSha256:
           type: string
         compatibility:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/DeliveryProbe'
+          - type: 'null'
         containerId:
           type:
           - string
@@ -11392,8 +10964,8 @@ components:
           type: boolean
         health:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/DeliveryProbe'
+          - type: 'null'
         imageId:
           type:
           - string
@@ -11420,8 +10992,8 @@ components:
           $ref: '#/components/schemas/DeliveryStatus'
         version:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/DeliveryProbe'
+          - type: 'null'
       additionalProperties: false
     OperationRequest:
       type: object
@@ -11638,8 +11210,8 @@ components:
           $ref: '#/components/schemas/Pipeline'
         plan:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/PipelinePlan'
+          - type: 'null'
         stages:
           type: array
           items:
@@ -11704,6 +11276,30 @@ components:
           type:
           - string
           - 'null'
+    PlannedSourceQuery:
+      type: object
+      description: A durable source creation request from an applied project owner approval.
+      required:
+      - project
+      - space
+      - parent_task_id
+      - forge_instance_id
+      - repository_id
+      properties:
+        forge_instance_id:
+          type: string
+          format: uuid
+        parent_task_id:
+          type: string
+          format: uuid
+        project:
+          $ref: '#/components/schemas/ProjectRef'
+        repository_id:
+          type: string
+          format: uuid
+        space:
+          $ref: '#/components/schemas/SpaceRef'
+      additionalProperties: false
     PrAction:
       type: object
       required:
@@ -11817,6 +11413,22 @@ components:
         commit: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
         repository: 22222222-2222-4222-8222-222222222222
         target: main
+    ProvisionedSource:
+      type: object
+      required:
+      - query
+      - repository
+      - source
+      - configuration_id
+      properties:
+        configuration_id:
+          type: string
+          format: uuid
+        query:
+          $ref: '#/components/schemas/PlannedSourceQuery'
+        repository: {}
+        source:
+          $ref: '#/components/schemas/VerifiedSource'
     PublishedImage:
       type: object
       required:
@@ -11863,8 +11475,8 @@ components:
       properties:
         anchor:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/CommentAnchor'
+          - type: 'null'
         author:
           type:
           - string
@@ -12369,8 +11981,8 @@ components:
       properties:
         active_run:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/RepositorySyncSyncRun'
+          - type: 'null'
         can_manage_protected_branch_updates:
           type: boolean
         has_credential:
@@ -12380,12 +11992,12 @@ components:
           format: uuid
         last_run:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/RepositorySyncSyncRun'
+          - type: 'null'
         namespace:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/RepositorySyncNamespace'
+          - type: 'null'
         next_check_at:
           type:
           - string
@@ -12783,8 +12395,8 @@ components:
                 format: uuid
               kubernetes_target:
                 oneOf:
-                - type: 'null'
                 - $ref: '#/components/schemas/KubernetesTarget'
+                - type: 'null'
               name:
                 type: string
               project_id:
@@ -12797,6 +12409,10 @@ components:
               required_approvals:
                 type: integer
                 format: int32
+              stand_binding:
+                oneOf:
+                - $ref: '#/components/schemas/StandBinding'
+                - type: 'null'
               status:
                 type: string
               url:
@@ -13223,8 +12839,8 @@ components:
       properties:
         commit:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/CommitInfo'
+          - type: 'null'
         default_branch:
           type:
           - string
@@ -13341,8 +12957,8 @@ components:
           type: string
         helmDeploy:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/DeploymentOffer'
+          - type: 'null'
         id:
           type: string
           format: uuid
@@ -13350,8 +12966,8 @@ components:
           type: string
         imagePublish:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/ImagePublishSpec'
+          - type: 'null'
         jobId:
           type: string
           format: uuid
@@ -13399,8 +13015,8 @@ components:
           format: uuid
         deploymentObservation:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/DeploymentObservation'
+          - type: 'null'
         diagnostic:
           type:
           - string
@@ -13425,8 +13041,8 @@ components:
           format: int32
         terminationProof:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/KubernetesTerminationProof'
+          - type: 'null'
     RunnerCompleteResponse:
       type: object
       required:
@@ -13935,8 +13551,8 @@ components:
           $ref: '#/components/schemas/SnapshotReceipt'
         tracker_project:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/ProjectRef'
+          - type: 'null'
     SnapshotReceipt:
       type: object
       required:
@@ -14109,9 +13725,9 @@ components:
           type: boolean
         local_resource:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/ResourceRef'
             description: Wiki returns its persistent local UUID. Barrier-only participants have no local resource.
+          - type: 'null'
         operation_id:
           type: string
           format: uuid
@@ -14217,6 +13833,23 @@ components:
             type: array
             items:
               $ref: '#/components/schemas/Job'
+    StandBinding:
+      type: object
+      required:
+      - stand_environment_id
+      - cluster
+      - namespace
+      - release
+      properties:
+        cluster:
+          type: string
+        namespace:
+          type: string
+        release:
+          type: string
+        stand_environment_id:
+          type: string
+          format: uuid
     TagInfo:
       type: object
       required:
@@ -14252,8 +13885,8 @@ components:
           description: Digest of the full owner policy, not of the redacted projection below.
         selection:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/OwnerDeliverySelection'
+          - type: 'null'
         targetKind:
           $ref: '#/components/schemas/TargetKind'
         taskExecution:
@@ -14505,16 +14138,16 @@ components:
       properties:
         credential_context:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/TaskCredentialContext'
+          - type: 'null'
         git_ref:
           type:
           - string
           - 'null'
         task_intent:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/TaskWorkspaceIntent'
+          - type: 'null'
         variables:
           type:
           - object
@@ -14714,8 +14347,8 @@ components:
       properties:
         kubernetes_target:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/KubernetesTarget'
+          - type: 'null'
         name:
           type:
           - string
@@ -14850,8 +14483,8 @@ components:
           type: string
         delivery_configuration:
           oneOf:
-          - type: 'null'
           - $ref: '#/components/schemas/DeliveryConfigurationReadback'
+          - type: 'null'
         development_workspace_id:
           type:
           - string
@@ -15413,6 +15046,8 @@ components:
       type: object
       required:
       - id
+      - target_id
+      - repository_count
       - name
       - configuration_id
       - configuration_name
@@ -15432,6 +15067,10 @@ components:
           type:
           - string
           - 'null'
+        confirmed_repository_name:
+          type:
+          - string
+          - 'null'
         id:
           type: string
           format: uuid
@@ -15444,14 +15083,24 @@ components:
           type:
           - string
           - 'null'
+        latest_repository_name:
+          type:
+          - string
+          - 'null'
         latest_status:
           type:
           - string
           - 'null'
         name:
           type: string
+        repository_count:
+          type: integer
+          format: int64
         repository_name:
           type: string
+        target_id:
+          type: string
+          format: uuid
         url:
           type:
           - string

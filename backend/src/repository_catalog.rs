@@ -38,6 +38,8 @@ pub struct CreateRepository {
     pub external_url: Option<String>,
     #[serde(default)]
     pub provider_refs: serde_json::Value,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub initialize_default_branch: bool,
 }
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CatalogRepository {
@@ -873,6 +875,11 @@ pub async fn create(
     if (input.kind == "external") != input.external_url.is_some() {
         return Err(ApiError::bad_request("repository_source_required"));
     }
+    if input.kind == "external" && input.initialize_default_branch {
+        return Err(ApiError::bad_request(
+            "external_repository_cannot_initialize_branch",
+        ));
+    }
     if let Some(raw) = &input.external_url {
         cicd_domain::repository_url::validate_repository_url(raw).map_err(ApiError::bad_request)?;
     }
@@ -951,6 +958,16 @@ pub async fn create(
     tx.commit().await.map_err(catalog_database_error)?;
     if input.kind == "hosted" {
         crate::git_host::ensure_owned_bare_repository(&state.git, &storage, input.id).await?;
+        if input.initialize_default_branch {
+            let created_at: time::OffsetDateTime =
+                sqlx::query_scalar("SELECT created_at FROM repositories WHERE id=$1")
+                    .bind(input.id)
+                    .fetch_one(pool)
+                    .await
+                    .map_err(catalog_database_error)?;
+            crate::git_host::initialize_empty_main(&state.git, &storage, input.id, created_at)
+                .await?;
+        }
         sqlx::query("UPDATE repository_catalog SET ready=true WHERE id=$1")
             .bind(input.id)
             .execute(pool)

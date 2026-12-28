@@ -238,6 +238,7 @@ async fn native_source_accepts_main_after_a_merge_without_a_policy_edit() {
     fixture.git(&["update-ref", "refs/tags/main", &other]);
     let before = fixture.git(&["for-each-ref", "--format=%(refname) %(objectname)"]);
     let expected = ExpectedSource {
+        approved_creation: false,
         workspace: None,
         project: None,
         reference: "refs/heads/main".into(),
@@ -267,6 +268,7 @@ async fn native_missing_branch_has_no_head_tag_fallback() {
         native_source(
             &fixture.0,
             &ExpectedSource {
+                approved_creation: false,
                 workspace: None,
                 project: None,
                 reference: "refs/heads/release".into(),
@@ -287,6 +289,7 @@ async fn native_detached_head_is_not_a_guessed_default() {
         native_source(
             &fixture.0,
             &ExpectedSource {
+                approved_creation: false,
                 reference: "refs/heads/main".into(),
                 workspace: None,
                 project: None,
@@ -310,6 +313,7 @@ async fn native_branch_must_be_a_commit_not_just_a_known_object_sha() {
         native_source(
             &fixture.0,
             &ExpectedSource {
+                approved_creation: false,
                 reference: "refs/heads/not-a-commit".into(),
                 workspace: None,
                 project: None,

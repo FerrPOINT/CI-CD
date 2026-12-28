@@ -1139,13 +1139,13 @@ impl Execution {
             .config
             .helm_targets
             .iter()
-            .find(|grant| grant.environment_id == offer.environment_id)
+            .find(|grant| grant.environment_id == offer.grant_environment_id())
             .context("Environment has no operator Helm grant")?;
         ensure!(
             self.intent.image == grant.client_image
                 && offer.target.cluster == grant.cluster
                 && offer.target.namespace == grant.namespace
-                && offer.target.release == grant.release,
+                && (offer.stand_environment_id.is_some() || offer.target.release == grant.release),
             "Deployment differs from its operator target"
         );
         self.manifest["spec"]["serviceAccountName"] = json!(grant.service_account);
@@ -1172,18 +1172,19 @@ impl Execution {
             return Ok(None);
         }
         let offer: cicd_domain::helm_deploy::DeploymentOffer = read(&path)?;
+        offer.validate().map_err(anyhow::Error::msg)?;
         let grant = self
             .config
             .helm_targets
             .iter()
-            .find(|grant| grant.environment_id == offer.environment_id)
+            .find(|grant| grant.environment_id == offer.grant_environment_id())
             .context("Retained Helm grant missing")?;
         ensure!(
             self.intent.image == grant.client_image
                 && self.expected_service_account()? == grant.service_account
                 && offer.target.cluster == grant.cluster
                 && offer.target.namespace == grant.namespace
-                && offer.target.release == grant.release,
+                && (offer.stand_environment_id.is_some() || offer.target.release == grant.release),
             "Retained Helm target changed"
         );
         Ok(Some(offer))
@@ -1199,7 +1200,7 @@ impl Execution {
             self.config
                 .helm_targets
                 .iter()
-                .find(|grant| grant.environment_id == offer.environment_id)
+                .find(|grant| grant.environment_id == offer.grant_environment_id())
                 .context("Helm grant missing")?
                 .clone(),
         ))
@@ -2868,6 +2869,7 @@ mod lifecycle_tests {
         let scope = execution.scope().clone();
         let offer = DeploymentOffer {
             environment_id: grant.environment_id,
+            stand_environment_id: None,
             deployment_id: Uuid::new_v4(),
             pipeline_id: Uuid::new_v4(),
             source_pipeline_id: None,
@@ -2887,6 +2889,7 @@ mod lifecycle_tests {
                 values: vec![],
                 files: BTreeMap::new(),
                 health_url: "https://application.example.test/health".into(),
+                health_service: None,
                 publication_images: BTreeMap::new(),
             },
             images: BTreeMap::from([(

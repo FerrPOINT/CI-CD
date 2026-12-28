@@ -167,14 +167,14 @@ function StandList({ namespace, view, repository, project, writable }: {
                           <TableRow key={stand.id}>
                             <TableCell>
                               <TextLink asChild>
-                                <Link to={detailsHref(stand.configuration_id, stand.id)} className="block truncate font-medium"
+                                <Link to={detailsHref(stand.configuration_id, stand.target_id)} className="block truncate font-medium"
                                   title={stand.name} aria-label={`Стенд ${stand.name} · ${stand.repository_name}`}>
                                   {stand.name}
                                 </Link>
                               </TextLink>
                             </TableCell>
                             <TableCell>
-                              <span className="block truncate font-medium" title={stand.repository_name}>{stand.repository_name}</span>
+                              <span className="block truncate font-medium" title={stand.repository_name}>{stand.repository_name}{stand.repository_count > 1 ? ` +${stand.repository_count - 1}` : ""}</span>
                               <p className="truncate text-sm text-text-muted" title={stand.configuration_name}>{stand.configuration_name}</p>
                             </TableCell>
                             <TableCell>
@@ -188,6 +188,7 @@ function StandList({ namespace, view, repository, project, writable }: {
                                   <Badge appearance="dot" tone={stand.latest_status === "failed" ? "danger" : stand.latest_status === "success" ? "success" : "muted"}>
                                     {t(`deployments.status${stand.latest_status[0].toUpperCase()}${stand.latest_status.slice(1)}`, { defaultValue: stand.latest_status })}
                                   </Badge>
+                                  {stand.repository_count > 1 && <span className="block truncate text-xs text-text-muted" title={stand.latest_repository_name ?? undefined}>{stand.latest_repository_name}</span>}
                                   <time className="block whitespace-nowrap text-sm text-text-muted" dateTime={stand.latest_at}>{formatRunDate(stand.latest_at)}</time>
                                 </>
                               ) : <span className="text-text-muted">Выкладок пока нет</span>}
@@ -195,6 +196,7 @@ function StandList({ namespace, view, repository, project, writable }: {
                             <TableCell>
                               {stand.confirmed_commit ? (
                                 <>
+                                  {stand.repository_count > 1 && <span className="block truncate text-xs text-text-muted" title={stand.confirmed_repository_name ?? undefined}>{stand.confirmed_repository_name}</span>}
                                   <code title={stand.confirmed_commit}>{stand.confirmed_commit.slice(0, 12)}</code>
                                   {stand.confirmed_at && <p className="text-sm text-text-muted"><time dateTime={stand.confirmed_at}>{formatRunDate(stand.confirmed_at)}</time></p>}
                                 </>

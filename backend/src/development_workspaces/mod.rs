@@ -7,6 +7,7 @@ mod checks;
 pub(crate) mod machine;
 pub(crate) mod machine_git;
 mod native;
+pub(crate) mod repository_workspace;
 pub(crate) mod tracker;
 pub mod worker;
 use crate::space_admission::RepositoryWrite;
@@ -44,6 +45,7 @@ pub struct DevelopmentWorkspaceDetail {
     pub actor_id: Uuid,
     pub busy: bool,
     pub actions: Vec<ActionAvailability>,
+    pub ci_images: Vec<String>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -225,7 +227,7 @@ async fn enqueue(
             "workspace_required_developer_checks_missing",
         ));
     }
-    let mut plan = catalog::operation_plan(state, workspace, action)?;
+    let mut plan = catalog::operation_plan(state, tx, workspace, action).await?;
     if let WorkspaceAction::AdoptProfile { .. } = action {
         let space = workspace_space(&mut **tx, workspace.repository_id).await?;
         tracker::require_project(
@@ -269,12 +271,22 @@ async fn enqueue(
             serde_json::from_value(plan["repositories"].take())
                 .map_err(|_| ApiError::conflict("workspace_profile_invalid"))?;
         let group = catalog::project_source_group(&mut **tx, workspace.repository_id).await?;
-        let repositories = tracker::project_repositories(&group.space, ProjectRef {
-            tracker_instance_id: workspace.tracker_instance_id,
-            project_id: workspace.tracker_project_id,
-        }).await?;
-        let bindings =
-            catalog::project_sources(&mut **tx, &group, &repositories, &workspace.profile, &configured).await?;
+        let repositories = tracker::project_repositories(
+            &group.space,
+            ProjectRef {
+                tracker_instance_id: workspace.tracker_instance_id,
+                project_id: workspace.tracker_project_id,
+            },
+        )
+        .await?;
+        let bindings = catalog::project_sources(
+            &mut **tx,
+            &group,
+            &repositories,
+            &workspace.profile,
+            &configured,
+        )
+        .await?;
         catalog::require_source_bindings(&bindings, sources)?;
         plan["repositories"] = serde_json::to_value(bindings)
             .map_err(|_| ApiError::conflict("workspace_profile_invalid"))?;
@@ -370,6 +382,7 @@ pub(crate) async fn profiles(
         !machine::principal(&identity) && can_maintain(pool(&state)?, &identity, project).await?;
     let repository = configuration_repository(&state, project).await?;
     let mut items = catalog::choices(&state, repository, project)?;
+    items.extend(repository_workspace::choices(&state, project).await?);
     if machine::principal(&identity) && !items.is_empty() {
         let pool = pool(&state)?;
         let group = catalog::project_source_group(pool, repository).await?;
@@ -378,14 +391,31 @@ pub(crate) async fn profiles(
             let projects: Vec<(Uuid, Uuid)> = sqlx::query_as(
                 "SELECT DISTINCT tracker_instance_id,tracker_project_id FROM development_workspaces
                  WHERE project_id=$1 AND catalog_target_id=$2 AND retired_at IS NULL",
-            ).bind(project).bind(item.id).fetch_all(pool).await.map_err(ApiError::internal)?;
+            )
+            .bind(project)
+            .bind(item.id)
+            .fetch_all(pool)
+            .await
+            .map_err(ApiError::internal)?;
             match projects.as_slice() {
                 [] => continue,
                 [(tracker_instance_id, project_id)] => {
-                    let repositories = tracker::project_repositories(&group.space, ProjectRef {
-                        tracker_instance_id: *tracker_instance_id, project_id: *project_id,
-                    }).await?;
-                    item.repositories = catalog::project_sources(pool, &group, &repositories, &item.profile, &item.repositories).await?;
+                    let repositories = tracker::project_repositories(
+                        &group.space,
+                        ProjectRef {
+                            tracker_instance_id: *tracker_instance_id,
+                            project_id: *project_id,
+                        },
+                    )
+                    .await?;
+                    item.repositories = catalog::project_sources(
+                        pool,
+                        &group,
+                        &repositories,
+                        &item.profile,
+                        &item.repositories,
+                    )
+                    .await?;
                     registered.push(item);
                 }
                 _ => return Err(ApiError::conflict("workspace_target_project_ambiguous")),
@@ -538,6 +568,11 @@ pub(crate) async fn detail(
     let occupied = busy || jobs || session.is_some();
     let current_session_checks =
         checks::read(&state, &workspace, session.as_ref(), &identity).await?;
+    let ci_images = if repository_workspace::repository_profile(&workspace.profile) {
+        repository_workspace::ci_images(pool(&state)?, workspace.project_id).await?
+    } else {
+        Vec::new()
+    };
     identity.original_deadline()?;
     Ok(Json(DevelopmentWorkspaceDetail {
         workspace,
@@ -547,6 +582,7 @@ pub(crate) async fn detail(
         actor_id: identity.claims.sub,
         busy: occupied,
         actions,
+        ci_images,
     }))
 }
 
@@ -624,10 +660,17 @@ pub(crate) async fn register(
             return Err(ApiError::conflict("workspace_environment_already_owned"));
         }
         let space = workspace_space(&mut *tx, repository).await?;
-        let repositories = tracker::project_repositories(&space, input.tracker_project.clone()).await?;
+        let repositories =
+            tracker::project_repositories(&space, input.tracker_project.clone()).await?;
         if !repositories.contains(&repository)
-            || choice.repositories.iter().any(|source| !repositories.contains(&source.repository_id)) {
-            return Err(ApiError::conflict("workspace_target_project_repository_mismatch"));
+            || choice
+                .repositories
+                .iter()
+                .any(|source| !repositories.contains(&source.repository_id))
+        {
+            return Err(ApiError::conflict(
+                "workspace_target_project_repository_mismatch",
+            ));
         }
         let environment_matches = sqlx::query(
             "UPDATE environments SET purpose='workspace_target' WHERE id=$1 AND project_id=$2",
@@ -953,6 +996,13 @@ fn action_availability(
     .map(|action| {
         let reason = if workspace.retired_at.is_some() {
             Some("Рабочее окружение закрыто")
+        } else if repository_workspace::repository_profile(&workspace.profile)
+            && matches!(
+                action,
+                "observe" | "start" | "stop" | "convert_to_stand" | "build"
+            )
+        {
+            Some("Рабочая копия исходников не запускает сервисы")
         } else if matches!(
             action,
             "recover_session" | "reconcile" | "close" | "convert_to_stand"

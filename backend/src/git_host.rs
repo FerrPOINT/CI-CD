@@ -211,6 +211,88 @@ async fn init_bare_repository(path: &Path) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Bootstrap only an owned, not-yet-ready hosted repository. The catalog's
+/// durable creation timestamp makes the initial empty commit identical on retry.
+pub(crate) async fn initialize_empty_main(
+    config: &GitConfig,
+    storage: &str,
+    repository: Uuid,
+    created_at: OffsetDateTime,
+) -> Result<(), ApiError> {
+    let path = repo_path(
+        &config.root,
+        &validate_repo_name(storage).map_err(ApiError::bad_request)?,
+    );
+    let git = || {
+        let mut command = Command::new("git");
+        command.arg("--git-dir").arg(&path);
+        command
+    };
+    let failure = || ApiError::conflict("repository_initial_branch_unavailable");
+    let tree = git()
+        .arg("mktree")
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(|error| ApiError::internal(sqlx::Error::Io(error)))?;
+    if !tree.status.success() {
+        return Err(failure());
+    }
+    let tree = String::from_utf8_lossy(&tree.stdout).trim().to_owned();
+    let timestamp = format!("{} +0000", created_at.unix_timestamp());
+    let commit = git()
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "commit-tree",
+            &tree,
+            "-m",
+            &format!("Initialize repository {repository}"),
+        ])
+        .env("GIT_AUTHOR_NAME", "Forge")
+        .env("GIT_AUTHOR_EMAIL", "forge@localhost")
+        .env("GIT_COMMITTER_NAME", "Forge")
+        .env("GIT_COMMITTER_EMAIL", "forge@localhost")
+        .env("GIT_AUTHOR_DATE", &timestamp)
+        .env("GIT_COMMITTER_DATE", &timestamp)
+        .output()
+        .await
+        .map_err(|error| ApiError::internal(sqlx::Error::Io(error)))?;
+    if !commit.status.success() {
+        return Err(failure());
+    }
+    let commit = String::from_utf8_lossy(&commit.stdout).trim().to_owned();
+    let current = git()
+        .args(["rev-parse", "--verify", "--quiet", "refs/heads/main"])
+        .output()
+        .await
+        .map_err(|error| ApiError::internal(sqlx::Error::Io(error)))?;
+    if current.status.success() {
+        return if String::from_utf8_lossy(&current.stdout).trim() == commit {
+            Ok(())
+        } else {
+            Err(failure())
+        };
+    }
+    if current.status.code() != Some(1) {
+        return Err(failure());
+    }
+    let update = git()
+        .args([
+            "update-ref",
+            "refs/heads/main",
+            &commit,
+            &"0".repeat(commit.len()),
+        ])
+        .output()
+        .await
+        .map_err(|error| ApiError::internal(sqlx::Error::Io(error)))?;
+    if !update.status.success() {
+        return Err(failure());
+    }
+    Ok(())
+}
+
 fn configured_internal_token(internal_token: Option<&str>) -> Option<&str> {
     internal_token
         .map(str::trim)
@@ -1307,6 +1389,50 @@ async fn notify_human_push(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn planned_repository_initializes_one_empty_base_and_replays() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = GitConfig {
+            root: dir.path().to_owned(),
+            internal_token: None,
+        };
+        let repository = Uuid::new_v4();
+        let created_at = OffsetDateTime::now_utc();
+        ensure_owned_bare_repository(&config, "new", repository)
+            .await
+            .unwrap();
+        initialize_empty_main(&config, "new", repository, created_at)
+            .await
+            .unwrap();
+        initialize_empty_main(&config, "new", repository, created_at)
+            .await
+            .unwrap();
+        let path = repo_path(&config.root, "new");
+        let count = Command::new("git")
+            .arg("--git-dir")
+            .arg(&path)
+            .args(["rev-list", "--count", "refs/heads/main"])
+            .output()
+            .await
+            .unwrap();
+        assert!(count.status.success());
+        assert_eq!(String::from_utf8_lossy(&count.stdout).trim(), "1");
+        let tree = Command::new("git")
+            .arg("--git-dir")
+            .arg(&path)
+            .args(["ls-tree", "refs/heads/main"])
+            .output()
+            .await
+            .unwrap();
+        assert!(tree.status.success());
+        assert!(tree.stdout.is_empty());
+        assert!(
+            initialize_empty_main(&config, "new", Uuid::new_v4(), created_at)
+                .await
+                .is_err()
+        );
+    }
 
     #[tokio::test]
     async fn git_rpc_spools_native_output_and_streams_exact_bytes() {

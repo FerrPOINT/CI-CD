@@ -415,13 +415,19 @@ async fn execute(
                     }
                     confirm_commit(&state.git.root,&repository,&source.commit,None).await?;
                 }
-                sqlx::query("UPDATE development_workspaces SET sources=$2,local_preparation=$3,preparation='unprepared' WHERE id=$1")
-                    .bind(workspace.id).bind(serde_json::to_value(sources).unwrap()).bind(serde_json::to_value(local).unwrap()).execute(&mut *tx).await.map_err(ApiError::internal)?;
+                let source_only=super::repository_workspace::repository_profile(&workspace.profile);
+                sqlx::query("UPDATE development_workspaces SET sources=$2,local_preparation=$3,preparation=$4 WHERE id=$1")
+                    .bind(workspace.id).bind(serde_json::to_value(sources).unwrap()).bind(serde_json::to_value(local).unwrap())
+                    .bind(if source_only {"prepared"}else{"unprepared"}).execute(&mut *tx).await.map_err(ApiError::internal)?;
                 let selected=sqlx::query("UPDATE development_workspace_sessions SET sources=$2 WHERE workspace_id=$1 AND actor_id=$3 AND owner_subject=$4 AND ended_at IS NULL")
                     .bind(workspace.id).bind(serde_json::to_value(sources).unwrap()).bind(work.actor_id).bind(work.owner_subject).execute(&mut *tx).await.map_err(ApiError::internal)?;
                 if selected.rows_affected()!=1 {return Err(ApiError::conflict("workspace_session_changed"));}
-                tx.commit().await.map_err(ApiError::internal)?;
-                return launch_pipeline(state,work,&workspace,sources.iter().find(|source|source.repository_id==workspace.repository_id).map(|source|source.commit.as_str()).ok_or_else(||ApiError::conflict("workspace_primary_source_missing"))?).await;
+                if source_only {
+                    json!({"state":"succeeded"})
+                } else {
+                    tx.commit().await.map_err(ApiError::internal)?;
+                    return launch_pipeline(state,work,&workspace,sources.iter().find(|source|source.repository_id==workspace.repository_id).map(|source|source.commit.as_str()).ok_or_else(||ApiError::conflict("workspace_primary_source_missing"))?).await;
+                }
             }
             WorkspaceAction::Check{source_commit,..}|WorkspaceAction::Build{source_commit} => {
                 let repository = workspace.repository_id.to_string();
@@ -500,12 +506,16 @@ async fn launch_pipeline(
     let raw = serde_json::to_string(pipeline)
         .map_err(|_| ApiError::conflict("workspace_pipeline_invalid"))?;
     let key = work.id.to_string();
+    let mut variables = json!({"development_workspace_id":workspace.id,"development_workspace_operation_id":work.id,"development_workspace_profile_hash":workspace.profile_hash});
+    if super::repository_workspace::repository_profile(&workspace.profile) {
+        variables["repository_ci"] = json!(true);
+    }
     let creation = crate::execution::pipeline_trigger::create_development_pipeline(
         pool,
         workspace.project_id,
         commit,
         &raw,
-        json!({"development_workspace_id":workspace.id,"development_workspace_operation_id":work.id,"development_workspace_profile_hash":workspace.profile_hash}),
+        variables,
         &key,
         &state.git.root,
     );

@@ -2095,6 +2095,9 @@ async fn runner_capabilities() -> serde_json::Value {
     if let Some(prefix) = publish_registry_prefix {
         capabilities["imagePublishRegistryPrefix"] = json!(prefix);
     }
+    if let Some(config) = config.as_ref() {
+        capabilities["allowedImages"] = json!(config.allowed_images);
+    }
     capabilities
 }
 
@@ -3482,7 +3485,7 @@ async fn execute_kubernetes(
         let grant = config
             .helm_targets
             .iter()
-            .find(|grant| grant.environment_id == deploy.environment_id)
+            .find(|grant| grant.environment_id == deploy.grant_environment_id())
             .context("Environment has no operator deployment grant")?;
         (
             grant.client_image.clone(),

@@ -98,7 +98,7 @@ pub async fn finalize(
     let root = std::env::var("CICD_HELM_TARGET_ROOT")
         .unwrap_or_else(|_| "/run/forge-deploy-targets".into());
     let target = Path::new(&root)
-        .join(offer.environment_id.to_string())
+        .join(offer.grant_environment_id().to_string())
         .join("target.json");
     ensure!(
         target.is_absolute(),

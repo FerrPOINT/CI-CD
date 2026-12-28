@@ -2767,6 +2767,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/project-repositories/planned-source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["forge_create_approved_planned_repository"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/spaces/{registry}/{space}/git-group": {
         parameters: {
             query?: never;
@@ -3149,7 +3165,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             kind: string;
-            namespace?: null | components["schemas"]["NamespaceRef"];
+            namespace?: components["schemas"]["NamespaceRef"] | null;
             provider_refs: unknown;
             public_name: string;
             ready: boolean;
@@ -3231,7 +3247,7 @@ export interface components {
             status?: string | null;
         };
         CreateEnvironment: {
-            kubernetes_target?: null | components["schemas"]["KubernetesTarget"];
+            kubernetes_target?: components["schemas"]["KubernetesTarget"] | null;
             name: string;
             protected?: boolean | null;
             /** Format: int32 */
@@ -3256,7 +3272,7 @@ export interface components {
             title: string;
         };
         CreatePullComment: {
-            anchor?: null | components["schemas"]["CommentAnchor"];
+            anchor?: components["schemas"]["CommentAnchor"] | null;
             base_sha: string;
             body: string;
             head_sha: string;
@@ -3281,6 +3297,7 @@ export interface components {
             external_url?: string | null;
             /** Format: uuid */
             id: string;
+            initialize_default_branch?: boolean;
             kind: string;
             provider_refs?: unknown;
             slug: string;
@@ -3352,7 +3369,7 @@ export interface components {
             expectedManifestSha256?: string | null;
             operationKey: string;
             original: components["schemas"]["WorkspaceOperationLookup"];
-            taskFence?: null | components["schemas"]["TaskDeliveryFence"];
+            taskFence?: components["schemas"]["TaskDeliveryFence"] | null;
             workspaceOperationKey: string;
         };
         DeliveryConfig: {
@@ -3405,15 +3422,15 @@ export interface components {
             confirmedManifestSha256?: string | null;
             currentManifestSha256?: string | null;
             receipt: components["schemas"]["DeliveryReceipt"];
-            reconciledReceipt?: null | components["schemas"]["DeliveryReceipt"];
+            reconciledReceipt?: components["schemas"]["DeliveryReceipt"] | null;
             reconciliationNeeded: boolean;
         };
         DeliveryReceipt: {
-            acceptance?: null | components["schemas"]["DeliveryProbe"];
+            acceptance?: components["schemas"]["DeliveryProbe"] | null;
             command: components["schemas"]["DeliveryCommand"];
             commandSha256: string;
             dispatchAllowed: boolean;
-            health?: null | components["schemas"]["DeliveryProbe"];
+            health?: components["schemas"]["DeliveryProbe"] | null;
             manifestSha256?: string | null;
             originalOperation: components["schemas"]["WorkspaceOperationReceipt"];
             previousManifestSha256?: string | null;
@@ -3423,9 +3440,9 @@ export interface components {
             schema: string;
             scope: string;
             sdlcAcceptanceVerified: boolean;
-            servedArtifact?: null | components["schemas"]["DeliveryProbe"];
+            servedArtifact?: components["schemas"]["DeliveryProbe"] | null;
             status: components["schemas"]["DeliveryStatus"];
-            version?: null | components["schemas"]["DeliveryProbe"];
+            version?: components["schemas"]["DeliveryProbe"] | null;
         };
         /** @enum {string} */
         DeliveryStatus: "unavailable" | "failed" | "unknown" | "verified";
@@ -3478,7 +3495,7 @@ export interface components {
             phase: string;
             /** Format: uuid */
             pipelineId: string;
-            receipt?: null | components["schemas"]["DeploymentReceipt"];
+            receipt?: components["schemas"]["DeploymentReceipt"] | null;
             /** Format: int32 */
             releaseRevision?: number | null;
             schema: string;
@@ -3506,12 +3523,14 @@ export interface components {
             /** Format: int64 */
             pipelineOrder: number;
             receiptArtifact: string;
-            rollback?: null | components["schemas"]["RollbackRelease"];
+            rollback?: components["schemas"]["RollbackRelease"] | null;
             sourceCommit: string;
             /** Format: uuid */
             sourcePipelineId?: string | null;
+            /** Format: uuid */
+            standEnvironmentId?: string | null;
             target: components["schemas"]["KubernetesTarget"];
-            workspaceBootstrap?: null | components["schemas"]["WorkspaceBootstrap"];
+            workspaceBootstrap?: components["schemas"]["WorkspaceBootstrap"] | null;
         };
         DeploymentReceipt: {
             /** Format: uuid */
@@ -3606,9 +3625,10 @@ export interface components {
             /** Format: uuid */
             actor_id: string;
             busy: boolean;
-            current_session_checks?: null | components["schemas"]["CurrentSessionChecks"];
-            latest_operation?: null | components["schemas"]["DevelopmentWorkspaceOperation"];
-            session?: null | components["schemas"]["DevelopmentWorkspaceSession"];
+            ci_images: string[];
+            current_session_checks?: components["schemas"]["CurrentSessionChecks"] | null;
+            latest_operation?: components["schemas"]["DevelopmentWorkspaceOperation"] | null;
+            session?: components["schemas"]["DevelopmentWorkspaceSession"] | null;
             workspace: components["schemas"]["DevelopmentWorkspace"];
         };
         DevelopmentWorkspaceGitCheck: {
@@ -3750,7 +3770,7 @@ export interface components {
             created_at: string;
             /** Format: uuid */
             id: string;
-            kubernetes_target?: null | components["schemas"]["KubernetesTarget"];
+            kubernetes_target?: components["schemas"]["KubernetesTarget"] | null;
             name: string;
             /** Format: uuid */
             project_id: string;
@@ -3758,6 +3778,7 @@ export interface components {
             purpose: string;
             /** Format: int32 */
             required_approvals: number;
+            stand_binding?: components["schemas"]["StandBinding"] | null;
             status: string;
             url?: string | null;
         };
@@ -3858,6 +3879,11 @@ export interface components {
             /** Format: uuid */
             repository_id: string;
         };
+        HealthService: {
+            name: string;
+            /** Format: int32 */
+            port: number;
+        };
         ImageBinding: {
             artifact: string;
             job: string;
@@ -3933,7 +3959,7 @@ export interface components {
         };
         JobAttemptPage: {
             items: components["schemas"]["JobAttempt"][];
-            latest?: null | components["schemas"]["JobAttempt"];
+            latest?: components["schemas"]["JobAttempt"] | null;
             latest_diagnostic?: string | null;
             /** Format: int64 */
             total: number;
@@ -3971,6 +3997,7 @@ export interface components {
             files?: {
                 [key: string]: string;
             };
+            health_service?: components["schemas"]["HealthService"] | null;
             health_url: string;
             namespace: string;
             publication_images?: {
@@ -4183,18 +4210,18 @@ export interface components {
             confirmedManifestSha256?: string | null;
             currentManifestSha256?: string | null;
             receipt: components["schemas"]["OciDeliveryReceipt"];
-            reconciledReceipt?: null | components["schemas"]["OciDeliveryReceipt"];
+            reconciledReceipt?: components["schemas"]["OciDeliveryReceipt"] | null;
             reconciliationNeeded: boolean;
         };
         OciDeliveryReceipt: {
-            acceptance?: null | components["schemas"]["DeliveryProbe"];
+            acceptance?: components["schemas"]["DeliveryProbe"] | null;
             command: components["schemas"]["DeliveryCommand"];
             commandSha256: string;
-            compatibility?: null | components["schemas"]["DeliveryProbe"];
+            compatibility?: components["schemas"]["DeliveryProbe"] | null;
             containerId?: string | null;
             dataSha256?: string | null;
             dispatchAllowed: boolean;
-            health?: null | components["schemas"]["DeliveryProbe"];
+            health?: components["schemas"]["DeliveryProbe"] | null;
             imageId?: string | null;
             manifestSha256?: string | null;
             originalOperation: components["schemas"]["WorkspaceOperationReceipt"];
@@ -4204,7 +4231,7 @@ export interface components {
             scope: string;
             sdlcAcceptanceVerified: boolean;
             status: components["schemas"]["DeliveryStatus"];
-            version?: null | components["schemas"]["DeliveryProbe"];
+            version?: components["schemas"]["DeliveryProbe"] | null;
         };
         OperationRequest: {
             command: components["schemas"]["WorkspaceAction"];
@@ -4295,7 +4322,7 @@ export interface components {
         };
         PipelineDetail: {
             pipeline: components["schemas"]["Pipeline"];
-            plan?: null | components["schemas"]["PipelinePlan"];
+            plan?: components["schemas"]["PipelinePlan"] | null;
             stages: components["schemas"]["StageDetail"][];
         };
         PipelinePage: {
@@ -4320,6 +4347,17 @@ export interface components {
         PipelineTask: {
             task: components["schemas"]["TaskRef"];
             task_key?: string | null;
+        };
+        /** @description A durable source creation request from an applied project owner approval. */
+        PlannedSourceQuery: {
+            /** Format: uuid */
+            forge_instance_id: string;
+            /** Format: uuid */
+            parent_task_id: string;
+            project: components["schemas"]["ProjectRef"];
+            /** Format: uuid */
+            repository_id: string;
+            space: components["schemas"]["SpaceRef"];
         };
         PrAction: {
             action: string;
@@ -4379,6 +4417,13 @@ export interface components {
             repository: string;
             target: string;
         };
+        ProvisionedSource: {
+            /** Format: uuid */
+            configuration_id: string;
+            query: components["schemas"]["PlannedSourceQuery"];
+            repository: unknown;
+            source: components["schemas"]["VerifiedSource"];
+        };
         PublishedImage: {
             descriptorSha256: string;
             imageRef: string;
@@ -4391,7 +4436,7 @@ export interface components {
             total: number;
         };
         PullComment: {
-            anchor?: null | components["schemas"]["CommentAnchor"];
+            anchor?: components["schemas"]["CommentAnchor"] | null;
             author?: string | null;
             /** Format: uuid */
             author_id: string;
@@ -4593,13 +4638,13 @@ export interface components {
             write: string;
         };
         RepositorySyncConnection: {
-            active_run?: null | components["schemas"]["RepositorySyncSyncRun"];
+            active_run?: components["schemas"]["RepositorySyncSyncRun"] | null;
             can_manage_protected_branch_updates?: boolean;
             has_credential: boolean;
             /** Format: uuid */
             id: string;
-            last_run?: null | components["schemas"]["RepositorySyncSyncRun"];
-            namespace?: null | components["schemas"]["RepositorySyncNamespace"];
+            last_run?: components["schemas"]["RepositorySyncSyncRun"] | null;
+            namespace?: components["schemas"]["RepositorySyncNamespace"] | null;
             /** Format: date-time */
             next_check_at?: string | null;
             paused_reason?: string | null;
@@ -4759,7 +4804,7 @@ export interface components {
                 created_at: string;
                 /** Format: uuid */
                 id: string;
-                kubernetes_target?: null | components["schemas"]["KubernetesTarget"];
+                kubernetes_target?: components["schemas"]["KubernetesTarget"] | null;
                 name: string;
                 /** Format: uuid */
                 project_id: string;
@@ -4767,6 +4812,7 @@ export interface components {
                 purpose: string;
                 /** Format: int32 */
                 required_approvals: number;
+                stand_binding?: components["schemas"]["StandBinding"] | null;
                 status: string;
                 url?: string | null;
             }[];
@@ -4941,7 +4987,7 @@ export interface components {
             retried: string;
         };
         RevisionInfo: {
-            commit?: null | components["schemas"]["CommitInfo"];
+            commit?: components["schemas"]["CommitInfo"] | null;
             default_branch?: string | null;
         };
         RollbackDeployment: {
@@ -4982,11 +5028,11 @@ export interface components {
             };
             executor: string;
             gitRef: string;
-            helmDeploy?: null | components["schemas"]["DeploymentOffer"];
+            helmDeploy?: components["schemas"]["DeploymentOffer"] | null;
             /** Format: uuid */
             id: string;
             image: string;
-            imagePublish?: null | components["schemas"]["ImagePublishSpec"];
+            imagePublish?: components["schemas"]["ImagePublishSpec"] | null;
             /** Format: uuid */
             jobId: string;
             jobKey: string;
@@ -5008,7 +5054,7 @@ export interface components {
         RunnerCompleteRequest: {
             /** Format: uuid */
             attemptId: string;
-            deploymentObservation?: null | components["schemas"]["DeploymentObservation"];
+            deploymentObservation?: components["schemas"]["DeploymentObservation"] | null;
             diagnostic?: string | null;
             /** Format: int32 */
             exitCode?: number | null;
@@ -5020,7 +5066,7 @@ export interface components {
             outcome: string;
             /** Format: int32 */
             protocolVersion: number;
-            terminationProof?: null | components["schemas"]["KubernetesTerminationProof"];
+            terminationProof?: components["schemas"]["KubernetesTerminationProof"] | null;
         };
         RunnerCompleteResponse: {
             accepted: boolean;
@@ -5232,7 +5278,7 @@ export interface components {
             c4_inputs: components["schemas"]["C4Input"][];
             inputs: components["schemas"]["ScanInput"][];
             receipt: components["schemas"]["SnapshotReceipt"];
-            tracker_project?: null | components["schemas"]["ProjectRef"];
+            tracker_project?: components["schemas"]["ProjectRef"] | null;
         };
         SnapshotReceipt: {
             content_sha256: string;
@@ -5296,7 +5342,7 @@ export interface components {
         };
         SpaceOwnerReadbackV2: {
             drained: boolean;
-            local_resource?: null | components["schemas"]["ResourceRef"];
+            local_resource?: components["schemas"]["ResourceRef"] | null;
             /** Format: uuid */
             operation_id: string;
             /** Format: uuid */
@@ -5342,6 +5388,13 @@ export interface components {
         StageDetail: components["schemas"]["Stage"] & {
             jobs: components["schemas"]["Job"][];
         };
+        StandBinding: {
+            cluster: string;
+            namespace: string;
+            release: string;
+            /** Format: uuid */
+            stand_environment_id: string;
+        };
         TagInfo: {
             message: string;
             name: string;
@@ -5354,7 +5407,7 @@ export interface components {
             observedAt: string;
             /** @description Digest of the full owner policy, not of the redacted projection below. */
             policySha256: string;
-            selection?: null | components["schemas"]["OwnerDeliverySelection"];
+            selection?: components["schemas"]["OwnerDeliverySelection"] | null;
             targetKind: components["schemas"]["TargetKind"];
             taskExecution: components["schemas"]["TaskExecutionPolicy"];
         };
@@ -5458,9 +5511,9 @@ export interface components {
         };
         /** @description Pipeline trigger request, with optional task admission and delegated credentials. */
         TaskTriggerPipeline: {
-            credential_context?: null | components["schemas"]["TaskCredentialContext"];
+            credential_context?: components["schemas"]["TaskCredentialContext"] | null;
             git_ref?: string | null;
-            task_intent?: null | components["schemas"]["TaskWorkspaceIntent"];
+            task_intent?: components["schemas"]["TaskWorkspaceIntent"] | null;
             /** @description Optional run variables; exposed to every job as CICD_VAR_<KEY>. */
             variables?: {
                 [key: string]: string;
@@ -5551,7 +5604,7 @@ export interface components {
             size?: number | null;
         };
         UpdateEnvironment: {
-            kubernetes_target?: null | components["schemas"]["KubernetesTarget"];
+            kubernetes_target?: components["schemas"]["KubernetesTarget"] | null;
             name?: string | null;
             protected?: boolean | null;
             /** Format: int32 */
@@ -5602,7 +5655,7 @@ export interface components {
         VerifiedSource: {
             base_ref: string;
             default_ref: string;
-            delivery_configuration?: null | components["schemas"]["DeliveryConfigurationReadback"];
+            delivery_configuration?: components["schemas"]["DeliveryConfigurationReadback"] | null;
             /** Format: uuid */
             development_workspace_id?: string | null;
             /** Format: uuid */
@@ -5830,14 +5883,20 @@ export interface components {
             /** Format: date-time */
             confirmed_at?: string | null;
             confirmed_commit?: string | null;
+            confirmed_repository_name?: string | null;
             /** Format: uuid */
             id: string;
             /** Format: date-time */
             latest_at?: string | null;
             latest_ref?: string | null;
+            latest_repository_name?: string | null;
             latest_status?: string | null;
             name: string;
+            /** Format: int64 */
+            repository_count: number;
             repository_name: string;
+            /** Format: uuid */
+            target_id: string;
             url?: string | null;
         };
         WorkspaceStandPage: {
@@ -9491,7 +9550,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": null | components["schemas"]["NotificationPreference"];
+                    "application/json": components["schemas"]["NotificationPreference"] | null;
                 };
             };
         };
@@ -9931,7 +9990,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": null | components["schemas"]["WorkspaceOperationReceipt"];
+                    "application/json": components["schemas"]["WorkspaceOperationReceipt"] | null;
                 };
             };
             403: {
@@ -9968,7 +10027,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": null | components["schemas"]["Snapshot"];
+                    "application/json": components["schemas"]["Snapshot"] | null;
                 };
             };
             403: {
@@ -13136,6 +13195,37 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["WorkspaceSummary"];
                 };
+            };
+        };
+    };
+    forge_create_approved_planned_repository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlannedSourceQuery"];
+            };
+        };
+        responses: {
+            /** @description Exact approved hosted repository */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProvisionedSource"];
+                };
+            };
+            /** @description Registered provisioning service and owner approval required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

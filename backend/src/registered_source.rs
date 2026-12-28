@@ -62,6 +62,7 @@ impl RepositoryQuery {
                 workspace: self.development_workspace_id,
                 project,
                 reference: self.base_ref.clone(),
+                approved_creation: false,
             })
         } else {
             Err(ApiError::bad_request("Нужна полная ветка base_ref"))
@@ -79,6 +80,7 @@ pub struct ExpectedSource {
     workspace: Option<Uuid>,
     project: Option<ProjectRef>,
     reference: String,
+    approved_creation: bool,
 }
 
 fn require_workspace_project(
@@ -282,6 +284,31 @@ pub async fn observe(
     Ok(observation)
 }
 
+/// Used by the registered Tracker provisioning operation, after reading its
+/// durable owner approval and creating the exact repository and workspace.
+/// The returned source and project membership are committed together in Tracker.
+pub(crate) async fn observe_created(
+    state: &AppState,
+    repository: Uuid,
+    namespace: NamespaceRef,
+    project: ProjectRef,
+    workspace: Uuid,
+) -> Result<VerifiedSource, ApiError> {
+    observe(
+        state,
+        repository,
+        namespace,
+        ExpectedSource {
+            workspace: Some(workspace),
+            project: Some(project),
+            reference: "refs/heads/main".into(),
+            approved_creation: true,
+        },
+        None,
+    )
+    .await
+}
+
 /// Verify the active shared-space registration while the caller holds the catalog lease.
 pub(crate) async fn registered_repository(
     connection: &mut sqlx::PgConnection,
@@ -363,7 +390,7 @@ pub(crate) async fn observe_on(
         registered_repository(&mut *connection, repository, &namespace).await?;
     if let Some(workspace) = expected.workspace {
         let (tracker_instance_id, project_id) = sqlx::query_as(
-            "SELECT tracker_instance_id,tracker_project_id FROM development_workspaces WHERE id=$1 AND repository_id=$2 FOR SHARE",
+            "SELECT tracker_instance_id,tracker_project_id FROM development_workspaces WHERE id=$1 AND repository_id=$2 AND retired_at IS NULL FOR SHARE",
         )
         .bind(workspace)
         .bind(repository)
@@ -376,7 +403,11 @@ pub(crate) async fn observe_on(
             project_id,
         };
         require_workspace_project(&expected, project.clone())?;
-        if !crate::development_workspaces::tracker::project_repositories(&space, project).await?.contains(&repository) {
+        if !expected.approved_creation
+            && !crate::development_workspaces::tracker::project_repositories(&space, project)
+                .await?
+                .contains(&repository)
+        {
             return Err(ApiError::forbidden());
         }
     }

@@ -417,6 +417,8 @@ enum EnvironmentCommand {
         protected: bool,
         #[arg(long)]
         required_approvals: Option<i32>,
+        #[arg(long)]
+        kubernetes_target_file: Option<PathBuf>,
     },
     Update {
         #[arg(long)]
@@ -431,6 +433,8 @@ enum EnvironmentCommand {
         protected: Option<bool>,
         #[arg(long)]
         required_approvals: Option<i32>,
+        #[arg(long)]
+        kubernetes_target_file: Option<PathBuf>,
     },
     Delete {
         #[arg(long)]
@@ -1413,15 +1417,15 @@ async fn environment(api: &ApiClient, command: EnvironmentCommand) -> anyhow::Re
             url,
             protected,
             required_approvals,
+            kubernetes_target_file,
         } => {
+            let mut body = json!({"name":name,"url":url,"protected":protected,"required_approvals":required_approvals});
+            if let Some(path) = kubernetes_target_file {
+                body["kubernetes_target"] = read_environment_target(path)?;
+            }
             api.json(
                 api.post(&format!("/projects/{project}/environments"))?
-                    .json(&json!({
-                        "name": name,
-                        "url": url,
-                        "protected": protected,
-                        "required_approvals": required_approvals,
-                    })),
+                    .json(&body),
             )
             .await
         }
@@ -1432,6 +1436,7 @@ async fn environment(api: &ApiClient, command: EnvironmentCommand) -> anyhow::Re
             status,
             protected,
             required_approvals,
+            kubernetes_target_file,
         } => {
             let mut body = Map::new();
             insert_optional(&mut body, "name", name);
@@ -1439,6 +1444,9 @@ async fn environment(api: &ApiClient, command: EnvironmentCommand) -> anyhow::Re
             insert_optional(&mut body, "status", status);
             insert_optional_bool(&mut body, "protected", protected);
             insert_optional_i32(&mut body, "required_approvals", required_approvals);
+            if let Some(path) = kubernetes_target_file {
+                body.insert("kubernetes_target".into(), read_environment_target(path)?);
+            }
             api.json(
                 api.patch(&format!("/environments/{id}"))?
                     .json(&Value::Object(body)),
@@ -1449,6 +1457,19 @@ async fn environment(api: &ApiClient, command: EnvironmentCommand) -> anyhow::Re
             api.json(api.delete(&format!("/environments/{id}"))?).await
         }
     }
+}
+
+fn read_environment_target(path: PathBuf) -> anyhow::Result<Value> {
+    use std::io::Read;
+    let input: Box<dyn Read> = if path.as_os_str() == "-" {
+        Box::new(std::io::stdin())
+    } else {
+        Box::new(std::fs::File::open(path)?)
+    };
+    let mut bytes = Vec::new();
+    input.take(65537).read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() <= 65536, "Kubernetes target exceeds 64 KiB");
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 async fn deployment(api: &ApiClient, command: DeploymentCommand) -> anyhow::Result<Value> {

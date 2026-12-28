@@ -265,7 +265,10 @@ function Registration({
   const pending = useRef<RegisterWorkspace | null>(null);
   const [pendingRequest, setPendingRequest] =
     useState<RegisterWorkspace | null>(null);
-  const choice = targets.data?.items.find((item) => item.id === target);
+  const registerableTargets = targets.data?.items.filter((item) =>
+    !(item.profile && typeof item.profile === "object" && "recipeSource" in item.profile && item.profile.recipeSource === "repository"),
+  ) ?? [];
+  const choice = registerableTargets.find((item) => item.id === target);
   const canSubmit =
     targets.data?.can_register === true &&
     (pendingRequest !== null ||
@@ -321,7 +324,7 @@ function Registration({
             value={target}
             disabled={busy || !!pendingRequest}
             onValueChange={setTarget}
-            options={targets.data.items.map((item) => ({
+            options={registerableTargets.map((item) => ({
               value: item.id,
               label: `${item.name} · ${item.kind === "existing" ? "подключить" : "создать"}`,
             }))}

@@ -155,14 +155,15 @@ pub(crate) async fn prepare(
         }
     }
 
-    let (target, project_id, protected, approvals, purpose): (
+    let (target, project_id, protected, approvals, purpose, stand_environment_id): (
         Option<Value>,
         Uuid,
         bool,
         i32,
         String,
+        Option<Uuid>,
     ) = sqlx::query_as(
-        "SELECT e.kubernetes_target,e.project_id,e.protected,e.required_approvals,e.purpose
+        "SELECT e.kubernetes_target,e.project_id,e.protected,e.required_approvals,e.purpose,e.stand_environment_id
          FROM environments e JOIN pipelines p ON p.project_id=e.project_id
          WHERE e.id=$1 AND p.id=$2 FOR UPDATE OF e",
     )
@@ -203,6 +204,24 @@ pub(crate) async fn prepare(
     let target: KubernetesTarget = serde_json::from_value(target_config.clone())
         .map_err(|_| ApiError::conflict("Invalid Kubernetes environment"))?;
     target.validate().map_err(ApiError::conflict)?;
+    if let Some(stand) = stand_environment_id {
+        let parent=sqlx::query_as::<_,(Value,bool,i32)>("SELECT kubernetes_target,protected,required_approvals FROM environments WHERE id=$1 AND purpose='stand' AND kubernetes_target IS NOT NULL FOR SHARE")
+            .bind(stand).fetch_optional(&mut **tx).await.map_err(ApiError::internal)?.ok_or_else(||ApiError::conflict("Physical stand is not configured"))?;
+        let binding: KubernetesTarget = serde_json::from_value(parent.0)
+            .map_err(|_| ApiError::conflict("Invalid stored configuration"))?;
+        target
+            .validate_component(spec.environment_id, &binding)
+            .map_err(ApiError::conflict)?;
+        if (parent.1 && !protected) || parent.2 > approvals {
+            return Err(ApiError::conflict(
+                "Stand component approval policy is weaker than its stand",
+            ));
+        }
+    } else if target.health_service.is_some() {
+        return Err(ApiError::conflict(
+            "Private health service belongs to the operator grant for a physical stand",
+        ));
+    }
     let requested:Option<(Uuid,Option<Uuid>,Option<Uuid>)>=sqlx::query_as(
         "SELECT d.id,d.rollback_of_id,d.execution_attempt_id FROM deployments d
          JOIN pipelines p ON p.id=$1 AND p.project_id=$3
@@ -420,6 +439,7 @@ pub(crate) async fn prepare(
     };
     let offer = DeploymentOffer {
         environment_id: spec.environment_id,
+        stand_environment_id,
         deployment_id: id,
         pipeline_id,
         source_pipeline_id,

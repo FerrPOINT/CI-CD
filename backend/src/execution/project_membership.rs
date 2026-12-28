@@ -321,15 +321,7 @@ pub(crate) async fn enroll_default_agents(
     repository: Uuid,
     identity: Option<&VerifiedRequestIdentity>,
 ) -> Result<(), MembershipError> {
-    let raw = match std::env::var("CICD_DEFAULT_AGENT_SUBJECTS_JSON") {
-        Ok(raw) => Some(raw),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(_) => return Err(MembershipError::InvalidProjection),
-    };
-    let subjects = default_agent_subjects(
-        raw.as_deref(),
-        config.tracker_read_url.is_some() || config.operation_subject.is_some(),
-    )?;
+    let subjects = configured_default_subjects(config)?;
     if subjects.is_empty() {
         return Ok(());
     }
@@ -347,27 +339,6 @@ pub(crate) async fn enroll_default_agents(
     }) {
         return Err(MembershipError::Forbidden);
     }
-    store::lock_binding(&mut *tx, project, repository)
-        .await?
-        .ok_or(MembershipError::AgentBindingRequired)?;
-    for (subject, profession) in subjects {
-        let user = store::lock_agent(&mut *tx, subject)
-            .await?
-            .ok_or(MembershipError::AgentUnconfirmed)?;
-        let role = default_agent_project_role(&profession);
-        let changed = store::upsert_default_agent(&mut *tx, project, user, role).await?;
-        if changed {
-            audit_log::append(
-                &mut **tx,
-                "project_membership.upserted",
-                "project",
-                project,
-                Some(&format!("{}:{user}:{role}", identity.claims.sub)),
-                Some(serde_json::json!([{"kind":"local_user_id","alias":user}])),
-            )
-            .await?;
-        }
-    }
     let clock = match identity.central.as_ref() {
         Some(central) => GitDeadline::identity(central),
         None => GitDeadline::native(
@@ -377,7 +348,92 @@ pub(crate) async fn enroll_default_agents(
         )?,
     };
     clock.bind_commit_clock(tx).await?;
+    grant_default_agents(
+        tx,
+        project,
+        repository,
+        subjects,
+        &identity.claims.sub.to_string(),
+    )
+    .await
+}
+
+fn configured_default_subjects(
+    config: &SdlcWorkspaceConfig,
+) -> Result<std::collections::BTreeMap<Uuid, String>, MembershipError> {
+    let raw = match std::env::var("CICD_DEFAULT_AGENT_SUBJECTS_JSON") {
+        Ok(raw) => Some(raw),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => return Err(MembershipError::InvalidProjection),
+    };
+    default_agent_subjects(
+        raw.as_deref(),
+        config.tracker_read_url.is_some() || config.operation_subject.is_some(),
+    )
+}
+
+async fn grant_default_agents(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project: Uuid,
+    repository: Uuid,
+    subjects: std::collections::BTreeMap<Uuid, String>,
+    actor: &str,
+) -> Result<(), MembershipError> {
+    store::lock_binding(&mut *tx, project, repository)
+        .await?
+        .ok_or(MembershipError::AgentBindingRequired)?;
+    for (subject, profession) in subjects {
+        let user = store::lock_agent(&mut *tx, subject)
+            .await?
+            .ok_or(MembershipError::AgentUnconfirmed)?;
+        let role = default_agent_project_role(&profession);
+        if store::upsert_default_agent(&mut *tx, project, user, role).await? {
+            audit_log::append(
+                &mut **tx,
+                "project_membership.upserted",
+                "project",
+                project,
+                Some(&format!("{actor}:{user}:{role}")),
+                Some(serde_json::json!([{"kind":"local_user_id","alias":user}])),
+            )
+            .await?;
+        }
+    }
     Ok(())
+}
+
+pub(crate) async fn enroll_planned_source_agents(
+    config: &SdlcWorkspaceConfig,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project: Uuid,
+    repository: Uuid,
+    maintainer: Uuid,
+    authority: &pdlc_shared::space_lifecycle::SpaceOwnerAuthority,
+) -> Result<(), MembershipError> {
+    if !authority.is_current() {
+        return Err(MembershipError::Forbidden);
+    }
+    let human = store::read_actor(&mut *tx, maintainer, project).await?;
+    if !human.is_some_and(|(enabled, kind, role)| {
+        enabled && kind != "service_account" && role == "maintainer"
+    }) {
+        return Err(MembershipError::Forbidden);
+    }
+    GitDeadline::native(authority.monotonic_deadline())?
+        .bind_commit_clock(tx)
+        .await?;
+    let subjects = configured_default_subjects(config)?;
+    if subjects.is_empty() {
+        return Ok(());
+    }
+    grant_default_agents(
+        tx,
+        project,
+        repository,
+        subjects,
+        &authority.identity().subject,
+    )
+    .await
 }
 
 #[cfg(test)]

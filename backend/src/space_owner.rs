@@ -72,7 +72,11 @@ async fn lock_group(connection: &mut PgConnection, group: Uuid) -> Result<(), Ap
     Ok(())
 }
 
-async fn owner_auth(mut req: Request, next: Next) -> Result<Response, ApiError> {
+async fn registered_write_auth(
+    mut req: Request,
+    next: Next,
+    subjects: &str,
+) -> Result<Response, ApiError> {
     let token = req
         .headers()
         .get("authorization")
@@ -83,7 +87,7 @@ async fn owner_auth(mut req: Request, next: Next) -> Result<Response, ApiError> 
         .await?
         .ok_or_else(ApiError::unauthorized)?;
     let ctx = &verified.context;
-    let registered = std::env::var("CICD_NAMESPACE__OWNER_SUBJECTS")
+    let registered = std::env::var(subjects)
         .unwrap_or_default()
         .split(',')
         .any(|s| !s.trim().is_empty() && s.trim() == ctx.user_id);
@@ -113,6 +117,14 @@ async fn owner_auth(mut req: Request, next: Next) -> Result<Response, ApiError> 
     current(&proof)?;
     req.extensions_mut().insert(proof);
     Ok(next.run(req).await)
+}
+
+async fn owner_auth(req: Request, next: Next) -> Result<Response, ApiError> {
+    registered_write_auth(req, next, "CICD_NAMESPACE__OWNER_SUBJECTS").await
+}
+
+pub(crate) async fn planned_source_auth(req: Request, next: Next) -> Result<Response, ApiError> {
+    registered_write_auth(req, next, "CICD_NAMESPACE__PLANNED_SOURCE_SUBJECTS").await
 }
 
 async fn apply_on(

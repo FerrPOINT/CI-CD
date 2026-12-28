@@ -18,7 +18,7 @@ class HelmCustody(unittest.TestCase):
             target={"cluster":"pdlc","namespace":"app-dev","release":"app",
                 "chart":"chart","values":[],"health_url":"https://app.test/health"},
             images={"images.web":{"imageRef":"registry.test/app@sha256:"+"b"*64}})
-        self.target=type("Target",(),{"grant":{"namespace":"app-dev","release":"app"}})()
+        self.target=type("Target",(),{"grant":{"namespace":"app-dev","release":"app"},"release":"app"})()
 
     @contextmanager
     def workspace(self):
@@ -81,6 +81,11 @@ class HelmCustody(unittest.TestCase):
             helm.return_value.returncode = 0
             self.assertEqual(deploy.apply(self.target, None, self.offer, root)["phase"], "deployed")
             self.assertEqual(helm.call_count, 2)
+            args = helm.call_args.args[0]
+            self.assertIn("--post-renderer", args)
+            self.assertIn("--post-renderer-args=--validate-manifest", args)
+            self.assertIn("--skip-crds", args)
+            self.assertIn("--no-hooks", args)
             helm.reset_mock()
             for key, value in [("namespaceUid", "foreign"), ("revision", 2), ("reservationId", "other")]:
                 foreign = copy.deepcopy(self.offer)
@@ -144,6 +149,33 @@ class HelmCustody(unittest.TestCase):
             request = build_opener.return_value.open.call_args.args[0]
             self.assertEqual(request.full_url, "http://10.43.0.8:80/health")
             self.assertNotIn("Authorization", request.headers)
+
+    def test_components_use_one_physical_grant_and_their_own_release(self):
+        import uuid
+        component=str(uuid.uuid4())
+        stand=str(uuid.uuid4())
+        release="forge-" + uuid.UUID(component).hex
+        self.offer.update(environmentId=component, standEnvironmentId=stand)
+        self.offer["target"].update(release=release, health_url="/health",
+                                    health_service={"name":release+"-api", "port":8080})
+        self.target.grant.update(environmentId=stand,cluster="pdlc")
+        deploy.verify_offer(self.offer,self.target)
+        self.assertEqual(self.target.release,release)
+        self.assertEqual(self.target.grant["release"],"app")
+        self.assertEqual(self.target.health_service,{"name":release+"-api","port":8080,"path":"/health"})
+        manifest={"apiVersion":"v1","kind":"Service","metadata":{"name":release+"-api"},"spec":{"selector":{"app.kubernetes.io/instance":release}}}
+        deploy.validate_manifest(json.dumps(manifest),"app-dev",release)
+        manifest["spec"]["selector"]["app.kubernetes.io/instance"]="another-release"
+        with self.assertRaises(ValueError):
+            deploy.validate_manifest(json.dumps(manifest),"app-dev",release)
+        manifest["spec"]["selector"]["app.kubernetes.io/instance"]=release
+        manifest["metadata"]["name"]="other-app"
+        with self.assertRaises(ValueError):
+            deploy.validate_manifest(json.dumps(manifest),"app-dev",release)
+        for field,value in (("release","app"),("namespace","other"),("health_service",{"name":"app","port":80})):
+            rejected=copy.deepcopy(self.offer); rejected["target"][field]=value
+            with self.assertRaises(ValueError):
+                deploy.verify_offer(rejected,self.target)
 
     def test_receipt_identifies_the_original_publication_pipeline(self):
         self.offer["sourcePipelineId"] = "publication"
