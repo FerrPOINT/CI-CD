@@ -241,7 +241,7 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
             let context=&owner.context;
             assert_eq!(query,json!({"project":context["relation"]["project"],"space":context["relation"]["space"],
                 "forge_instance_id":context["execution"]["source_binding"]["forge_instance_id"]}));
-            if context["relation"]["archived"] == true { return (StatusCode::FORBIDDEN,Json(json!({}))); }
+            if context["relation"]["archived"] == true { return (StatusCode::CONFLICT,Json(json!({}))); }
             (StatusCode::OK, Json(json!({"project":query["project"],"space":query["space"],"forge_instance_id":query["forge_instance_id"],
                 "repository_ids":context["execution"]["repository_ids"]})))
         }))

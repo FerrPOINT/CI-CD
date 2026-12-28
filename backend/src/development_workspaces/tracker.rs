@@ -263,6 +263,9 @@ async fn read_bounded_reply(
     ) {
         return Err(TrackerReadError::Denied);
     }
+    if response.status() == StatusCode::CONFLICT {
+        return Err(TrackerReadError::ContextChanged("workspace_tracker_context_changed"));
+    }
     if response.status() != StatusCode::OK
         || response
             .headers()
