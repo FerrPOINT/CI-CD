@@ -342,8 +342,8 @@ pub(crate) async fn repository_access(
     repository_membership(database, repository, actor, write, None).await
 }
 
-// The Git group is the owner of repositories in an installed Tracker project.
-// A delivery configuration belongs to just one repository and is optional.
+// Repository metadata uses direct configuration membership or an exact current
+// Tracker repository link in a workspace for which the actor holds membership.
 async fn repository_membership(
     db: impl PgExecutor<'_>,
     repository: Uuid,
@@ -351,35 +351,52 @@ async fn repository_membership(
     write: bool,
     commit_subject: Option<Uuid>,
 ) -> Result<(), ApiError> {
-    let select = "SELECT p.id FROM repository_catalog r
+    let select = "SELECT p.repository_id=r.id AS direct,w.tracker_instance_id,w.tracker_project_id,
+          c.registry_instance_id,c.space_id FROM repository_catalog r
         LEFT JOIN git_groups g ON g.id=r.group_id
-        JOIN repository_catalog source ON CASE WHEN g.namespace_managed THEN
-            source.group_id=g.id AND r.ready AND forge_effective_group_state(g.id)='active'
-        ELSE source.id=r.id END
-        JOIN projects p ON p.repository_id=source.id
+        LEFT JOIN forge_space_catalog c ON c.group_id=g.id AND c.state='active'
+        JOIN repository_catalog anchor ON anchor.id=r.id OR anchor.group_id=r.group_id
+        JOIN projects p ON p.repository_id=anchor.id
         JOIN project_memberships m ON m.project_id=p.id
         JOIN users u ON u.id=m.user_id
+        LEFT JOIN development_workspaces w ON w.project_id=p.id AND w.repository_id=anchor.id AND w.retired_at IS NULL
         WHERE r.id=$1 AND m.user_id=$2 AND u.enabled AND u.role='service_account'
+          AND r.ready AND (g.namespace_managed IS DISTINCT FROM true OR forge_effective_group_state(g.id)='active')
+          AND (p.repository_id=r.id OR (w.id IS NOT NULL AND c.group_id IS NOT NULL))
           AND (NOT $3 OR m.role IN ('developer','maintainer'))
           AND ($4::text IS NULL OR u.central_sub=$4)
-        ORDER BY p.id LIMIT 1";
+        ORDER BY direct DESC,p.id";
     let statement;
     let query = if commit_subject.is_some() {
-        statement = format!("{select} FOR SHARE OF r,source,p,m,u");
+        statement = format!("{select} FOR SHARE OF r,p,m,u");
         statement.as_str()
     } else {
         select
     };
-    sqlx::query_scalar::<_, Uuid>(query)
+    let memberships: Vec<(bool, Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(query)
         .bind(repository)
         .bind(actor)
         .bind(write)
         .bind(commit_subject.map(|id| id.to_string()))
-        .fetch_optional(db)
+        .fetch_all(db)
         .await
-        .map_err(ApiError::internal)?
-        .map(|_| ())
-        .ok_or_else(ApiError::forbidden)
+        .map_err(ApiError::internal)?;
+    for (direct, tracker, project, registry, space) in memberships {
+        if direct {
+            return Ok(());
+        }
+        let (Some(tracker_instance_id), Some(project_id), Some(registry_instance_id), Some(space_id)) = (tracker, project, registry, space) else {
+            return Err(ApiError::forbidden());
+        };
+        let allowed = tracker::project_repositories(
+            &pdlc_shared::space_access::SpaceRef { registry_instance_id, space_id },
+            pdlc_shared::space_access::ProjectRef { tracker_instance_id, project_id },
+        ).await?;
+        if allowed.contains(&repository) {
+            return Ok(());
+        }
+    }
+    Err(ApiError::forbidden())
 }
 
 /// Reuse native identity, project membership and the original request clock at COMMIT.
@@ -423,7 +440,7 @@ impl MergeSession {
         &self,
         pr: &crate::pulls::PullRequest,
     ) -> Result<String, ApiError> {
-        let (assignment, _, candidate) = tracker::read_assignment(
+        let (assignment, _, candidate, repository_ids) = tracker::read_assignment(
             &self.space,
             &self.workspace,
             self.assignment.task_id,
@@ -432,6 +449,9 @@ impl MergeSession {
         )
         .await?;
         assignment.require_same(&self.assignment)?;
+        if !pr.repository_id.is_some_and(|id| repository_ids.contains(&id)) {
+            return Err(ApiError::forbidden());
+        }
         candidate
             .and_then(|pulls| {
                 pulls.into_iter().find(|pull| {
@@ -596,15 +616,15 @@ pub(super) async fn seal(
     let space = super::workspace_space(pool, workspace.repository_id).await?;
     let access = AssignmentAccess::for_action(action);
     let mut connection = pool.acquire().await.map_err(ApiError::internal)?;
-    let assignment = if let AssignmentAccess::OwnedSession(session) = access {
-        owned_session_assignment(
+    let (assignment, preparation, repository_ids) = if let AssignmentAccess::OwnedSession(session) = access {
+        (owned_session_assignment(
             &mut connection,
             workspace,
             identity.claims.sub,
             subject,
             Some(session),
         )
-        .await?
+        .await?, None, Default::default())
     } else {
         let saved = if matches!(action, WorkspaceAction::BeginSession { .. }) {
             None
@@ -633,35 +653,23 @@ pub(super) async fn seal(
         } else {
             saved.as_ref().ok_or_else(ApiError::forbidden)?.task_id
         };
-        let (assignment, preparation, _) =
+        let (assignment, preparation, _, repository_ids) =
             tracker::read_assignment(&space, workspace, task, subject, access).await?;
         if let Some(saved) = saved {
             assignment.require_same(&saved)?;
         }
-        if let Some(preparation) = preparation {
-            require_preparation_source(
-                &mut connection,
-                workspace.id,
-                &assignment,
-                &preparation,
-                operation,
-                action,
-            )
-            .await?;
-            require_preparation_checkout(
-                &state.git.root,
-                &mut connection,
-                workspace,
-                &assignment,
-                &preparation,
-                operation,
-                action,
-            )
-            .await?;
-        }
-        assignment
+        (assignment, preparation, repository_ids)
     };
     assignment.require_action(action, &workspace.profile)?;
+    require_current_sources(action, workspace, &repository_ids)?;
+    if let Some(preparation) = preparation {
+        require_preparation_source(
+            &mut connection, workspace.id, &assignment, &preparation, operation, action,
+        ).await?;
+        require_preparation_checkout(
+            &state.git.root, &mut connection, workspace, &assignment, &preparation, operation, action,
+        ).await?;
+    }
     let credential = Credential {
         workspace: workspace.id,
         operation,
@@ -684,7 +692,30 @@ pub(super) struct Confirmed {
     pub assignment: WorkspaceAssignment,
     pub clock: GitDeadline,
     pub(super) source_group: Uuid,
+    pub(super) repository_ids: std::collections::BTreeSet<Uuid>,
     pub(super) preparation: Option<super::assignment::WorkspacePreparation>,
+}
+
+pub(super) fn prepared_source_ids(workspace: &Workspace) -> Result<std::collections::BTreeSet<Uuid>, ApiError> {
+    let sources: Vec<cicd_domain::development_workspace::SelectedSource> = serde_json::from_value(workspace.sources.clone())
+        .map_err(|_| ApiError::conflict("workspace_source_bindings_invalid"))?;
+    Ok(sources.into_iter().map(|source| source.repository_id).collect())
+}
+
+fn require_current_sources(
+    action: &WorkspaceAction,
+    workspace: &Workspace,
+    repository_ids: &std::collections::BTreeSet<Uuid>,
+) -> Result<(), ApiError> {
+    let selected: std::collections::BTreeSet<Uuid> = match action {
+        WorkspaceAction::Prepare { sources, .. } => sources.iter().map(|source| source.repository_id).collect(),
+        WorkspaceAction::Check { .. } | WorkspaceAction::Build { .. } => prepared_source_ids(workspace)?,
+        _ => return Ok(()),
+    };
+    if selected != *repository_ids {
+        return Err(ApiError::conflict("workspace_source_bindings_mismatch"));
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -735,6 +766,7 @@ pub(super) async fn verify(
         AssignmentAccess::for_action(action),
     )
     .await?;
+    require_current_sources(action, workspace, &proof.repository_ids)?;
     if let Some(preparation) = &proof.preparation {
         require_preparation_source(
             connection,
@@ -994,16 +1026,17 @@ pub(super) async fn confirm_identity(
     }
     project_access(&mut *connection, actor, workspace.project_id, write).await?;
     let group = catalog::project_source_group(&mut *connection, workspace.repository_id).await?;
-    let (assignment, preparation) = if let AssignmentAccess::OwnedSession(session) = access {
+    let (assignment, preparation, repository_ids) = if let AssignmentAccess::OwnedSession(session) = access {
         (
             owned_session_assignment(connection, workspace, actor, subject, Some(session)).await?,
             None,
+            Default::default(),
         )
     } else {
-        let (assignment, preparation, _) =
+        let (assignment, preparation, _, repository_ids) =
             tracker::read_assignment(&group.space, workspace, saved.task_id, subject, access)
                 .await?;
-        (assignment, preparation)
+        (assignment, preparation, repository_ids)
     };
     assignment.require_same(saved)?;
     let clock = GitDeadline::identity(&verified);
@@ -1012,6 +1045,7 @@ pub(super) async fn confirm_identity(
         assignment,
         clock,
         source_group: group.id,
+        repository_ids,
         preparation,
     })
 }

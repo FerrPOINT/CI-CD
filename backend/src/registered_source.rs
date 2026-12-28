@@ -376,7 +376,9 @@ pub(crate) async fn observe_on(
             project_id,
         };
         require_workspace_project(&expected, project.clone())?;
-        crate::development_workspaces::tracker::require_project(&space, project).await?;
+        if !crate::development_workspaces::tracker::project_repositories(&space, project).await?.contains(&repository) {
+            return Err(ApiError::forbidden());
+        }
     }
     let path = registered_repository_path(state, &row).await?;
     let public_name: String = row.try_get("public_name").map_err(ApiError::internal)?;
