@@ -42,6 +42,7 @@ repositorySync.check = async () => ({
   read: true,
   write: "preliminary",
   message: "Предпросмотр: доступ не проверялся.",
+  refs: {},
 });
 repositorySync.start = async () => {
   throw new Error("Предпросмотр: реальный запуск недоступен.");

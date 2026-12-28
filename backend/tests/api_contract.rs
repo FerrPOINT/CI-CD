@@ -1,9 +1,43 @@
 use axum::{
-    body::Body,
+    body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
 use cicd::api::app;
 use tower::ServiceExt;
+
+#[tokio::test]
+async fn openapi_responses_have_descriptions_in_both_serializations() {
+    let response = app(None)
+        .oneshot(
+            Request::get("/api/v1/openapi.json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let actual: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let yaml: serde_json::Value =
+        serde_yaml::from_str(&cicd::api::openapi_yaml().unwrap()).unwrap();
+    assert_eq!(actual, yaml);
+    for (path, item) in actual["paths"].as_object().unwrap() {
+        for (method, operation) in item.as_object().unwrap() {
+            if let Some(responses) = operation["responses"].as_object() {
+                for (status, response) in responses {
+                    if response.get("$ref").is_none() {
+                        assert!(
+                            response["description"]
+                                .as_str()
+                                .is_some_and(|s| !s.is_empty()),
+                            "missing response description for {method} {path} {status}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
 
 #[tokio::test]
 async fn health_endpoint_reports_service_ready() {
