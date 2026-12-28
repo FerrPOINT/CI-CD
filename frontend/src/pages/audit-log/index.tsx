@@ -6,6 +6,7 @@ import { History, Search } from "lucide-react";
 import { listAuditLog, type AuditLogPage } from "./query";
 import { useOffsetResults } from "@/shared/lib/offset-results";
 import { QueryState } from "@/shared/ui/query-state";
+import { ActorPresentation } from "@/shared/ui/actor-presentation";
 import {
   ResourceListDescription,
   ResourceListTitle,
@@ -13,8 +14,6 @@ import {
   AdaptivePageNavigation,
   PageHeader,
   Select,
-  UserAvatar,
-  useIdentityPresentation,
   Button,
   Card,
   Label,
@@ -29,17 +28,6 @@ import {
   SearchInput,
   EmptyState,
 } from "@pdlc/ui/ui";
-
-function AuditActor({ name, subject }: { name: string; subject?: string | null }) {
-  const { presentation } = useIdentityPresentation(subject);
-  const displayName = presentation?.display_name || name;
-  return (
-    <span className="inline-flex min-w-0 items-center gap-1.5">
-      <UserAvatar name={displayName} userId={subject} />
-      <span className="min-w-0 break-all">{displayName}</span>
-    </span>
-  );
-}
 
 export function AuditLogPage() {
   const { t, i18n } = useTranslation();
@@ -272,7 +260,7 @@ export function AuditLogPage() {
                                   label={<>{t("auditLog.actor")}</>}
                                   layout="inline"
                                 >
-                                  {event.actor || "—"}
+                                  {event.actor ? <ActorPresentation name={event.actor} subject={event.actor_avatar_subject} /> : "—"}
                                 </DescriptionItem>
                               </dl>
                             </li>
@@ -316,7 +304,7 @@ export function AuditLogPage() {
                               </TableCell>
                               <TableCell className="text-text-muted" size="sm">
                                 {event.actor ? (
-                                  <AuditActor name={event.actor} subject={event.actor_avatar_subject} />
+                                  <ActorPresentation name={event.actor} subject={event.actor_avatar_subject} />
                                 ) : (
                                   "—"
                                 )}
