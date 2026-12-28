@@ -269,8 +269,12 @@ async fn enqueue(
             serde_json::from_value(plan["repositories"].take())
                 .map_err(|_| ApiError::conflict("workspace_profile_invalid"))?;
         let group = catalog::project_source_group(&mut **tx, workspace.repository_id).await?;
+        let repositories = tracker::project_repositories(&group.space, ProjectRef {
+            tracker_instance_id: workspace.tracker_instance_id,
+            project_id: workspace.tracker_project_id,
+        }).await?;
         let bindings =
-            catalog::project_sources(&mut **tx, &group, &workspace.profile, &configured).await?;
+            catalog::project_sources(&mut **tx, &group, &repositories, &workspace.profile, &configured).await?;
         catalog::require_source_bindings(&bindings, sources)?;
         plan["repositories"] = serde_json::to_value(bindings)
             .map_err(|_| ApiError::conflict("workspace_profile_invalid"))?;
@@ -369,10 +373,25 @@ pub(crate) async fn profiles(
     if machine::principal(&identity) && !items.is_empty() {
         let pool = pool(&state)?;
         let group = catalog::project_source_group(pool, repository).await?;
-        for item in &mut items {
-            item.repositories =
-                catalog::project_sources(pool, &group, &item.profile, &item.repositories).await?;
+        let mut registered = Vec::new();
+        for mut item in items {
+            let projects: Vec<(Uuid, Uuid)> = sqlx::query_as(
+                "SELECT DISTINCT tracker_instance_id,tracker_project_id FROM development_workspaces
+                 WHERE project_id=$1 AND catalog_target_id=$2 AND retired_at IS NULL",
+            ).bind(project).bind(item.id).fetch_all(pool).await.map_err(ApiError::internal)?;
+            match projects.as_slice() {
+                [] => continue,
+                [(tracker_instance_id, project_id)] => {
+                    let repositories = tracker::project_repositories(&group.space, ProjectRef {
+                        tracker_instance_id: *tracker_instance_id, project_id: *project_id,
+                    }).await?;
+                    item.repositories = catalog::project_sources(pool, &group, &repositories, &item.profile, &item.repositories).await?;
+                    registered.push(item);
+                }
+                _ => return Err(ApiError::conflict("workspace_target_project_ambiguous")),
+            }
         }
+        items = registered;
     }
     Ok(Json(DevelopmentWorkspaceTargets {
         items,
@@ -605,7 +624,11 @@ pub(crate) async fn register(
             return Err(ApiError::conflict("workspace_environment_already_owned"));
         }
         let space = workspace_space(&mut *tx, repository).await?;
-        tracker::require_project(&space, input.tracker_project.clone()).await?;
+        let repositories = tracker::project_repositories(&space, input.tracker_project.clone()).await?;
+        if !repositories.contains(&repository)
+            || choice.repositories.iter().any(|source| !repositories.contains(&source.repository_id)) {
+            return Err(ApiError::conflict("workspace_target_project_repository_mismatch"));
+        }
         let environment_matches = sqlx::query(
             "UPDATE environments SET purpose='workspace_target' WHERE id=$1 AND project_id=$2",
         )

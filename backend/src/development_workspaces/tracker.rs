@@ -12,7 +12,7 @@ use pdlc_shared::{
 use reqwest::{Client, StatusCode, Url};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
@@ -140,6 +140,7 @@ pub(super) async fn read_assignment(
         super::assignment::WorkspaceAssignment,
         Option<super::assignment::WorkspacePreparation>,
         Option<Vec<pdlc_shared::task_delivery::DeliveryPullRequest>>,
+        BTreeSet<Uuid>,
     ),
     ApiError,
 > {
@@ -184,7 +185,52 @@ pub(super) async fn read_assignment(
     let tested_pull_requests =
         serde_json::from_value(context["execution"]["tested_pull_requests"].clone())
             .map_err(|_| unavailable())?;
-    Ok((assignment, preparation, tested_pull_requests))
+    let repository_ids = repository_ids(&context["execution"]["repository_ids"])?;
+    if !repository_ids.contains(&workspace.repository_id) {
+        return Err(ApiError::forbidden());
+    }
+    Ok((assignment, preparation, tested_pull_requests, repository_ids))
+}
+
+fn repository_ids(value: &Value) -> Result<BTreeSet<Uuid>, ApiError> {
+    let ids: Vec<Uuid> = serde_json::from_value(value.clone()).map_err(|_| unavailable())?;
+    let unique: BTreeSet<_> = ids.iter().copied().collect();
+    if ids.len() != unique.len() || unique.iter().any(Uuid::is_nil) {
+        return Err(unavailable());
+    }
+    Ok(unique)
+}
+
+pub(crate) async fn project_repositories(
+    space: &SpaceRef,
+    project: ProjectRef,
+) -> Result<BTreeSet<Uuid>, ApiError> {
+    let (client, base, token) = reader(&owner_config(), space.registry_instance_id, project.tracker_instance_id).await?;
+    let forge = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")
+        .map_err(TrackerReadError::Configuration)?;
+    let request = serde_json::json!({"project":project,"space":space,"forge_instance_id":forge});
+    let url = base.join("api/v2/project-repositories/readback").map_err(|_| unavailable())?;
+    let response = read_bounded_reply(client.post(url).json(&request), &token, 262144).await?;
+    if response["project"] != request["project"] || response["space"] != request["space"]
+        || response["forge_instance_id"] != request["forge_instance_id"] {
+        return Err(unavailable());
+    }
+    repository_ids(&response["repository_ids"])
+}
+
+pub(crate) async fn require_task_repository(
+    namespace: &NamespaceRef,
+    task: &TaskRef,
+    repository: Uuid,
+) -> Result<(), ApiError> {
+    let space = SpaceRef { registry_instance_id: namespace.registry_instance_id, space_id: namespace.namespace_id };
+    let (client, base, token) = reader(&owner_config(), space.registry_instance_id, task.tracker_instance_id).await?;
+    let query = ProjectSpaceOwnerQuery { space: space.clone(), selector: ProjectSpaceOwnerSelector::Task { task: task.clone() } };
+    let relation = owner_readback(&client, &base, &token, &query).await?;
+    if !project_repositories(&space, relation.project).await?.contains(&repository) {
+        return Err(ApiError::forbidden());
+    }
+    Ok(())
 }
 
 async fn read_reply(
@@ -216,6 +262,9 @@ async fn read_bounded_reply(
         StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
     ) {
         return Err(TrackerReadError::Denied);
+    }
+    if response.status() == StatusCode::CONFLICT {
+        return Err(TrackerReadError::ContextChanged("workspace_tracker_context_changed"));
     }
     if response.status() != StatusCode::OK
         || response
