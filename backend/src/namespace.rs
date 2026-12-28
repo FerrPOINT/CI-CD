@@ -190,28 +190,30 @@ pub fn valid_slug(slug: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 pub fn routes() -> axum::Router<Arc<AppState>> {
-    crate::space_owner::routes().merge(
-        axum::Router::new()
-            .route(
-                "/api/v1/namespace-repositories/{id}",
-                axum::routing::get(crate::repository_catalog::verified_repository),
-            )
-            .route(
-                "/api/v1/namespace-repositories/{id}/source",
-                axum::routing::get(crate::repository_catalog::verified_repository_source),
-            )
-            .route(
-                "/api/v2/spaces/{registry}/{space}/repositories",
-                axum::routing::get(crate::repository_catalog::verified_repositories),
-            )
-            .route(
-                "/api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}",
-                axum::routing::get(crate::task_links::evidence),
-            )
-            .route(
-                "/api/v2/spaces/{registry}/{space}/task-deployments/{tracker}/{task}",
-                axum::routing::get(crate::task_links::deployment_evidence),
-            )
-            .route_layer(axum::middleware::from_fn(reader_auth)),
-    )
+    crate::space_owner::routes()
+        .merge(crate::source_provision::routes())
+        .merge(
+            axum::Router::new()
+                .route(
+                    "/api/v1/namespace-repositories/{id}",
+                    axum::routing::get(crate::repository_catalog::verified_repository),
+                )
+                .route(
+                    "/api/v1/namespace-repositories/{id}/source",
+                    axum::routing::get(crate::repository_catalog::verified_repository_source),
+                )
+                .route(
+                    "/api/v2/spaces/{registry}/{space}/repositories",
+                    axum::routing::get(crate::repository_catalog::verified_repositories),
+                )
+                .route(
+                    "/api/v2/spaces/{registry}/{space}/task-evidence/{tracker}/{task}",
+                    axum::routing::get(crate::task_links::evidence),
+                )
+                .route(
+                    "/api/v2/spaces/{registry}/{space}/task-deployments/{tracker}/{task}",
+                    axum::routing::get(crate::task_links::deployment_evidence),
+                )
+                .route_layer(axum::middleware::from_fn(reader_auth)),
+        )
 }

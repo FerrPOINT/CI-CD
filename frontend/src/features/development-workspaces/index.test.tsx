@@ -91,6 +91,7 @@ function detail(overrides: Partial<WorkspaceDetail> = {}): WorkspaceDetail {
     session: null,
     latest_operation: null,
     current_session_checks: null,
+    ci_images: [],
     actions: [
       "observe",
       "start",

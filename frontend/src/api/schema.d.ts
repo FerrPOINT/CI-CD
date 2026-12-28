@@ -2767,6 +2767,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/project-repositories/planned-source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["forge_create_approved_planned_repository"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/spaces/{registry}/{space}/git-group": {
         parameters: {
             query?: never;
@@ -3518,6 +3534,8 @@ export interface components {
             sourceCommit: string;
             /** Format: uuid */
             sourcePipelineId?: string | null;
+            /** Format: uuid */
+            standEnvironmentId?: string | null;
             target: components["schemas"]["KubernetesTarget"];
             workspaceBootstrap?: components["schemas"]["WorkspaceBootstrap"] | null;
         };
@@ -3614,6 +3632,7 @@ export interface components {
             /** Format: uuid */
             actor_id: string;
             busy: boolean;
+            ci_images: string[];
             current_session_checks?: components["schemas"]["CurrentSessionChecks"] | null;
             latest_operation?: components["schemas"]["DevelopmentWorkspaceOperation"] | null;
             session?: components["schemas"]["DevelopmentWorkspaceSession"] | null;
@@ -3766,6 +3785,7 @@ export interface components {
             purpose: string;
             /** Format: int32 */
             required_approvals: number;
+            stand_binding?: components["schemas"]["StandBinding"] | null;
             status: string;
             url?: string | null;
         };
@@ -3865,6 +3885,11 @@ export interface components {
             ref_name: string;
             /** Format: uuid */
             repository_id: string;
+        };
+        HealthService: {
+            name: string;
+            /** Format: int32 */
+            port: number;
         };
         HostedImportSource: {
             commit: string;
@@ -3990,6 +4015,7 @@ export interface components {
             files?: {
                 [key: string]: string;
             };
+            health_service?: components["schemas"]["HealthService"] | null;
             health_url: string;
             namespace: string;
             publication_images?: {
@@ -4340,6 +4366,17 @@ export interface components {
             task: components["schemas"]["TaskRef"];
             task_key?: string | null;
         };
+        /** @description A durable source creation request from an applied project owner approval. */
+        PlannedSourceQuery: {
+            /** Format: uuid */
+            forge_instance_id: string;
+            /** Format: uuid */
+            parent_task_id: string;
+            project: components["schemas"]["ProjectRef"];
+            /** Format: uuid */
+            repository_id: string;
+            space: components["schemas"]["SpaceRef"];
+        };
         PrAction: {
             action: string;
         };
@@ -4397,6 +4434,13 @@ export interface components {
             /** Format: uuid */
             repository: string;
             target: string;
+        };
+        ProvisionedSource: {
+            /** Format: uuid */
+            configuration_id: string;
+            query: components["schemas"]["PlannedSourceQuery"];
+            repository: unknown;
+            source: components["schemas"]["VerifiedSource"];
         };
         PublishedImage: {
             descriptorSha256: string;
@@ -4789,6 +4833,7 @@ export interface components {
                 purpose: string;
                 /** Format: int32 */
                 required_approvals: number;
+                stand_binding?: components["schemas"]["StandBinding"] | null;
                 status: string;
                 url?: string | null;
             }[];
@@ -5364,6 +5409,13 @@ export interface components {
         StageDetail: components["schemas"]["Stage"] & {
             jobs: components["schemas"]["Job"][];
         };
+        StandBinding: {
+            cluster: string;
+            namespace: string;
+            release: string;
+            /** Format: uuid */
+            stand_environment_id: string;
+        };
         TagInfo: {
             message: string;
             name: string;
@@ -5852,14 +5904,20 @@ export interface components {
             /** Format: date-time */
             confirmed_at?: string | null;
             confirmed_commit?: string | null;
+            confirmed_repository_name?: string | null;
             /** Format: uuid */
             id: string;
             /** Format: date-time */
             latest_at?: string | null;
             latest_ref?: string | null;
+            latest_repository_name?: string | null;
             latest_status?: string | null;
             name: string;
+            /** Format: int64 */
+            repository_count: number;
             repository_name: string;
+            /** Format: uuid */
+            target_id: string;
             url?: string | null;
         };
         WorkspaceStandPage: {
@@ -13625,6 +13683,37 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["WorkspaceSummary"];
                 };
+            };
+        };
+    };
+    forge_create_approved_planned_repository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlannedSourceQuery"];
+            };
+        };
+        responses: {
+            /** @description Exact approved hosted repository */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProvisionedSource"];
+                };
+            };
+            /** @description Registered provisioning service and owner approval required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

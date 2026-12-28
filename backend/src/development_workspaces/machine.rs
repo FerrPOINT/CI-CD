@@ -98,6 +98,7 @@ enum Target {
     Storage,
     Project(Uuid),
     Workspace(Uuid),
+    StandComponent(Uuid),
     Pipeline(Uuid),
     Job(Uuid),
     Artifact(Uuid),
@@ -183,6 +184,7 @@ fn target(method: &str, path: &str) -> Option<Target> {
         {
             Some(Target::Workspace(canonical(id)?))
         }
+        ["environments", id] if method == "PATCH" => Some(Target::StandComponent(canonical(id)?)),
         ["pipelines", id] if method == "GET" => Some(Target::Pipeline(canonical(id)?)),
         ["jobs", id] if method == "GET" => Some(Target::Job(canonical(id)?)),
         ["jobs", id, "logs" | "attempts" | "artifacts"] if method == "GET" => {
@@ -303,6 +305,8 @@ pub(crate) async fn authenticate(
         Target::Project(id) => Some(id),
         Target::Workspace(id) => Some(sqlx::query_scalar("SELECT project_id FROM development_workspaces WHERE id=$1")
             .bind(id).fetch_optional(pool).await.map_err(ApiError::internal)?.ok_or_else(ApiError::not_found)?),
+        Target::StandComponent(id) => Some(sqlx::query_scalar("SELECT project_id FROM environments WHERE id=$1 AND purpose='stand_component'")
+            .bind(id).fetch_optional(pool).await.map_err(ApiError::internal)?.ok_or_else(ApiError::forbidden)?),
         Target::Pipeline(id) => Some(sqlx::query_scalar("SELECT project_id FROM pipelines WHERE id=$1")
             .bind(id).fetch_optional(pool).await.map_err(ApiError::internal)?.ok_or_else(ApiError::forbidden)?),
         Target::Job(id) => Some(sqlx::query_scalar("SELECT p.project_id FROM jobs j JOIN stages s ON s.id=j.stage_id JOIN pipelines p ON p.id=s.pipeline_id WHERE j.id=$1")
@@ -373,25 +377,39 @@ async fn repository_membership(
     } else {
         select
     };
-    let memberships: Vec<(bool, Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(query)
-        .bind(repository)
-        .bind(actor)
-        .bind(write)
-        .bind(commit_subject.map(|id| id.to_string()))
-        .fetch_all(db)
-        .await
-        .map_err(ApiError::internal)?;
+    let memberships: Vec<(bool, Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<Uuid>)> =
+        sqlx::query_as(query)
+            .bind(repository)
+            .bind(actor)
+            .bind(write)
+            .bind(commit_subject.map(|id| id.to_string()))
+            .fetch_all(db)
+            .await
+            .map_err(ApiError::internal)?;
     for (direct, tracker, project, registry, space) in memberships {
         if direct {
             return Ok(());
         }
-        let (Some(tracker_instance_id), Some(project_id), Some(registry_instance_id), Some(space_id)) = (tracker, project, registry, space) else {
+        let (
+            Some(tracker_instance_id),
+            Some(project_id),
+            Some(registry_instance_id),
+            Some(space_id),
+        ) = (tracker, project, registry, space)
+        else {
             return Err(ApiError::forbidden());
         };
         let allowed = tracker::project_repositories(
-            &pdlc_shared::space_access::SpaceRef { registry_instance_id, space_id },
-            pdlc_shared::space_access::ProjectRef { tracker_instance_id, project_id },
-        ).await?;
+            &pdlc_shared::space_access::SpaceRef {
+                registry_instance_id,
+                space_id,
+            },
+            pdlc_shared::space_access::ProjectRef {
+                tracker_instance_id,
+                project_id,
+            },
+        )
+        .await?;
         if allowed.contains(&repository) {
             return Ok(());
         }
@@ -616,59 +634,77 @@ pub(super) async fn seal(
     let space = super::workspace_space(pool, workspace.repository_id).await?;
     let access = AssignmentAccess::for_action(action);
     let mut connection = pool.acquire().await.map_err(ApiError::internal)?;
-    let (assignment, preparation, repository_ids) = if let AssignmentAccess::OwnedSession(session) = access {
-        (owned_session_assignment(
-            &mut connection,
-            workspace,
-            identity.claims.sub,
-            subject,
-            Some(session),
-        )
-        .await?, None, Default::default())
-    } else {
-        let saved = if matches!(action, WorkspaceAction::BeginSession { .. }) {
-            None
-        } else {
-            Some(
+    let (assignment, preparation, repository_ids) =
+        if let AssignmentAccess::OwnedSession(session) = access {
+            (
                 owned_session_assignment(
                     &mut connection,
                     workspace,
                     identity.claims.sub,
                     subject,
-                    None,
+                    Some(session),
                 )
                 .await?,
+                None,
+                Default::default(),
             )
-        };
-        let task = if let WorkspaceAction::BeginSession { task } = action {
-            tracker::read_task(
-                &state.config.sdlc_workspace.tracker_owner,
-                &space,
-                workspace.tracker_instance_id,
-                workspace.tracker_project_id,
-                task,
-            )
-            .await?
-            .0
         } else {
-            saved.as_ref().ok_or_else(ApiError::forbidden)?.task_id
+            let saved = if matches!(action, WorkspaceAction::BeginSession { .. }) {
+                None
+            } else {
+                Some(
+                    owned_session_assignment(
+                        &mut connection,
+                        workspace,
+                        identity.claims.sub,
+                        subject,
+                        None,
+                    )
+                    .await?,
+                )
+            };
+            let task = if let WorkspaceAction::BeginSession { task } = action {
+                tracker::read_task(
+                    &state.config.sdlc_workspace.tracker_owner,
+                    &space,
+                    workspace.tracker_instance_id,
+                    workspace.tracker_project_id,
+                    task,
+                )
+                .await?
+                .0
+            } else {
+                saved.as_ref().ok_or_else(ApiError::forbidden)?.task_id
+            };
+            let (assignment, preparation, _, repository_ids) =
+                tracker::read_assignment(&space, workspace, task, subject, access).await?;
+            if let Some(saved) = saved {
+                assignment.require_same(&saved)?;
+            }
+            (assignment, preparation, repository_ids)
         };
-        let (assignment, preparation, _, repository_ids) =
-            tracker::read_assignment(&space, workspace, task, subject, access).await?;
-        if let Some(saved) = saved {
-            assignment.require_same(&saved)?;
-        }
-        (assignment, preparation, repository_ids)
-    };
     assignment.require_action(action, &workspace.profile)?;
     require_current_sources(action, workspace, &repository_ids)?;
     if let Some(preparation) = preparation {
         require_preparation_source(
-            &mut connection, workspace.id, &assignment, &preparation, operation, action,
-        ).await?;
+            &mut connection,
+            workspace.id,
+            &assignment,
+            &preparation,
+            operation,
+            action,
+        )
+        .await?;
         require_preparation_checkout(
-            &state.git.root, &mut connection, workspace, &assignment, &preparation, operation, action,
-        ).await?;
+            &state.git.root,
+            &mut connection,
+            workspace,
+            &assignment,
+            &preparation,
+            operation,
+            action,
+        )
+        .await?;
     }
     let credential = Credential {
         workspace: workspace.id,
@@ -696,10 +732,16 @@ pub(super) struct Confirmed {
     pub(super) preparation: Option<super::assignment::WorkspacePreparation>,
 }
 
-pub(super) fn prepared_source_ids(workspace: &Workspace) -> Result<std::collections::BTreeSet<Uuid>, ApiError> {
-    let sources: Vec<cicd_domain::development_workspace::SelectedSource> = serde_json::from_value(workspace.sources.clone())
-        .map_err(|_| ApiError::conflict("workspace_source_bindings_invalid"))?;
-    Ok(sources.into_iter().map(|source| source.repository_id).collect())
+pub(super) fn prepared_source_ids(
+    workspace: &Workspace,
+) -> Result<std::collections::BTreeSet<Uuid>, ApiError> {
+    let sources: Vec<cicd_domain::development_workspace::SelectedSource> =
+        serde_json::from_value(workspace.sources.clone())
+            .map_err(|_| ApiError::conflict("workspace_source_bindings_invalid"))?;
+    Ok(sources
+        .into_iter()
+        .map(|source| source.repository_id)
+        .collect())
 }
 
 fn require_current_sources(
@@ -708,8 +750,12 @@ fn require_current_sources(
     repository_ids: &std::collections::BTreeSet<Uuid>,
 ) -> Result<(), ApiError> {
     let selected: std::collections::BTreeSet<Uuid> = match action {
-        WorkspaceAction::Prepare { sources, .. } => sources.iter().map(|source| source.repository_id).collect(),
-        WorkspaceAction::Check { .. } | WorkspaceAction::Build { .. } => prepared_source_ids(workspace)?,
+        WorkspaceAction::Prepare { sources, .. } => {
+            sources.iter().map(|source| source.repository_id).collect()
+        }
+        WorkspaceAction::Check { .. } | WorkspaceAction::Build { .. } => {
+            prepared_source_ids(workspace)?
+        }
         _ => return Ok(()),
     };
     if selected != *repository_ids {
@@ -1003,6 +1049,41 @@ async fn owned_session_assignment(
         return Err(ApiError::forbidden());
     }
     Ok(saved)
+}
+
+/// Configuring delivery metadata is allowed only in the current DevOps
+/// session for this repository's permanent component. It grants no Git or
+/// Kubernetes access and cannot change the approved physical stand.
+pub(crate) async fn stand_component_clock(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    configuration: Uuid,
+    identity: &VerifiedRequestIdentity,
+) -> Result<GitDeadline, ApiError> {
+    let verified = identity.central.clone().ok_or_else(ApiError::forbidden)?;
+    let subject = require_token(&verified, true)?;
+    let workspace=sqlx::query_as::<_,Workspace>("SELECT * FROM development_workspaces WHERE project_id=$1 AND retired_at IS NULL AND profile->>'recipeSource'='repository' FOR UPDATE")
+        .bind(configuration).fetch_optional(&mut **tx).await.map_err(ApiError::internal)?.ok_or_else(ApiError::forbidden)?;
+    let assignment =
+        owned_session_assignment(&mut **tx, &workspace, identity.claims.sub, subject, None).await?;
+    if !assignment.is_devops()
+        || store::workspace_busy(tx, workspace.id)
+            .await
+            .map_err(super::error)?
+    {
+        return Err(ApiError::forbidden());
+    }
+    let confirmed = confirm_identity(
+        &mut **tx,
+        &workspace,
+        identity.claims.sub,
+        verified,
+        &assignment,
+        true,
+        AssignmentAccess::Active,
+    )
+    .await?;
+    confirmed.clock.bind_commit_clock(tx).await?;
+    Ok(confirmed.clock)
 }
 
 pub(super) async fn confirm_identity(

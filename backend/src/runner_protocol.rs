@@ -1337,6 +1337,8 @@ async fn claim_next_work(
                 AND NOT (q.attempt_id = ANY($13::uuid[])) \
                 AND forge_external_runner_allows_job(g, j.command, j.name, pp.plan->'jobs') \
                 AND pp.config_source <> 'architecture_scan' \
+                AND (p.variables->'repository_ci' IS DISTINCT FROM 'true'::jsonb OR j.command IN ('forge:image-publish','forge:helm-deploy') \
+                     OR EXISTS(SELECT 1 FROM runners admitted WHERE admitted.id=$2 AND admitted.capabilities->'allowedImages' ? j.image)) \
                 AND ($12::boolean OR p.variables IS NULL OR p.variables IN ('null'::jsonb, '{}'::jsonb)) \
                 AND (j.command <> 'forge:image-publish' OR ($9::text IS NOT NULL AND EXISTS ( \
                   SELECT 1 FROM jsonb_array_elements(COALESCE(pp.plan->'jobs','[]'::jsonb)) granted \
@@ -1345,7 +1347,8 @@ async fn claim_next_work(
                 AND (j.command <> 'forge:helm-deploy' OR ($10::boolean AND EXISTS( \
                   SELECT 1 FROM jsonb_array_elements(COALESCE(pp.plan->'jobs','[]'::jsonb)) granted \
                   WHERE granted->>'key'=j.name \
-                    AND granted->'helm_deploy'->>'environment_id'=ANY($11::text[])))) \
+                    AND EXISTS(SELECT 1 FROM environments e WHERE e.id::text=granted->'helm_deploy'->>'environment_id' \
+                        AND COALESCE(e.stand_environment_id,e.id)::text=ANY($11::text[]))))) \
                 AND NOT (j.command='forge:helm-deploy' AND EXISTS( \
                   SELECT 1 FROM deployments d, jsonb_array_elements( \
                     COALESCE(pp.plan->'jobs','[]'::jsonb)) planned \
@@ -2002,6 +2005,22 @@ fn validate_capabilities(value: &serde_json::Value) -> Result<(), ApiError> {
         if array.len() > 32 || runner_helm_targets(value).len() != array.len() {
             return Err(ApiError::bad_request(
                 "capabilities.helmTargets requires at most 32 canonical environment UUIDs",
+            ));
+        }
+    }
+    if let Some(images) = object.get("allowedImages") {
+        let images = images
+            .as_array()
+            .ok_or_else(|| ApiError::bad_request("capabilities.allowedImages must be an array"))?;
+        if images.len() > 128
+            || images.iter().any(|image| {
+                !image
+                    .as_str()
+                    .is_some_and(crate::execution::kubernetes::digest_image)
+            })
+        {
+            return Err(ApiError::bad_request(
+                "capabilities.allowedImages requires immutable image references",
             ));
         }
     }

@@ -150,6 +150,59 @@ pub(crate) async fn create(
     identity: Option<&VerifiedRequestIdentity>,
     input: CreateConfig,
 ) -> Result<DeliveryConfig, DeliveryError> {
+    create_with_authority(
+        pool,
+        config,
+        id,
+        actor,
+        actor,
+        CreationAuthority::Human(identity),
+        input,
+    )
+    .await
+}
+
+enum CreationAuthority<'a> {
+    Human(Option<&'a VerifiedRequestIdentity>),
+    Planned(&'a pdlc_shared::space_lifecycle::SpaceOwnerAuthority),
+}
+
+pub(crate) async fn create_planned(
+    pool: &PgPool,
+    config: &SdlcWorkspaceConfig,
+    repository: Uuid,
+    maintainer: Uuid,
+    authority: &pdlc_shared::space_lifecycle::SpaceOwnerAuthority,
+    input: CreateConfig,
+) -> Result<DeliveryConfig, DeliveryError> {
+    if !authority.is_current() {
+        return Err(DeliveryError::Membership(
+            super::project_membership::MembershipError::Forbidden,
+        ));
+    }
+    let actor = Uuid::parse_str(&authority.identity().subject)
+        .map_err(|_| DeliveryError::Invalid("invalid_source_provisioning_subject"))?;
+    create_with_authority(
+        Some(pool),
+        config,
+        repository,
+        actor,
+        maintainer,
+        CreationAuthority::Planned(authority),
+        input,
+    )
+    .await
+}
+
+async fn create_with_authority(
+    pool: Option<&PgPool>,
+    config: &SdlcWorkspaceConfig,
+    id: Uuid,
+    actor: Uuid,
+    maintainer: Uuid,
+    authority: CreationAuthority<'_>,
+    input: CreateConfig,
+) -> Result<DeliveryConfig, DeliveryError> {
     const INVALID_COMMAND: DeliveryError = DeliveryError::Invalid("invalid_delivery_configuration");
     if input.operation_id.is_nil()
         || input.name.trim().is_empty()
@@ -187,15 +240,36 @@ pub(crate) async fn create(
         store::NewConfiguration {
             configuration,
             repository: id,
-            actor,
+            actor: maintainer,
             name: input.name.trim(),
             url: &url,
             branch: input.default_branch.trim(),
         },
     )
     .await?;
-    super::project_membership::enroll_default_agents(config, &mut tx, configuration, id, identity)
-        .await?;
+    match authority {
+        CreationAuthority::Human(identity) => {
+            super::project_membership::enroll_default_agents(
+                config,
+                &mut tx,
+                configuration,
+                id,
+                identity,
+            )
+            .await?
+        }
+        CreationAuthority::Planned(proof) => {
+            super::project_membership::enroll_planned_source_agents(
+                config,
+                &mut tx,
+                configuration,
+                id,
+                maintainer,
+                proof,
+            )
+            .await?
+        }
+    }
     let readback = serde_json::to_value(&result).map_err(|_| INVALID_COMMAND)?;
     store::record_operation(
         &mut tx,

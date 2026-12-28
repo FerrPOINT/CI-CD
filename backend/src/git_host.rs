@@ -362,15 +362,30 @@ pub(crate) async fn initialize_project_document(
         clock,
     )
     .await?;
+    initialize_main_ref(&path, &commit, clock).await?;
+    if initial_git(&path, &["rev-parse", "HEAD:README.md"], Bytes::new(), clock).await? != blob {
+        return Err(ApiError::conflict(
+            "initial_project_document_readback_differs",
+        ));
+    }
+    clock.require()?;
+    Ok(())
+}
+
+async fn initialize_main_ref(
+    path: &Path,
+    commit: &str,
+    clock: GitDeadline,
+) -> Result<(), ApiError> {
     let reference = format!("refs/heads/main {commit}\n");
-    let existing = import_refs(&path, clock).await?;
+    let existing = import_refs(path, clock).await?;
     if existing.is_empty() {
         initial_git(
-            &path,
+            path,
             &[
                 "update-ref",
                 "refs/heads/main",
-                &commit,
+                commit,
                 "0000000000000000000000000000000000000000",
             ],
             Bytes::new(),
@@ -378,16 +393,10 @@ pub(crate) async fn initialize_project_document(
         )
         .await?;
     } else if existing != reference {
-        return Err(ApiError::conflict(
-            "initial_project_document_source_changed",
-        ));
+        return Err(ApiError::conflict("repository_initial_branch_unavailable"));
     }
-    if import_refs(&path, clock).await? != reference
-        || initial_git(&path, &["rev-parse", "HEAD:README.md"], Bytes::new(), clock).await? != blob
-    {
-        return Err(ApiError::conflict(
-            "initial_project_document_readback_differs",
-        ));
+    if import_refs(path, clock).await? != reference {
+        return Err(ApiError::conflict("repository_initial_branch_unavailable"));
     }
     clock.require()?;
     Ok(())
@@ -528,6 +537,37 @@ async fn init_bare_repository(path: &Path) -> Result<(), ApiError> {
         return Err(ApiError::bad_request("git init failed"));
     }
     Ok(())
+}
+
+/// Bootstrap only an owned, not-yet-ready hosted repository. The catalog's
+/// durable creation timestamp makes the initial empty commit identical on retry.
+pub(crate) async fn initialize_empty_main(
+    config: &GitConfig,
+    storage: &str,
+    repository: Uuid,
+    created_at: OffsetDateTime,
+    clock: GitDeadline,
+) -> Result<(), ApiError> {
+    let path = repo_path(
+        &config.root,
+        &validate_repo_name(storage).map_err(ApiError::bad_request)?,
+    );
+    let tree = initial_git(&path, &["mktree"], Bytes::new(), clock).await?;
+    let author = format!(
+        "Forge <forge@localhost> {} +0000",
+        created_at.unix_timestamp()
+    );
+    let object = format!(
+        "tree {tree}\nauthor {author}\ncommitter {author}\n\nInitialize repository {repository}\n"
+    );
+    let commit = initial_git(
+        &path,
+        &["hash-object", "-t", "commit", "-w", "--stdin"],
+        Bytes::from(object),
+        clock,
+    )
+    .await?;
+    initialize_main_ref(&path, &commit, clock).await
 }
 
 fn configured_internal_token(internal_token: Option<&str>) -> Option<&str> {
@@ -1626,6 +1666,53 @@ async fn notify_human_push(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn planned_repository_initializes_one_empty_base_and_replays() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = GitConfig {
+            root: dir.path().to_owned(),
+            internal_token: None,
+        };
+        let repository = Uuid::new_v4();
+        let created_at = OffsetDateTime::now_utc();
+        let clock =
+            GitDeadline::native(std::time::Instant::now() + std::time::Duration::from_secs(60))
+                .unwrap();
+        ensure_owned_bare_repository(&config, "new", repository)
+            .await
+            .unwrap();
+        initialize_empty_main(&config, "new", repository, created_at, clock)
+            .await
+            .unwrap();
+        initialize_empty_main(&config, "new", repository, created_at, clock)
+            .await
+            .unwrap();
+        let path = repo_path(&config.root, "new");
+        let count = Command::new("git")
+            .arg("--git-dir")
+            .arg(&path)
+            .args(["rev-list", "--count", "refs/heads/main"])
+            .output()
+            .await
+            .unwrap();
+        assert!(count.status.success());
+        assert_eq!(String::from_utf8_lossy(&count.stdout).trim(), "1");
+        let tree = Command::new("git")
+            .arg("--git-dir")
+            .arg(&path)
+            .args(["ls-tree", "refs/heads/main"])
+            .output()
+            .await
+            .unwrap();
+        assert!(tree.status.success());
+        assert!(tree.stdout.is_empty());
+        assert!(
+            initialize_empty_main(&config, "new", Uuid::new_v4(), created_at, clock)
+                .await
+                .is_err()
+        );
+    }
 
     #[tokio::test]
     async fn project_creation_import_preserves_refs_and_replays_original_document() {

@@ -80,6 +80,101 @@ async fn workspace_list_filters_tracker_project_pairs_before_pagination() {
 }
 
 #[tokio::test]
+async fn stand_inventory_counts_physical_stand_once_and_filters_repository_components() {
+    let f = Fixture::new().await;
+    let anchor = store::workspace(&f.pool, f.workspace).await.unwrap();
+    let group = Uuid::new_v4();
+    let repo = Uuid::new_v4();
+    let configuration = Uuid::new_v4();
+    let stand = Uuid::new_v4();
+    let component = Uuid::new_v4();
+    sqlx::query("INSERT INTO git_groups(id,slug,name) VALUES($1,'shared','Shared')")
+        .bind(group)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO repositories(id,name,visibility) VALUES($1,'component','private')")
+        .bind(repo)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE repository_catalog SET group_id=$1 WHERE id=ANY($2)")
+        .bind(group)
+        .bind(vec![anchor.repository_id, repo])
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO projects(id,name,repository_url,repository_id) VALUES($1,'Component','https://example.invalid/component.git',$2)")
+        .bind(configuration).bind(repo).execute(&f.pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO environments(id,project_id,name,purpose) VALUES($1,$2,'Shared stand','stand')",
+    )
+    .bind(stand)
+    .bind(f.project)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO environments(id,project_id,name,purpose,stand_environment_id) VALUES($1,$2,'Shared stand','stand_component',$3)")
+        .bind(component).bind(configuration).bind(stand).execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO deployments(id,environment_id,git_ref,status,runtime_phase,runtime_input,runtime_receipt) VALUES($1,$2,'candidate','success','finished',$3,$4)")
+        .bind(Uuid::new_v4()).bind(component).bind(json!({"pipelineOrder":1})).bind(json!({"phase":"deployed","receipt":{"sourceCommit":"a".repeat(40)}}))
+        .execute(&f.pool).await.unwrap();
+    let mut conn = f.pool.acquire().await.unwrap();
+    let all = cicd_infra::workspace_spaces::stands(&mut conn, group, (None, None), None, (10, 0))
+        .await
+        .unwrap();
+    assert_eq!(all.total, 1);
+    assert_eq!(all.items[0].id, stand);
+    assert_eq!(all.items[0].target_id, stand);
+    assert_eq!(all.items[0].repository_count, 2);
+    assert_eq!(
+        all.items[0].latest_repository_name.as_deref(),
+        Some("shared/component")
+    );
+    assert_eq!(
+        all.items[0].confirmed_repository_name.as_deref(),
+        Some("shared/component")
+    );
+    let only = cicd_infra::workspace_spaces::stands(
+        &mut conn,
+        group,
+        (Some(&[group]), Some(&[repo])),
+        Some(repo),
+        (10, 0),
+    )
+    .await
+    .unwrap();
+    assert_eq!(only.total, 1);
+    assert_eq!(only.items[0].id, stand);
+    assert_eq!(only.items[0].target_id, component);
+    assert_eq!(only.items[0].configuration_id, configuration);
+    assert_eq!(only.items[0].repository_count, 1);
+    let anchor_only = cicd_infra::workspace_spaces::stands(
+        &mut conn,
+        group,
+        (Some(&[group]), Some(&[anchor.repository_id])),
+        None,
+        (10, 0),
+    )
+    .await
+    .unwrap();
+    assert_eq!(anchor_only.total, 1);
+    assert!(anchor_only.items[0].confirmed_commit.is_none());
+    let foreign = cicd_infra::workspace_spaces::stands(
+        &mut conn,
+        group,
+        (Some(&[group]), Some(&[Uuid::new_v4()])),
+        None,
+        (10, 0),
+    )
+    .await
+    .unwrap();
+    assert_eq!(foreign.total, 0);
+    drop(conn);
+    f.close().await;
+}
+
+#[tokio::test]
 async fn task_helm_evidence_requires_an_available_environment() {
     use sqlx::Row;
 

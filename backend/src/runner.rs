@@ -1045,6 +1045,8 @@ pub async fn reconcile_queue_timeouts_with_config(
                         r.capabilities->'pipelineVariables' = 'true'::jsonb) \
                    AND q.required_tags <@ r.tags \
                    AND plan.config_source <> 'architecture_scan' \
+                   AND (p.variables->'repository_ci' IS DISTINCT FROM 'true'::jsonb OR j.command IN ('forge:image-publish','forge:helm-deploy') \
+                        OR r.capabilities->'allowedImages' ? j.image) \
                    AND forge_external_runner_allows_job(g, j.command, j.name, plan.plan->'jobs') \
                    AND (j.command <> 'forge:image-publish' OR ( \
                         r.capabilities->'jobKinds' @> '[\"image-publish-v1\"]'::jsonb AND \
@@ -1059,7 +1061,8 @@ pub async fn reconcile_queue_timeouts_with_config(
                         r.capabilities->'executorKinds' @> '[\"kubernetes\"]'::jsonb AND \
                         EXISTS(SELECT 1 FROM jsonb_array_elements(plan.plan->'jobs') entry \
                             WHERE entry->>'key'=j.name AND \
-                            r.capabilities->'helmTargets' ? (entry->'helm_deploy'->>'environment_id')))) \
+                            EXISTS(SELECT 1 FROM environments e WHERE e.id::text=entry->'helm_deploy'->>'environment_id' \
+                                AND r.capabilities->'helmTargets' ? COALESCE(e.stand_environment_id,e.id)::text)))) \
                    AND ( \
                      NOT (r.capabilities ? 'executorKinds') \
                      OR EXISTS ( \

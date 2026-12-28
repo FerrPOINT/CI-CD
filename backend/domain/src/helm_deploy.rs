@@ -17,8 +17,21 @@ pub struct KubernetesTarget {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub files: BTreeMap<String, String>,
     pub health_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_service: Option<HealthService>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub publication_images: BTreeMap<String, ImageBinding>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HealthService {
+    pub name: String,
+    pub port: u16,
+}
+
+pub fn component_release(environment: Uuid) -> String {
+    format!("forge-{}", environment.simple())
 }
 fn dns(value: &str) -> bool {
     !value.is_empty()
@@ -57,6 +70,10 @@ impl KubernetesTarget {
                 .all(|(key, path)| value_key(key) && valid_relative_path(path, false))
             || self.values.len() > 16
             || !self.values.iter().all(|v| valid_relative_path(v, false))
+            || self
+                .health_service
+                .as_ref()
+                .is_some_and(|service| !dns(&service.name) || service.port == 0)
         {
             return Err("invalid Kubernetes environment identity or repository paths".into());
         }
@@ -84,6 +101,26 @@ impl KubernetesTarget {
                 "deployment health requires a credential-free HTTPS URL or a cluster service path"
                     .into(),
             );
+        }
+        Ok(())
+    }
+
+    pub fn validate_component(
+        &self,
+        environment: Uuid,
+        stand: &KubernetesTarget,
+    ) -> Result<(), String> {
+        self.validate()?;
+        let release = component_release(environment);
+        if self.cluster != stand.cluster
+            || self.namespace != stand.namespace
+            || self.release != release
+            || !self.health_url.starts_with('/')
+            || self.health_service.as_ref().is_none_or(|service| {
+                service.name != release && !service.name.starts_with(&format!("{release}-"))
+            })
+        {
+            return Err("Deployment component must use the selected stand, its own release and private health service".into());
         }
         Ok(())
     }
@@ -145,6 +182,8 @@ fn validate_image_bindings(images: &BTreeMap<String, ImageBinding>) -> Result<()
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeploymentOffer {
     pub environment_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stand_environment_id: Option<Uuid>,
     pub deployment_id: Uuid,
     pub pipeline_id: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -265,6 +304,10 @@ impl ReleaseMetadata {
     }
 }
 impl DeploymentOffer {
+    pub fn grant_environment_id(&self) -> Uuid {
+        self.stand_environment_id.unwrap_or(self.environment_id)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         self.target.validate()?;
         if [
@@ -279,6 +322,13 @@ impl DeploymentOffer {
         .any(Uuid::is_nil)
             || self.generation <= 0
             || self.pipeline_order <= 0
+            || self.stand_environment_id.is_some_and(|stand| {
+                stand.is_nil()
+                    || stand == self.environment_id
+                    || self.target.release != component_release(self.environment_id)
+                    || self.target.health_service.is_none()
+                    || self.workspace_bootstrap.is_some()
+            })
             || self.workspace_bootstrap.as_ref().is_some_and(|receipt| {
                 receipt.reservation_id.is_nil()
                     || receipt.namespace_uid.is_nil()
@@ -367,6 +417,7 @@ mod tests {
             values: vec!["deploy/dev-values.yaml".into()],
             files: BTreeMap::new(),
             health_url: "https://r1-dev.example.test/health".into(),
+            health_service: None,
             publication_images: BTreeMap::new(),
         }
     }

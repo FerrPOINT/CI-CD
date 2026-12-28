@@ -5,7 +5,7 @@ use std::{
 };
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Bytes,
     extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -824,6 +824,10 @@ pub(crate) struct Environment {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<cicd_domain::helm_deploy::KubernetesTarget>)]
     kubernetes_target: Option<serde_json::Value>,
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<StandBinding>)]
+    stand_binding: Option<serde_json::Value>,
     id: Uuid,
     project_id: Uuid,
     name: String,
@@ -835,6 +839,17 @@ pub(crate) struct Environment {
     #[serde(with = "time::serde::rfc3339")]
     created_at: OffsetDateTime,
 }
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct StandBinding {
+    stand_environment_id: Uuid,
+    cluster: String,
+    namespace: String,
+    release: String,
+}
+const STAND_BINDING_SELECT:&str="(SELECT jsonb_build_object('stand_environment_id',stand.id,'cluster',stand.kubernetes_target->>'cluster',
+    'namespace',stand.kubernetes_target->>'namespace','release','forge-'||replace(environments.id::text,'-',''))
+    FROM environments stand WHERE stand.id=environments.stand_environment_id AND stand.purpose='stand' AND stand.kubernetes_target IS NOT NULL) AS stand_binding";
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub(crate) struct CreateEnvironment {
     kubernetes_target: Option<cicd_domain::helm_deploy::KubernetesTarget>,
@@ -894,7 +909,7 @@ async fn list_environments(
              AND (NOT $5 OR purpose <> 'workspace_target')";
     read_resource_page(
         pool(&state)?, from_filter,
-        &format!("SELECT id, project_id, name, url, status, purpose, protected, required_approvals, created_at, kubernetes_target
+        &format!("SELECT id, project_id, name, url, status, purpose, protected, required_approvals, created_at, kubernetes_target,{STAND_BINDING_SELECT}
                   {from_filter} ORDER BY name, id"),
         resource_arguments![project_id, search, status, filter.id, filter.exclude_workspace_targets.unwrap_or(false)],
         limit, offset,
@@ -912,6 +927,11 @@ async fn create_environment(
     }
     if let Some(target) = &input.kubernetes_target {
         target.validate().map_err(ApiError::bad_request)?;
+        if target.health_service.is_some() {
+            return Err(ApiError::bad_request(
+                "Component health service requires a registered physical stand",
+            ));
+        }
     }
     let kubernetes_target = input
         .kubernetes_target
@@ -938,6 +958,7 @@ async fn create_environment(
 async fn update_environment(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
+    Extension(identity): Extension<crate::request_identity::VerifiedRequestIdentity>,
     Json(input): Json<UpdateEnvironment>,
 ) -> ApiResult<Environment> {
     let name = input.name.as_deref().map(str::trim);
@@ -953,6 +974,21 @@ async fn update_environment(
     if let Some(Some(target)) = &input.kubernetes_target {
         target.validate().map_err(ApiError::bad_request)?;
     }
+    let machine = crate::development_workspaces::machine::principal(&identity);
+    if machine
+        && (input
+            .kubernetes_target
+            .as_ref()
+            .and_then(Option::as_ref)
+            .is_none()
+            || input.name.is_some()
+            || input.url.is_some()
+            || input.status.is_some()
+            || input.protected.is_some()
+            || input.required_approvals.is_some())
+    {
+        return Err(ApiError::forbidden());
+    }
     let kubernetes_target = input
         .kubernetes_target
         .flatten()
@@ -960,11 +996,65 @@ async fn update_environment(
         .transpose()
         .map_err(|_| ApiError::conflict("Invalid Kubernetes target serialization"))?;
     let db = pool(&state)?;
-    let current = fetch_environment_policy(db, id).await?;
+    let mut tx = db.begin().await.map_err(ApiError::internal)?;
+    let (project, stand): (Uuid, Option<Uuid>) =
+        sqlx::query_as("SELECT project_id,stand_environment_id FROM environments WHERE id=$1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(ApiError::internal)?
+            .ok_or_else(ApiError::not_found)?;
+    let machine_clock = if machine {
+        if stand.is_none() {
+            return Err(ApiError::forbidden());
+        }
+        Some(
+            crate::development_workspaces::machine::stand_component_clock(
+                &mut tx, project, &identity,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    let current: EnvironmentPolicy = sqlx::query_as(
+        "SELECT project_id,protected,required_approvals FROM environments WHERE id=$1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
     let protected = input.protected.unwrap_or(current.protected);
     let required_approvals =
         normalize_required_approvals(protected, input.required_approvals, Some(&current))?;
-    let value = sqlx::query_as("UPDATE environments SET name = COALESCE($2, name), url = COALESCE($3, url), status = COALESCE($4, status), protected = $5, required_approvals = $6, kubernetes_target = CASE WHEN $7 THEN $8 ELSE kubernetes_target END WHERE id = $1 RETURNING id, project_id, name, url, status, purpose, protected, required_approvals, created_at, kubernetes_target")
+    if let Some(stand) = stand {
+        let parent:(serde_json::Value,bool,i32)=sqlx::query_as("SELECT kubernetes_target,protected,required_approvals FROM environments WHERE id=$1 AND purpose='stand' AND kubernetes_target IS NOT NULL FOR SHARE")
+            .bind(stand).fetch_optional(&mut *tx).await.map_err(ApiError::internal)?.ok_or_else(||ApiError::conflict("Physical stand is not configured"))?;
+        if (parent.1 && !protected) || parent.2 > required_approvals {
+            return Err(ApiError::conflict(
+                "Stand component approval policy is weaker than its stand",
+            ));
+        }
+        if let Some(value) = &kubernetes_target {
+            let target: cicd_domain::helm_deploy::KubernetesTarget =
+                serde_json::from_value(value.clone())
+                    .map_err(|_| ApiError::conflict("Invalid stored configuration"))?;
+            let parent: cicd_domain::helm_deploy::KubernetesTarget =
+                serde_json::from_value(parent.0)
+                    .map_err(|_| ApiError::conflict("Invalid stored configuration"))?;
+            target
+                .validate_component(id, &parent)
+                .map_err(ApiError::bad_request)?;
+        }
+    } else if kubernetes_target
+        .as_ref()
+        .is_some_and(|target| target.get("health_service").is_some())
+    {
+        return Err(ApiError::bad_request(
+            "Component health service requires a registered physical stand",
+        ));
+    }
+    let value = sqlx::query_as(&format!("UPDATE environments SET name = COALESCE($2, name), url = COALESCE($3, url), status = COALESCE($4, status), protected = $5, required_approvals = $6, kubernetes_target = CASE WHEN $7 THEN $8 ELSE kubernetes_target END WHERE id = $1 RETURNING id, project_id, name, url, status, purpose, protected, required_approvals, created_at, kubernetes_target,{STAND_BINDING_SELECT}"))
         .bind(id)
         .bind(name)
         .bind(trim_optional(input.url))
@@ -973,10 +1063,15 @@ async fn update_environment(
         .bind(required_approvals)
         .bind(update_target)
         .bind(kubernetes_target)
-        .fetch_optional(db)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(ApiError::not_found)?;
+    if let Some(clock) = machine_clock {
+        clock.require()?;
+    }
+    identity.original_deadline()?;
+    tx.commit().await.map_err(ApiError::internal)?;
     Ok(Json(value))
 }
 #[utoipa::path(delete, path = "/api/v1/environments/{environment_id}", tag = "environments", params(("environment_id" = Uuid, Path)), responses((status = 200), (status = 404)))]
@@ -1191,7 +1286,7 @@ async fn create_deployment(
     } else {
         validate_pipeline_project(&mut tx, input.pipeline_id, policy.project_id).await?;
         if let Some(source) = input.source_pipeline_id {
-            if !typed_target || purpose != "stand" {
+            if !typed_target || !matches!(purpose.as_str(), "stand" | "stand_component") {
                 return Err(ApiError::bad_request(
                     "Published artifacts require a Kubernetes stand",
                 ));

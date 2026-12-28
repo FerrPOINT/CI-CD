@@ -459,7 +459,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Reads the required recipe from the resolved commit in a local bare repository.
-async fn read_local_forge_ci_config(
+pub(crate) async fn read_local_forge_ci_config(
     storage_name: Option<&str>,
     commit: &str,
     git_root: &FsPath,
@@ -468,19 +468,55 @@ async fn read_local_forge_ci_config(
         PipelineTriggerError::Conflict("Pipeline recipe requires a local repository".into())
     })?;
     let bare_path = git_root.join(format!("{name}.git"));
-    let output = tokio::process::Command::new("git")
+    let mut child = tokio::process::Command::new("git")
         .arg(format!("--git-dir={}", bare_path.display()))
         .args(["show", &format!("{commit}:.forge-ci.yml")])
-        .output()
-        .await
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
         .map_err(|_| PipelineTriggerError::RecipeUnavailable)?;
-    if !output.status.success() {
+    use tokio::io::AsyncReadExt;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or(PipelineTriggerError::RecipeUnavailable)?;
+    let (bytes, status) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut bytes = Vec::new();
+        stdout
+            .take(1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|_| PipelineTriggerError::RecipeUnavailable)?;
+        if bytes.len() > 1024 * 1024 {
+            return Err(PipelineTriggerError::Invalid(
+                ".forge-ci.yml must be no larger than 1 MiB".into(),
+            ));
+        }
+        let status = child
+            .wait()
+            .await
+            .map_err(|_| PipelineTriggerError::RecipeUnavailable)?;
+        Ok::<_, PipelineTriggerError>((bytes, status))
+    })
+    .await
+    .map_err(|_| PipelineTriggerError::RecipeUnavailable)??;
+    if !status.success() {
         return Err(PipelineTriggerError::Conflict(
             "Required .forge-ci.yml is unavailable at the selected commit".into(),
         ));
     }
-    String::from_utf8(output.stdout)
+    String::from_utf8(bytes)
         .map_err(|_| PipelineTriggerError::Invalid(".forge-ci.yml must be UTF-8".into()))
+}
+
+/// Use the same registered pipeline grammar before selecting job kinds for an
+/// authorized repository-owned workspace check.
+pub(crate) fn validate_repository_recipe(raw: &str) -> Result<(), PipelineTriggerError> {
+    parse_pipeline_config(Some(raw)).map_err(PipelineTriggerError::Invalid)?;
+    Ok(())
 }
 
 /// Resolves a ref to a commit sha in the local bare repo (best-effort).

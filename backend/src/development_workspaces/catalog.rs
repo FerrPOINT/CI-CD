@@ -230,7 +230,9 @@ pub(super) async fn project_sources(
     configured: &[SourceRepository],
 ) -> Result<Vec<SourceRepository>, ApiError> {
     if repository_ids.len() > 16 {
-        return Err(ApiError::conflict("workspace_project_source_limit_exceeded"));
+        return Err(ApiError::conflict(
+            "workspace_project_source_limit_exceeded",
+        ));
     }
     let attached = sqlx::query_as::<_, AttachedSource>(
         "SELECT id,slug,kind,ready FROM repository_catalog WHERE group_id=$1 AND id=ANY($2)
@@ -242,7 +244,9 @@ pub(super) async fn project_sources(
     .await
     .map_err(ApiError::internal)?;
     if attached.len() != repository_ids.len() {
-        return Err(ApiError::conflict("workspace_project_repository_bindings_invalid"));
+        return Err(ApiError::conflict(
+            "workspace_project_repository_bindings_invalid",
+        ));
     }
     checkout_sources(&group.slug, profile, configured, attached, |group, slug| {
         crate::repository_catalog::public_git_url(group, slug).map_err(ApiError::from)
@@ -370,8 +374,9 @@ pub(crate) fn choices(
 /// Freeze the owner-published execution inputs before accepting a mutation.
 /// Original-key readback happens before this function; catalog changes cannot
 /// silently change an accepted command or prevent reading its stored result.
-pub(crate) fn operation_plan(
+pub(crate) async fn operation_plan(
     state: &AppState,
+    connection: &mut sqlx::PgConnection,
     workspace: &cicd_infra::development_workspace::Workspace,
     action: &cicd_domain::development_workspace::WorkspaceAction,
 ) -> Result<Value, ApiError> {
@@ -385,6 +390,10 @@ pub(crate) fn operation_plan(
             | WorkspaceAction::ConvertToStand {}
     ) {
         return Ok(serde_json::json!({}));
+    }
+    if super::repository_workspace::repository_profile(&workspace.profile) {
+        return super::repository_workspace::operation_plan(state, connection, workspace, action)
+            .await;
     }
     if let WorkspaceAction::AdoptProfile { catalog_target_id } = action {
         let previous = target(state, workspace.catalog_target_id)?;
@@ -814,6 +823,91 @@ pub(super) async fn bind_execution_environment(
     plan["environmentHash"] = serde_json::json!(request_hash(&environment).map_err(super::error)?);
     plan["environment"] = environment;
     Ok(())
+}
+
+/// A new repository uses the accepted project source's publication namespace
+/// and physical stands. Workspace runtime targets are excluded.
+pub(super) async fn published_source_targets(
+    state: &AppState,
+    connection: &mut sqlx::PgConnection,
+    workspace: &cicd_infra::development_workspace::Workspace,
+) -> Result<(String, Vec<Uuid>), ApiError> {
+    if super::repository_workspace::repository_profile(&workspace.profile) {
+        let image = workspace.profile["imageRepository"]
+            .as_str()
+            .ok_or_else(|| ApiError::conflict("workspace_publication_recipe_invalid"))?
+            .to_owned();
+        let stands=sqlx::query_scalar("SELECT stand_environment_id FROM environments WHERE project_id=$1 AND purpose='stand_component' ORDER BY stand_environment_id")
+            .bind(workspace.project_id).fetch_all(connection).await.map_err(ApiError::internal)?;
+        return Ok((image, stands));
+    }
+    let choice = target(state, workspace.catalog_target_id)?;
+    if cicd_infra::development_workspace::request_hash(
+        &serde_json::to_value(&choice)
+            .map_err(|_| ApiError::conflict("Invalid stored configuration"))?,
+    )
+    .map_err(super::error)?
+        != workspace.catalog_hash
+        || choice.profile != workspace.profile
+    {
+        return Err(ApiError::conflict("workspace_published_catalog_changed"));
+    }
+    let recipes = read_recipes(
+        root(state)?,
+        workspace.catalog_target_id,
+        &workspace.profile_hash,
+    )?;
+    require_accepted_recipes(&recipes, workspace.recipes_hash.as_deref())?;
+    let mut ids = BTreeSet::new();
+    let mut image_repositories = BTreeSet::new();
+    for check in workspace.profile["checks"]
+        .as_array()
+        .ok_or_else(|| ApiError::conflict("workspace_profile_invalid"))?
+    {
+        let key = check["key"]
+            .as_str()
+            .ok_or_else(|| ApiError::conflict("workspace_profile_invalid"))?;
+        let pipeline = &recipes["recipes"][key];
+        if check["executor"] == "forge-build" {
+            validate_publication_recipe(check, pipeline)?;
+            for job in pipeline["jobs"]
+                .as_object()
+                .ok_or_else(|| ApiError::conflict("workspace_publication_recipe_invalid"))?
+                .values()
+            {
+                image_repositories.insert(
+                    job["image_publish"]["repository"]
+                        .as_str()
+                        .ok_or_else(|| ApiError::conflict("workspace_publication_recipe_invalid"))?
+                        .to_owned(),
+                );
+            }
+        }
+        if check["executor"] != "forge-delivery" {
+            continue;
+        }
+        if pipeline.get("base_resource_rollout").is_some() {
+            continue;
+        }
+        if let Some(id) =
+            delivery_environment(&serde_json::json!({"pipeline":recipes["recipes"][key]}))?
+        {
+            let stand:Option<Uuid>=sqlx::query_scalar("SELECT id FROM environments WHERE id=$1 AND project_id=$2 AND purpose='stand' AND kubernetes_target IS NOT NULL FOR SHARE")
+                .bind(id).bind(workspace.project_id).fetch_optional(&mut *connection).await.map_err(ApiError::internal)?;
+            if let Some(stand) = stand {
+                ids.insert(stand);
+            }
+        }
+    }
+    if image_repositories.len() != 1 {
+        return Err(ApiError::conflict(
+            "project_publication_namespace_ambiguous",
+        ));
+    }
+    Ok((
+        image_repositories.into_iter().next().unwrap(),
+        ids.into_iter().collect(),
+    ))
 }
 
 #[cfg(test)]

@@ -189,7 +189,12 @@ pub(super) async fn read_assignment(
     if !repository_ids.contains(&workspace.repository_id) {
         return Err(ApiError::forbidden());
     }
-    Ok((assignment, preparation, tested_pull_requests, repository_ids))
+    Ok((
+        assignment,
+        preparation,
+        tested_pull_requests,
+        repository_ids,
+    ))
 }
 
 fn repository_ids(value: &Value) -> Result<BTreeSet<Uuid>, ApiError> {
@@ -205,17 +210,47 @@ pub(crate) async fn project_repositories(
     space: &SpaceRef,
     project: ProjectRef,
 ) -> Result<BTreeSet<Uuid>, ApiError> {
-    let (client, base, token) = reader(&owner_config(), space.registry_instance_id, project.tracker_instance_id).await?;
+    let (client, base, token) = reader(
+        &owner_config(),
+        space.registry_instance_id,
+        project.tracker_instance_id,
+    )
+    .await?;
     let forge = crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID")
         .map_err(TrackerReadError::Configuration)?;
     let request = serde_json::json!({"project":project,"space":space,"forge_instance_id":forge});
-    let url = base.join("api/v2/project-repositories/readback").map_err(|_| unavailable())?;
+    let url = base
+        .join("api/v2/project-repositories/readback")
+        .map_err(|_| unavailable())?;
     let response = read_bounded_reply(client.post(url).json(&request), &token, 262144).await?;
-    if response["project"] != request["project"] || response["space"] != request["space"]
-        || response["forge_instance_id"] != request["forge_instance_id"] {
+    if response["project"] != request["project"]
+        || response["space"] != request["space"]
+        || response["forge_instance_id"] != request["forge_instance_id"]
+    {
         return Err(unavailable());
     }
     repository_ids(&response["repository_ids"])
+}
+
+pub(crate) async fn approved_planned_source(
+    query: &pdlc_shared::project_spaces::PlannedSourceQuery,
+) -> Result<pdlc_shared::project_spaces::ApprovedPlannedSource, ApiError> {
+    let (client, base, token) = reader(
+        &owner_config(),
+        query.space.registry_instance_id,
+        query.project.tracker_instance_id,
+    )
+    .await?;
+    let url = base
+        .join("api/v2/project-repositories/planned-source")
+        .map_err(|_| unavailable())?;
+    let response = read_bounded_reply(client.post(url).json(query), &token, 262144).await?;
+    let response: pdlc_shared::project_spaces::ApprovedPlannedSource =
+        serde_json::from_value(response).map_err(|_| unavailable())?;
+    if !response.valid_for(query) {
+        return Err(unavailable());
+    }
+    Ok(response)
 }
 
 pub(crate) async fn require_task_repository(
@@ -223,11 +258,25 @@ pub(crate) async fn require_task_repository(
     task: &TaskRef,
     repository: Uuid,
 ) -> Result<(), ApiError> {
-    let space = SpaceRef { registry_instance_id: namespace.registry_instance_id, space_id: namespace.namespace_id };
-    let (client, base, token) = reader(&owner_config(), space.registry_instance_id, task.tracker_instance_id).await?;
-    let query = ProjectSpaceOwnerQuery { space: space.clone(), selector: ProjectSpaceOwnerSelector::Task { task: task.clone() } };
+    let space = SpaceRef {
+        registry_instance_id: namespace.registry_instance_id,
+        space_id: namespace.namespace_id,
+    };
+    let (client, base, token) = reader(
+        &owner_config(),
+        space.registry_instance_id,
+        task.tracker_instance_id,
+    )
+    .await?;
+    let query = ProjectSpaceOwnerQuery {
+        space: space.clone(),
+        selector: ProjectSpaceOwnerSelector::Task { task: task.clone() },
+    };
     let relation = owner_readback(&client, &base, &token, &query).await?;
-    if !project_repositories(&space, relation.project).await?.contains(&repository) {
+    if !project_repositories(&space, relation.project)
+        .await?
+        .contains(&repository)
+    {
         return Err(ApiError::forbidden());
     }
     Ok(())
@@ -264,7 +313,9 @@ async fn read_bounded_reply(
         return Err(TrackerReadError::Denied);
     }
     if response.status() == StatusCode::CONFLICT {
-        return Err(TrackerReadError::ContextChanged("workspace_tracker_context_changed"));
+        return Err(TrackerReadError::ContextChanged(
+            "workspace_tracker_context_changed",
+        ));
     }
     if response.status() != StatusCode::OK
         || response

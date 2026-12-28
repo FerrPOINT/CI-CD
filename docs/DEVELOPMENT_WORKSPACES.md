@@ -631,3 +631,35 @@ secrets/inventory. Новое приложение, environment, namespace ил�
 Вторая регистрация на занятый environment возвращает
 `409 workspace_environment_already_owned`. Отдельная CLI-команда и новая route
 для adoption не нужны; действие доступно оператору через существующий JSON API.
+
+## Repository-owned source workspace
+
+A Tracker-approved new repository is provisioned with the same stable UUID as
+its source workspace, a separate CI configuration and the initial `main` ref.
+The source workspace holds Git and session metadata, with no application runtime.
+Additional project checkouts are resolved from the exact Tracker repository
+roster. The candidate's `.forge-ci.yml` supplies the required quality, image
+publication and deployment jobs. The workspace response includes `ci_images`
+from the currently admitted runner capabilities and the profile records the
+exact image repository.
+
+A target of purpose `stand_component` refers to an approved physical stand. Its
+release is `forge-<component environment UUID without hyphens>`. The target
+uses the same physical namespace and grant, with its own image evidence and
+private Service. All component resources use that release as their name prefix.
+Services and workloads use `app.kubernetes.io/instance` equal to the exact
+release. Helm validates the final rendered objects before submission and
+disables hooks and automatic CRD installation.
+
+Developer reads `cicd-cli environment list --project <configuration-id>` to
+identify the available component. DevOps configures its exact typed target
+with `cicd-cli environment update --id <component-id> --kubernetes-target-file <file>`
+under its current assignment. The `stand_binding` confirms cluster, namespace
+and release. The platform selects the grant and the accepted publication.
+
+Forge provisioning uses the registered service subject in
+`CICD_NAMESPACE__PLANNED_SOURCE_SUBJECTS`. A new repository publishes below
+its project's accepted image repository, using the immutable repository UUID.
+The issuing runner must have the exact existing publication grant. Further
+repositories use the same project namespace. Registry credentials keep their
+existing project-scoped path permissions.

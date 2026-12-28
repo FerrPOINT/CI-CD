@@ -55,6 +55,7 @@ class Target:
             urllib.request.HTTPSHandler(context=ssl.create_default_context(cadata=ca.decode())))
         self.config = config
         self.grant = grant
+        self.release = grant["release"]
         self.health_service = value.get("healthService")
         actual = self.api("/api/v1/namespaces/" + value["namespace"])["metadata"]["uid"]
         if actual != value["namespaceUid"]:
@@ -113,7 +114,7 @@ def helm(arguments, config, *, timeout=30):
 
 def release(target, config):
     namespace = target.grant["namespace"]
-    name = target.grant["release"]
+    name = target.release
     query = urllib.parse.urlencode({"labelSelector": "owner=helm,name=" + name})
     secrets = target.api("/api/v1/namespaces/" + namespace + "/secrets?" + query)["items"]
     if not secrets:
@@ -128,11 +129,28 @@ def release(target, config):
 
 
 def verify_offer(offer, target):
+    import uuid
     grant = target.grant
-    for key, value in {"environmentId": offer["environmentId"], "cluster": offer["target"]["cluster"],
-                       "namespace": offer["target"]["namespace"], "release": offer["target"]["release"]}.items():
+    stand = offer.get("standEnvironmentId")
+    for key, value in {"environmentId": stand or offer["environmentId"],
+                       "cluster": offer["target"]["cluster"],
+                       "namespace": offer["target"]["namespace"]}.items():
         if grant[key] != value:
             raise ValueError("Deployment offer outside operator target")
+    release_name = offer["target"]["release"]
+    if stand:
+        component = "forge-" + uuid.UUID(offer["environmentId"]).hex
+        service = offer["target"].get("health_service")
+        if (stand == offer["environmentId"] or release_name != component or not service
+                or set(service) != {"name", "port"}
+                or (service["name"] != component and not service["name"].startswith(component + "-"))
+                or not offer["target"]["health_url"].startswith("/")
+                or offer.get("workspaceBootstrap")):
+            raise ValueError("Deployment does not belong to its own stand component")
+        target.health_service = {**service, "path": offer["target"]["health_url"]}
+    elif release_name != grant["release"] or offer["target"].get("health_service") is not None:
+        raise ValueError("Deployment offer outside operator target")
+    target.release = release_name
     if not offer["images"] or len(offer["images"]) > 16:
         raise ValueError("Bounded publication inputs required")
     if offer["target"]["health_url"].startswith("/") and target.health_service is None:
@@ -141,7 +159,7 @@ def verify_offer(offer, target):
 
 def observed_images(target, offer):
     namespace = target.grant["namespace"]
-    release_name = target.grant["release"]
+    release_name = target.release
     owned = set()
     for resource in ["deployments", "statefulsets", "daemonsets"]:
         items = target.api("/apis/apps/v1/namespaces/" + namespace + "/" + resource)["items"]
@@ -191,10 +209,11 @@ def application_http(target, offer):
         annotations = observed["metadata"].get("annotations", {})
         ports = observed["spec"].get("ports", [])
         service_types = ("ClusterIP", "NodePort") if public.netloc else ("ClusterIP",)
-        if (annotations.get("meta.helm.sh/release-name") != target.grant["release"]
+        if (annotations.get("meta.helm.sh/release-name") != target.release
                 or annotations.get("meta.helm.sh/release-namespace") != target.grant["namespace"]
                 or not any(port["port"] == service["port"] for port in ports)
-                or observed["spec"].get("type", "ClusterIP") not in service_types):
+                or observed["spec"].get("type", "ClusterIP") not in service_types
+                or (offer.get("standEnvironmentId") and observed["spec"].get("selector", {}).get("app.kubernetes.io/instance") != target.release)):
             raise ValueError("Health service is not owned by the expected Helm release")
         address = str(ipaddress.IPv4Address(observed["spec"]["clusterIP"]))
         endpoint = "http://" + address + ":" + str(service["port"]) + service["path"]
@@ -255,7 +274,7 @@ def readback(target, config, offer):
     elif metadata != identity:
         if effect_marker(offer):
             return {"phase":"held"}
-        history = helm(["history", target.grant["release"], "--namespace",
+        history = helm(["history", target.release, "--namespace",
                         target.grant["namespace"], "-o", "json"], config)
         if history.returncode:
             raise RuntimeError("Release history readback unavailable")
@@ -281,14 +300,14 @@ def readback(target, config, offer):
         receipt["sourcePipelineId"] = offer["sourcePipelineId"]
     receipt.update(schema="forge/kubernetes-deployment/v1",
         cluster=target.grant["cluster"], namespace=target.grant["namespace"],
-        namespaceUid=target.grant["namespaceUid"], release=target.grant["release"],
+        namespaceUid=target.grant["namespaceUid"], release=target.release,
         releaseRevision=current["version"],
         images={key: value["imageRef"] for key, value in offer["images"].items()},
         healthStatus=code, healthTransport=transport)
     return {"phase": "deployed", "receipt": receipt}
 
 
-def validate_manifest(raw, namespace):
+def validate_manifest(raw, namespace, component=None):
     import yaml
     if len(raw.encode())>MAX_RESPONSE:
         raise ValueError("Rendered deployment exceeds the bound")
@@ -304,6 +323,21 @@ def validate_manifest(raw, namespace):
         metadata=document.get("metadata",{})
         if metadata.get("namespace",namespace)!=namespace:
             raise ValueError("Rendered object belongs to another namespace")
+        if component:
+            name = metadata.get("name", "")
+            if name != component and not name.startswith(component + "-"):
+                raise ValueError("Rendered object belongs to another stand component")
+            if metadata.get("ownerReferences"):
+                raise ValueError("Component resource cannot declare another owner")
+            spec = document.get("spec", {})
+            kind = document["kind"]
+            instance = "app.kubernetes.io/instance"
+            if kind == "Service" and spec.get("selector", {}).get(instance) != component:
+                raise ValueError("Component service must select its own release")
+            if kind in ("Deployment", "StatefulSet", "DaemonSet"):
+                if (spec.get("selector", {}).get("matchLabels", {}).get(instance) != component
+                        or spec.get("template", {}).get("metadata", {}).get("labels", {}).get(instance) != component):
+                    raise ValueError("Component workload must select its own release")
         if "helm.sh/hook" in metadata.get("annotations",{}):
             raise ValueError("External Helm hooks are not a qualified application lifecycle")
         if document["kind"]=="Service":
@@ -330,9 +364,9 @@ def apply(target, config, offer, root):
                 or current["info"]["status"].startswith("pending")):
             raise ValueError("Rollback release has an unknown newer operation")
         effect_marker(offer,create=True)
-        result = helm(["rollback", target.grant["release"], str(rollback["revision"]),
+        result = helm(["rollback", target.release, str(rollback["revision"]),
             "--namespace", target.grant["namespace"], "--wait", "--timeout", "600s",
-            "--history-max", "20"], config, timeout=660)
+            "--history-max", "20", "--no-hooks"], config, timeout=660)
         state = readback(target, config, offer)
         if result.returncode or state["phase"] != "deployed":
             raise RuntimeError("Rollback did not pass release, digest and HTTP checks")
@@ -353,7 +387,7 @@ def apply(target, config, offer, root):
             bootstrap = offer.get("workspaceBootstrap")
             if (metadata is not None or not bootstrap
                     or bootstrap["namespaceUid"] != target.grant["namespaceUid"]
-                    or bootstrap["release"] != target.grant["release"]
+                    or bootstrap["release"] != target.release
                     or bootstrap["revision"] != current["version"]
                     or current["info"]["status"] != "deployed"
                     or current["info"].get("description") != "forge-workspace:" + bootstrap["reservationId"]):
@@ -362,9 +396,14 @@ def apply(target, config, offer, root):
     with tempfile.TemporaryDirectory(prefix="forge-helm-values-") as temporary:
         overlay = Path(temporary) / "images.json"
         overlay.write_text(json.dumps(image_values(offer)))
-        arguments = ["upgrade", "--install", target.grant["release"], str(chart),
+        arguments = ["upgrade", "--install", target.release, str(chart),
             "--namespace", target.grant["namespace"], "--wait", "--timeout", "600s",
-            "--history-max", "20", "--description", "forge:" + offer["deploymentId"]]
+            "--history-max", "20", "--description", "forge:" + offer["deploymentId"],
+            "--skip-crds", "--no-hooks", "--post-renderer", sys.executable,
+            "--post-renderer-args=" + str(Path(__file__).resolve()),
+            "--post-renderer-args=--validate-manifest", "--post-renderer-args=" + target.grant["namespace"]]
+        if offer.get("standEnvironmentId"):
+            arguments.append("--post-renderer-args=" + target.release)
         value_arguments=[]
         for path in offer["target"]["values"]:
             value_arguments += ["--values", str(portable(root, path))]
@@ -373,11 +412,11 @@ def apply(target, config, offer, root):
                 raise ValueError("Forge release metadata is reserved")
             value_arguments += ["--set-file", key + "=" + str(portable(root, path))]
         value_arguments += ["--values", str(overlay)]
-        rendered=helm(["template",target.grant["release"],str(chart),
+        rendered=helm(["template",target.release,str(chart),
             "--namespace",target.grant["namespace"],*value_arguments],config)
         if rendered.returncode:
             raise ValueError("Application chart preflight failed")
-        validate_manifest(rendered.stdout,target.grant["namespace"])
+        validate_manifest(rendered.stdout,target.grant["namespace"],target.release if offer.get("standEnvironmentId") else None)
         effect_marker(offer,create=True)
         result = helm(arguments+value_arguments, config, timeout=660)
         # Never print template NOTES or errors: a chart can include secret values.
@@ -388,6 +427,13 @@ def apply(target, config, offer, root):
 
 
 def main():
+    # Helm invokes this with the exact rendered release before sending objects to
+    # Kubernetes. The earlier client-side preflight cannot see cluster-dependent lookup.
+    if len(sys.argv) in (3, 4) and sys.argv[1] == "--validate-manifest":
+        manifest = sys.stdin.read(MAX_RESPONSE + 1)
+        validate_manifest(manifest, sys.argv[2], sys.argv[3] if len(sys.argv) == 4 else None)
+        sys.stdout.write(manifest)
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", type=Path, default=Path("/run/forge-deploy-target/target.json"))
     parser.add_argument("--offer", required=True)

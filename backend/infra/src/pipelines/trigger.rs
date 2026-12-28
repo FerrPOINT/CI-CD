@@ -70,7 +70,7 @@ pub async fn stand_publication(
     sqlx::query_as(
         "SELECT d.environment_id,d.source_pipeline_id,d.git_ref,d.publication_target
              FROM deployments d JOIN environments e ON e.id=d.environment_id
-             WHERE d.id=$1 AND e.project_id=$2 AND e.purpose='stand'
+             WHERE d.id=$1 AND e.project_id=$2 AND e.purpose IN ('stand','stand_component')
              AND d.source_pipeline_id IS NOT NULL AND d.status='pending'",
     )
     .bind(operation)

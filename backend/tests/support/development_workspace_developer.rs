@@ -12,6 +12,7 @@ const TOKEN: &str = "pdlc_pat_workspace_developer_fixture";
 const DEVOPS_TOKEN: &str = "pdlc_pat_workspace_devops_fixture";
 const REVIEWER_TOKEN: &str = "pdlc_pat_workspace_reviewer_fixture";
 const SOURCE_READER: &str = "pdlc_pat_workspace_source_reader_fixture";
+const PROVISIONER: &str = "pdlc_pat_workspace_provisioner_fixture";
 const PROJECT_OWNER: &str = "pdlc_pat_workspace_project_owner_fixture";
 const OWNER_READER: &str = "workspace-current-owner-reader-fixture";
 const OTHER_HUMAN: &str = "pdlc_pat_workspace_other_human_fixture";
@@ -30,6 +31,8 @@ struct Owner {
     reviewer_subject: Uuid,
     source_reader: Uuid,
     repository: Uuid,
+    planned_repository: Uuid,
+    collision_repository: Uuid,
     project_owner: Uuid,
     other_human: Uuid,
     revoked: bool,
@@ -57,6 +60,8 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
     let subject = Uuid::new_v4();
     let forge_instance = Uuid::new_v4();
     let source_reader = Uuid::new_v4();
+    let planned_repository = Uuid::new_v4();
+    let collision_repository = Uuid::new_v4();
     let task = Uuid::new_v4();
     let namespace = json!({"registry_instance_id":registry,"namespace_id":namespace});
     let group = Uuid::new_v4();
@@ -134,6 +139,8 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
         reviewer_subject: Uuid::new_v4(),
         source_reader,
         repository: workspace.repository_id,
+        planned_repository,
+        collision_repository,
         project_owner: Uuid::new_v4(),
         other_human: Uuid::new_v4(),
         revoked: false,
@@ -157,7 +164,7 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
         .route("/auth/tokens/introspect",get(|State(owner):State<Arc<RwLock<Owner>>>, headers:HeaderMap|async move {
             let owner=owner.read().unwrap().clone();
             let (subject,role,email,reader)=match headers["authorization"].to_str().unwrap() {
-                value if value==format!("Bearer {SOURCE_READER}")=>(owner.source_reader,"service_account","reader@fixture.invalid",true),
+                value if value==format!("Bearer {SOURCE_READER}") || value==format!("Bearer {PROVISIONER}")=>(owner.source_reader,"service_account","reader@fixture.invalid",true),
                 value if value==format!("Bearer {TOKEN}")=>(owner.subject,"service_account","developer@fixture.invalid",false),
                 value if value==format!("Bearer {DEVOPS_TOKEN}")=>(owner.devops_subject,"service_account","devops@fixture.invalid",false),
                 value if value==format!("Bearer {REVIEWER_TOKEN}")=>(owner.reviewer_subject,"service_account","reviewer@fixture.invalid",false),
@@ -170,7 +177,7 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
             if owner.revoked {return (StatusCode::UNAUTHORIZED,Json(json!({})));}
             let kind = if reader { "service" } else if role == "service_account" { "agent" } else { "human" };
             let mut profile=json!({"sub":subject,"subject_kind":kind,
-                "scopes":if reader{vec!["ci-cd:read"]}else{vec!["ci-cd:read","ci-cd:write"]},
+                "scopes":if reader && headers["authorization"] != format!("Bearer {PROVISIONER}"){vec!["ci-cd:read"]}else{vec!["ci-cd:read","ci-cd:write"]},
                 "observed_at":time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"),"expires_at":if role != "service_account" || reader || !owner.persistent {
                     json!((time::OffsetDateTime::now_utc()+time::Duration::seconds(300)).format(&time::format_description::well_known::Rfc3339).expect("UTC timestamp"))
                 } else {Value::Null}});
@@ -245,6 +252,19 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
             (StatusCode::OK, Json(json!({"project":query["project"],"space":query["space"],"forge_instance_id":query["forge_instance_id"],
                 "repository_ids":context["execution"]["repository_ids"]})))
         }))
+        .route("/api/v2/project-repositories/planned-source",post(|State(owner):State<Arc<RwLock<Owner>>>,headers:HeaderMap,Json(query):Json<Value>|async move {
+            assert_eq!(headers["authorization"],"Bearer workspace-reader-fixture");
+            let owner=owner.read().unwrap();
+            let context=&owner.context;
+            let (repository,slug)=if query["repository_id"]==json!(owner.planned_repository) {(owner.planned_repository,"planned-component")}
+                else if query["repository_id"]==json!(owner.collision_repository) {(owner.collision_repository,"occupied-component")}
+                else {return (StatusCode::FORBIDDEN,Json(json!({})));};
+            if query!=json!({"project":context["relation"]["project"],"space":context["relation"]["space"],
+                "parent_task_id":context["relation"]["task"]["task_id"],"forge_instance_id":context["execution"]["source_binding"]["forge_instance_id"],
+                "repository_id":repository}) {return (StatusCode::FORBIDDEN,Json(json!({})));}
+            (StatusCode::OK,Json(json!({"query":query,"slug":slug,"plan_revision":1,"approval_revision":2,"approval_key":"approved",
+                "approved_by":owner.project_owner,"anchor_workspace_id":context["execution"]["source_binding"]["development_workspace_id"],"workspace_id":repository,"children":[Uuid::from_u128(1)]})))
+        }))
         .route("/fixture/repositories",post(|State(owner):State<Arc<RwLock<Owner>>>,Json(ids):Json<Vec<Uuid>>|async move {
             owner.write().unwrap().context["execution"]["repository_ids"]=json!(ids);
             StatusCode::NO_CONTENT
@@ -288,7 +308,7 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
     reader.write_all(b"workspace-reader-fixture").unwrap();
     let data = json!({"database":f.database,"workspace":f.workspace,"other_workspace":f.other_workspace,"project":f.project,"subject":subject,"reviewer_subject":owner.read().unwrap().reviewer_subject,"devops_subject":owner.read().unwrap().devops_subject,"task":task,"origin":origin,
         "git_root":git_root,"checkout":checkout,"repository":public_name,
-        "registry":registry,"namespace":namespace["namespace_id"],"repository_id":workspace.repository_id,
+        "registry":registry,"namespace":namespace["namespace_id"],"repository_id":workspace.repository_id,"planned_repository":planned_repository,"collision_repository":collision_repository,"forge_instance":forge_instance,
         "tracker_instance_id":workspace.tracker_instance_id,"tracker_project_id":workspace.tracker_project_id,"base_commit":base});
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(90),
@@ -311,6 +331,10 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
             .env("CICD_NAMESPACE__REGISTRY_INSTANCE_ID", registry.to_string())
             .env("CICD_NAMESPACE__TRACKER_TOKEN_FILE", reader.path())
             .env("CICD_NAMESPACE__READER_SUBJECTS", source_reader.to_string())
+            .env(
+                "CICD_NAMESPACE__PLANNED_SOURCE_SUBJECTS",
+                source_reader.to_string(),
+            )
             .env("CICD_NAMESPACE__INSTANCE_ID", forge_instance.to_string())
             .env(
                 "CICD_SECRETS_KEY",
@@ -364,6 +388,9 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
     eprintln!("{marker}");
     eprintln!("{base_marker}");
     eprintln!("{adoption_marker}");
+    let planned_marker = "FORGE_PLANNED_SOURCE_PROVISION=verified";
+    assert!(child_stderr.lines().any(|line| line == planned_marker), "registered source provisioning was not exercised");
+    eprintln!("{planned_marker}");
     let enrollment_marker = "FORGE_DEFAULT_AGENT_ENROLLMENT=verified";
     assert!(
         String::from_utf8_lossy(&output.stderr)
@@ -958,16 +985,58 @@ async fn child(data: serde_json::Value) {
         &format!("/git/{}.git", data["repository"].as_str().unwrap()),
         &format!("/git/{alias}.git"),
     );
-    let (status, unlinked_profiles) = http(&app,"GET",
-        &format!("/api/v1/projects/{project}/development-workspace-profiles"),Some(TOKEN),json!(null)).await;
+    let (status, unlinked_profiles) = http(
+        &app,
+        "GET",
+        &format!("/api/v1/projects/{project}/development-workspace-profiles"),
+        Some(TOKEN),
+        json!(null),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{unlinked_profiles}");
-    assert!(unlinked_profiles["items"].as_array().unwrap().iter().all(|profile|
-        profile["repositories"].as_array().unwrap().iter().all(|source| source["repository_id"] != auxiliary.to_string())));
-    assert_eq!(http(&app,"GET",&format!("/api/v1/catalog/repositories/{auxiliary}"),Some(TOKEN),json!(null)).await.0,StatusCode::FORBIDDEN);
-    assert!(!git_output(checkout,Some(workspace), &["ls-remote",&auxiliary_url,"HEAD"]).await.status.success(),
-        "workspace read an unlinked repository in the same Space");
+    assert!(
+        unlinked_profiles["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|profile| profile["repositories"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|source| source["repository_id"] != auxiliary.to_string()))
+    );
+    assert_eq!(
+        http(
+            &app,
+            "GET",
+            &format!("/api/v1/catalog/repositories/{auxiliary}"),
+            Some(TOKEN),
+            json!(null)
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert!(
+        !git_output(
+            checkout,
+            Some(workspace),
+            &["ls-remote", &auxiliary_url, "HEAD"]
+        )
+        .await
+        .status
+        .success(),
+        "workspace read an unlinked repository in the same Space"
+    );
     let repository_control = format!("{}/fixture/repositories", data["origin"].as_str().unwrap());
-    client.post(&repository_control).json(&[id("repository_id"),auxiliary]).send().await.unwrap().error_for_status().unwrap();
+    client
+        .post(&repository_control)
+        .json(&[id("repository_id"), auxiliary])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
     let (status, profiles) = http(
         &app,
         "GET",
@@ -1429,7 +1498,7 @@ async fn child(data: serde_json::Value) {
         begin,
     )
     .await;
-    exercise_automatic_memberships(&app, &pool, &data, &pull).await;
+    exercise_automatic_memberships(&app, &pool, &data, &pull, catalog.path()).await;
     let (status, task_catalog) =
         http(&app, "GET", &task_pulls, Some(REVIEWER_TOKEN), json!(null)).await;
     assert_eq!(status, StatusCode::OK, "{task_catalog}");
@@ -1640,7 +1709,7 @@ async fn child(data: serde_json::Value) {
     pool.close().await;
 }
 
-async fn exercise_automatic_memberships(app: &Router, pool: &PgPool, data: &Value, pull: &Value) {
+async fn exercise_automatic_memberships(app: &Router, pool: &PgPool, data: &Value, pull: &Value, catalog: &std::path::Path) {
     let id = |key: &str| data[key].as_str().unwrap().parse::<Uuid>().unwrap();
     let project = id("project");
     let repository = id("repository_id");
@@ -1990,6 +2059,7 @@ async fn exercise_automatic_memberships(app: &Router, pool: &PgPool, data: &Valu
         .unwrap(),
         3
     );
+    exercise_planned_source(app, pool, data, catalog).await;
     unsafe {
         std::env::remove_var("CICD_DEFAULT_AGENT_SUBJECTS_JSON");
     }
@@ -2039,4 +2109,129 @@ async fn git(directory: &std::path::Path, workspace: Option<Uuid>, args: &[&str]
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap().trim().into()
+}
+
+async fn exercise_planned_source(app: &Router, pool: &PgPool, data: &Value, catalog: &std::path::Path) {
+    let id = |key: &str| data[key].as_str().unwrap().parse::<Uuid>().unwrap();
+    let repository = id("planned_repository");
+    let project = id("project");
+    let environments:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM environments WHERE project_id=$1 AND purpose='stand' AND kubernetes_target IS NOT NULL")
+        .bind(project).fetch_all(pool).await.unwrap();
+    assert!(!environments.is_empty());
+    let capabilities = json!({"executorKinds":["shell","kubernetes"],"jobKinds":["helm-deploy-v1","image-publish-v1"],
+        "imagePublishRegistryPrefix":"registry.example.test","helmTargets":environments,"pipelineVariables":true,
+        "allowedImages":[format!("fixture/tools@sha256:{}","a".repeat(64))]});
+    let (status,runner)=http(app,"POST","/api/v1/runner/register",None,json!({"protocolVersion":1,"registrationToken":"workspace-runner-fixture","name":"planned-source-runner","capabilities":capabilities})).await;
+    assert_eq!(status, StatusCode::CREATED, "{runner}");
+    let runner_id = runner["runnerId"]
+        .as_str()
+        .unwrap()
+        .parse::<Uuid>()
+        .unwrap();
+    crate::runner_dispatch_grant::grant(
+        pool,
+        runner_id,
+        project,
+        true,
+        &["registry.example.test/team/application"],
+        &environments,
+    )
+    .await;
+    let (status, unrelated)=http(app,"POST","/api/v1/runner/register",None,json!({"protocolVersion":1,"registrationToken":"workspace-runner-fixture","name":"unrelated-publication-runner","capabilities":{"executorKinds":["shell"],"pipelineVariables":true}})).await;
+    assert_eq!(status,StatusCode::CREATED);
+    let unrelated_id=unrelated["runnerId"].as_str().unwrap().parse::<Uuid>().unwrap();
+    crate::runner_dispatch_grant::grant(pool,unrelated_id,project,false,&["registry.example.test/other/application"],&[]).await;
+    let query = json!({"project":{"tracker_instance_id":id("tracker_instance_id"),"project_id":id("tracker_project_id")},
+        "space":{"registry_instance_id":id("registry"),"space_id":id("namespace")},"parent_task_id":id("task"),"forge_instance_id":id("forge_instance"),"repository_id":repository});
+    let path = "/api/v2/project-repositories/planned-source";
+    assert_eq!(
+        http(app, "POST", path, Some(SOURCE_READER), query.clone())
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let mut foreign = query.clone();
+    foreign["repository_id"] = json!(Uuid::new_v4());
+    assert!(
+        http(app, "POST", path, Some(PROVISIONER), foreign)
+            .await
+            .0
+            .is_client_error()
+    );
+    let other=Uuid::new_v4();
+    let group:Uuid=sqlx::query_scalar("SELECT group_id FROM repository_catalog WHERE id=$1").bind(id("repository_id")).fetch_one(pool).await.unwrap();
+    sqlx::query("INSERT INTO repositories(id,name,visibility) VALUES($1,$2,'private')").bind(other).bind(other.to_string()).execute(pool).await.unwrap();
+    sqlx::query("UPDATE repository_catalog SET group_id=$2,slug='occupied-component' WHERE id=$1").bind(other).bind(group).execute(pool).await.unwrap();
+    let mut conflicting_query=query.clone();conflicting_query["repository_id"]=json!(id("collision_repository"));
+    let (status, conflict)=http(app,"POST",path,Some(PROVISIONER),conflicting_query).await;
+    assert_eq!(status,StatusCode::CONFLICT,"{conflict}");
+    assert_eq!(conflict["error"]["message"],"repository_name_conflict");
+    assert!(sqlx::query_scalar::<_,Uuid>("SELECT id FROM repository_catalog WHERE id=$1").bind(id("collision_repository")).fetch_optional(pool).await.unwrap().is_none());
+    // Earlier fixture operations deliberately edited the published recipes. The
+    // source operation retains the Git/config effect but must reject this anchor.
+    let (status, incomplete)=http(app,"POST",path,Some(PROVISIONER),query.clone()).await;
+    assert_eq!(status,StatusCode::CONFLICT,"{incomplete}");
+    assert_eq!(incomplete["error"]["message"],"workspace_published_recipes_changed");
+    let retained:Uuid=sqlx::query_scalar("SELECT configuration_id FROM delivery_configuration_operations WHERE operation_id=$1").bind(repository).fetch_one(pool).await.unwrap();
+    checks::publish(pool,catalog,id("workspace"),true).await;
+    let environments:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM environments WHERE project_id=$1 AND purpose='stand' AND kubernetes_target IS NOT NULL").bind(project).fetch_all(pool).await.unwrap();
+    sqlx::query("UPDATE external_runner_dispatch_grants SET helm_environments=$3 WHERE runner_id=$1 AND project_id=$2").bind(runner_id).bind(project).bind(&environments).execute(pool).await.unwrap();
+    let (status, reply) = http(app, "POST", path, Some(PROVISIONER), query.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["query"], query);
+    assert_eq!(reply["repository"]["ready"], true);
+    assert_eq!(reply["source"]["repository_id"], json!(repository));
+    assert_eq!(
+        reply["source"]["development_workspace_id"],
+        json!(repository)
+    );
+    assert_eq!(reply["source"]["base_ref"], "refs/heads/main");
+    let configuration = reply["configuration_id"]
+        .as_str()
+        .unwrap()
+        .parse::<Uuid>()
+        .unwrap();
+    assert_eq!(configuration,retained);
+    let row = store::workspace(pool, repository).await.unwrap();
+    assert_eq!(row.repository_id, repository);
+    assert_eq!(row.project_id, configuration);
+    assert_eq!(row.profile["recipeSource"], "repository");
+    assert_eq!(
+        row.profile["imageRepository"],
+        format!("registry.example.test/team/application/{repository}")
+    );
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM environments WHERE project_id=$1 AND purpose='stand_component'",
+    )
+    .bind(configuration)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
+    let components: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM environments WHERE project_id=$1 AND purpose='stand_component'",
+    )
+    .bind(configuration)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let grant:(Vec<String>,Vec<Uuid>)=sqlx::query_as("SELECT publish_repositories,helm_environments FROM external_runner_dispatch_grants WHERE runner_id=$1 AND project_id=$2")
+        .bind(runner_id).bind(configuration).fetch_one(pool).await.unwrap();
+    assert_eq!(
+        grant.0,
+        vec![format!("registry.example.test/team/application/{repository}")]
+    );
+    assert_eq!(grant.1, components);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM external_runner_dispatch_grants WHERE runner_id=$1 AND project_id=$2").bind(unrelated_id).bind(configuration).fetch_one(pool).await.unwrap(),0);
+    sqlx::query("DELETE FROM external_runner_dispatch_grants WHERE runner_id=$1 AND project_id=$2")
+        .bind(runner_id)
+        .bind(configuration)
+        .execute(pool)
+        .await
+        .unwrap();
+    let (status, replay) = http(app, "POST", path, Some(PROVISIONER), query).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay["configuration_id"], reply["configuration_id"]);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM external_runner_dispatch_grants WHERE runner_id=$1 AND project_id=$2").bind(runner_id).bind(configuration).fetch_one(pool).await.unwrap(),0);
+    eprintln!("FORGE_PLANNED_SOURCE_PROVISION=verified");
 }

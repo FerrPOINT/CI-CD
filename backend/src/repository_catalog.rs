@@ -947,6 +947,37 @@ pub(crate) async fn create(
     axum::Extension(identity): axum::Extension<crate::request_identity::VerifiedRequestIdentity>,
     Json(input): Json<CreateRepository>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    create_catalog_repository(state, group, input, CreationAuthority::Request(&identity)).await
+}
+
+pub(crate) enum CreationAuthority<'a> {
+    Request(&'a crate::request_identity::VerifiedRequestIdentity),
+    Planned(&'a pdlc_shared::space_lifecycle::SpaceOwnerAuthority),
+}
+
+pub(crate) async fn create_catalog_repository(
+    state: Arc<AppState>,
+    group: Uuid,
+    input: CreateRepository,
+    authority: CreationAuthority<'_>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (identity, planned_clock) = match authority {
+        CreationAuthority::Request(identity) => (Some(identity), None),
+        CreationAuthority::Planned(owner)
+            if owner.is_current()
+                && input.kind == "hosted"
+                && input.import_source.is_none()
+                && input.initial_document.is_none() =>
+        {
+            (
+                None,
+                Some(crate::git_host::GitDeadline::native(
+                    owner.monotonic_deadline(),
+                )?),
+            )
+        }
+        _ => return Err(ApiError::forbidden()),
+    };
     if input.id.is_nil()
         || crate::git_host::validate_repo_name(&input.slug).as_deref() != Ok(input.slug.as_str())
         || !matches!(input.kind.as_str(), "hosted" | "external")
@@ -961,6 +992,7 @@ pub(crate) async fn create(
         cicd_domain::repository_url::validate_repository_url(raw).map_err(ApiError::bad_request)?;
     }
     if let Some(document) = &input.initial_document {
+        let identity = identity.ok_or_else(ApiError::forbidden)?;
         if input.kind != "hosted"
             || !identity
                 .central
@@ -977,6 +1009,7 @@ pub(crate) async fn create(
         identity.require_scope("ci-cd:write")?;
     }
     if let Some(source) = &input.import_source {
+        let identity = identity.ok_or_else(ApiError::forbidden)?;
         if input.kind != "hosted"
             || source.repository.repository_id == input.id
             || source.repository.repository_id.is_nil()
@@ -1001,8 +1034,12 @@ pub(crate) async fn create(
         }
     }
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let payload = serde_json::to_value(&input)
+    let mut payload = serde_json::to_value(&input)
         .map_err(|_| ApiError::bad_request("invalid_repository_command"))?;
+    if planned_clock.is_some() {
+        // Persist the exact internal initialization intent with the catalog operation.
+        payload["initialize_default_branch"] = serde_json::Value::Bool(true);
+    }
     let mut lease = state
         .namespace_admission_pool
         .as_ref()
@@ -1028,6 +1065,7 @@ pub(crate) async fn create(
         group_slug.ok_or_else(|| ApiError::conflict("namespace_resource_read_only"))?;
 
     let target_clock = if input.import_source.is_some() || input.initial_document.is_some() {
+        let identity = identity.ok_or_else(ApiError::forbidden)?;
         let target: (Uuid,Uuid,i64) = sqlx::query_as("SELECT registry_instance_id,space_id,revision FROM forge_space_catalog WHERE group_id=$1 AND state='active'")
             .bind(group).fetch_one(&mut *lease).await.map_err(catalog_database_error)?;
         let target_space = SpaceRef {
@@ -1051,7 +1089,7 @@ pub(crate) async fn create(
         )?;
         Some(crate::git_host::GitDeadline::admission(&proof))
     } else {
-        None
+        planned_clock
     };
 
     // A confirmed destination belongs to its current group. Reading the
@@ -1102,8 +1140,13 @@ pub(crate) async fn create(
         if existing.get::<String, _>("visibility") == "private" && input.visibility != "private" {
             return Err(ApiError::forbidden());
         }
-        let source_proof =
-            crate::space_admission::repository(pool, &source_storage, &identity, false).await?;
+        let source_proof = crate::space_admission::repository(
+            pool,
+            &source_storage,
+            identity.ok_or_else(ApiError::forbidden)?,
+            false,
+        )
+        .await?;
         let clock = crate::git_host::GitDeadline::admission(&source_proof)
             .intersect(target_clock.ok_or_else(ApiError::forbidden)?);
         clock.require()?;
@@ -1189,6 +1232,25 @@ pub(crate) async fn create(
             let clock = target_clock.ok_or_else(ApiError::forbidden)?;
             crate::git_host::initialize_project_document(
                 &state.git, &storage, input.id, document, clock,
+            )
+            .await?;
+            let mut ready = pool.begin().await.map_err(catalog_database_error)?;
+            clock.bind_commit_clock(&mut ready).await?;
+            sqlx::query("UPDATE repository_catalog SET ready=true WHERE id=$1")
+                .bind(input.id)
+                .execute(&mut *ready)
+                .await
+                .map_err(catalog_database_error)?;
+            ready.commit().await.map_err(catalog_database_error)?;
+        } else if let Some(clock) = planned_clock {
+            let created_at: time::OffsetDateTime =
+                sqlx::query_scalar("SELECT created_at FROM repositories WHERE id=$1")
+                    .bind(input.id)
+                    .fetch_one(pool)
+                    .await
+                    .map_err(catalog_database_error)?;
+            crate::git_host::initialize_empty_main(
+                &state.git, &storage, input.id, created_at, clock,
             )
             .await?;
             let mut ready = pool.begin().await.map_err(catalog_database_error)?;

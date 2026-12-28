@@ -43,16 +43,20 @@ pub const CONFIRMED_DEPLOYMENT: &str = "d.status='success' AND d.runtime_receipt
 #[derive(Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct WorkspaceStand {
     pub id: Uuid,
+    pub target_id: Uuid,
+    pub repository_count: i64,
     pub name: String,
     pub url: Option<String>,
     pub configuration_id: Uuid,
     pub configuration_name: String,
     pub repository_name: String,
     pub latest_status: Option<String>,
+    pub latest_repository_name: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
     pub latest_at: Option<OffsetDateTime>,
     pub latest_ref: Option<String>,
     pub confirmed_commit: Option<String>,
+    pub confirmed_repository_name: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
     pub confirmed_at: Option<OffsetDateTime>,
 }
@@ -71,38 +75,54 @@ pub async fn stands(
     (limit, offset): (i64, i64),
 ) -> Result<WorkspaceStandPage, sqlx::Error> {
     let predicate = view_repository_predicate(2, 3);
-    let rows = format!(
-        "FROM environments e JOIN projects p ON p.id=e.project_id
-         JOIN repository_catalog r ON r.id=p.repository_id JOIN git_groups g ON g.id=r.group_id
-         WHERE r.group_id=$1 AND {predicate} AND ($4::uuid IS NULL OR r.id=$4)
-           AND e.purpose='stand'"
+    let visible_targets = format!(
+        "WITH visible_targets AS (
+            SELECT e.id,COALESCE(e.stand_environment_id,e.id) AS stand_id,
+                   p.id AS configuration_id,p.name AS configuration_name,g.slug||'/'||r.slug AS repository_name
+            FROM environments e JOIN projects p ON p.id=e.project_id
+            JOIN repository_catalog r ON r.id=p.repository_id JOIN git_groups g ON g.id=r.group_id
+            WHERE r.group_id=$1 AND {predicate} AND ($4::uuid IS NULL OR r.id=$4)
+              AND e.purpose IN ('stand','stand_component')
+        )"
     );
-    let total = sqlx::query_scalar(&format!("SELECT count(*) {rows}"))
-        .bind(group)
-        .bind(view_groups)
-        .bind(view_repositories)
-        .bind(repository)
-        .fetch_one(&mut *db)
-        .await?;
+    let total = sqlx::query_scalar(&format!(
+        "{visible_targets} SELECT count(DISTINCT stand_id) FROM visible_targets"
+    ))
+    .bind(group)
+    .bind(view_groups)
+    .bind(view_repositories)
+    .bind(repository)
+    .fetch_one(&mut *db)
+    .await?;
     let items = sqlx::query_as(&format!(
-        "SELECT e.*, latest.status AS latest_status, latest.created_at AS latest_at,
-                latest.git_ref AS latest_ref, confirmed.commit AS confirmed_commit,
-                confirmed.created_at AS confirmed_at
+        "{visible_targets}
+         SELECT e.id,e.name,e.url, chosen.id AS target_id,chosen.configuration_id,chosen.configuration_name,chosen.repository_name,
+                e.repository_count, latest.status AS latest_status, latest.created_at AS latest_at,
+                latest.git_ref AS latest_ref, latest.repository_name AS latest_repository_name,
+                confirmed.commit AS confirmed_commit, confirmed.created_at AS confirmed_at,
+                confirmed.repository_name AS confirmed_repository_name
          FROM (
-             SELECT e.id,e.name,e.url,p.id AS configuration_id,p.name AS configuration_name,
-                    g.slug||'/'||r.slug AS repository_name
-             {rows} ORDER BY lower(e.name),lower(p.name),e.id LIMIT $5 OFFSET $6
+             SELECT stand.id,stand.name,stand.url,count(DISTINCT v.configuration_id) AS repository_count
+             FROM environments stand JOIN visible_targets v ON v.stand_id=stand.id
+             WHERE stand.purpose='stand' GROUP BY stand.id
+             ORDER BY lower(stand.name),stand.id LIMIT $5 OFFSET $6
          ) e
+         JOIN LATERAL (
+             SELECT v.* FROM visible_targets v WHERE v.stand_id=e.id
+             ORDER BY (v.id=e.id) DESC,lower(v.repository_name),v.id LIMIT 1
+         ) chosen ON true
          LEFT JOIN LATERAL (
-             SELECT d.status,d.created_at,d.git_ref FROM deployments d WHERE d.environment_id=e.id
+             SELECT d.status,d.created_at,d.git_ref,v.repository_name FROM deployments d
+             JOIN visible_targets v ON v.id=d.environment_id WHERE v.stand_id=e.id
              ORDER BY d.created_at DESC,d.id DESC LIMIT 1
          ) latest ON true
          LEFT JOIN LATERAL (
-             SELECT d.runtime_receipt#>>'{{receipt,sourceCommit}}' AS commit,d.created_at
-             FROM deployments d WHERE d.environment_id=e.id AND {CONFIRMED_DEPLOYMENT}
+             SELECT d.runtime_receipt#>>'{{receipt,sourceCommit}}' AS commit,d.created_at,v.repository_name
+             FROM deployments d JOIN visible_targets v ON v.id=d.environment_id
+             WHERE v.stand_id=e.id AND {CONFIRMED_DEPLOYMENT}
              ORDER BY d.created_at DESC,d.id DESC LIMIT 1
          ) confirmed ON true
-         ORDER BY lower(e.name),lower(e.configuration_name),e.id"
+         ORDER BY lower(e.name),e.id"
     ))
     .bind(group)
     .bind(view_groups)
