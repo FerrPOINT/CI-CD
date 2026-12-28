@@ -305,4 +305,7 @@ The normal image and embedded/Compose defaults remain unchanged.
 backend/Dockerfile.kubernetes-runner adds SSH and pinned Helm only to explicitly
 selected Kubernetes runners. Clients run isolated Python with fixed commands,
 a closed environment and dedicated tokenless accounts. The operator creates
-target-scoped Secrets and native admission profiles.
+target-scoped Secrets and native admission profiles. Helm uses a persistent
+Kubernetes ServiceAccount token issued for the existing target namespace.
+The operator verifies the account and namespace identity before storing the
+credential in the immutable target Secret used for deployment and readback.

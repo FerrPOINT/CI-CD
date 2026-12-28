@@ -408,6 +408,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except urllib.error.HTTPError as error:
+        print("Helm deployment failed: HTTP " + str(error.code), file=sys.stderr)
+        raise SystemExit(1)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
         # Only fixed operator diagnostics reach the job log.
         print("Helm deployment failed: " + type(error).__name__, file=sys.stderr)

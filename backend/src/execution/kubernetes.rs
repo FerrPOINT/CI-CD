@@ -364,6 +364,12 @@ pub struct Terminal {
 #[error("Kubernetes execution has unknown effects; retain original custody and reconcile")]
 pub struct Held;
 
+/// The current operator grant is valid, but new Pods are temporarily paused.
+/// No Pod CREATE has been issued when this is returned by `Execution::start`.
+#[derive(Debug, thiserror::Error)]
+#[error("new Kubernetes execution admission temporarily closed")]
+pub struct AdmissionClosed;
+
 pub struct Execution {
     config: Config,
     client: Client,
@@ -2357,7 +2363,6 @@ fn validate_admission(config: &Config, a: &Admission, now: u64) -> anyhow::Resul
             && a.installation_sha256 == config.installation_sha256
             && a.namespace_uid == config.namespace_uid
             && a.namespace == config.namespace
-            && a.allow_new_operations
             && a.observed_epoch <= now
             && a.expires_epoch > now
             && a.expires_epoch <= a.observed_epoch.saturating_add(45)
@@ -2367,6 +2372,9 @@ fn validate_admission(config: &Config, a: &Admission, now: u64) -> anyhow::Resul
             && !a.operation_id.chars().any(char::is_control),
         "new execution admission unavailable/expired/mismatched"
     );
+    if !a.allow_new_operations {
+        return Err(AdmissionClosed.into());
+    }
     Ok(())
 }
 
@@ -2541,6 +2549,7 @@ mod lifecycle_tests {
         for condition in [
             "allowed",
             "closed",
+            "closed-canceled",
             "expired",
             "future",
             "foreign-installation",
@@ -2556,7 +2565,7 @@ mod lifecycle_tests {
             admission.observed_epoch = now;
             admission.expires_epoch = now + 45;
             match condition {
-                "closed" => admission.allow_new_operations = false,
+                "closed" | "closed-canceled" => admission.allow_new_operations = false,
                 "expired" => {
                     admission.observed_epoch = now - 46;
                     admission.expires_epoch = now - 1;
@@ -2585,6 +2594,12 @@ mod lifecycle_tests {
                 .await;
             assert_eq!(result.is_ok(), condition == "allowed", "{condition}");
             assert_eq!(
+                result
+                    .as_ref()
+                    .is_err_and(|error| error.is::<AdmissionClosed>()),
+                matches!(condition, "closed" | "closed-canceled")
+            );
+            assert_eq!(
                 state.lock().unwrap().creates,
                 usize::from(condition == "allowed")
             );
@@ -2601,6 +2616,32 @@ mod lifecycle_tests {
                     .await
                     .unwrap();
                 assert_eq!(state.lock().unwrap().creates, 1);
+            }
+            if condition == "closed" {
+                admission.allow_new_operations = true;
+                admission.epoch = Uuid::new_v4().to_string();
+                state.lock().unwrap().admission.as_mut().unwrap()["data"]["admission.json"] =
+                    json!(serde_json::to_string(&admission).unwrap());
+                execution
+                    .start_with_async_admission(|| {
+                        execution.config_map_admission("guard-admission")
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(state.lock().unwrap().creates, 1);
+                assert!(execution.directory.join("issued.json").exists());
+            }
+            if condition == "closed-canceled" {
+                assert!(execution.close_not_submitted().await.unwrap());
+                assert!(
+                    execution
+                        .start_with_async_admission(|| async {
+                            panic!("canceled intent cannot acquire admission")
+                        })
+                        .await
+                        .is_err()
+                );
+                assert_eq!(state.lock().unwrap().creates, 0);
             }
             task.abort();
             fs::remove_dir_all(&execution.directory).unwrap();

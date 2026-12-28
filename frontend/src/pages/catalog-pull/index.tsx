@@ -1,3 +1,4 @@
+import { ActorPresentation } from "@/shared/ui/actor-presentation";
 import {
   Badge,
   Prose,
@@ -237,7 +238,7 @@ export function CatalogPullPage() {
           </span>
         ))}
         <ResourceListDescription>
-          {pr.created_by} · {new Date(pr.created_at).toLocaleString("ru-RU")}
+          <ActorPresentation name={pr.created_by} subject={pr.creator_avatar_subject} /> · {new Date(pr.created_at).toLocaleString("ru-RU")}
         </ResourceListDescription>
       </div>
       {review.data && !review.error && (
