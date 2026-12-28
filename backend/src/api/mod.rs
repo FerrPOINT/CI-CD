@@ -239,7 +239,7 @@ pub(super) const AUTH_CSRF_HEADER: &str = "x-csrf-token";
         crate::api::pipelines_routes::pipeline_badge, crate::api::pipelines_routes::pipeline_variables,
         crate::api::report_routes::get_test_report, crate::api::report_routes::upload_test_report,
     ),
-    modifiers(&BearerSecurity),
+    modifiers(&BearerSecurity, &ResponseDescriptions),
     components(schemas(
         pdlc_shared::space_lifecycle::SpaceOwnerCommandV2,
         pdlc_shared::space_lifecycle::SpaceOwnerReadbackV2,
@@ -381,6 +381,42 @@ impl utoipa::Modify for BearerSecurity {
                 "bearer_auth",
                 SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
             );
+    }
+}
+
+struct ResponseDescriptions;
+
+impl utoipa::Modify for ResponseDescriptions {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::RefOr;
+
+        for path in openapi.paths.paths.values_mut() {
+            for operation in [
+                &mut path.get,
+                &mut path.put,
+                &mut path.post,
+                &mut path.delete,
+                &mut path.options,
+                &mut path.head,
+                &mut path.patch,
+                &mut path.trace,
+                &mut path.query,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                for (status, response) in &mut operation.responses.responses {
+                    if let RefOr::T(response) = response
+                        && response.description.is_empty()
+                        && let Some(reason) = StatusCode::from_bytes(status.as_bytes())
+                            .ok()
+                            .and_then(|code| code.canonical_reason())
+                    {
+                        response.description = reason.to_owned();
+                    }
+                }
+            }
+        }
     }
 }
 

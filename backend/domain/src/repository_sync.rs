@@ -208,6 +208,7 @@ pub struct CheckResult {
     pub read: bool,
     pub write: String,
     pub message: String,
+    pub refs: std::collections::BTreeMap<String, String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[schema(as = RepositorySyncSyncRun)]

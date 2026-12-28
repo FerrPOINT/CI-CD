@@ -3,11 +3,7 @@ use crate::{
     api::{ApiError, AppState},
     repository_catalog::{self, CreateRepository},
 };
-use axum::{
-    Extension, Json, Router,
-    extract::{Path, State},
-    routing::post,
-};
+use axum::{Extension, Json, Router, extract::State, routing::post};
 use pdlc_shared::{resource_context::NamespaceRef, space_lifecycle::SpaceOwnerAuthority};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -64,10 +60,11 @@ pub(crate) async fn create(
     .await
     .map_err(ApiError::internal)?
     .ok_or_else(ApiError::forbidden)?;
-    let created = repository_catalog::create(
-        State(state.clone()),
-        Path(group),
-        Json(CreateRepository {
+    let clock = crate::git_host::GitDeadline::native(authority.monotonic_deadline())?;
+    let created = repository_catalog::create_catalog_repository(
+        state.clone(),
+        group,
+        CreateRepository {
             id: query.repository_id,
             slug: slug.to_owned(),
             kind: "hosted".into(),
@@ -75,7 +72,10 @@ pub(crate) async fn create(
             external_url: None,
             provider_refs: json!({}),
             initialize_default_branch: true,
-        }),
+            import_source: None,
+            initial_document: None,
+        },
+        repository_catalog::CreationAuthority::Planned(clock),
     )
     .await;
     let Json(repository) = match created {
