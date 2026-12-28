@@ -340,8 +340,15 @@ async fn execute(
                 }
                 let machine_assignment=machine.as_ref().map(|proof|serde_json::to_value(&proof.assignment))
                     .transpose().map_err(|_|ApiError::forbidden())?;
+                let mut session_sources = workspace.sources.clone();
+                if let Some(proof) = machine.as_ref()
+                    && super::machine::prepared_source_ids(&workspace)? != proof.repository_ids {
+                    session_sources = json!([]);
+                    sqlx::query("UPDATE development_workspaces SET sources='[]'::jsonb,local_preparation='{}'::jsonb,preparation='unprepared' WHERE id=$1")
+                        .bind(workspace.id).execute(&mut *tx).await.map_err(ApiError::internal)?;
+                }
                 sqlx::query("INSERT INTO development_workspace_sessions(id,workspace_id,actor_id,owner_subject,task_id,task_ref,sources,machine_assignment) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-                    .bind(work.id).bind(workspace.id).bind(work.actor_id).bind(work.owner_subject).bind(task_id).bind(task_ref).bind(&workspace.sources).bind(machine_assignment).execute(&mut *tx).await.map_err(ApiError::internal)?;
+                    .bind(work.id).bind(workspace.id).bind(work.actor_id).bind(work.owner_subject).bind(task_id).bind(task_ref).bind(session_sources).bind(machine_assignment).execute(&mut *tx).await.map_err(ApiError::internal)?;
                 let mut result = json!({"state":"succeeded","sessionId":work.id});
                 if machine.as_ref().is_some_and(|proof| proof.assignment.is_developer())
                     && let Some(recipes) = workspace.profile.get("requiredDeveloperChecks")

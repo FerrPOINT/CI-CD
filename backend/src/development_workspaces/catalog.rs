@@ -221,21 +221,29 @@ pub(super) async fn project_source_group(
 
 type AttachedSource = (Uuid, String, String, bool);
 
-/// The group owns source membership, the published profile owns explicit paths.
+/// Tracker owns project membership; the group owns the repository's Space.
 pub(super) async fn project_sources(
     db: impl PgExecutor<'_>,
     group: &ProjectSourceGroup,
+    repository_ids: &BTreeSet<Uuid>,
     profile: &Value,
     configured: &[SourceRepository],
 ) -> Result<Vec<SourceRepository>, ApiError> {
+    if repository_ids.len() > 16 {
+        return Err(ApiError::conflict("workspace_project_source_limit_exceeded"));
+    }
     let attached = sqlx::query_as::<_, AttachedSource>(
-        "SELECT id,slug,kind,ready FROM repository_catalog WHERE group_id=$1
-         ORDER BY slug,id LIMIT 17",
+        "SELECT id,slug,kind,ready FROM repository_catalog WHERE group_id=$1 AND id=ANY($2)
+         ORDER BY slug,id",
     )
     .bind(group.id)
+    .bind(repository_ids.iter().copied().collect::<Vec<_>>())
     .fetch_all(db)
     .await
     .map_err(ApiError::internal)?;
+    if attached.len() != repository_ids.len() {
+        return Err(ApiError::conflict("workspace_project_repository_bindings_invalid"));
+    }
     checkout_sources(&group.slug, profile, configured, attached, |group, slug| {
         crate::repository_catalog::public_git_url(group, slug).map_err(ApiError::from)
     })

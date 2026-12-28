@@ -1045,6 +1045,9 @@ pub(crate) async fn create_in_repository(
     let (repository_id, namespace, task_key) =
         crate::task_links::verify_primary_task(pool, &input.repository_name, &input.primary_task)
             .await?;
+    if native.is_some() {
+        crate::development_workspaces::tracker::require_task_repository(&namespace, &input.primary_task, repository_id).await?;
+    }
     let source_sha = crate::pull_comments::resolve_commit(
         &state
             .git

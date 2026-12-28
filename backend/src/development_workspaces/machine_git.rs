@@ -144,6 +144,9 @@ pub(crate) async fn admit(
         },
     )
     .await?;
+    if !proof.repository_ids.contains(&repository.id) {
+        return Err(ApiError::forbidden());
+    }
     let allowed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM repository_catalog
          WHERE id=$1 AND group_id=$2 AND kind='hosted' AND ready)",
@@ -157,7 +160,6 @@ pub(crate) async fn admit(
         return Err(ApiError::forbidden());
     }
     let prepared_commit = if write {
-        machine::repository_access(pool, identity.claims.sub, repository.id, true).await?;
         Some(prepared_source(&workspace, &session, repository.id)?.to_owned())
     } else {
         None
@@ -297,6 +299,9 @@ async fn check_callback(
         AssignmentAccess::Active,
     )
     .await?;
+    if !proof.repository_ids.contains(&ticket.repository) {
+        return Err(ApiError::forbidden());
+    }
     let in_group: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM repository_catalog
          WHERE id=$1 AND group_id=$2 AND kind='hosted' AND ready)",
@@ -309,7 +314,6 @@ async fn check_callback(
     if !in_group {
         return Err(ApiError::forbidden());
     }
-    machine::repository_access(pool, ticket.actor, ticket.repository, true).await?;
     prepared_source(&workspace, &session, ticket.repository)?;
     if let Some(until) = ticket.until {
         proof.clock.cap_until(until).require()?;

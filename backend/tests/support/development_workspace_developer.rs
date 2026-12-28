@@ -148,6 +148,7 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
         "execution":{"interaction_protocol":"configured-cli-v1","root_task_id":task,
             "stage":"Development","workspace_role":"developer","status":"InProgress",
             "workspace_preparation_commit":null,"requirement_revision":1,"source_binding":source,
+            "repository_ids":[workspace.repository_id],
             "assignment":{"assignment_id":Uuid::new_v4(),"execution_id":Uuid::new_v4(),
                 "agent_id":Uuid::new_v4(),"version":1,"machine_subject":subject}}}),
     }));
@@ -233,6 +234,20 @@ async fn configured_developer_is_fenced_by_assignment_and_keeps_humans_separate(
                 context["execution"]["assignment"]["version"]=json!(2);
             }
             Json(context)
+        }))
+        .route("/api/v2/project-repositories/readback",post(|State(owner):State<Arc<RwLock<Owner>>>,headers:HeaderMap,Json(query):Json<Value>|async move {
+            assert_eq!(headers["authorization"],"Bearer workspace-reader-fixture");
+            let owner=owner.read().unwrap();
+            let context=&owner.context;
+            assert_eq!(query,json!({"project":context["relation"]["project"],"space":context["relation"]["space"],
+                "forge_instance_id":context["execution"]["source_binding"]["forge_instance_id"]}));
+            if context["relation"]["archived"] == true { return (StatusCode::FORBIDDEN,Json(json!({}))); }
+            (StatusCode::OK, Json(json!({"project":query["project"],"space":query["space"],"forge_instance_id":query["forge_instance_id"],
+                "repository_ids":context["execution"]["repository_ids"]})))
+        }))
+        .route("/fixture/repositories",post(|State(owner):State<Arc<RwLock<Owner>>>,Json(ids):Json<Vec<Uuid>>|async move {
+            owner.write().unwrap().context["execution"]["repository_ids"]=json!(ids);
+            StatusCode::NO_CONTENT
         }))
         .route("/fixture",post(|State(owner):State<Arc<RwLock<Owner>>>,Json(mode):Json<String>|async move {
             let mut owner=owner.write().unwrap();
@@ -943,6 +958,16 @@ async fn child(data: serde_json::Value) {
         &format!("/git/{}.git", data["repository"].as_str().unwrap()),
         &format!("/git/{alias}.git"),
     );
+    let (status, unlinked_profiles) = http(&app,"GET",
+        &format!("/api/v1/projects/{project}/development-workspace-profiles"),Some(TOKEN),json!(null)).await;
+    assert_eq!(status, StatusCode::OK, "{unlinked_profiles}");
+    assert!(unlinked_profiles["items"].as_array().unwrap().iter().all(|profile|
+        profile["repositories"].as_array().unwrap().iter().all(|source| source["repository_id"] != auxiliary.to_string())));
+    assert_eq!(http(&app,"GET",&format!("/api/v1/catalog/repositories/{auxiliary}"),Some(TOKEN),json!(null)).await.0,StatusCode::FORBIDDEN);
+    assert!(!git_output(checkout,Some(workspace), &["ls-remote",&auxiliary_url,"HEAD"]).await.status.success(),
+        "workspace read an unlinked repository in the same Space");
+    let repository_control = format!("{}/fixture/repositories", data["origin"].as_str().unwrap());
+    client.post(&repository_control).json(&[id("repository_id"),auxiliary]).send().await.unwrap().error_for_status().unwrap();
     let (status, profiles) = http(
         &app,
         "GET",
@@ -1212,6 +1237,13 @@ async fn child(data: serde_json::Value) {
     .await;
     let push_args = ["push", auxiliary_url.as_str(), &format!("HEAD:{candidate}")];
     git(&auxiliary_checkout, Some(workspace), &push_args).await;
+    client.post(&repository_control).json(&[id("repository_id")]).send().await.unwrap().error_for_status().unwrap();
+    assert!(!git_output(&auxiliary_checkout,Some(workspace),&push_args).await.status.success(),
+        "removed project repository remained writable");
+    assert!(!git_output(checkout,Some(workspace),&["ls-remote",&auxiliary_url,"HEAD"]).await.status.success(),
+        "removed project repository remained readable");
+    assert_eq!(http(&app,"GET",&format!("/api/v1/catalog/repositories/{auxiliary}"),Some(TOKEN),json!(null)).await.0,StatusCode::FORBIDDEN);
+    client.post(&repository_control).json(&[id("repository_id"),auxiliary]).send().await.unwrap().error_for_status().unwrap();
     let (status, second_pull) = http(
         &app,
         "POST",
