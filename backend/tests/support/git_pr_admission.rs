@@ -21,6 +21,7 @@ async fn git(bare: &Path, args: &[&str]) -> String {
             "user.email=fixture@example.invalid",
         ])
         .args(args)
+        .stdin(std::process::Stdio::null())
         .output()
         .await
         .unwrap();
