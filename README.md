@@ -226,7 +226,9 @@ flowchart TD
 
 ```text
 CI-CD/
-├── backend/           # Rust workspace: API, domain, CLI, Git hosting, runner, store
+├── Cargo.toml / Cargo.lock # Rust workspace backend и CLI
+├── backend/           # API, domain, Git hosting, runner, store
+├── cli/               # cicd-cli и tests
 ├── frontend/          # React dashboard с generated API hooks
 ├── docs/              # architecture, contracts, operations, quality, screenshots
 ├── scripts/           # documentation и verification helpers

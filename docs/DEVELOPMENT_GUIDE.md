@@ -157,7 +157,6 @@ cd /opt/dev/CI-CD
 docker compose up -d postgres
 
 # Terminal 1
-cd backend
 CICD_DATABASE_URL='postgresql://cicd:<password>@127.0.0.1:22543/cicd' \
   CICD_BIND=127.0.0.1:22801 \
   cargo run --bin cicd-server
@@ -233,9 +232,9 @@ Secret scan: 440 text files PASS. Ни deployment, ни live seven-agent scenari
 | `backend/` -- `cicd-server` | Axum control plane, HTTP routes, SQLx store, Git hosting, embedded runner и composition root | Current verified |
 | `backend/src/bin/forge-runner.rs` | Отдельный shell-runner process для runner protocol MVP | Current verified MVP |
 | `backend/domain/` -- `cicd-domain` | Чистые доменные типы и state machine `JobStatus` | Current verified |
-| `backend/cli/` -- `cicd-cli` | HTTP-only CLI для runtime и platform операций; runtime binary не линкует server code, test-only harness использует server crate только как disposable HTTP fixture | Current verified MVP |
+| `cli/` -- `cicd-cli` | HTTP-only CLI для runtime и platform операций; runtime binary не линкует server code, test-only harness использует server crate только как disposable HTTP fixture | Current verified MVP |
 | `backend/tests/` | no-DB API/domain contracts, `integration_db` real PostgreSQL suite; `tests/sql/init-roles.sql` для runtime role fixture | Current verified |
-| `backend/cli/tests/` | CLI contract tests для command groups/help/global flags/platform mutations и real HTTP/API/PostgreSQL smoke | Current verified |
+| `cli/tests/` | CLI contract tests для command groups/help/global flags/platform mutations и real HTTP/API/PostgreSQL smoke | Current verified |
 | `backend/docker-compose.test.yml` | Ephemeral PostgreSQL 17 fixture без host port | Current verified fixture |
 | `frontend/` -- `cicd-dashboard` | React SPA, Vite, Tailwind, i18n, pages/widgets/entities/shared UI | Current verified |
 | `frontend/src/api/` | Typed API wrapper/hooks + generated OpenAPI DTO `schema.d.ts` | Current verified |
@@ -279,12 +278,12 @@ Secret scan: 440 text files PASS. Ни deployment, ни live seven-agent scenari
 
 ### Backend в Rust Docker image
 
-Команда ниже повторяет текущий backend CI набор в pinned image и сохраняет artifacts в `backend/target/`:
+Команда ниже повторяет текущий backend CI набор в pinned image и сохраняет artifacts в `target/`:
 
 ```bash
 cd /opt/dev/CI-CD
 docker run --rm --entrypoint /bin/bash \
-  -v "$PWD/backend:/workspace" \
+  -v "$PWD:/workspace" -v "$PWD/../services-base:/services-base:ro" \
   -w /workspace \
   -e CARGO_TARGET_DIR=/workspace/target \
   rust:1.88-bookworm \
@@ -390,7 +389,7 @@ GitHub Actions workflows удалены. Автоматический запус
 
 PR, добавляющий или меняющий capability, NFR, публичный контракт или статус требования, не мержится без строки в [TRACEABILITY](TRACEABILITY.md): требование получает `REQ-ID` в [PRODUCT_REQUIREMENTS](PRODUCT_REQUIREMENTS.md) до реализации, а RTM-строка связывает его с контрактом, проверкой, evidence и фактическим статусом согласно [чек-листу PR](TRACEABILITY.md#4-чек-лист-pr).
 
-Фактические версии зависимостей находятся в `backend/Cargo.toml`, `backend/Cargo.lock`, `frontend/package.json` и `frontend/pnpm-lock.yaml`. Не добавляйте crate/package без обоснования, license/security review и отдельного reviewable изменения. Выборы и разрешённые будущие crates (включая `utoipa`, auth, metrics и object storage) принадлежат `docs/TECH_CHOICES.md` и ADR: [ADR-0001](adr/0001-rust-axum-sqlx.md), [ADR-0002](adr/0002-react-vite-tailwind.md), [ADR-0004](adr/0004-postgresql-only.md), [ADR-0005](adr/0005-workspace-layered-architecture.md), [ADR-0008](adr/0008-versioned-sqlx-migrations.md) и [ADR-0009](adr/0009-canonical-registry.md). Текущая dependency policy и команды `cargo tree` / `pnpm why` описаны в `docs/LIBRARIES.md`.
+Фактические версии зависимостей находятся в `backend/Cargo.toml`, `Cargo.lock`, `frontend/package.json` и `frontend/pnpm-lock.yaml`. Не добавляйте crate/package без обоснования, license/security review и отдельного reviewable изменения. Выборы и разрешённые будущие crates (включая `utoipa`, auth, metrics и object storage) принадлежат `docs/TECH_CHOICES.md` и ADR: [ADR-0001](adr/0001-rust-axum-sqlx.md), [ADR-0002](adr/0002-react-vite-tailwind.md), [ADR-0004](adr/0004-postgresql-only.md), [ADR-0005](adr/0005-workspace-layered-architecture.md), [ADR-0008](adr/0008-versioned-sqlx-migrations.md) и [ADR-0009](adr/0009-canonical-registry.md). Текущая dependency policy и команды `cargo tree` / `pnpm why` описаны в `docs/LIBRARIES.md`.
 
 Umbrella backend build использует `cargo build --locked`: lockfile обязан
 соответствовать текущим sibling crates `services-base`, включая telemetry/OTLP.
@@ -406,7 +405,6 @@ OpenAPI-first artifact уже current: Rust `utoipa` annotations генерир�
 
 ```bash
 cd /opt/dev/CI-CD
-cd backend
 cargo run --bin openapi-dump -- ../openapi/openapi.yaml
 cd frontend
 pnpm openapi:generate       # bundled spec -> src/api/schema.d.ts

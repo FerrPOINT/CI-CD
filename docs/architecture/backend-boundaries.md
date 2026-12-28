@@ -8,7 +8,7 @@
 |---|---|---|
 | `cicd-server` (`backend/src`) | монолит: HTTP + SQL + runner + git | — (мигрирует) |
 | `cicd-domain` (`backend/domain`) | чистые типы, `JobStatus::transition_to()` | axum/sqlx/docker/git/FS |
-| `cicd-cli` (`backend/cli`) | HTTP-клиент control plane | runtime-линковка серверного кода; test-only harness может импортировать server crate только для disposable HTTP fixture |
+| `cicd-cli` (`cli`) | HTTP-клиент control plane | runtime-линковка серверного кода; test-only harness может импортировать server crate только для disposable HTTP fixture |
 
 ## Целевые пакеты (approved, ADR-0005)
 

@@ -7,7 +7,7 @@
 
 | Поверхность | Файлы | Что считается фактом |
 |---|---|---|
-| Rust workspace | `backend/Cargo.toml`, `backend/Cargo.lock` | Реальные crates, features, MSRV и transitive graph. |
+| Rust workspace | `backend/Cargo.toml`, `Cargo.lock` | Реальные crates, features, MSRV и transitive graph. |
 | Frontend | `frontend/package.json`, `frontend/pnpm-lock.yaml` | Реальные npm packages и scripts. |
 | Архитектурный выбор | `docs/TECH_CHOICES.md`, `docs/ADR.md` | Почему библиотека допустима и где её можно применять. |
 | Security inventory | `docs/THIRD_PARTY.md`, `docs/assets/sbom.json` | SBOM, license/security review evidence. |
@@ -26,7 +26,7 @@
 ## 3. Команды проверки
 
 ```bash
-cd /opt/dev/CI-CD/backend
+cd /opt/dev/CI-CD
 cargo tree -e features
 cargo tree -d
 cargo test --workspace

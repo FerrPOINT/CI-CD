@@ -6,47 +6,48 @@ ARG CARGO_BUILD_JOBS=2
 ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
 WORKDIR /app
 # backend/Cargo.toml: pdlc-auth-core = { path = "../../../services-base/..." }
-# /app/../../services-base == /services-base (WORKDIR is repo backend/).
+# Product workspace is /app; backend and CLI retain their repository-relative paths.
 COPY services-base/Cargo.toml /services-base/Cargo.toml
 COPY services-base/base-modules/rust /services-base/base-modules/rust
-COPY CI-CD/backend/Cargo.toml CI-CD/backend/Cargo.lock* ./
-COPY CI-CD/backend/domain/Cargo.toml domain/Cargo.toml
-COPY CI-CD/backend/app/Cargo.toml app/Cargo.toml
-COPY CI-CD/backend/infra/Cargo.toml infra/Cargo.toml
-COPY CI-CD/backend/api/Cargo.toml api/Cargo.toml
-COPY CI-CD/backend/cli/Cargo.toml cli/Cargo.toml
-COPY CI-CD/backend/migration/Cargo.toml migration/Cargo.toml
+COPY CI-CD/Cargo.toml CI-CD/Cargo.lock CI-CD/LICENSE ./
+COPY CI-CD/backend/Cargo.toml backend/Cargo.toml
+COPY CI-CD/backend/domain/Cargo.toml backend/domain/Cargo.toml
+COPY CI-CD/backend/app/Cargo.toml backend/app/Cargo.toml
+COPY CI-CD/backend/infra/Cargo.toml backend/infra/Cargo.toml
+COPY CI-CD/backend/api/Cargo.toml backend/api/Cargo.toml
+COPY CI-CD/cli/Cargo.toml cli/Cargo.toml
+COPY CI-CD/backend/migration/Cargo.toml backend/migration/Cargo.toml
 # Cargo validates declared test paths while resolving the dependency-only stage.
-RUN mkdir -p src/bin domain/src app/src infra/src infra/tests api/src cli/src migration/src \
- && printf 'fn main() {}\n' > src/main.rs && printf '' > src/lib.rs \
- && printf 'fn main() {}\n' > src/bin/openapi-dump.rs && printf 'fn main() {}\n' > src/bin/forge-runner.rs \
- && printf 'fn main() {}\n' > src/bin/forge-quiesce.rs \
- && printf 'fn main() {}\n' > src/bin/forge-delivery.rs && printf 'fn main() {}\n' > src/bin/forge-pg-migrate.rs \
- && printf '\n' > domain/src/lib.rs \
- && printf '\n' > app/src/lib.rs \
- && printf '\n' > infra/src/lib.rs \
- && mkdir -p infra/tests && printf '\n' > infra/tests/repository_sync_schedule.rs \
- && printf '\n' > infra/tests/architecture_snapshots.rs \
- && printf '\n' > api/src/lib.rs \
+RUN mkdir -p backend/src/bin backend/domain/src backend/app/src backend/infra/src backend/infra/tests backend/api/src cli/src backend/migration/src \
+ && printf 'fn main() {}\n' > backend/src/main.rs && printf '' > backend/src/lib.rs \
+ && printf 'fn main() {}\n' > backend/src/bin/openapi-dump.rs && printf 'fn main() {}\n' > backend/src/bin/forge-runner.rs \
+ && printf 'fn main() {}\n' > backend/src/bin/forge-quiesce.rs \
+ && printf 'fn main() {}\n' > backend/src/bin/forge-delivery.rs && printf 'fn main() {}\n' > backend/src/bin/forge-pg-migrate.rs \
+ && printf '\n' > backend/domain/src/lib.rs \
+ && printf '\n' > backend/app/src/lib.rs \
+ && printf '\n' > backend/infra/src/lib.rs \
+ && mkdir -p backend/infra/tests && printf '\n' > backend/infra/tests/repository_sync_schedule.rs \
+ && printf '\n' > backend/infra/tests/architecture_snapshots.rs \
+ && printf '\n' > backend/api/src/lib.rs \
  && printf 'fn main() {}\n' > cli/src/main.rs \
- && printf 'fn main() {}\n' > migration/src/main.rs \
+ && printf 'fn main() {}\n' > backend/migration/src/main.rs \
  && /usr/local/cargo/bin/cargo build --locked --release \
  && /usr/local/cargo/bin/cargo clean -p cicd-server -p cicd-domain -p cicd-app -p cicd-infra -p cicd-api -p cicd-cli -p cicd-migrate
-COPY CI-CD/backend/src ./src
-COPY CI-CD/backend/domain/src domain/src
-COPY CI-CD/backend/app/src app/src
-COPY CI-CD/backend/infra/src infra/src
-COPY CI-CD/backend/api/src api/src
-COPY CI-CD/backend/cli/src cli/src
-COPY CI-CD/backend/migration/src migration/src
-COPY CI-CD/backend/migration/catalog.rs migration/catalog.rs
-COPY CI-CD/backend/migrations ./migrations
+COPY CI-CD/backend/src ./backend/src
+COPY CI-CD/backend/domain/src backend/domain/src
+COPY CI-CD/backend/app/src backend/app/src
+COPY CI-CD/backend/infra/src backend/infra/src
+COPY CI-CD/backend/api/src backend/api/src
+COPY CI-CD/cli/src cli/src
+COPY CI-CD/backend/migration/src backend/migration/src
+COPY CI-CD/backend/migration/catalog.rs backend/migration/catalog.rs
+COPY CI-CD/backend/migrations ./backend/migrations
 # Compile-time delivery witnesses must come from the same pinned source set.
-COPY CI-CD/scripts/postgres-delivery.py /scripts/postgres-delivery.py
-COPY CI-CD/scripts/workspace_deploy_admission.py CI-CD/scripts/workspace_deploy_adapter.py CI-CD/scripts/workspace_deploy_bridge.py /scripts/
+COPY CI-CD/scripts/postgres-delivery.py /app/scripts/postgres-delivery.py
+COPY CI-CD/scripts/workspace_deploy_admission.py CI-CD/scripts/workspace_deploy_adapter.py CI-CD/scripts/workspace_deploy_bridge.py /app/scripts/
 COPY services-base/scripts /services-base/scripts
 COPY services-base/base-operator/src /services-base/base-operator/src
-RUN find src domain app infra api cli migration -name '*.rs' -exec touch {} + \
+RUN find backend/src backend/domain backend/app backend/infra backend/api cli backend/migration -name '*.rs' -exec touch {} + \
  && /usr/local/cargo/bin/cargo build --locked --release -p cicd-server -p cicd-cli -p cicd-migrate
 
 FROM debian:bookworm-slim
@@ -100,7 +101,7 @@ COPY --from=build /app/target/release/cicd-server /usr/local/bin/cicd-server
 COPY --from=build /app/target/release/forge-runner /usr/local/bin/forge-runner
 COPY --from=build /app/target/release/forge-quiesce /usr/local/bin/forge-quiesce
 COPY --from=build --chmod=0755 /app/target/release/cicd-migrate /usr/local/bin/cicd-migrate
-COPY --from=build /app/migrations /app/migrations
+COPY --from=build /app/backend/migrations /app/migrations
 RUN mkdir -p /var/lib/forge/git /var/lib/forge/artifacts /workspaces \
  && chown -R cicd:cicd /var/lib/forge /workspaces
 USER cicd

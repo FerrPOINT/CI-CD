@@ -20,7 +20,6 @@ docker compose build --no-cache backend
 - Проверить, что `Cargo.lock` не конфликтует с `Cargo.toml`:
 
 ```bash
-cd backend
 cargo update -p <crate>  # обновить конкретный crate
 cargo build              # проверить локально
 ```
@@ -351,7 +350,6 @@ HEALTHCHECK CMD curl -f http://127.0.0.1:22801/api/v1/health || exit 1
 ### 7.1 Cargo тесты падают
 
 ```bash
-cd backend
 cargo test
 ```
 

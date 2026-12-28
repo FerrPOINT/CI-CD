@@ -1,0 +1,28 @@
+[workspace]
+members = ["backend", "backend/domain", "cli", "backend/migration", "backend/app", "backend/infra", "backend/api"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+authors = ["FerrPOINT <ferrpoint@users.noreply.github.com>"]
+license-file = "LICENSE"
+repository = "https://github.com/FerrPOINT/CI-CD"
+
+[workspace.dependencies]
+time = { version = "=0.3.47", features = ["serde-well-known", "macros"] }
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "io-util", "fs", "time", "sync"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "uuid", "time", "json", "derive", "migrate"] }
+utoipa = { version = "6", features = ["axum_extras", "uuid", "time"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+jsonwebtoken = { version = "9", default-features = false }
+subtle = { version = "2", default-features = false }
+sha2 = "0.10"
+uuid = { version = "1", features = ["serde", "v4", "v7"] }
