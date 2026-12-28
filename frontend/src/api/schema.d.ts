@@ -3143,6 +3143,8 @@ export interface components {
             clone_url?: string | null;
             external_url?: string | null;
             /** Format: uuid */
+            forge_instance_id?: string | null;
+            /** Format: uuid */
             group_id?: string | null;
             /** Format: uuid */
             id: string;

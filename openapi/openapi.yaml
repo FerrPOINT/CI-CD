@@ -8735,6 +8735,11 @@ components:
           type:
           - string
           - 'null'
+        forge_instance_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
         group_id:
           type:
           - string

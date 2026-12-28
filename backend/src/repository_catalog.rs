@@ -52,6 +52,7 @@ pub struct CatalogRepository {
     pub visibility: String,
     pub storage_name: Option<String>,
     pub namespace: Option<pdlc_shared::resource_context::NamespaceRef>,
+    pub forge_instance_id: Option<Uuid>,
     pub state: Option<String>,
     pub clone_url: Option<String>,
     pub availability: Option<String>,
@@ -193,19 +194,21 @@ async fn read_page(
         .bind(view_groups).bind(view_repositories)
         .bind(page.limit.unwrap_or(50).clamp(1,100)).bind(page.offset.unwrap_or(0).max(0))
         .fetch_all(&mut *tx).await.map_err(catalog_database_error)?;
+    let mut items: Vec<CatalogRepository> = rows
+        .into_iter()
+        .map(serde_json::from_value)
+        .collect::<Result<_, _>>()
+        .map_err(|_| ApiError::service_unavailable("invalid_repository_catalog"))?;
+    let mut group_ids: Vec<_> = items.iter().filter_map(|repo| repo.group_id).collect();
+    group_ids.extend(exact_group);
+    group_ids.sort_unstable();
+    group_ids.dedup();
+    let bindings = crate::namespace::bindings_on(&mut *tx, &group_ids).await?;
     tx.commit().await.map_err(catalog_database_error)?;
-    if let Some(group) = exact_group {
-        crate::namespace::binding(pool, group).await?;
-    }
-    let mut items = Vec::new();
-    for value in rows {
-        let mut repo: CatalogRepository = serde_json::from_value(value)
-            .map_err(|_| ApiError::service_unavailable("invalid_repository_catalog"))?;
-        if let Some(group) = repo.group_id {
-            crate::namespace::binding(pool, group).await?;
-        }
-        check_availability(&state.git.root, &mut repo).await;
-        items.push(repo);
+    for repo in &mut items {
+        let binding = repo.group_id.as_ref().and_then(|group| bindings.get(group));
+        confirm_repository_identity(repo, binding)?;
+        check_availability(&state.git.root, repo).await;
     }
     let response = Json(CatalogPage { items, total }).into_response();
     match admission {
@@ -1067,8 +1070,13 @@ pub(crate) async fn get_many_core(
         .collect();
     group_ids.sort_unstable();
     group_ids.dedup();
-    crate::namespace::bindings_on(pool, &group_ids).await?;
+    let bindings = crate::namespace::bindings_on(pool, &group_ids).await?;
     for repository in &mut repositories {
+        let binding = repository
+            .group_id
+            .as_ref()
+            .and_then(|group| bindings.get(group));
+        confirm_repository_identity(repository, binding)?;
         check_availability(git_root, repository).await;
         repository.clone_url = if repository.kind == "external" {
             repository.external_url.clone()
@@ -1086,6 +1094,19 @@ pub(crate) async fn get_many_core(
         .into_iter()
         .map(|repo| (repo.id, repo))
         .collect())
+}
+
+fn confirm_repository_identity(
+    repository: &mut CatalogRepository,
+    binding: Option<&pdlc_shared::resource_context::NamespaceRef>,
+) -> Result<(), crate::namespace::ProjectionError> {
+    if repository.namespace.as_ref() != binding {
+        return Err(crate::namespace::ProjectionError::Invalid);
+    }
+    repository.forge_instance_id = binding
+        .map(|_| crate::space_owner::configured("CICD_NAMESPACE__INSTANCE_ID"))
+        .transpose()?;
+    Ok(())
 }
 
 async fn check_availability(git_root: &std::path::Path, repository: &mut CatalogRepository) {

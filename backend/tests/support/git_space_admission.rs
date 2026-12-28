@@ -133,6 +133,7 @@ async fn detail(
         Some(serde_json::from_str(&text).unwrap())
     } else {
         assert!(!text.contains("clone_url"));
+        assert!(!text.contains("forge_instance_id"));
         None
     }
 }
@@ -940,6 +941,7 @@ pub(super) async fn verify(
     );
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].id, repository);
+    assert_eq!(page.items[0].forge_instance_id, Some(instance));
     let later = catalog(&http, origin, "?limit=1&offset=1").await;
     assert_eq!(later.total, 1);
     assert!(later.items.is_empty());
@@ -981,6 +983,7 @@ pub(super) async fn verify(
         .await
         .unwrap();
     assert_eq!(visible.id, repository);
+    assert_eq!(visible.forge_instance_id, Some(instance));
     assert_eq!(
         visible.namespace.as_ref().unwrap().namespace_id,
         space.space_id
