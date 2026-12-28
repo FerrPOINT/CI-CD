@@ -332,6 +332,30 @@ async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_ne
             sqlx::query("INSERT INTO deployments(id,environment_id,pipeline_id,git_ref,status,execution_attempt_id,runtime_phase,runtime_input,runtime_receipt) VALUES($1,$2,$3,$4,'success',$5,'finished',$6,$7)")
                 .bind(deployment).bind(environment).bind(pipeline).bind(&commit).bind(attempt).bind(offer).bind(&observed).execute(&f.pool).await.unwrap();
         }
+        let held = !machine && !neighbor && !separate_target;
+        if held {
+            sqlx::query("UPDATE pipelines SET status='failed' WHERE id=$1")
+                .bind(pipeline)
+                .execute(&f.pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE stages SET status='failed' WHERE id=$1")
+                .bind(stage)
+                .execute(&f.pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE jobs SET status='failed' WHERE id=$1")
+                .bind(job)
+                .execute(&f.pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE execution_attempts SET status='failed' WHERE id=$1")
+                .bind(attempt)
+                .execute(&f.pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE deployments SET status='running',runtime_phase='held',runtime_receipt=NULL WHERE id=$1").bind(deployment).execute(&f.pool).await.unwrap();
+        }
         let version = store::workspace(&f.pool, workspace).await.unwrap().version;
         let request = json!({"action":"check","recipe":"release","source_commit":commit,"source_pipeline_id":publication});
         // Projection reads retained execution evidence, never decrypts a historical
@@ -364,7 +388,43 @@ async fn delivery_operation_retains_exact_typed_observation_and_never_borrows_ne
         let (status, public) = http(&app, "GET", &path, Some(READER), json!(null)).await;
         assert_eq!(status, StatusCode::OK, "{public}");
         assert_eq!(public["request"], request);
-        if neighbor {
+        if held {
+            assert_eq!(result.state, "unknown");
+            assert_eq!(
+                public["result"]["reason"],
+                "workspace_deployment_effect_held"
+            );
+            assert_eq!(public["result"]["requiresReconciliation"], true);
+            let mut tx = f.pool.begin().await.unwrap();
+            assert!(store::workspace_busy(&mut tx, workspace).await.unwrap());
+            tx.commit().await.unwrap();
+            let after_hold = store::workspace(&f.pool, workspace).await.unwrap().version;
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            assert_eq!(
+                store::workspace(&f.pool, workspace).await.unwrap().version,
+                after_hold
+            );
+            let mut no_effect = observed.clone();
+            no_effect["phase"] = json!("no-effect");
+            no_effect["releaseRevision"] = Value::Null;
+            no_effect["receipt"] = Value::Null;
+            sqlx::query("UPDATE deployments SET status='failed',runtime_phase='finished',runtime_receipt=$2 WHERE id=$1")
+                .bind(deployment).bind(&no_effect).execute(&f.pool).await.unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    let result = store::operation(&f.pool, workspace, operation)
+                        .await
+                        .unwrap();
+                    if result.state == "failed" {
+                        assert_eq!(result.result.unwrap()["deploymentObservation"], no_effect);
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                }
+            })
+            .await
+            .unwrap();
+        } else if neighbor {
             assert_eq!(result.state, "unknown");
             assert_eq!(public["result"]["requiresReconciliation"], true);
             assert!(public["result"]["deploymentObservation"].is_null());

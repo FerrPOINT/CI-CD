@@ -59,7 +59,7 @@ pub(super) async fn tick(state: &AppState) -> Result<(), ApiError> {
     let _continuation = crate::quiescence::enter(false)
         .map_err(|_| ApiError::service_unavailable("workspace_execution_admission_closed"))?;
     let pool = super::pool(state)?;
-    let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM development_workspace_operations WHERE state IN ('queued','running') ORDER BY created_at,id LIMIT 32")
+    let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM development_workspace_operations o WHERE state IN ('queued','running') OR (state='unknown' AND pipeline_id IS NOT NULL AND result->>'reason'='workspace_deployment_effect_held' AND NOT EXISTS(SELECT 1 FROM deployments d WHERE d.pipeline_id=o.pipeline_id AND d.runtime_phase='held')) ORDER BY created_at,id LIMIT 32")
         .fetch_all(pool).await.map_err(ApiError::internal)?;
     for id in ids {
         // Transaction-scoped lock cannot leak through a pooled connection.
@@ -73,7 +73,7 @@ pub(super) async fn tick(state: &AppState) -> Result<(), ApiError> {
         if !acquired {
             continue;
         }
-        let Some(work):Option<Work>=sqlx::query_as("SELECT * FROM development_workspace_operations WHERE id=$1 AND state IN ('queued','running')")
+        let Some(work):Option<Work>=sqlx::query_as("SELECT * FROM development_workspace_operations o WHERE id=$1 AND (state IN ('queued','running') OR (state='unknown' AND pipeline_id IS NOT NULL AND result->>'reason'='workspace_deployment_effect_held' AND NOT EXISTS(SELECT 1 FROM deployments d WHERE d.pipeline_id=o.pipeline_id AND d.runtime_phase='held')))")
             .bind(id).fetch_optional(pool).await.map_err(ApiError::internal)? else { continue; };
         if work.state == "running" && work.pipeline_id.is_none() {
             finish(
@@ -554,6 +554,19 @@ async fn poll_pipeline(pool: &PgPool, work: &Work) -> Result<(), ApiError> {
         .await
         .map_err(super::error)?
     {
+        let held: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM deployments d JOIN development_workspaces w ON w.environment_id=d.environment_id WHERE w.id=$1 AND d.pipeline_id=$2 AND d.runtime_phase='held')")
+            .bind(work.workspace_id).bind(pipeline).fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
+        if held {
+            finish_tx(
+                &mut tx,
+                work,
+                &json!({"state":"unknown","pipelineId":pipeline,
+                "pipelineStatus":status,"reason":"workspace_deployment_effect_held",
+                "requiresReconciliation":true}),
+            )
+            .await?;
+            tx.commit().await.map_err(ApiError::internal)?;
+        }
         return Ok(());
     }
     if work.request["action"] == "prepare" {
@@ -610,7 +623,7 @@ async fn finish_tx(
         .as_str()
         .filter(|value| matches!(*value, "succeeded" | "failed" | "unknown"))
         .unwrap_or("unknown");
-    let changed=sqlx::query("UPDATE development_workspace_operations SET state=$2,result=$3,finished_at=CASE WHEN $2 IN ('succeeded','failed') THEN clock_timestamp() ELSE NULL END WHERE id=$1 AND state IN ('queued','running','unknown')")
+    let changed=sqlx::query("UPDATE development_workspace_operations SET state=$2,result=$3,finished_at=CASE WHEN $2 IN ('succeeded','failed') THEN clock_timestamp() ELSE NULL END WHERE id=$1 AND state IN ('queued','running','unknown') AND (state IS DISTINCT FROM $2 OR result IS DISTINCT FROM $3)")
         .bind(work.id).bind(state).bind(result).execute(&mut **tx).await.map_err(ApiError::internal)?;
     if changed.rows_affected() == 1 {
         sqlx::query("SELECT pg_notify($1, $2)")

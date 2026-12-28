@@ -3625,9 +3625,8 @@ async fn execute_kubernetes(
     cicd::execution::publication::finalize(&execution, workspace.checkout(), terminal.exit_code)
         .await
         .map_err(|_| UnconfirmedExecution)?;
-    cicd::execution::helm::finalize(&execution, workspace.checkout(), terminal.exit_code)
-        .await
-        .map_err(|_| UnconfirmedExecution)?;
+    let helm =
+        cicd::execution::helm::finalize(&execution, workspace.checkout(), terminal.exit_code).await;
     if let Some(context) = &log {
         if !execution.cancelled() {
             forward_kubernetes_logs(&execution, context)
@@ -3636,6 +3635,11 @@ async fn execute_kubernetes(
                     anyhow::Error::new(UnconfirmedExecution)
                         .context(format!("terminal Pod log forwarding incomplete: {error:#}"))
                 })?;
+        }
+    }
+    helm.map_err(|_| UnconfirmedExecution)?;
+    if let Some(context) = &log {
+        if !execution.cancelled() {
             upload_terminal_artifacts(
                 context,
                 offer,

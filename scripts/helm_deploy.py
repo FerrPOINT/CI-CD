@@ -15,6 +15,7 @@ import urllib.parse
 import urllib.request
 
 MAX_RESPONSE = 4 * 1024**2
+TOKEN_FILE = Path("/var/run/secrets/kubernetes.io/serviceaccount/token")
 
 
 class Target:
@@ -37,7 +38,7 @@ class Target:
                 or context["context"]["cluster"] != cluster["name"]
                 or context["context"]["user"] != user["name"]
                 or context["context"].get("namespace") != value["namespace"]
-                or set(user["user"]) != {"token"}):
+                or user["user"] != {"tokenFile": str(TOKEN_FILE)}):
             raise ValueError("Unexpected kubeconfig context or authentication provider")
         data = cluster["cluster"]
         if set(data) != {"server", "certificate-authority-data"}:
@@ -50,7 +51,6 @@ class Target:
                 or server.password or server.query or server.fragment or server.path not in ("", "/")):
             raise ValueError("Invalid target API endpoint")
         self.server = data["server"].rstrip("/")
-        self.token = user["user"]["token"]
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
             urllib.request.HTTPSHandler(context=ssl.create_default_context(cadata=ca.decode())))
         self.config = config
@@ -61,8 +61,11 @@ class Target:
             raise ValueError("Target namespace UID differs")
 
     def api(self, path):
+        token = TOKEN_FILE.read_text().strip()
+        if not token:
+            raise ValueError("Projected Kubernetes credential is empty")
         request = urllib.request.Request(self.server + path,
-            headers={"Authorization": "Bearer " + self.token, "Accept": "application/json"})
+            headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
         with self.opener.open(request, timeout=15) as response:
             raw = response.read(MAX_RESPONSE + 1)
         if len(raw) > MAX_RESPONSE:
@@ -408,6 +411,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except urllib.error.HTTPError as error:
+        print("Helm deployment failed: HTTP " + str(error.code), file=sys.stderr)
+        raise SystemExit(1)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
         # Only fixed operator diagnostics reach the job log.
         print("Helm deployment failed: " + type(error).__name__, file=sys.stderr)
