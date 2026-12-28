@@ -20,7 +20,7 @@ serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "io-util", "fs", "time", "sync"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "uuid", "time", "json", "derive", "migrate"] }
-utoipa = { version = "5", features = ["axum_extras", "uuid", "time"] }
+utoipa = { version = "6", features = ["axum_extras", "uuid", "time"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 jsonwebtoken = { version = "9", default-features = false }
 subtle = { version = "2", default-features = false }
