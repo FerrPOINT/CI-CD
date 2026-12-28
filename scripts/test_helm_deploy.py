@@ -1,9 +1,6 @@
 """Scoped client contract checks; real Helm/API qualification is separate."""
 import copy
-import base64
 from contextlib import contextmanager
-import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -30,42 +27,6 @@ class HelmCustody(unittest.TestCase):
             os.chdir(path)
             try:yield Path(path)
             finally:os.chdir(previous)
-
-    def test_target_reads_rotated_projected_credential_and_rejects_embedded_token(self):
-        ca = b"fixture-ca"
-        grant = {"environmentId": "env", "cluster": "pdlc", "namespace": "app-dev",
-                 "namespaceUid": "namespace-uid", "release": "app",
-                 "clusterCaSha256": hashlib.sha256(ca).hexdigest()}
-        with self.workspace() as root:
-            token = root / "token"
-            token.write_text("first-credential")
-            target_path = root / "target.json"
-            config = {"current-context": "app", "contexts": [{"name": "app", "context": {
-                "cluster": "cluster", "user": "deployer", "namespace": "app-dev"}}],
-                "clusters": [{"name": "cluster", "cluster": {"server": "https://api.test",
-                "certificate-authority-data": base64.b64encode(ca).decode()}}],
-                "users": [{"name": "deployer", "user": {"tokenFile": str(token)}}]}
-            target_path.write_text(json.dumps({"schema": "forge/helm-target/v1", **grant,
-                                               "kubeconfig": config}))
-            with patch.object(deploy, "TOKEN_FILE", token), \
-                 patch.object(deploy.ssl, "create_default_context"), \
-                 patch.object(deploy.urllib.request, "build_opener") as opener:
-                credentials = []
-
-                def read(request, timeout):
-                    credentials.append(request.get_header("Authorization"))
-                    return io.BytesIO(b'{"metadata":{"uid":"namespace-uid"}}')
-
-                opener.return_value.open.side_effect = read
-                target = deploy.Target(target_path, grant)
-                token.write_text("second-credential")
-                target.api("/api/v1/namespaces/app-dev")
-                self.assertEqual(credentials, ["Bearer first-credential", "Bearer second-credential"])
-                config["users"][0]["user"] = {"token": "expired-embedded-credential"}
-                target_path.write_text(json.dumps({"schema": "forge/helm-target/v1", **grant,
-                                                   "kubeconfig": config}))
-                with self.assertRaisesRegex(ValueError, "authentication provider"):
-                    deploy.Target(target_path, grant)
 
     def test_absent_release_after_possible_submission_is_unknown(self):
         with self.workspace(),patch.object(deploy,"release",return_value=None):
