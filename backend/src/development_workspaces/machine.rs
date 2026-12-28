@@ -616,15 +616,15 @@ pub(super) async fn seal(
     let space = super::workspace_space(pool, workspace.repository_id).await?;
     let access = AssignmentAccess::for_action(action);
     let mut connection = pool.acquire().await.map_err(ApiError::internal)?;
-    let assignment = if let AssignmentAccess::OwnedSession(session) = access {
-        owned_session_assignment(
+    let (assignment, preparation, repository_ids) = if let AssignmentAccess::OwnedSession(session) = access {
+        (owned_session_assignment(
             &mut connection,
             workspace,
             identity.claims.sub,
             subject,
             Some(session),
         )
-        .await?
+        .await?, None, Default::default())
     } else {
         let saved = if matches!(action, WorkspaceAction::BeginSession { .. }) {
             None
@@ -655,34 +655,21 @@ pub(super) async fn seal(
         };
         let (assignment, preparation, _, repository_ids) =
             tracker::read_assignment(&space, workspace, task, subject, access).await?;
-        require_current_sources(action, workspace, &repository_ids)?;
         if let Some(saved) = saved {
             assignment.require_same(&saved)?;
         }
-        if let Some(preparation) = preparation {
-            require_preparation_source(
-                &mut connection,
-                workspace.id,
-                &assignment,
-                &preparation,
-                operation,
-                action,
-            )
-            .await?;
-            require_preparation_checkout(
-                &state.git.root,
-                &mut connection,
-                workspace,
-                &assignment,
-                &preparation,
-                operation,
-                action,
-            )
-            .await?;
-        }
-        assignment
+        (assignment, preparation, repository_ids)
     };
     assignment.require_action(action, &workspace.profile)?;
+    require_current_sources(action, workspace, &repository_ids)?;
+    if let Some(preparation) = preparation {
+        require_preparation_source(
+            &mut connection, workspace.id, &assignment, &preparation, operation, action,
+        ).await?;
+        require_preparation_checkout(
+            &state.git.root, &mut connection, workspace, &assignment, &preparation, operation, action,
+        ).await?;
+    }
     let credential = Credential {
         workspace: workspace.id,
         operation,
