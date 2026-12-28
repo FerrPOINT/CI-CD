@@ -140,10 +140,11 @@ impl HelmGrant {
                 && dns(&self.cluster)
                 && dns(&self.namespace)
                 && dns(&self.release)
-                && dns(&self.service_account)
+                && self.service_account == format!("forge-helm-{}", self.environment_id)
                 && self.service_account != config.job_service_account
                 && dns(&self.target_secret)
                 && digest_image(&self.client_image)
+                && self.cluster_ca_sha256 == config.cluster_ca_sha256
                 && self.cluster_ca_sha256.len() == 64
                 && self
                     .cluster_ca_sha256
@@ -230,6 +231,7 @@ impl Config {
                 !self.helm_targets[..index]
                     .iter()
                     .any(|prior| prior.environment_id == grant.environment_id
+                        || prior.service_account == grant.service_account
                         || (prior.cluster == grant.cluster
                             && prior.namespace == grant.namespace
                             && prior.release == grant.release)),
@@ -1159,6 +1161,16 @@ impl Execution {
             json!({"name":"helm-target","secret":{"secretName":grant.target_secret,"defaultMode":288}}));
         self.manifest["spec"]["containers"][0]["volumeMounts"].as_array_mut().context("mounts missing")?
             .push(json!({"name":"helm-target","mountPath":"/run/forge-deploy-target","readOnly":true}));
+        self.manifest["spec"]["volumes"]
+            .as_array_mut()
+            .context("volumes missing")?
+            .push(
+                json!({"name":"helm-identity","projected":{"defaultMode":288,"sources":[
+                    {"serviceAccountToken":{"path":"token","expirationSeconds":3600}}
+                ]}}),
+            );
+        self.manifest["spec"]["containers"][0]["volumeMounts"].as_array_mut().context("mounts missing")?
+            .push(json!({"name":"helm-identity","mountPath":"/var/run/secrets/kubernetes.io/serviceaccount","readOnly":true}));
         write_once(
             &self.directory.join("helm-deployment.json"),
             &serde_json::to_vec(offer)?,
@@ -2852,15 +2864,16 @@ mod lifecycle_tests {
         use cicd_domain::published_image::PublishedImage;
 
         let mut config = super::tests::config();
+        let environment_id = Uuid::new_v4();
         let grant = HelmGrant {
-            environment_id: Uuid::new_v4(),
+            environment_id,
             cluster: "fixture".into(),
             namespace: "application".into(),
             namespace_uid: Uuid::new_v4(),
             cluster_ca_sha256: config.cluster_ca_sha256.clone(),
             release: "application".into(),
             client_image: config.allowed_images[0].clone(),
-            service_account: "helm-deployer".into(),
+            service_account: format!("forge-helm-{environment_id}"),
             target_secret: "helm-target".into(),
         };
         config.helm_targets.push(grant.clone());
@@ -2902,6 +2915,24 @@ mod lifecycle_tests {
             rollback: None,
         };
         execution.helm_template(&offer).unwrap();
+        assert_eq!(
+            execution.manifest["spec"]["serviceAccountName"],
+            grant.service_account
+        );
+        assert_eq!(
+            execution.manifest["spec"]["automountServiceAccountToken"],
+            false
+        );
+        assert!(
+            execution.manifest["spec"]["volumes"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({
+                    "name":"helm-identity","projected":{"defaultMode":288,"sources":[
+                        {"serviceAccountToken":{"path":"token","expirationSeconds":3600}}
+                    ]}
+                }))
+        );
         assert!(super::super::helm::unsubmitted_observation(&execution).is_err());
         assert!(execution.close_not_submitted().await.unwrap());
         let observation = super::super::helm::unsubmitted_observation(&execution)
