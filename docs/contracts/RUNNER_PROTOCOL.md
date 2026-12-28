@@ -303,12 +303,9 @@ Unknown external effects retain the environment lock.
 
 The normal image and embedded/Compose defaults remain unchanged.
 backend/Dockerfile.kubernetes-runner adds SSH and pinned Helm only to explicitly
-selected Kubernetes runners. Clients run isolated Python with fixed commands
-and a closed environment. Each Helm environment uses a dedicated
-`forge-helm-<environment UUID>` account in the runner namespace with release
-permissions bound into the target namespace. The job receives only an explicit,
-short-lived Kubernetes service-account token projection. Control readback uses
-the runner's own projected identity with read-only permissions in the target
-namespace. Immutable target files bind the exact namespace UID, cluster CA and
-release with a `tokenFile` reference to the projected credential. The operator
-creates these target files, scoped permissions and native admission profiles.
+selected Kubernetes runners. Clients run isolated Python with fixed commands,
+a closed environment and dedicated tokenless accounts. The operator creates
+target-scoped Secrets and native admission profiles. Helm uses a persistent
+Kubernetes ServiceAccount token issued for the existing target namespace.
+The operator verifies the account and namespace identity before storing the
+credential in the immutable target Secret used for deployment and readback.
