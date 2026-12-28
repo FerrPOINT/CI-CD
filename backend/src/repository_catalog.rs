@@ -38,8 +38,6 @@ pub struct CreateRepository {
     pub external_url: Option<String>,
     #[serde(default)]
     pub provider_refs: serde_json::Value,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub initialize_default_branch: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_source: Option<HostedImportSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -954,7 +952,7 @@ pub(crate) async fn create(
 
 pub(crate) enum CreationAuthority<'a> {
     Request(&'a crate::request_identity::VerifiedRequestIdentity),
-    Planned(crate::git_host::GitDeadline),
+    Planned(&'a pdlc_shared::space_lifecycle::SpaceOwnerAuthority),
 }
 
 pub(crate) async fn create_catalog_repository(
@@ -964,15 +962,19 @@ pub(crate) async fn create_catalog_repository(
     authority: CreationAuthority<'_>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (identity, planned_clock) = match authority {
-        CreationAuthority::Request(identity) if !input.initialize_default_branch => {
-            (Some(identity), None)
-        }
-        CreationAuthority::Planned(clock)
-            if input.initialize_default_branch
+        CreationAuthority::Request(identity) => (Some(identity), None),
+        CreationAuthority::Planned(owner)
+            if owner.is_current()
+                && input.kind == "hosted"
                 && input.import_source.is_none()
                 && input.initial_document.is_none() =>
         {
-            (None, Some(clock))
+            (
+                None,
+                Some(crate::git_host::GitDeadline::native(
+                    owner.monotonic_deadline(),
+                )?),
+            )
         }
         _ => return Err(ApiError::forbidden()),
     };
@@ -985,11 +987,6 @@ pub(crate) async fn create_catalog_repository(
     }
     if (input.kind == "external") != input.external_url.is_some() {
         return Err(ApiError::bad_request("repository_source_required"));
-    }
-    if input.kind == "external" && input.initialize_default_branch {
-        return Err(ApiError::bad_request(
-            "external_repository_cannot_initialize_branch",
-        ));
     }
     if let Some(raw) = &input.external_url {
         cicd_domain::repository_url::validate_repository_url(raw).map_err(ApiError::bad_request)?;
@@ -1037,8 +1034,12 @@ pub(crate) async fn create_catalog_repository(
         }
     }
     let pool = state.pool.as_ref().ok_or_else(ApiError::unavailable)?;
-    let payload = serde_json::to_value(&input)
+    let mut payload = serde_json::to_value(&input)
         .map_err(|_| ApiError::bad_request("invalid_repository_command"))?;
+    if planned_clock.is_some() {
+        // Persist the exact internal initialization intent with the catalog operation.
+        payload["initialize_default_branch"] = serde_json::Value::Bool(true);
+    }
     let mut lease = state
         .namespace_admission_pool
         .as_ref()

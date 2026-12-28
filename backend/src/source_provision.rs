@@ -60,7 +60,6 @@ pub(crate) async fn create(
     .await
     .map_err(ApiError::internal)?
     .ok_or_else(ApiError::forbidden)?;
-    let clock = crate::git_host::GitDeadline::native(authority.monotonic_deadline())?;
     let created = repository_catalog::create_catalog_repository(
         state.clone(),
         group,
@@ -71,11 +70,10 @@ pub(crate) async fn create(
             visibility: "private".into(),
             external_url: None,
             provider_refs: json!({}),
-            initialize_default_branch: true,
             import_source: None,
             initial_document: None,
         },
-        repository_catalog::CreationAuthority::Planned(clock),
+        repository_catalog::CreationAuthority::Planned(&authority),
     )
     .await;
     let Json(repository) = match created {
