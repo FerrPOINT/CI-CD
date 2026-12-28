@@ -1,3 +1,4 @@
+import { ActorPresentation } from "@/shared/ui/actor-presentation";
 import { useApplicationAccess } from "@pdlc/ui/auth";
 import {
   AdaptivePageNavigation,
@@ -495,7 +496,7 @@ export function CatalogRepositoryPage() {
                               </code>
                             </ResourceListDescription>
                             <ResourceListDescription>
-                              {pr.created_by} ·{" "}
+                              <ActorPresentation name={pr.created_by} subject={pr.creator_avatar_subject} /> ·{" "}
                               {new Date(pr.created_at).toLocaleDateString(
                                 "ru-RU",
                               )}
