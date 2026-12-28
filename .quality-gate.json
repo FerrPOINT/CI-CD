@@ -15,6 +15,7 @@
       ".base-ui-revision"
     ],
     "backend": [
+      "backend/Cargo.toml",
       "backend/src/**",
       "backend/domain/**",
       "backend/app/**",
@@ -537,6 +538,7 @@
       ],
       "cwd": ".",
       "inputs": [
+        "backend/Cargo.toml",
         "backend/src/**",
         "backend/domain/**",
         "backend/app/**",
@@ -635,7 +637,10 @@
       ],
       "cwd": ".",
       "inputs": [
-        "cli/**",
+        "cli/Cargo.toml",
+        "cli/src/**",
+        "backend/Cargo.toml",
+        "backend/*/Cargo.toml",
         "Cargo.*",
         ".base-revision",
         "rust-toolchain*",
@@ -719,6 +724,7 @@
       ],
       "cwd": ".",
       "inputs": [
+        "backend/Cargo.toml",
         "backend/src/**",
         "backend/domain/**",
         "backend/app/**",
@@ -817,6 +823,7 @@
       ],
       "cwd": ".",
       "inputs": [
+        "backend/Cargo.toml",
         "backend/src/**",
         "backend/domain/**",
         "backend/app/**",
@@ -1249,6 +1256,7 @@
   "impacts": [
     {
       "paths": [
+        "backend/Cargo.toml",
         "Cargo.*",
         "rust-toolchain*",
         ".base-revision"

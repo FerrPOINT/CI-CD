@@ -99,13 +99,39 @@ git push
 
 Configuration: [docs/ENV.md](docs/ENV.md). CLI: [docs/CLI.md](docs/CLI.md).
 
+<a name="entrypoints"></a>
+
+## Точки входа
+
+| Назначение | Точка входа |
+| --- | --- |
+| Git, pipelines и runner | Forge Web и REST API |
+| CLI | `cargo build --locked -p cicd-cli` · [команды](docs/CLI.md) |
+| Схема | [OpenAPI](openapi/openapi.yaml) |
+
 <a name="visual-proof"></a>
 
 ## Визуальные доказательства
 
-### Общий Header (2026-10-01)
+Актуальные снимки production от 29 декабря 2026 года, 1920×1080, тёмная тема. [Маршруты, образы и SHA256](docs/screenshots/pdlc93-gallery.md).
 
-![Полноширинный Header CI/CD](docs/screenshots/2026-10-01-platform-header/desktop-light-1920.png)
+### Дашборд CI/CD (`wide`)
+
+![Дашборд CI/CD](docs/screenshots/1920x1080/pdlc93-wide.jpg)
+
+### Настройки CI-конфигурации (`reading/form`)
+
+![Настройки CI-конфигурации](docs/screenshots/1920x1080/pdlc93-reading.jpg)
+
+### Пайплайн и журнал исполнения (`detail`)
+
+![Пайплайн и журнал исполнения](docs/screenshots/1920x1080/pdlc93-detail.jpg)
+
+### Ранее собранные материалы
+
+#### Общий Header (2026-10-01)
+
+[Полноширинный Header CI/CD](docs/screenshots/2026-10-01-platform-header/desktop-light-1920.png)
 
 Свежая no-mock проверка общего Header: три темы, 320–2560 px, keyboard/touch,
 runtime-каталог и центральный выход. [Mobile, wide, меню и fingerprints](docs/screenshots/2026-10-01-platform-header/README.md).
@@ -116,54 +142,56 @@ runtime-каталог и центральный выход. [Mobile, wide, ме
 данными и default theme. Responsive QA, включая `375px`, ведётся отдельно в
 тестах и screenshot manifest.
 
-### Дашборд (`wide`)
+#### Дашборд
 
-![Дашборд](docs/screenshots/02-dashboard.png)
+[Дашборд](docs/screenshots/02-dashboard.png)
 
-### Настройки (`reading/form`)
+#### Настройки
 
-![Настройки](docs/screenshots/07-settings.png)
+[Настройки](docs/screenshots/07-settings.png)
 
-### Детали пайплайна (`detail-with-aside`)
+#### Детали пайплайна
 
-![Детали пайплайна](docs/screenshots/06-pipeline-detail.png)
+[Детали пайплайна](docs/screenshots/06-pipeline-detail.png)
 
 Полный список маршрутов и responsive capture metadata: [визуальный manifest](docs/assets/screens/manifest.md).
 
-### Diff конкретного pull-запроса
+#### Diff конкретного pull-запроса
 
-![Diff конкретного pull-запроса](docs/screenshots/22-pr-diff.png)
+[Diff конкретного pull-запроса](docs/screenshots/22-pr-diff.png)
 
-### Секреты проекта
+#### Секреты проекта
 
-![Секреты проекта](docs/screenshots/14-secrets.png)
+[Секреты проекта](docs/screenshots/14-secrets.png)
 
-### Раннеры
+#### Раннеры
 
-![Раннеры](docs/screenshots/13-runners.png)
+[Раннеры](docs/screenshots/13-runners.png)
 
-### Окружения
+#### Окружения
 
-![Окружения](docs/screenshots/15-environments.png)
+[Окружения](docs/screenshots/15-environments.png)
 
-### Артефакты
+#### Артефакты
 
-![Артефакты](docs/screenshots/21-artifacts.png)
+[Артефакты](docs/screenshots/21-artifacts.png)
 
-### Логи джоба
+#### Логи джоба
 
-![Логи джоба](docs/screenshots/33-job-logs.png)
+[Логи джоба](docs/screenshots/33-job-logs.png)
 
-### Аудит
+#### Аудит
 
-![Аудит](docs/screenshots/19-audit-log.png)
+[Аудит](docs/screenshots/19-audit-log.png)
 
-### Подтверждение удаления проекта
+#### Подтверждение удаления проекта
 
-![Подтверждение удаления проекта](docs/screenshots/24-project-delete-confirm.png)
+[Подтверждение удаления проекта](docs/screenshots/24-project-delete-confirm.png)
 
 Расширенный визуальный реестр (desktop routes, action states, responsive modes и
 условия съёмки): [docs/assets/screens/manifest.md](docs/assets/screens/manifest.md).
+
+<a name="architecture"></a>
 
 ## Архитектура
 
@@ -181,6 +209,20 @@ flowchart TD
     Pipe --> DB
     Runner --> DB
     API --> Notify[Schedules, webhooks, in-app/SSE]
+```
+
+### Карта проекта
+
+```text
+CI-CD/
+├── Cargo.toml / Cargo.lock # Rust workspace backend и CLI
+├── backend/           # API, domain, Git hosting, runner, store
+├── cli/               # cicd-cli и tests
+├── frontend/          # React dashboard с generated API hooks
+├── docs/              # architecture, contracts, operations, quality, screenshots
+├── scripts/           # documentation и verification helpers
+├── docker-compose.yml # postgres + backend + frontend
+└── justfile           # локальные workflow-команды
 ```
 
 <a name="safety"></a>
@@ -221,20 +263,6 @@ flowchart TD
 | Secret scan | `python3 scripts/scan_secrets.py` |
 | SBOM drift | `python3 scripts/generate_sbom.py --check` |
 | Container image scan | `bash scripts/scan_container_images.sh forge-cicd-backend:ci forge-cicd-frontend:ci` |
-
-## Карта проекта
-
-```text
-CI-CD/
-├── Cargo.toml / Cargo.lock # Rust workspace backend и CLI
-├── backend/           # API, domain, Git hosting, runner, store
-├── cli/               # cicd-cli и tests
-├── frontend/          # React dashboard с generated API hooks
-├── docs/              # architecture, contracts, operations, quality, screenshots
-├── scripts/           # documentation и verification helpers
-├── docker-compose.yml # postgres + backend + frontend
-└── justfile           # локальные workflow-команды
-```
 
 ## Документы
 
