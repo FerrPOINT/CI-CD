@@ -7812,6 +7812,26 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkspaceSummary'
+  /api/v2/project-repositories/planned-source:
+    post:
+      tags:
+      - namespaces
+      operationId: forge_create_approved_planned_repository
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlannedSourceQuery'
+        required: true
+      responses:
+        '200':
+          description: Exact approved hosted repository
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProvisionedSource'
+        '403':
+          description: Registered provisioning service and owner approval required
   /api/v2/spaces/{registry}/{space}/git-group:
     put:
       tags:
@@ -9687,6 +9707,11 @@ components:
           - string
           - 'null'
           format: uuid
+        standEnvironmentId:
+          type:
+          - string
+          - 'null'
+          format: uuid
         target:
           $ref: '#/components/schemas/KubernetesTarget'
         workspaceBootstrap:
@@ -9905,6 +9930,7 @@ components:
       - actor_id
       - busy
       - actions
+      - ci_images
       properties:
         actions:
           type: array
@@ -9915,6 +9941,10 @@ components:
           format: uuid
         busy:
           type: boolean
+        ci_images:
+          type: array
+          items:
+            type: string
         current_session_checks:
           oneOf:
           - $ref: '#/components/schemas/CurrentSessionChecks'
@@ -10279,6 +10309,10 @@ components:
         required_approvals:
           type: integer
           format: int32
+        stand_binding:
+          oneOf:
+          - $ref: '#/components/schemas/StandBinding'
+          - type: 'null'
         status:
           type: string
         url:
@@ -10557,6 +10591,19 @@ components:
         repository_id:
           type: string
           format: uuid
+      additionalProperties: false
+    HealthService:
+      type: object
+      required:
+      - name
+      - port
+      properties:
+        name:
+          type: string
+        port:
+          type: integer
+          format: int32
+          minimum: 0
       additionalProperties: false
     HostedImportSource:
       type: object
@@ -10878,6 +10925,10 @@ components:
             type: string
           propertyNames:
             type: string
+        health_service:
+          oneOf:
+          - $ref: '#/components/schemas/HealthService'
+          - type: 'null'
         health_url:
           type: string
         namespace:
@@ -11759,6 +11810,30 @@ components:
           type:
           - string
           - 'null'
+    PlannedSourceQuery:
+      type: object
+      description: A durable source creation request from an applied project owner approval.
+      required:
+      - project
+      - space
+      - parent_task_id
+      - forge_instance_id
+      - repository_id
+      properties:
+        forge_instance_id:
+          type: string
+          format: uuid
+        parent_task_id:
+          type: string
+          format: uuid
+        project:
+          $ref: '#/components/schemas/ProjectRef'
+        repository_id:
+          type: string
+          format: uuid
+        space:
+          $ref: '#/components/schemas/SpaceRef'
+      additionalProperties: false
     PrAction:
       type: object
       required:
@@ -11872,6 +11947,22 @@ components:
         commit: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
         repository: 22222222-2222-4222-8222-222222222222
         target: main
+    ProvisionedSource:
+      type: object
+      required:
+      - query
+      - repository
+      - source
+      - configuration_id
+      properties:
+        configuration_id:
+          type: string
+          format: uuid
+        query:
+          $ref: '#/components/schemas/PlannedSourceQuery'
+        repository: {}
+        source:
+          $ref: '#/components/schemas/VerifiedSource'
     PublishedImage:
       type: object
       required:
@@ -12859,6 +12950,10 @@ components:
               required_approvals:
                 type: integer
                 format: int32
+              stand_binding:
+                oneOf:
+                - $ref: '#/components/schemas/StandBinding'
+                - type: 'null'
               status:
                 type: string
               url:
@@ -14279,6 +14374,23 @@ components:
             type: array
             items:
               $ref: '#/components/schemas/Job'
+    StandBinding:
+      type: object
+      required:
+      - stand_environment_id
+      - cluster
+      - namespace
+      - release
+      properties:
+        cluster:
+          type: string
+        namespace:
+          type: string
+        release:
+          type: string
+        stand_environment_id:
+          type: string
+          format: uuid
     TagInfo:
       type: object
       required:
@@ -15475,6 +15587,8 @@ components:
       type: object
       required:
       - id
+      - target_id
+      - repository_count
       - name
       - configuration_id
       - configuration_name
@@ -15494,6 +15608,10 @@ components:
           type:
           - string
           - 'null'
+        confirmed_repository_name:
+          type:
+          - string
+          - 'null'
         id:
           type: string
           format: uuid
@@ -15506,14 +15624,24 @@ components:
           type:
           - string
           - 'null'
+        latest_repository_name:
+          type:
+          - string
+          - 'null'
         latest_status:
           type:
           - string
           - 'null'
         name:
           type: string
+        repository_count:
+          type: integer
+          format: int64
         repository_name:
           type: string
+        target_id:
+          type: string
+          format: uuid
         url:
           type:
           - string
