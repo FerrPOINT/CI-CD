@@ -55,7 +55,7 @@ class BackendDockerfileTests(unittest.TestCase):
         source = (root / "backend/src/lib.rs").read_text(encoding="utf-8")
         self.assertIn('#[path = "../migration/catalog.rs"]', source)
         required = {"CI-CD/backend/migration/catalog.rs"}
-        destinations = {path: "migration/catalog.rs" for path in required}
+        destinations = {path: "backend/migration/catalog.rs" for path in required}
         for name in ("Dockerfile", "Dockerfile.umbrella"):
             dockerfile = (root / "backend" / name).read_text(encoding="utf-8")
             build = dockerfile.split("FROM debian:bookworm-slim", 1)[0]
@@ -68,7 +68,7 @@ class BackendDockerfileTests(unittest.TestCase):
         names = set(re.findall(r'include_str!\(\s*"(?:\.\./)+scripts/([^"/]+\.py)"\s*\)', source))
         self.assertTrue(names, "Workspace validation must embed its pinned scripts")
         required = {"CI-CD/scripts/" + name for name in names}
-        destinations = {path: "/scripts/" + Path(path).name for path in required}
+        destinations = {path: "/app/scripts/" + Path(path).name for path in required}
         for name in ("Dockerfile", "Dockerfile.umbrella"):
             dockerfile = (root / "backend" / name).read_text(encoding="utf-8")
             with self.subTest(dockerfile=name):
