@@ -2,6 +2,7 @@
 use super::ApiClient;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
+use pdlc_cli_core::response::ApiFailure;
 use serde_json::{Value, json};
 use std::{
     io::{ErrorKind, Write},
@@ -182,11 +183,21 @@ async fn submit(api: &ApiClient, mutation: Mutation, body: Value) -> Result<Valu
             .json(&body),
     )
     .await
-    .with_context(|| {
-        format!(
+    .map_err(|mut error| {
+        let readback = format!(
             "Результат операции {} нужно прочитать по исходному ключу",
             mutation.operation_id
-        )
+        );
+        if let Some(failure) = error.downcast_mut::<ApiFailure>() {
+            // A confirmed client rejection has a known outcome. Preserve its
+            // diagnostics in both text and JSON output.
+            if !matches!(failure.status, Some(400..=407 | 409..=499)) {
+                failure.message.push_str(&format!("; {readback}"));
+            }
+            error
+        } else {
+            error.context(readback)
+        }
     })
 }
 pub async fn execute(api: &ApiClient, command: Command) -> Result<Value> {
