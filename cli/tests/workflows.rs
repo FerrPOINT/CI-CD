@@ -222,6 +222,106 @@ fn success(output: &std::process::Output) -> Value {
 }
 
 #[tokio::test]
+async fn workspace_check_reports_rejection_and_preserves_uncertain_operation_key() {
+    let workspace = "11111111-1111-4111-8111-111111111111";
+    let operation = "22222222-2222-4222-8222-222222222222";
+    let commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let server = Server::start(vec![
+        (409, json!({"error":{"code":"conflict","message":"Required .forge-ci.yml is unavailable at the selected commit"}})),
+        (422, json!({"error":{"code":"validation","message":"Invalid check recipe"}})),
+        (503, json!({"error":{"code":"unavailable","message":"Service unavailable"}})),
+        (200, json!({"id":operation,"state":"succeeded"})),
+    ]).await;
+    let check = [
+        "dev-workspace",
+        "check",
+        "--workspace",
+        workspace,
+        "--operation-id",
+        operation,
+        "--expected-version",
+        "17",
+        "--recipe",
+        "quality",
+        "--commit",
+        commit,
+    ];
+
+    let rejected = server.run(&check, None).await;
+    let diagnostic = String::from_utf8_lossy(&rejected.stderr);
+    assert!(!rejected.status.success());
+    assert!(diagnostic.contains("409 Conflict"), "{diagnostic}");
+    assert!(
+        diagnostic.contains("Required .forge-ci.yml"),
+        "{diagnostic}"
+    );
+    assert!(diagnostic.contains("req-fixture"), "{diagnostic}");
+    assert!(!diagnostic.contains("по исходному ключу"), "{diagnostic}");
+
+    let mut json_check = vec!["--error-format", "json"];
+    json_check.extend(check);
+    let invalid = server.run(&json_check, None).await;
+    let diagnostic: Value = serde_json::from_slice(&invalid.stderr).unwrap();
+    assert!(!invalid.status.success());
+    assert_eq!(diagnostic["error"]["status"], 422);
+    assert_eq!(diagnostic["error"]["message"], "Invalid check recipe");
+    assert_eq!(diagnostic["error"]["request_id"], "req-fixture");
+
+    let uncertain = server.run(&json_check, None).await;
+    let diagnostic: Value = serde_json::from_slice(&uncertain.stderr).unwrap();
+    assert!(!uncertain.status.success());
+    assert_eq!(diagnostic["error"]["status"], 503);
+    let message = diagnostic["error"]["message"].as_str().unwrap();
+    assert!(message.contains("Service unavailable"), "{message}");
+    assert!(message.contains(operation), "{message}");
+
+    let receipt = server
+        .run(
+            &[
+                "dev-workspace",
+                "operation",
+                "--workspace",
+                workspace,
+                "--operation-id",
+                operation,
+            ],
+            None,
+        )
+        .await;
+    assert_eq!(success(&receipt)["id"], operation);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 4);
+    for request in &requests[..3] {
+        assert_eq!(request.method, "POST");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&request.body).unwrap()["operation_id"],
+            operation
+        );
+    }
+    assert_eq!(requests[3].method, "GET");
+    assert!(requests[3].path.ends_with(operation));
+
+    let lost = Server::bytes(
+        vec![(200, serde_json::to_vec(&json!({"id":operation})).unwrap())],
+        Duration::from_secs(2),
+    )
+    .await;
+    let mut timeout_check = vec!["--timeout-seconds", "1"];
+    timeout_check.extend(json_check);
+    let timed_out = lost.run(&timeout_check, None).await;
+    assert!(!timed_out.status.success());
+    let diagnostic: Value = serde_json::from_slice(&timed_out.stderr).unwrap();
+    assert_eq!(diagnostic["error"]["code"], "TRANSPORT_ERROR");
+    assert!(
+        diagnostic["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(operation)
+    );
+    assert_eq!(lost.requests().len(), 1);
+}
+
+#[tokio::test]
 async fn lifecycle_variables_manual_play_and_logs_page() {
     let server = Server::start(vec![
         (200, json!({"id":"pipeline"})),
