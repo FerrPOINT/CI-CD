@@ -1,10 +1,10 @@
 # M3: Base-wide availability alert rules.
-# Covers all five Base services scraped by this Prometheus instance.
+# Covers all four Base services scraped by this Prometheus instance.
 groups:
   - name: base-availability
     rules:
       - alert: BaseServiceDown
-        expr: up{service=~"forge-cicd|fleet-control|task-tracker|wiki|java-agent"} == 0
+        expr: up{service=~"forge-cicd|fleet-control|task-tracker|wiki"} == 0
         for: 2m
         labels:
           severity: critical
@@ -24,10 +24,10 @@ groups:
           description: "Sustained 5xx rate > 5% over the last 10 minutes."
 
       - alert: BaseScrapeMissing
-        expr: absent(up{job="fleet-control"}) or absent(up{job="task-tracker"}) or absent(up{job="wiki"}) or absent(up{job="java-agent"}) or absent(up{job="forge-cicd"})
+        expr: absent(up{job="fleet-control"}) or absent(up{job="task-tracker"}) or absent(up{job="wiki"}) or absent(up{job="forge-cicd"})
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "A Base service scrape job disappeared from targets"
-          description: "One of the five expected scrape jobs is missing entirely — check prometheus.yml and service networks."
+          description: "One of the four expected scrape jobs is missing entirely — check prometheus.yml and service networks."
