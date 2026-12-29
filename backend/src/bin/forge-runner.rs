@@ -478,7 +478,12 @@ async fn reconcile_workspaces(
                     record.generation,
                     workspace.checkout(),
                 )? {
-                    validate_unsubmitted_owner_readback(&record, &receipt)?;
+                    validate_unsubmitted_owner_readback(
+                        record.lease_id,
+                        record.attempt_id,
+                        record.generation,
+                        &receipt,
+                    )?;
                     finish_unsubmitted_workspace(workspace, &directory, &receipt, keep_workspace)
                         .await?;
                     continue;
@@ -1603,6 +1608,12 @@ async fn poll_lease_cancel_requested(context: &LogContext) -> anyhow::Result<boo
         .send()
         .await
         .context("poll lease control request failed")?;
+    // Preserve the authoritative lease expiry status for admission recovery.
+    if response.status() == reqwest::StatusCode::GONE {
+        response
+            .error_for_status_ref()
+            .context("poll lease control expired")?;
+    }
     let body: LeaseControlResponse = response_json(response)
         .await
         .context("poll lease control failed")?;
@@ -2110,40 +2121,155 @@ mod tests {
     use super::*;
     use cicd::runner_workspace::OwnedWorkspace;
 
+    #[tokio::test]
+    async fn admission_wait_uses_only_exact_owner_closure_when_control_is_lost() {
+        use axum::{http::StatusCode, response::IntoResponse};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let lease = Uuid::new_v4();
+        let attempt = Uuid::new_v4();
+        let receipt = |lease_status: &str, terminal: Option<&str>| {
+            json!({
+                "protocolVersion": PROTOCOL_VERSION, "leaseId":lease, "attemptId":attempt,
+                "fencingToken":7,"leaseStatus":lease_status,"terminalStatus":terminal,
+                "completedAt": terminal.map(|_| OffsetDateTime::now_utc().format(&Rfc3339).unwrap()),
+                "terminalAcknowledged":false,
+            })
+        };
+        let active = receipt("active", None);
+        let failed = receipt("expired", Some("failed"));
+        let canceled = receipt("expired", Some("canceled"));
+        let mut foreign = failed.clone();
+        foreign["attemptId"] = json!(Uuid::new_v4());
+        for (control_status, cancel, receipts, expected) in [
+            (StatusCode::OK, false, vec![], Ok(None)),
+            (StatusCode::OK, true, vec![], Ok(Some("canceled"))),
+            (
+                StatusCode::GONE,
+                false,
+                vec![failed.clone()],
+                Ok(Some("failed")),
+            ),
+            (
+                StatusCode::GONE,
+                false,
+                vec![canceled],
+                Ok(Some("canceled")),
+            ),
+            (
+                StatusCode::GONE,
+                false,
+                vec![active.clone(), failed],
+                Ok(Some("failed")),
+            ),
+            (StatusCode::GONE, false, vec![active.clone()], Err(())),
+            (StatusCode::GONE, false, vec![foreign], Err(())),
+            (
+                StatusCode::GONE,
+                false,
+                vec![receipt("expired", Some("success"))],
+                Err(()),
+            ),
+            (StatusCode::FORBIDDEN, false, vec![active.clone()], Err(())),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                false,
+                vec![active.clone()],
+                Err(()),
+            ),
+        ] {
+            let reads_expected = receipts.len();
+            let deadline_elapsed =
+                control_status == StatusCode::GONE && receipts == [active.clone()];
+            let receipts = Arc::new(receipts);
+            let receipt_reads = Arc::new(AtomicUsize::new(0));
+            let reads = receipt_reads.clone();
+            let app =
+                axum::Router::new()
+                    .route(
+                        &format!("/api/v1/runner/leases/{lease}/control"),
+                        axum::routing::get(move || async move {
+                            if control_status == StatusCode::OK {
+                                axum::Json(json!({"cancelRequested": cancel})).into_response()
+                            } else {
+                                control_status.into_response()
+                            }
+                        }),
+                    )
+                    .route(
+                        &format!("/api/v1/runner/leases/{lease}/receipt"),
+                        axum::routing::get(move || {
+                            let reads = reads.clone();
+                            let receipts = receipts.clone();
+                            async move {
+                                axum::Json(receipts[reads.fetch_add(1, Ordering::SeqCst)].clone())
+                            }
+                        }),
+                    );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let context = LogContext {
+                client: reqwest::Client::new(),
+                base,
+                credential: "fixture".into(),
+                lease_id: lease,
+                lease_token: "fixture".into(),
+                fencing_token: 7,
+                attempt_id: attempt,
+                masks: vec![],
+            };
+            let deadline = std::time::Instant::now()
+                + if deadline_elapsed {
+                    Duration::ZERO
+                } else {
+                    Duration::from_secs(5)
+                };
+            assert_eq!(
+                admission_wait_outcome(&context, deadline)
+                    .await
+                    .map_err(|_| ()),
+                expected
+            );
+            assert_eq!(receipt_reads.load(Ordering::SeqCst), reads_expected);
+            server.abort();
+        }
+    }
+
     #[test]
     fn only_exact_closed_owner_readback_authorizes_unsubmitted_cleanup() {
-        let record = cicd::runner_workspace::RetainedWorkspace {
-            workspace_id: "owned".into(),
-            attempt_id: Uuid::new_v4(),
-            lease_id: Uuid::new_v4(),
-            generation: 7,
-            terminal_status: None,
-            acknowledged: false,
+        let lease_id = Uuid::new_v4();
+        let attempt_id = Uuid::new_v4();
+        let generation = 7;
+        let validate = |receipt: &LeaseReceipt| {
+            validate_unsubmitted_owner_readback(lease_id, attempt_id, generation, receipt)
         };
         let mut receipt = LeaseReceipt {
             protocol_version: 1,
-            lease_id: record.lease_id,
-            attempt_id: record.attempt_id,
-            fencing_token: record.generation,
+            lease_id,
+            attempt_id,
+            fencing_token: generation,
             lease_status: "canceled".into(),
             terminal_status: Some("canceled".into()),
             completed_at: Some(OffsetDateTime::now_utc()),
             terminal_acknowledged: false,
         };
-        validate_unsubmitted_owner_readback(&record, &receipt).unwrap();
+        validate(&receipt).unwrap();
         // Keep the real false flag: cancellation of unissued work is not a Pod completion ACK.
         assert!(!receipt.terminal_acknowledged);
         receipt.lease_status = "active".into();
-        assert!(validate_unsubmitted_owner_readback(&record, &receipt).is_err());
+        assert!(validate(&receipt).is_err());
         receipt.lease_status = "expired".into();
         receipt.terminal_status = Some("success".into());
-        assert!(validate_unsubmitted_owner_readback(&record, &receipt).is_err());
+        assert!(validate(&receipt).is_err());
         receipt.terminal_status = Some("failed".into());
         receipt.fencing_token += 1;
-        assert!(validate_unsubmitted_owner_readback(&record, &receipt).is_err());
-        receipt.fencing_token = record.generation;
+        assert!(validate(&receipt).is_err());
+        receipt.fencing_token = generation;
         receipt.attempt_id = Uuid::new_v4();
-        assert!(validate_unsubmitted_owner_readback(&record, &receipt).is_err());
+        assert!(validate(&receipt).is_err());
     }
 
     fn test_cli(work_dir: PathBuf) -> Cli {
@@ -3542,16 +3668,16 @@ async fn execute_kubernetes(
             Err(error) if error.is::<AdmissionClosed>() => {
                 let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                 tokio::time::sleep(remaining.min(Duration::from_secs(1))).await;
-                let canceled = match &log {
-                    Some(context) => poll_lease_cancel_requested(context)
+                let outcome = match &log {
+                    Some(context) => admission_wait_outcome(context, deadline)
                         .await
                         .map_err(|_| UnconfirmedExecution)?,
-                    None => false,
+                    None => None,
                 };
-                if canceled {
+                if let Some(outcome) = outcome {
                     break Some((
-                        "canceled",
-                        "Kubernetes Pod canceled while waiting for admission".into(),
+                        outcome,
+                        "Kubernetes Pod was not submitted before runner lease closure or cancellation".into(),
                     ));
                 }
                 if std::time::Instant::now() >= deadline {
@@ -3694,34 +3820,122 @@ fn kubernetes_command_vector(commands: &[String]) -> Vec<String> {
     args
 }
 
-async fn unsubmitted_owner_readback(
+// This is only used while Kubernetes admission explicitly denies creation.
+// A failed control read alone never proves that an attempt may be closed.
+async fn admission_wait_outcome(
+    context: &LogContext,
+    deadline: std::time::Instant,
+) -> anyhow::Result<Option<&'static str>> {
+    let gone = match poll_lease_cancel_requested(context).await {
+        Ok(true) => return Ok(Some("canceled")),
+        Ok(false) => return Ok(None),
+        Err(error) => {
+            error
+                .downcast_ref::<reqwest::Error>()
+                .and_then(reqwest::Error::status)
+                == Some(reqwest::StatusCode::GONE)
+        }
+    };
+    loop {
+        let receipt = read_unsubmitted_owner_receipt(
+            &context.client,
+            &context.base,
+            &context.credential,
+            context.lease_id,
+            context.attempt_id,
+            context.fencing_token,
+        )
+        .await?;
+        let closure_error = match validate_unsubmitted_owner_readback(
+            context.lease_id,
+            context.attempt_id,
+            context.fencing_token,
+            &receipt,
+        ) {
+            Ok(()) => {
+                // Caller still must establish native no-Pod custody before completion.
+                return Ok(Some(
+                    if receipt.terminal_status.as_deref() == Some("canceled") {
+                        "canceled"
+                    } else {
+                        "failed"
+                    },
+                ));
+            }
+            Err(error) => error,
+        };
+        // Control can return 410 after expiry but before the owner's terminal
+        // reconciliation commits. Do not start a Pod or reinterpret an active
+        // receipt as terminal. Keep reading the same lease only in this race.
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if !gone
+            || receipt.lease_status != "active"
+            || receipt.terminal_status.is_some()
+            || receipt.completed_at.is_some()
+            || receipt.terminal_acknowledged
+            || remaining.is_zero()
+        {
+            return Err(closure_error);
+        }
+        tokio::time::sleep(remaining.min(Duration::from_secs(1))).await;
+    }
+}
+
+async fn read_unsubmitted_owner_receipt(
     client: &reqwest::Client,
     base: &str,
     credential: &str,
-    record: &cicd::runner_workspace::RetainedWorkspace,
+    lease_id: Uuid,
+    attempt_id: Uuid,
+    generation: i64,
 ) -> anyhow::Result<LeaseReceipt> {
     let response = client
-        .get(format!(
-            "{base}/api/v1/runner/leases/{}/receipt",
-            record.lease_id
-        ))
+        .get(format!("{base}/api/v1/runner/leases/{}/receipt", lease_id))
         .bearer_auth(credential)
         .send()
         .await?;
     let value: LeaseReceipt = response_json(response).await?;
-    validate_unsubmitted_owner_readback(record, &value)?;
+    validate_unsubmitted_owner_identity(lease_id, attempt_id, generation, &value)?;
     Ok(value)
 }
-fn validate_unsubmitted_owner_readback(
-    record: &cicd::runner_workspace::RetainedWorkspace,
+async fn unsubmitted_owner_readback(
+    client: &reqwest::Client,
+    base: &str,
+    credential: &str,
+    lease_id: Uuid,
+    attempt_id: Uuid,
+    generation: i64,
+) -> anyhow::Result<LeaseReceipt> {
+    let value =
+        read_unsubmitted_owner_receipt(client, base, credential, lease_id, attempt_id, generation)
+            .await?;
+    validate_unsubmitted_owner_readback(lease_id, attempt_id, generation, &value)?;
+    Ok(value)
+}
+fn validate_unsubmitted_owner_identity(
+    lease_id: Uuid,
+    attempt_id: Uuid,
+    generation: i64,
     value: &LeaseReceipt,
 ) -> anyhow::Result<()> {
     ensure!(
         value.protocol_version == PROTOCOL_VERSION
-            && value.lease_id == record.lease_id
-            && value.attempt_id == record.attempt_id
-            && value.fencing_token == record.generation
-            && value.completed_at.is_some()
+            && value.lease_id == lease_id
+            && value.attempt_id == attempt_id
+            && value.fencing_token == generation,
+        "known-unsubmitted work lacks its exact owner receipt"
+    );
+    Ok(())
+}
+fn validate_unsubmitted_owner_readback(
+    lease_id: Uuid,
+    attempt_id: Uuid,
+    generation: i64,
+    value: &LeaseReceipt,
+) -> anyhow::Result<()> {
+    validate_unsubmitted_owner_identity(lease_id, attempt_id, generation, value)?;
+    ensure!(
+        value.completed_at.is_some()
             && matches!(
                 value.lease_status.as_str(),
                 "expired" | "completed" | "canceled"
@@ -3785,7 +3999,15 @@ async fn recover_kubernetes(
     )
     .await?
     {
-        let receipt = unsubmitted_owner_readback(client, base, credential, record).await?;
+        let receipt = unsubmitted_owner_readback(
+            client,
+            base,
+            credential,
+            record.lease_id,
+            record.attempt_id,
+            record.generation,
+        )
+        .await?;
         return finish_unsubmitted_workspace(workspace, &directory, &receipt, keep_workspace).await;
     }
     let execution = Execution::reopen(root, record.attempt_id, record.generation)?;
@@ -3795,9 +4017,16 @@ async fn recover_kubernetes(
     }
     let no_pod = execution.close_not_submitted().await?;
     let closed_owner = if no_pod {
-        unsubmitted_owner_readback(client, base, credential, record)
-            .await
-            .ok()
+        unsubmitted_owner_readback(
+            client,
+            base,
+            credential,
+            record.lease_id,
+            record.attempt_id,
+            record.generation,
+        )
+        .await
+        .ok()
     } else {
         None
     };
