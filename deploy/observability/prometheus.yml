@@ -1,6 +1,6 @@
 # K6.2 → M1: Prometheus scrape config for the Base observability profile.
-# Scope: ALL Base services — Forge CI/CD + fleet-control + task-tracker +
-# wiki + java-agent. Aliases resolve per-network: `backend` in `tt` is
+# Scope: Base services — Forge CI/CD + fleet-control + task-tracker +
+# wiki. Aliases resolve per-network: `backend` in `tt` is
 # tt-backend, in `wiki` wiki-backend, in `fc` fc-backend.
 global:
   scrape_interval: 15s
@@ -34,13 +34,6 @@ scrape_configs:
       - targets: ["wiki-backend:3456"]
         labels:
           service: wiki
-
-  - job_name: java-agent
-    metrics_path: /actuator/prometheus
-    static_configs:
-      - targets: ["agent:9969"]
-        labels:
-          service: java-agent
 
 rule_files:
   - /etc/prometheus/rules/forge-alerts.yaml

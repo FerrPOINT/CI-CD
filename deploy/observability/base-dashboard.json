@@ -56,7 +56,7 @@
       },
       "targets": [
         {
-          "expr": "up{service=~\"forge-cicd|fleet-control|task-tracker|wiki|java-agent\"}",
+          "expr": "up{service=~\"forge-cicd|fleet-control|task-tracker|wiki\"}",
           "legendFormat": "{{service}}",
           "refId": "A"
         }
@@ -226,17 +226,12 @@
       },
       "targets": [
         {
-          "expr": "sum by (uri) (rate(http_server_requests_seconds_count{service=\"java-agent\"}[5m]))",
-          "legendFormat": "{{uri}}",
-          "refId": "A"
-        },
-        {
-          "expr": "sum by (service) (rate(http_requests_total{service!=\"java-agent\"}[5m]))",
+          "expr": "sum by (service) (rate(http_requests_total[5m]))",
           "legendFormat": "{{service}}",
-          "refId": "B"
+          "refId": "A"
         }
       ],
-      "title": "Traffic: axum services + java-agent endpoints",
+      "title": "Traffic by service",
       "type": "timeseries"
     }
   ],
