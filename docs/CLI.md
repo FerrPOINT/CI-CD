@@ -8,13 +8,12 @@ operations/operation/wait/reconcile. [Примеры, права и recovery](DE
 
 Поставка sdlc1 принята 2026-10-03: три backend обновлены после fresh backup, QA/rollback, live acceptance и наблюдения. [Установка](CLI_INSTALL.md), [проверки и ограничения](CLI_VALIDATION.md). Команды/API/exit codes сохранены; Linux x86_64/WSL, без version bumps/tags/public release.
 
-`cicd-cli` - HTTP-only утилита управления control plane. Бинарь живёт в отдельном workspace-пакете `backend/cli` (ADR-0005), общается с API через публичные routes и не линкует серверный код, SQLx, Git storage или runner implementation.
+`cicd-cli` - HTTP-only утилита управления control plane. Бинарь живёт в отдельном workspace-пакете `cli` (ADR-0005), общается с API через публичные routes и не линкует серверный код, SQLx, Git storage или runner implementation.
 
 ## Сборка
 
 ```bash
 # Rust 1.88.0 в Linux/WSL; checkout с закреплённым sibling Services Base
-cd backend
 cargo +1.88.0 build --locked --release -p cicd-cli
 ```
 
@@ -270,7 +269,7 @@ cicd-cli completions fish > ~/.config/fish/completions/cicd-cli.fish
 
 ## Контракт
 
-Группы команд и флаги зафиксированы тестом `backend/cli/tests/cli_contract.rs`: control-plane groups, `--token`, `--timeout-seconds`, `--output`, pagination flags, job attempts/logs, `--idempotency-key` и ключевые platform mutations. Real HTTP/API/PostgreSQL smoke зафиксирован в `backend/cli/tests/cli_real_api.rs`: проект create/list, idempotent pipeline run, attempt history, protected deployment approval, env/flag config precedence, bounded HTTP timeout, JWT/PAT auth-mode, RBAC denial, project-scoped read-only PAT, token redaction на failure, JSON output и non-zero API error exit. Изменение публичного CLI surface требует обновления тестов и этого документа.
+Группы команд и флаги зафиксированы тестом `cli/tests/cli_contract.rs`: control-plane groups, `--token`, `--timeout-seconds`, `--output`, pagination flags, job attempts/logs, `--idempotency-key` и ключевые platform mutations. Real HTTP/API/PostgreSQL smoke зафиксирован в `cli/tests/cli_real_api.rs`: проект create/list, idempotent pipeline run, attempt history, protected deployment approval, env/flag config precedence, bounded HTTP timeout, JWT/PAT auth-mode, RBAC denial, project-scoped read-only PAT, token redaction на failure, JSON output и non-zero API error exit. Изменение публичного CLI surface требует обновления тестов и этого документа.
 
 ## Границы MVP
 
@@ -281,9 +280,9 @@ cicd-cli completions fish > ~/.config/fish/completions/cicd-cli.fish
 
 ## References
 
-- `backend/cli/src/main.rs`
-- `backend/cli/tests/cli_contract.rs`
-- `backend/cli/tests/cli_real_api.rs`
+- `cli/src/main.rs`
+- `cli/tests/cli_contract.rs`
+- `cli/tests/cli_real_api.rs`
 - `docs/API.md`
 - `docs/adr/0005-workspace-layered-architecture.md`
 
@@ -374,7 +373,6 @@ cicd-cli artifact download --id <artifact-id> --output result.zip --overwrite
 Git clone/fetch/push выполняются обычным Git. Пакет не добавляет администрирование и не меняет runner protocol. CLI остаётся HTTP-only; серверные dependencies подключены только для test harness.
 
 ```bash
-cd backend
 cargo test -p cicd-cli
 # Только на выделенной тестовой БД; production URL не использовать.
 CICD_TEST_DATABASE_URL=postgres://... cargo test -p cicd-cli --features integration --test cli_real_api -- --test-threads=1

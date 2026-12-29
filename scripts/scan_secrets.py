@@ -29,7 +29,7 @@ SKIP_DIRS = {
 }
 
 SKIP_FILES = {
-    "backend/Cargo.lock",
+    "Cargo.lock",
     "frontend/pnpm-lock.yaml",
     "docs/assets/sbom.json",
 }

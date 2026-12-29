@@ -31,7 +31,7 @@
 
 ### 2.1. Фактический реестр существующих тестов
 
-Ниже приведён реестр по текущим `backend/tests/`, `backend/cli/tests/` и `frontend/src/**/*.test.*`; он не выдаёт target-покрытие за реализованное.
+Ниже приведён реестр по текущим `backend/tests/`, `cli/tests/` и `frontend/src/**/*.test.*`; он не выдаёт target-покрытие за реализованное.
 
 | Область | Файл | Проверяемое поведение |
 |---|---|---|
@@ -40,7 +40,7 @@
 | Runtime config unit | `backend/src/config.rs` inline tests | `RuntimeConfig` проверяет required database URL для server startup, test/app defaults, normalization env-групп, допустимые bool aliases, `docker`/`host`, artifact TTL, queue timeout, base64 32-byte secrets key и invalid-value fail-fast. |
 | AuthZ route inventory | `backend/src/authz_route_coverage.rs`, `scripts/verify_docs.py --openapi-routes` | Rust-тесты сверяют сгенерированные операции OpenAPI с `ROUTE_POLICIES` и проверяют границы namespace и Git. Скрипт сверяет пути маршрутов и OpenAPI. |
 | Frontend API transport | `frontend/src/api/client.test.ts` | `ApiError` сохраняет `status`, `code`, `request_id`, details и `Retry-After` из JSON envelope, безопасно обрабатывает non-JSON HTTP error и отличает network/cancelled failures для retry policy. |
-| CLI contract | `backend/cli/tests/cli_contract.rs`; `backend/cli/tests/cli_real_api.rs` | `cicd-cli --help` содержит runtime/platform command groups, `--token`, `--timeout-seconds`, `--output`, pagination flags, job attempt history, `--idempotency-key` и key mutation subcommands. Real-API smoke проверяет публичный HTTP path, env/flag precedence, bounded timeout, protected API auth/RBAC/PAT behavior, JSON output и non-zero API error exit. |
+| CLI contract | `cli/tests/cli_contract.rs`; `cli/tests/cli_real_api.rs` | `cicd-cli --help` содержит runtime/platform command groups, `--token`, `--timeout-seconds`, `--output`, pagination flags, job attempt history, `--idempotency-key` и key mutation subcommands. Real-API smoke проверяет публичный HTTP path, env/flag precedence, bounded timeout, protected API auth/RBAC/PAT behavior, JSON output и non-zero API error exit. |
 | Runner binary contract | `backend/tests/runner_binary_contract.rs` | `forge-runner --help` содержит protocol/config flags `--api-url`, `--credential`, `--registration-token`, `--tags`, `--total-slots`, `--poll-interval-seconds`, `--work-dir`, `--once`, `--no-checkout`, `--keep-workspace`. |
 | Dashboard unit | `frontend/src/pages/dashboard/dashboard.test.ts`; `frontend/src/pages/users/users.test.tsx`; `frontend/src/widgets/app-shell.test.tsx` | `statusLabel` форматирует known status и `success`; Users page отправляет optional password при создании interactive user; AppShell восстанавливает refresh session до redirect на `/login`. |
 | App router smoke | `frontend/src/app/router.test.tsx` | Поднимает production `appRoutes` в memory router и проверяет первый рендер 20 рабочих Dashboard-страниц + `/login` на реалистичных mocked API DTO. |

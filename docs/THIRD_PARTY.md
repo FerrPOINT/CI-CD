@@ -7,7 +7,7 @@
 
 ## 1. Инвентарь прямых компонентов
 
-Версии — зафиксированные constraints манифестов; точные resolved версии — `backend/Cargo.lock` и `frontend/pnpm-lock.yaml`.
+Версии — зафиксированные constraints манифестов; точные resolved версии — `Cargo.lock` и `frontend/pnpm-lock.yaml`.
 
 | Контур | Компонент | Назначение | Лицензия (ожидаемая) | Критичность |
 |---|---|---|---|---|
@@ -53,7 +53,7 @@
 
 ## 4. SBOM policy
 
-**Current verified locally:** `docs/assets/sbom.json` содержит CycloneDX-lite lockfile inventory из `backend/Cargo.lock` и `frontend/package.json`; drift проверяется через `scripts/generate_sbom.py --check` в local release gate.
+**Current verified locally:** `docs/assets/sbom.json` содержит CycloneDX-lite lockfile inventory из `Cargo.lock` и `frontend/package.json`; drift проверяется через `scripts/generate_sbom.py --check` в local release gate.
 
 **Target approved:** каждый release публикует полный CycloneDX SBOM (JSON) как release artifact. Формат выбран для security use case; SPDX допускается дополнительно для license/compliance потребителей.
 
@@ -73,7 +73,7 @@ SBOM не включает секреты, private repository URLs, токены
 
 ## 5. Проверяемые источники
 
-- Rust direct dependencies: `backend/Cargo.toml`; resolved graph: `backend/Cargo.lock`.
+- Rust direct dependencies: `backend/Cargo.toml`; resolved graph: `Cargo.lock`.
 - Frontend direct dependencies: `frontend/package.json`; resolved graph: `frontend/pnpm-lock.yaml`.
 - Images/toolchains: Dockerfiles и `docker-compose.yml`.
 - Security choices: `TECH_CHOICES.md`, `contracts/AUTHZ_CONTRACT.md`, `contracts/DATA_LIFECYCLE.md`.

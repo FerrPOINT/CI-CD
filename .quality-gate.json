@@ -15,13 +15,14 @@
       ".base-ui-revision"
     ],
     "backend": [
+      "backend/Cargo.toml",
       "backend/src/**",
       "backend/domain/**",
       "backend/app/**",
       "backend/infra/**",
       "backend/api/**",
       "backend/migrations/**",
-      "backend/Cargo.*",
+      "Cargo.*",
       "rust-toolchain*",
       ".base-revision",
       "openapi/**",
@@ -60,7 +61,7 @@
       "scripts/tests/test_performance_selection.py"
     ],
     "cli": [
-      "backend/cli/**"
+      "cli/**"
     ],
     "delivery": [
       "backend/src/bin/forge-delivery.rs",
@@ -344,7 +345,7 @@
         "cicd-domain",
         "--lib"
       ],
-      "cwd": "backend",
+      "cwd": ".",
       "inputs": [
         "**"
       ],
@@ -382,7 +383,7 @@
         "-c",
         "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets --features cicd-server/integration,cicd-cli/integration -- -D warnings; cargo test --locked --workspace --features cicd-server/integration,cicd-cli/integration -- --test-threads=1"
       ],
-      "cwd": "backend",
+      "cwd": ".",
       "inputs": [
         "**"
       ],
@@ -422,9 +423,9 @@
         "--check",
         "cli/src/main.rs"
       ],
-      "cwd": "backend",
+      "cwd": ".",
       "inputs": [
-        "backend/cli/src/**"
+        "cli/src/**"
       ],
       "cacheable": false,
       "platforms": [
@@ -535,15 +536,16 @@
         "-c",
         "cargo build --locked --release -p cicd-server --bin cicd-server --bin forge-runner\nfor name in cicd-server forge-runner; do\n test -s \"$CARGO_TARGET_DIR/release/$name\"\n cp -- \"$CARGO_TARGET_DIR/release/$name\" \"$BASE_QUALITY_ARTIFACTS/$name\"\ndone"
       ],
-      "cwd": "backend",
+      "cwd": ".",
       "inputs": [
+        "backend/Cargo.toml",
         "backend/src/**",
         "backend/domain/**",
         "backend/app/**",
         "backend/infra/**",
         "backend/api/**",
         "backend/migrations/**",
-        "backend/Cargo.*",
+        "Cargo.*",
         "rust-toolchain*",
         ".base-revision",
         "scripts/postgres-delivery.py",
@@ -633,10 +635,13 @@
         "-c",
         "cargo build --locked --release -p cicd-cli --bin cicd-cli\ntest -s \"$CARGO_TARGET_DIR/release/cicd-cli\"\ncp -- \"$CARGO_TARGET_DIR/release/cicd-cli\" \"$BASE_QUALITY_ARTIFACTS/cicd-cli\""
       ],
-      "cwd": "backend",
+      "cwd": ".",
       "inputs": [
-        "backend/cli/**",
-        "backend/Cargo.*",
+        "cli/Cargo.toml",
+        "cli/src/**",
+        "backend/Cargo.toml",
+        "backend/*/Cargo.toml",
+        "Cargo.*",
         ".base-revision",
         "rust-toolchain*",
         ".cargo/**",
@@ -717,15 +722,16 @@
         "-c",
         "cargo build --locked --release -p cicd-server --bin forge-delivery\ntest -s \"$CARGO_TARGET_DIR/release/forge-delivery\"\ncp -- \"$CARGO_TARGET_DIR/release/forge-delivery\" \"$BASE_QUALITY_ARTIFACTS/forge-delivery\""
       ],
-      "cwd": "backend",
+      "cwd": ".",
       "inputs": [
+        "backend/Cargo.toml",
         "backend/src/**",
         "backend/domain/**",
         "backend/app/**",
         "backend/infra/**",
         "backend/api/**",
         "backend/migrations/**",
-        "backend/Cargo.*",
+        "Cargo.*",
         "rust-toolchain*",
         ".base-revision",
         "scripts/postgres-delivery.py",
@@ -815,15 +821,16 @@
         "-c",
         "cargo build --locked --release -p cicd-server --bin forge-pg-migrate\ntest -s \"$CARGO_TARGET_DIR/release/forge-pg-migrate\"\ncp -- \"$CARGO_TARGET_DIR/release/forge-pg-migrate\" \"$BASE_QUALITY_ARTIFACTS/forge-pg-migrate\""
       ],
-      "cwd": "backend",
+      "cwd": ".",
       "inputs": [
+        "backend/Cargo.toml",
         "backend/src/**",
         "backend/domain/**",
         "backend/app/**",
         "backend/infra/**",
         "backend/api/**",
         "backend/migrations/**",
-        "backend/Cargo.*",
+        "Cargo.*",
         "rust-toolchain*",
         ".base-revision",
         "scripts/postgres-delivery.py",
@@ -913,10 +920,10 @@
         "-c",
         "cargo build --locked --release -p cicd-migrate --bin cicd-migrate\ntest -s \"$CARGO_TARGET_DIR/release/cicd-migrate\"\ncp -- \"$CARGO_TARGET_DIR/release/cicd-migrate\" \"$BASE_QUALITY_ARTIFACTS/cicd-migrate\""
       ],
-      "cwd": "backend",
+      "cwd": ".",
       "inputs": [
         "backend/migration/**",
-        "backend/Cargo.*",
+        "Cargo.*",
         "rust-toolchain*",
         ".base-revision",
         ".cargo/**",
@@ -999,7 +1006,7 @@
         "-c",
         "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets --features cicd-server/integration,cicd-cli/integration -- -D warnings; cargo test --locked --workspace --features cicd-server/integration,cicd-cli/integration -- --test-threads=1"
       ],
-      "cwd": "backend",
+      "cwd": ".",
       "inputs": [
         "**"
       ],
@@ -1042,7 +1049,7 @@
         "-c",
         "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets --features cicd-server/integration,cicd-cli/integration -- -D warnings; cargo test --locked --workspace --features cicd-server/integration,cicd-cli/integration -- --test-threads=1"
       ],
-      "cwd": "backend",
+      "cwd": ".",
       "inputs": [
         "**"
       ],
@@ -1085,7 +1092,7 @@
         "-c",
         "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets --features cicd-server/integration,cicd-cli/integration -- -D warnings; cargo test --locked --workspace --features cicd-server/integration,cicd-cli/integration -- --test-threads=1"
       ],
-      "cwd": "backend",
+      "cwd": ".",
       "inputs": [
         "**"
       ],
@@ -1128,7 +1135,7 @@
         "-c",
         "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets --features cicd-server/integration,cicd-cli/integration -- -D warnings; cargo test --locked --workspace --features cicd-server/integration,cicd-cli/integration -- --test-threads=1"
       ],
-      "cwd": "backend",
+      "cwd": ".",
       "inputs": [
         "**"
       ],
@@ -1249,7 +1256,8 @@
   "impacts": [
     {
       "paths": [
-        "backend/Cargo.*",
+        "backend/Cargo.toml",
+        "Cargo.*",
         "rust-toolchain*",
         ".base-revision"
       ],

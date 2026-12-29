@@ -59,7 +59,7 @@ backend/
 
 ## Migration Path
 
-1. (готово) workspace: `domain` выделен, `cli` перенесён в `backend/cli`, корневой crate сохраняет прежний API через re-export.
+1. (готово) workspace: `domain` выделен, `cli` перенесён в `cli`, корневой crate сохраняет прежний API через re-export.
 2. `shared`-конфиг + `AppError` + SQLx-миграции + test-DB compose.
 3. Перенос вертикалей в `app`/`infra`/`api` с real-DB тестами; удаление shim.
 4. `server` как отдельный composition-root пакет; OpenAPI + генерация фронтового клиента.

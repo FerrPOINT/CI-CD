@@ -2,7 +2,7 @@
 """Generate a CycloneDX-lite SBOM (THIRD_PARTY policy, CISA Minimum Elements).
 
 Usage: python3 scripts/generate_sbom.py [--out docs/assets/sbom.json] [--check]
-Sources: backend/Cargo.lock (cargo crates), frontend/package.json (npm deps).
+Sources: Cargo.lock (cargo crates), frontend/package.json (npm deps).
 The output is a flat component inventory with licenses where known; a full
 CycloneDX 1.5 document can be produced by cargo-cyclonedx / cyclonedx-npm
 later (Target), this satisfies the Minimum Elements floor today.
@@ -24,7 +24,7 @@ NPM_LICENSE_OVERRIDES = {
 
 
 def cargo_components() -> list[dict]:
-    lock = (ROOT / "backend/Cargo.lock").read_text()
+    lock = (ROOT / "Cargo.lock").read_text()
     blocks = re.split(r"\n\n", lock)
     out = []
     for block in blocks:

@@ -361,7 +361,7 @@ docker run --rm --entrypoint /bin/bash -v "$PWD/backend:/workspace" -w /workspac
 
 export CICD_API_URL=http://127.0.0.1:22801
 export CICD_API_TOKEN="$TOKEN"   # bearer token для защищённого API
-export CICD_CLI="$PWD/backend/target/debug/cicd-cli"
+export CICD_CLI="$PWD/target/debug/cicd-cli"
 ```
 
 | Задача | Команда |

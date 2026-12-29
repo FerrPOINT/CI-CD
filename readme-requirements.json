@@ -1,22 +1,24 @@
 {
   "schema": "base-readme-requirements/v1",
   "anchors": [
-    "capabilities",
-    "license",
     "overview",
-    "quality",
+    "capabilities",
     "quick-start",
+    "entrypoints",
+    "visual-proof",
+    "architecture",
     "safety",
-    "visual-proof"
+    "quality",
+    "license"
   ],
   "images": [
-    "docs/screenshots/02-dashboard.png",
-    "docs/screenshots/06-pipeline-detail.png",
-    "docs/screenshots/07-settings.png"
+    "docs/screenshots/1920x1080/pdlc93-wide.jpg",
+    "docs/screenshots/1920x1080/pdlc93-reading.jpg",
+    "docs/screenshots/1920x1080/pdlc93-detail.jpg"
   ],
   "layouts": [
     "wide",
     "reading/form",
-    "detail-with-aside"
+    "detail"
   ]
 }
