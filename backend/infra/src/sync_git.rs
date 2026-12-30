@@ -710,6 +710,7 @@ mod tests {
                 window_memory_bytes: 16 * 1024 * 1024,
                 delta_cache_bytes: 16 * 1024 * 1024,
             }),
+            github_connect_proxy: None,
         };
         for (key, expected) in [
             ("pack.threads", "1"),
@@ -1012,6 +1013,7 @@ mod tests {
                 direction: cicd_domain::repository_sync::Direction::Pull,
                 automatic: false,
                 branch: Some("master".into()),
+                protected_branch_updates: Default::default(),
             },
             String::new(),
             Uuid::new_v4(),
