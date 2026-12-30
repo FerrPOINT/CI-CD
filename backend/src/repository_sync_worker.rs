@@ -310,7 +310,8 @@ async fn execute_claimed(
         Some(guard),
         config.git_sync.process_resources.clone(),
     )
-    .await?;
+    .await?
+    .with_github_connect_proxy(config.git_sync.github_connect_proxy.as_ref());
     let local = git.refs(false).await?;
     let remote = git.refs(true).await?;
     let mut refs = all_refs(store, run.id).await?;

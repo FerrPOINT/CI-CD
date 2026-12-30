@@ -151,6 +151,7 @@ openssl rand -hex 32      # CICD_RUNNER_REGISTRATION_TOKEN
 | Переменная | По умолчанию | Значение |
 |---|---|---|
 | CICD_GIT_SYNC_ENABLED | false | Разрешить новые Git-эффекты sync в существующей роли worker |
+| CICD_GIT_SYNC_GITHUB_CONNECT_PROXY | пусто | Внутренний HTTP CONNECT proxy без credentials, путь только для GitHub Git-команд repository sync |
 | CICD_GIT_SYNC_INTERVAL_SECONDS | 300 | Интервал периодической сверки, 1–86400 секунд |
 | CICD_GIT_SYNC_CONCURRENCY | 2 | Общий лимит исполняемых репозиториев, 1–32, advisory slots PostgreSQL |
 | CICD_GIT_SYNC_GITLAB_ORIGINS | пусто | CSV HTTPS origins разрешённых собственных GitLab, включая private instance |

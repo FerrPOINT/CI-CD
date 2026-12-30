@@ -38,6 +38,7 @@ fn write_context<'a>(
         admission_pool: state.namespace_admission_pool.as_ref(),
         secrets,
         allowed_gitlab_origins: &state.config.git_sync.allowed_gitlab_origins,
+        github_connect_proxy: state.config.git_sync.github_connect_proxy.as_ref(),
     }
 }
 
