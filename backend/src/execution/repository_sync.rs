@@ -54,6 +54,7 @@ pub(crate) struct WriteContext<'a> {
     pub admission_pool: Option<&'a sqlx::PgPool>,
     pub secrets: &'a Secrets,
     pub allowed_gitlab_origins: &'a [String],
+    pub github_connect_proxy: Option<&'a reqwest::Url>,
 }
 
 async fn writable_lease<'a>(
@@ -143,7 +144,8 @@ pub(crate) async fn check(
         0,
         canceled.clone(),
     )
-    .await?;
+    .await?
+    .with_github_connect_proxy(ctx.github_connect_proxy);
     git.guard = Some(guard);
     let action = git.check(write);
     tokio::pin!(action);

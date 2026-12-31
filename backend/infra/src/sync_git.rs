@@ -195,6 +195,7 @@ pub struct GitSession {
     pub canceled: Arc<AtomicBool>,
     pub guard: Option<Arc<MutationGuard>>,
     resources: Option<GitProcessResources>,
+    github_connect_proxy: Option<url::Url>,
 }
 impl Drop for GitSession {
     fn drop(&mut self) {
@@ -270,6 +271,7 @@ impl GitSession {
             canceled,
             guard,
             resources,
+            github_connect_proxy: None,
         };
         #[cfg(unix)]
         {
@@ -288,6 +290,11 @@ impl GitSession {
             .await?;
         Ok(session)
     }
+    pub fn with_github_connect_proxy(mut self, proxy: Option<&url::Url>) -> Self {
+        self.github_connect_proxy = proxy.cloned();
+        self
+    }
+
     fn configure(&self, remote: bool, args: &[String]) -> Command {
         let mut command = Command::new("git");
         command.arg(format!("--git-dir={}", self.scratch.display()));
@@ -313,6 +320,14 @@ impl GitSession {
         ]);
         if remote && matches!(self.remote, Endpoint::External(_)) {
             command.args(["-c","credential.helper=!f() { if test \"$1\" = get; then eval \"cat <&$FORGE_SYNC_CREDENTIAL_FD\"; fi; }; f"]);
+            if let Endpoint::External(settings) = &self.remote
+                && settings.provider == Provider::Github
+                && let Some(proxy) = &self.github_connect_proxy
+            {
+                command
+                    .arg("-c")
+                    .arg(format!("http.https://github.com/.proxy={proxy}"));
+            }
         }
         if let Some(resources) = &self.resources {
             for (key, value) in [
@@ -695,6 +710,7 @@ mod tests {
                 window_memory_bytes: 16 * 1024 * 1024,
                 delta_cache_bytes: 16 * 1024 * 1024,
             }),
+            github_connect_proxy: None,
         };
         for (key, expected) in [
             ("pack.threads", "1"),
@@ -978,6 +994,39 @@ mod tests {
         drop(MutationGuard::acquire(&root, repository).await.unwrap());
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "Requires the isolated GitHub CONNECT proxy with direct egress denied"]
+    async fn github_public_refs_through_configured_connect_proxy() {
+        let proxy = url::Url::parse(
+            &std::env::var("CICD_GIT_SYNC_GITHUB_CONNECT_PROXY").expect("test proxy required"),
+        )
+        .unwrap();
+        let root = std::env::temp_dir();
+        let session = GitSession::new(
+            &root,
+            root.join("unused-test-repository.git"),
+            Settings {
+                provider: Provider::Github,
+                instance_url: "https://github.com".into(),
+                repository_path: "octocat/Hello-World".into(),
+                direction: cicd_domain::repository_sync::Direction::Pull,
+                automatic: false,
+                branch: Some("master".into()),
+                protected_branch_updates: Default::default(),
+            },
+            String::new(),
+            Uuid::new_v4(),
+            1,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await
+        .unwrap()
+        .with_github_connect_proxy(Some(&proxy));
+        let refs = session.refs(true).await.unwrap();
+        assert!(refs.contains_key("refs/heads/master"));
+    }
+
     #[tokio::test]
     #[ignore = "Requires an explicitly disposable private repository and token via protected stdin"]
     async fn live_provider_https_push_pull_and_annotated_tags() {

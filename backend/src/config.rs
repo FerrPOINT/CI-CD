@@ -106,6 +106,7 @@ pub struct GitSyncConfig {
     pub on_change: bool,
     pub concurrency: usize,
     pub allowed_gitlab_origins: Vec<String>,
+    pub github_connect_proxy: Option<reqwest::Url>,
     pub process_resources: Option<cicd_infra::sync_git::GitProcessResources>,
 }
 impl Default for GitSyncConfig {
@@ -116,6 +117,7 @@ impl Default for GitSyncConfig {
             on_change: true,
             concurrency: 2,
             allowed_gitlab_origins: Vec::new(),
+            github_connect_proxy: None,
             process_resources: None,
         }
     }
@@ -202,6 +204,30 @@ impl GitSyncConfig {
                 origins.push(canonical);
             }
         }
+        let github_connect_proxy = optional_trimmed(get("CICD_GIT_SYNC_GITHUB_CONNECT_PROXY"))
+            .map(|value| {
+                let invalid = || {
+                    ConfigError::invalid(
+                        "CICD_GIT_SYNC_GITHUB_CONNECT_PROXY",
+                        "expected http://host:port without path or credentials",
+                    )
+                };
+                let url = reqwest::Url::parse(&value).map_err(|_| invalid())?;
+                if url.scheme() != "http"
+                    || url.host_str().is_none()
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                    || url.query().is_some()
+                    || url.fragment().is_some()
+                    || url.path() != "/"
+                    || url.port_or_known_default().is_none_or(|port| port == 0)
+                    || value.trim_end_matches('/') != url.as_str().trim_end_matches('/')
+                {
+                    return Err(invalid());
+                }
+                Ok(url)
+            })
+            .transpose()?;
         Ok(Self {
             enabled: bool_from_env("CICD_GIT_SYNC_ENABLED", get("CICD_GIT_SYNC_ENABLED"), false)?,
             on_change: bool_from_env(
@@ -222,6 +248,7 @@ impl GitSyncConfig {
                 32,
             )? as usize,
             allowed_gitlab_origins: origins,
+            github_connect_proxy,
             process_resources,
         })
     }
@@ -945,6 +972,33 @@ mod tests {
         assert_eq!(resources.window_memory_bytes, 16777216);
         assert!(configured("0").is_err());
         assert!(configured("1 -c credential.helper=unsafe").is_err());
+    }
+
+    #[test]
+    fn github_connect_proxy_accepts_only_a_plain_connect_authority() {
+        let configured = |value: &str| {
+            GitSyncConfig::from_source(&mut |key| {
+                (key == "CICD_GIT_SYNC_GITHUB_CONNECT_PROXY").then(|| value.into())
+            })
+        };
+        assert_eq!(
+            configured("http://forge-github-connect:3128")
+                .unwrap()
+                .github_connect_proxy
+                .unwrap()
+                .as_str(),
+            "http://forge-github-connect:3128/"
+        );
+        for value in [
+            "https://proxy:3128",
+            "http://user:token@proxy:3128",
+            "http://proxy:3128/extra",
+            "http://proxy:3128?query",
+            "http://proxy:3128#fragment",
+            "http://proxy:0",
+        ] {
+            assert!(configured(value).is_err());
+        }
     }
 
     #[test]
